@@ -808,6 +808,27 @@ true;
 
 
 /**
+ * The bridge reports its state (and with it isReady) only after a transaction.
+ * A blank note has none until it is touched, so a fresh note never got its
+ * autofocus or keyboard, kept what was typed meanwhile in the hidden primer,
+ * and the WebView was not repainted: no "Start typing..." hint until a tap.
+ * An empty transaction right after the editor is created reports it at once.
+ */
+const getReportReadyJs = () => `
+(() => {
+  let tries = 0;
+  const timer = setInterval(() => {
+    const editor = document.querySelector('.ProseMirror')?.editor;
+    if (!editor && ++tries < 200) return;
+    clearInterval(timer);
+    if (editor && !editor.isDestroyed) {
+      editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false));
+    }
+  }, 50);
+})();
+`;
+
+/**
  * JS for the editor WebView that puts a text caret at the start or end of the
  * note (and/or types text there). A note that starts with an audio player or a
  * drawing has no text position before it: tiptap's focus('start') selected that
@@ -1089,7 +1110,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             : '';
         lastDarkDrawingCssRef.current = darkDrawingCss;
         return injectEditorCssIntoSource(tentapEditorHtml, initialEditorCssRef.current || '')
-            .replace('</head>', `${darkDrawingCss ? `<style data-tag="vaulto-dark-drawings">${darkDrawingCss}</style>` : ''}<script>${getTaskItemRefocusJs()}</script><script>${getAudioEmbedRuntimeJs()}</script><script>${getDrawingRuntimeJs()}</script><script>${getTagHighlightJs(colors.primary)}</script><script>${getEditorSnapshotJs()}</script></head>`);
+            .replace('</head>', `${darkDrawingCss ? `<style data-tag="vaulto-dark-drawings">${darkDrawingCss}</style>` : ''}<script>${getTaskItemRefocusJs()}</script><script>${getAudioEmbedRuntimeJs()}</script><script>${getDrawingRuntimeJs()}</script><script>${getTagHighlightJs(colors.primary)}</script><script>${getEditorSnapshotJs()}</script>${autoFocus ? `<script>${getReportReadyJs()}</script>` : ''}</head>`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     // The placeholder must be part of the initial extension config: tentap's
