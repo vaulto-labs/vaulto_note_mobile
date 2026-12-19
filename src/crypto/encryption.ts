@@ -1,8 +1,18 @@
 import * as Crypto from 'expo-crypto';
 import { base64 } from '@scure/base';
-import { bytesToHex, bytesToUtf8, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { utf8ToBytes } from '@noble/hashes/utils';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha';
 import { gcm } from '@noble/ciphers/aes';
+import { gcmDecryptCombined, gcmEncrypt } from './aesGcm';
+import {
+    bytesToHex,
+    bytesToHexAsync,
+    bytesToUtf8Async,
+    hexIntoAsync,
+    hexRangeByteLength,
+    hexToBytes,
+    utf8ToBytes as encodeUtf8,
+} from './largeCodec';
 import { getMasterKey, hasMasterKey } from './e2ee';
 import { storage, CryptoMode } from '../utils/storage';
 
@@ -45,46 +55,58 @@ const getOrCreateDeviceKey = async (): Promise<Uint8Array> => {
     }
 };
 
+// Format: `${prefix}${hex(nonce)}.${hex(ciphertext || tag)}`. Audio recordings
+// (base64 text) are tens of megabytes here, so the codecs avoid full-size copies
+// and yield to the event loop; the bytes written are unchanged.
 const encryptWithKey = async (plaintext: string, key: Uint8Array, prefix: string): Promise<string> => {
     const isV3 = prefix.startsWith('v3');
     const nonceSize = isV3 ? 12 : 24;
     const nonce = await Crypto.getRandomBytesAsync(nonceSize);
-    
+
+    let data: Uint8Array | null = encodeUtf8(plaintext);
     let encrypted: Uint8Array;
     if (isV3) {
-        const cipher = gcm(key, nonce);
-        encrypted = cipher.encrypt(utf8ToBytes(plaintext));
+        encrypted = await gcmEncrypt(key, nonce, data);
     } else {
         const cipher = xchacha20poly1305(key, nonce);
-        encrypted = cipher.encrypt(utf8ToBytes(plaintext));
+        encrypted = cipher.encrypt(data);
     }
-    
-    return `${prefix}${bytesToHex(nonce)}.${bytesToHex(encrypted)}`;
+    data = null; // let the plaintext copy go before the hex string is built
+
+    return bytesToHexAsync(encrypted, `${prefix}${bytesToHex(nonce)}.`);
 };
 
-const decryptWithKey = (ciphertext: string, key: Uint8Array, prefix: string): string => {
+const decryptWithKey = async (ciphertext: string, key: Uint8Array, prefix: string): Promise<string> => {
     const isV3 = prefix.startsWith('v3');
-    const payload = ciphertext.slice(prefix.length);
-    const [nonceHex, dataHex] = payload.split('.');
-    if (!nonceHex || !dataHex) {
+    // Same parts as `payload.split('.')` took: nonce, data, anything after a
+    // further dot ignored. Offsets instead of substrings: no copy of the payload.
+    const nonceStart = prefix.length;
+    const nonceEnd = ciphertext.indexOf('.', nonceStart);
+    const dataStart = nonceEnd + 1;
+    const nextDot = nonceEnd < 0 ? -1 : ciphertext.indexOf('.', dataStart);
+    const dataEnd = nextDot < 0 ? ciphertext.length : nextDot;
+    if (nonceEnd <= nonceStart || dataEnd <= dataStart) {
         throw new Error('Invalid ciphertext format');
     }
-    const nonce = hexToBytes(nonceHex);
-    const data = hexToBytes(dataHex);
-    
+    const nonce = hexToBytes(ciphertext, nonceStart, nonceEnd);
+    const dataLength = hexRangeByteLength(ciphertext, dataStart, dataEnd);
+
     let decrypted: Uint8Array | null;
-    if (isV3) {
-        const cipher = gcm(key, nonce);
-        decrypted = cipher.decrypt(data);
+    if (isV3 && nonce.length === 12) {
+        const combined = new Uint8Array(nonce.length + dataLength);
+        combined.set(nonce);
+        await hexIntoAsync(ciphertext, dataStart, dataEnd, combined, nonce.length);
+        decrypted = await gcmDecryptCombined(key, combined);
     } else {
-        const cipher = xchacha20poly1305(key, nonce);
-        decrypted = cipher.decrypt(data);
+        const data = new Uint8Array(dataLength);
+        await hexIntoAsync(ciphertext, dataStart, dataEnd, data);
+        decrypted = isV3 ? gcm(key, nonce).decrypt(data) : xchacha20poly1305(key, nonce).decrypt(data);
     }
-    
+
     if (!decrypted) {
         throw new Error('Invalid ciphertext');
     }
-    return bytesToUtf8(decrypted);
+    return bytesToUtf8Async(decrypted);
 };
 
 export const isMasterCiphertext = (ciphertext: string): boolean => {
@@ -163,24 +185,24 @@ export async function decrypt(ciphertext: string): Promise<string> {
             const masterKey = getMasterKey();
             if (!masterKey) throw new Error('E2EE locked');
             const prefix = ciphertext.startsWith(V3_MASTER_PREFIX) ? V3_MASTER_PREFIX : V3_COMPAT_PREFIX;
-            return decryptWithKey(ciphertext, masterKey, prefix);
+            return await decryptWithKey(ciphertext, masterKey, prefix);
         }
         
         if (ciphertext.startsWith(V2_MASTER_PREFIX) || ciphertext.startsWith(V2_COMPAT_PREFIX)) {
             const masterKey = getMasterKey();
             if (!masterKey) throw new Error('E2EE locked');
             const prefix = ciphertext.startsWith(V2_MASTER_PREFIX) ? V2_MASTER_PREFIX : V2_COMPAT_PREFIX;
-            return decryptWithKey(ciphertext, masterKey, prefix);
+            return await decryptWithKey(ciphertext, masterKey, prefix);
         }
 
         if (ciphertext.startsWith(V3_DEVICE_PREFIX)) {
             const deviceKey = await getOrCreateDeviceKey();
-            return decryptWithKey(ciphertext, deviceKey, V3_DEVICE_PREFIX);
+            return await decryptWithKey(ciphertext, deviceKey, V3_DEVICE_PREFIX);
         }
 
         if (ciphertext.startsWith(V2_DEVICE_PREFIX)) {
             const deviceKey = await getOrCreateDeviceKey();
-            return decryptWithKey(ciphertext, deviceKey, V2_DEVICE_PREFIX);
+            return await decryptWithKey(ciphertext, deviceKey, V2_DEVICE_PREFIX);
         }
 
         // If it doesn't match any known encrypted format, treat as plaintext (legacy).
