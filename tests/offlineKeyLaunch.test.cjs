@@ -65,6 +65,8 @@ function app() {
         get: (target, name) => target[name] ?? (String(name).startsWith('get') ? async () => null : async () => {}),
     });
     const syncLog = [];
+    const appStateListeners = [];
+    const netInfoListeners = [];
     const sync = {
         holds: 0,
         holdForKeyCheck() {
@@ -100,9 +102,21 @@ function app() {
         'react-native': {
             Platform: { OS: 'android' }, NativeModules: {},
             InteractionManager: { runAfterInteractions: (fn) => fn() },
-            AppState: { addEventListener: () => ({ remove() {} }), currentState: 'active' },
+            AppState: {
+                addEventListener: (event, listener) => {
+                    appStateListeners.push(listener);
+                    return { remove() { appStateListeners.splice(appStateListeners.indexOf(listener), 1); } };
+                },
+                currentState: 'active',
+            },
         },
-        '@react-native-community/netinfo': { addEventListener: () => () => {}, fetch: async () => ({ isConnected: false }) },
+        '@react-native-community/netinfo': {
+            addEventListener: (listener) => {
+                netInfoListeners.push(listener);
+                return () => { netInfoListeners.splice(netInfoListeners.indexOf(listener), 1); };
+            },
+            fetch: async () => ({ isConnected: false }),
+        },
         'react': hooks,
         'expo-crypto': { getRandomBytesAsync: async (n) => new Uint8Array(randomBytes(n)) },
         'expo-sqlite': { openDatabaseAsync: async () => sqlite },
@@ -197,7 +211,14 @@ function app() {
         .map((n) => n.title || (n.has_audio ? '(voice)' : ''))
         .sort();
 
-    return { e2ee, crypto, db, secrets, values, server, sync, syncLog, seedDevice, launch, visibleTitles, close: () => database.close() };
+    // What the app does on coming back to the front / to the network.
+    const foreground = () => [...appStateListeners].forEach((listener) => listener('active'));
+    const network = (isConnected) => [...netInfoListeners].forEach((listener) => listener({ isConnected, isInternetReachable: isConnected }));
+
+    return {
+        e2ee, crypto, db, secrets, values, server, sync, syncLog, seedDevice, launch, visibleTitles,
+        foreground, network, appStateListeners, netInfoListeners, close: () => database.close(),
+    };
 }
 
 function bundleFor(key) {
@@ -314,18 +335,180 @@ test('encryption turned off on another device: rows are rescued to the device ke
     } finally { a.close(); }
 });
 
-test('server says E2EE but its bundle does not arrive: the decision stays locked and the key is closed', async () => {
+const STATE_3 = { enc_mode: 'e2ee', key_epoch: 3, vault_generation: 1, transition_state: null };
+const timeout = () => Object.assign(new Error('timeout'), { code: 'ECONNABORTED' });
+const until = async (check, what) => {
+    for (let i = 0; i < 500 && !check(); i++) await tick();
+    assert.ok(check(), what);
+};
+
+// The server answered the state with the generation this device holds the key
+// of, but the bundle request was lost (timeout, 5xx, a token not renewed in time).
+test('state answered, bundle request lost, same epoch: the device key stays, uploads wait, nothing is locked', async () => {
+    const a = app();
+    try {
+        const { key, bundle } = await a.seedDevice({ epoch: 3 });
+        const ui = a.launch();
+        await tick();
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.reject(timeout());
+        await ui.finished();
+        assert.equal(ui.status(), 'ready', 'not locked for a lost request');
+        assert.deepEqual(a.e2ee.getMasterKey(), key);
+        assert.ok(a.secrets.has(`master:${USER}`));
+        assert.equal(a.values.get(`bundle:${USER}`).key_id, bundle.key_id);
+        assert.deepEqual(await a.visibleTitles(), ['(voice)', 'Встреча']);
+        assert.equal(a.sync.holds, 1, 'uploads wait for the deferred check');
+        assert.equal(a.appStateListeners.length, 1, 'checks again on coming back to the app');
+
+        // Coming back to the app: the server confirms the same key.
+        a.server.state = deferred(); a.server.bundle = deferred();
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.resolve(bundle);
+        a.foreground();
+        await until(() => a.sync.holds === 0, 'uploads resume once the key is confirmed');
+        assert.equal(ui.status(), 'ready');
+        assert.deepEqual(a.e2ee.getMasterKey(), key);
+        assert.equal(a.appStateListeners.length, 0, 'the check is over');
+        assert.equal(a.netInfoListeners.length, 0);
+    } finally { a.close(); }
+});
+
+test('deferred check retries on its own after a short wait', async () => {
+    const a = app();
+    try {
+        const { bundle } = await a.seedDevice({ epoch: 3 });
+        const ui = a.launch();
+        await tick();
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.reject(Object.assign(new Error('Request failed with status code 502'), { response: { status: 502 } }));
+        await ui.finished();
+        assert.equal(a.sync.holds, 1);
+        a.server.state = deferred(); a.server.bundle = deferred();
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.resolve(bundle);
+        const started = Date.now();
+        for (let i = 0; i < 400 && a.sync.holds !== 0; i++) await new Promise((r) => setTimeout(r, 10));
+        assert.equal(a.sync.holds, 0, 'the first retry confirmed the key');
+        assert.ok(Date.now() - started < 3000);
+        assert.equal(ui.status(), 'ready');
+    } finally { a.close(); }
+});
+
+test('deferred check keeps waiting while requests fail, and checks again when the network comes back', async () => {
+    const a = app();
+    try {
+        const { bundle } = await a.seedDevice({ epoch: 3 });
+        const ui = a.launch();
+        await tick();
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.reject(timeout());
+        await ui.finished();
+
+        a.server.state = deferred(); a.server.bundle = deferred();
+        a.server.state.reject(offline());
+        a.server.bundle.reject(offline());
+        const calls = a.server.bundleCalls;
+        a.foreground();
+        await until(() => a.server.bundleCalls === calls + 1, 'asked again');
+        for (let i = 0; i < 20; i++) await tick();
+        assert.equal(ui.status(), 'ready');
+        assert.ok(a.e2ee.hasMasterKey());
+        assert.equal(a.sync.holds, 1, 'still waiting');
+
+        a.server.state = deferred(); a.server.bundle = deferred();
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.resolve(bundle);
+        a.network(false);
+        a.network(true);
+        await until(() => a.sync.holds === 0, 'confirmed once the network came back');
+    } finally { a.close(); }
+});
+
+test('deferred check that finds another key: the full check runs, rows are kept, the app locks', async () => {
     const a = app();
     try {
         await a.seedDevice({ epoch: 3 });
         const ui = a.launch();
         await tick();
-        a.server.state.resolve({ enc_mode: 'e2ee', key_epoch: 3, vault_generation: 1, transition_state: null });
-        a.server.bundle.reject(Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }));
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.reject(timeout());
+        await ui.finished();
+        assert.equal(ui.status(), 'ready');
+
+        const otherKey = new Uint8Array(randomBytes(32));
+        a.server.state = deferred(); a.server.bundle = deferred();
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.resolve(bundleFor(otherKey));
+        a.foreground();
+        await until(() => ui.status() === 'locked' && a.sync.holds === 0, 'the full check locks');
+        assert.equal(a.e2ee.hasMasterKey(), false, 'the old key is not kept in memory');
+        assert.equal(a.secrets.has(`master:${USER}`), false);
+        assert.deepEqual(await a.visibleTitles(), ['(voice)', 'Встреча']);
+    } finally { a.close(); }
+});
+
+test('bundle request lost but the server is at another epoch: locked as before, the key is closed', async () => {
+    const a = app();
+    try {
+        await a.seedDevice({ epoch: 3 });
+        const ui = a.launch();
+        await tick();
+        a.server.state.resolve({ ...STATE_3, key_epoch: 4 });
+        a.server.bundle.reject(timeout());
         await ui.finished();
         assert.equal(ui.status(), 'locked');
         assert.equal(a.e2ee.hasMasterKey(), false);
-        assert.ok(a.secrets.has(`master:${USER}`), 'the kept key is not deleted for a failed request');
+        assert.equal(a.sync.holds, 0);
+        assert.equal(a.appStateListeners.length, 0, 'no deferred check');
+    } finally { a.close(); }
+});
+
+test('server answers "no bundle" for an E2EE account: locked as before', async () => {
+    const a = app();
+    try {
+        await a.seedDevice({ epoch: 3 });
+        const ui = a.launch();
+        await tick();
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.resolve(null);
+        await ui.finished();
+        assert.equal(ui.status(), 'locked');
+        assert.equal(a.e2ee.hasMasterKey(), false);
+        assert.ok(a.secrets.has(`master:${USER}`), 'the kept key is not deleted');
+        assert.equal(a.sync.holds, 0);
+    } finally { a.close(); }
+});
+
+test('bundle request lost during a transition started elsewhere: locked as before', async () => {
+    const a = app();
+    try {
+        await a.seedDevice({ epoch: 3 });
+        const ui = a.launch();
+        await tick();
+        a.server.state.resolve({ ...STATE_3, transition_state: 'disabling', transition_owned: false });
+        a.server.bundle.reject(timeout());
+        await ui.finished();
+        assert.equal(ui.status(), 'locked');
+        assert.equal(a.e2ee.hasMasterKey(), false);
+        assert.equal(a.sync.holds, 0);
+    } finally { a.close(); }
+});
+
+test('bundle request lost and the kept bundle has no key id to check the key by: locked as before', async () => {
+    const a = app();
+    try {
+        const { bundle } = await a.seedDevice({ epoch: 3 });
+        const { key_id: _unused, ...legacy } = bundle;
+        a.values.set(`bundle:${USER}`, legacy);
+        const ui = a.launch();
+        await tick();
+        a.server.state.resolve(STATE_3);
+        a.server.bundle.reject(timeout());
+        await ui.finished();
+        assert.equal(ui.status(), 'locked');
+        assert.equal(a.e2ee.hasMasterKey(), false);
+        assert.equal(a.sync.holds, 0);
     } finally { a.close(); }
 });
 
