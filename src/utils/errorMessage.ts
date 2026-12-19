@@ -64,6 +64,10 @@ export const describeServerStatus = (status: number): string => {
     if (status === 408 || status === 504) {
         return translate('errors.timeout', 'The request took too long. Check your connection and try again.');
     }
+    if (status === 403) {
+        // Usage limits never get here: the limit sheet answers them (utils/usageLimitError).
+        return translate('errors.forbidden', "This isn't available for your account. Check that you're signed in, or try again later.");
+    }
     if (status === 413) {
         return translate('errors.tooLong', 'This is too long to send at once. Try a shorter part.');
     }
