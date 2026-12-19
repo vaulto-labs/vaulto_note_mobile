@@ -16,6 +16,7 @@ import { typography } from '../theme/typography';
 import { Button } from './Button';
 import { TextInput } from './TextInput';
 import { createStyles } from '../theme/createStyles';
+import { getErrorMessage } from '../utils/errorMessage';
 
 interface ResetEncryptionModalProps {
     visible: boolean;
@@ -59,7 +60,7 @@ export const ResetEncryptionModal = ({ visible, onClose, onReset }: ResetEncrypt
             onReset?.(result);
             onClose();
         } catch (e: any) {
-            setError(e?.message || t("aux.resetFailed"));
+            setError(getErrorMessage(e, t("aux.resetFailed")));
         } finally {
             setLoading(false);
         }

@@ -1333,7 +1333,16 @@
     "requestFailed": "Un problème est survenu. Veuillez réessayer.",
     "signInForAI": "Connectez-vous pour utiliser Vaulto AI.",
     "aiEmpty": "L’IA n’a rien renvoyé. Veuillez réessayer.",
-    "encryptionChecking": "Votre clé de chiffrement est encore en cours de vérification. La synchronisation démarrera d’elle-même dans un instant."
+    "encryptionChecking": "Votre clé de chiffrement est encore en cours de vérification. La synchronisation démarrera d’elle-même dans un instant.",
+    "syncInProgress": "La synchronisation est déjà en cours. Réessayez dans un instant.",
+    "syncTimeout": "La synchronisation prend plus de temps que d’habitude. Vos notes sont en sécurité sur ce téléphone ; réessayez dans une minute.",
+    "syncSignIn": "Connectez-vous pour synchroniser vos notes.",
+    "syncDisabled": "La synchronisation est désactivée. Activez-la dans les Réglages et réessayez.",
+    "encryptionLocked": "La synchronisation chiffrée est verrouillée sur ce téléphone. Déverrouillez-la avec votre phrase secrète et réessayez.",
+    "encryptionSettingUp": "Le chiffrement de votre compte est encore en cours de configuration. La synchronisation démarrera d’elle-même sous peu.",
+    "encryptionMigrationPending": "Vos notes sont encore en cours de chiffrement. Cela continue tout seul tant que le téléphone est en ligne ; réessayez une fois terminé.",
+    "encryptionChanged": "Les réglages de chiffrement de votre compte ont changé pendant la synchronisation, peut-être sur un autre appareil. Réessayez dans un instant.",
+    "audioNotDownloaded": "Certains enregistrements ne sont pas encore téléchargés sur ce téléphone. Restez en ligne et réessayez."
   },
   "alerts": {
     "shareUnavailable": "Le partage n’est pas disponible sur cet appareil.",

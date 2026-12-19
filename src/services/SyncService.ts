@@ -92,6 +92,16 @@ const getErrorMessage = (error: unknown): string => {
     return String(error ?? '');
 };
 
+/**
+ * An error the screens may show (manual sync, encryption changes): a code, not
+ * an English sentence; getErrorMessage turns it into localised copy (errors.*).
+ */
+const syncError = (code: string, name: string): Error => {
+    const error = new Error(code);
+    error.name = name;
+    return error;
+};
+
 class SyncService {
     private isSyncing = false;
     /** A sync was asked for while one was running; one more pass follows it. */
@@ -359,9 +369,8 @@ class SyncService {
             await new Promise<void>((resolve) => setTimeout(resolve, 100));
         }
         if (this.isSyncing) {
-            const error = new Error('Timed out waiting for the previous sync operation.');
-            if (throwOnError) throw error;
-            console.warn('[SyncService]', error.message);
+            if (throwOnError) throw syncError('sync_timeout', 'SyncTimeoutError');
+            console.warn('[SyncService] Timed out waiting for the previous sync operation.');
             return;
         }
 
@@ -372,7 +381,7 @@ class SyncService {
             await new Promise<void>((resolve) => setTimeout(resolve, 100));
         }
         if (this.isSyncing && throwOnError) {
-            throw new Error('Timed out waiting for sync to complete.');
+            throw syncError('sync_timeout', 'SyncTimeoutError');
         }
     }
 
@@ -586,41 +595,36 @@ class SyncService {
             // the notes: one more pass after it, however many asked.
             if (uploadLocalChanges) this.followUpRequested = true;
             if (throwOnError) {
-                throw new Error('Sync is already in progress.');
+                throw syncError('sync_in_progress', 'SyncInProgressError');
             }
             return;
         }
 
         if (!this.isAuthenticated || !this.currentUserId) {
             console.log('[SyncService] Not authenticated or no user selected. Skipping sync.');
-            if (throwOnError) throw new Error('Cannot sync without an authenticated user.');
+            if (throwOnError) throw syncError('sync_sign_in_required', 'SyncSignInRequiredError');
             return;
         }
         if (!this.syncEnabled) {
             console.log('[SyncService] Sync disabled. Skipping sync.');
-            if (throwOnError) throw new Error('Sync is disabled.');
+            if (throwOnError) throw syncError('sync_disabled', 'SyncDisabledError');
             return;
         }
         if (getCryptoMode() === 'e2ee' && !hasMasterKey()) {
             console.log('[SyncService] Encryption locked. Skipping sync.');
             this.skippedWhileLocked = true;
-            if (throwOnError) throw new Error('Encryption is locked.');
+            if (throwOnError) throw syncError('encryption_locked', 'EncryptionLockedError');
             return;
         }
         if (this.keyCheckHolds > 0 && uploadLocalChanges && reason !== 'e2ee_migration') {
             console.log('[SyncService] Checking the encryption state. Skipping sync.');
             this.skippedForKeyCheck = true;
-            if (throwOnError) {
-                // A code, not a sentence: getErrorMessage turns it into localised copy.
-                const error = new Error('encryption_check_in_progress');
-                error.name = 'EncryptionCheckInProgressError';
-                throw error;
-            }
+            if (throwOnError) throw syncError('encryption_check_in_progress', 'EncryptionCheckInProgressError');
             return;
         }
         if (Date.now() < this.encryptionHoldUntil && reason !== 'e2ee_migration') {
             console.log('[SyncService] Waiting for automatic encryption setup. Skipping sync.');
-            if (throwOnError) throw new Error('Encryption setup is in progress.');
+            if (throwOnError) throw syncError('encryption_setup_in_progress', 'EncryptionSetupInProgressError');
             return;
         }
         // Claimed before the first await: two calls in the same tick (a poll
@@ -640,7 +644,7 @@ class SyncService {
         if (migrationNeedsOwner && reason !== 'e2ee_migration') {
             this.isSyncing = false;
             console.log('[SyncService] E2EE migration is pending. Skipping regular sync until encryption is ready.');
-            if (throwOnError) throw new Error('Encryption migration is still pending.');
+            if (throwOnError) throw syncError('encryption_migration_pending', 'EncryptionMigrationPendingError');
             return;
         }
 
@@ -803,7 +807,7 @@ class SyncService {
             );
             if (encryptionStateChanged) {
                 if (throwOnError) {
-                    throw new Error('Account encryption state changed during sync.');
+                    throw syncError('encryption_changed', 'EncryptionChangedError');
                 }
                 return;
             }
@@ -859,7 +863,8 @@ class SyncService {
                 // be replayed after reconciliation. Do not apply it or advance
                 // the cursor in the stale crypto mode.
                 if (throwOnError) {
-                    throw new Error(`Server rejected stale encryption state: ${encConflict.error}`);
+                    console.warn(`[SyncService] Server rejected stale encryption state: ${encConflict.error}`);
+                    throw syncError('encryption_changed', 'EncryptionChangedError');
                 }
                 return;
             }
@@ -1101,7 +1106,7 @@ class SyncService {
             await new Promise<void>((resolve) => setTimeout(resolve, 100));
         }
         if (this.audioSyncInProgress) {
-            throw new Error('Timed out waiting for audio synchronization.');
+            throw syncError('sync_timeout', 'SyncTimeoutError');
         }
         await this.syncAudioBlobs(allowUploads);
     }
@@ -1118,7 +1123,8 @@ class SyncService {
             && !note.audio_file_path
         ));
         if (missing) {
-            throw new Error(`Audio for note ${missing.id} is not available locally.`);
+            console.warn(`[SyncService] Audio for note ${missing.id} is not available locally.`);
+            throw syncError('audio_not_downloaded', 'AudioNotDownloadedError');
         }
     }
 

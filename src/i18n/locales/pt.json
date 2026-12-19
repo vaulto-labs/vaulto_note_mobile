@@ -1333,7 +1333,16 @@
     "requestFailed": "Algo deu errado. Tente novamente.",
     "signInForAI": "Entre para usar o Vaulto AI.",
     "aiEmpty": "A IA não retornou nada. Tente novamente.",
-    "encryptionChecking": "A sua chave de criptografia ainda está sendo verificada. A sincronização começará sozinha daqui a pouco."
+    "encryptionChecking": "A sua chave de criptografia ainda está sendo verificada. A sincronização começará sozinha daqui a pouco.",
+    "syncInProgress": "A sincronização já está em andamento. Tente novamente daqui a pouco.",
+    "syncTimeout": "A sincronização está demorando mais que o normal. Suas notas estão seguras neste telefone; tente novamente em um minuto.",
+    "syncSignIn": "Entre para sincronizar suas notas.",
+    "syncDisabled": "A sincronização está desativada. Ative-a nas Configurações e tente novamente.",
+    "encryptionLocked": "A sincronização criptografada está bloqueada neste telefone. Desbloqueie com sua frase-senha e tente novamente.",
+    "encryptionSettingUp": "A criptografia da sua conta ainda está sendo configurada. A sincronização começará sozinha em breve.",
+    "encryptionMigrationPending": "Suas notas ainda estão sendo criptografadas. Isso continua sozinho enquanto o telefone estiver online; tente novamente quando terminar.",
+    "encryptionChanged": "As configurações de criptografia da sua conta mudaram durante a sincronização, talvez em outro dispositivo. Tente novamente daqui a pouco.",
+    "audioNotDownloaded": "Algumas gravações ainda não foram baixadas para este telefone. Fique online e tente novamente."
   },
   "alerts": {
     "shareUnavailable": "Não é possível compartilhar neste dispositivo.",

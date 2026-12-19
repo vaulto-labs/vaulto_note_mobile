@@ -64,14 +64,66 @@ test('a manual sync during the key check reads as a plain sentence, not the inte
     assert.doesNotMatch(getErrorMessage(error), /encryption_check_in_progress/);
 });
 
-test('every locale has the key-check copy next to the other error strings', () => {
+// Every coded error SyncService throws for a screen that waits for a sync (syncError there).
+const SYNC_ERRORS = {
+    encryption_check_in_progress: ['EncryptionCheckInProgressError', 'encryptionChecking', /encryption key is still being checked/],
+    sync_in_progress: ['SyncInProgressError', 'syncInProgress', /already running\. Try again in a moment/],
+    sync_timeout: ['SyncTimeoutError', 'syncTimeout', /longer than usual\. Your notes are safe/],
+    sync_sign_in_required: ['SyncSignInRequiredError', 'syncSignIn', /Sign in to sync/],
+    sync_disabled: ['SyncDisabledError', 'syncDisabled', /turned off\. Turn it on in Settings/],
+    encryption_locked: ['EncryptionLockedError', 'encryptionLocked', /locked on this phone\. Unlock it/],
+    encryption_setup_in_progress: ['EncryptionSetupInProgressError', 'encryptionSettingUp', /being set up.*start by itself/],
+    encryption_migration_pending: ['EncryptionMigrationPendingError', 'encryptionMigrationPending', /still being encrypted.*by itself/],
+    encryption_changed: ['EncryptionChangedError', 'encryptionChanged', /changed during sync/],
+    audio_not_downloaded: ['AudioNotDownloadedError', 'audioNotDownloaded', /not downloaded to this phone yet/],
+};
+
+test('sync failures a screen shows read as plain sentences, by name and by code', () => {
+    for (const [code, [name, , copy]] of Object.entries(SYNC_ERRORS)) {
+        const error = new Error(code);
+        error.name = name;
+        assert.match(getErrorMessage(error), copy, code);
+        assert.match(getErrorMessage({ message: code }), copy, code);
+        assert.doesNotMatch(getErrorMessage(error), new RegExp(code), code);
+    }
+    // "sync_timeout" must not fall through to the generic request timeout.
+    assert.doesNotMatch(getErrorMessage({ message: 'sync_timeout' }), /request took too long/);
+});
+
+test('every error SyncService throws for a screen has plain copy, none is an English sentence', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '../src/services/SyncService.ts'), 'utf8');
+    const thrown = [...source.matchAll(/syncError\('([a-z_]+)', '([A-Za-z]+)'\)/g)];
+    assert.ok(thrown.length >= 10);
+    for (const [, code, name] of thrown) {
+        assert.deepEqual(SYNC_ERRORS[code]?.[0], name, `${code} is not covered here`);
+    }
+    // The sync gate and the waits only throw coded errors.
+    const gate = source.slice(source.indexOf('public async syncNowAndWait('), source.indexOf('// 1. Gather local changes'));
+    assert.doesNotMatch(gate, /throw new Error\(/);
+});
+
+test('every locale has the sync error copy next to the other error strings', () => {
     const fs = require('node:fs');
     const path = require('node:path');
     const dir = path.join(__dirname, '../src/i18n/locales');
-    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
-        const copy = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).errors?.encryptionChecking;
-        assert.ok(typeof copy === 'string' && copy.trim().length > 0, `${file} lacks errors.encryptionChecking`);
-        if (file === 'ar.json') assert.match(copy, /^[\u0600-\u06FF]/, 'Arabic copy starts with an Arabic word');
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+    assert.equal(files.length, 10);
+    const en = JSON.parse(fs.readFileSync(path.join(dir, 'en.json'), 'utf8')).errors;
+    for (const file of files) {
+        const errors = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).errors ?? {};
+        for (const [code, [, key]] of Object.entries(SYNC_ERRORS)) {
+            const copy = errors[key];
+            assert.ok(typeof copy === 'string' && copy.trim().length > 0, `${file} lacks errors.${key}`);
+            assert.doesNotMatch(copy, new RegExp(code), `${file} errors.${key} shows the code`);
+            if (file === 'ar.json') assert.match(copy, /^[\u0600-\u06FF]/, `Arabic errors.${key} starts with an Arabic word`);
+            if (file !== 'en.json') assert.notEqual(copy, en[key], `${file} errors.${key} is not translated`);
+        }
+    }
+    // The English file and the built-in fallback say the same thing.
+    for (const [code, [, key]] of Object.entries(SYNC_ERRORS)) {
+        assert.equal(getErrorMessage({ message: code }), en[key], `errors.${key} differs from its fallback`);
     }
 });
 

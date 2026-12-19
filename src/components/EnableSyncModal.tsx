@@ -23,6 +23,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { syncService } from '../services/SyncService';
 import { UnlockingOverlay } from './UnlockingOverlay';
 import { createStyles } from '../theme/createStyles';
+import { getErrorMessage } from '../utils/errorMessage';
 
 interface EnableSyncModalProps {
     visible: boolean;
@@ -123,7 +124,7 @@ export const EnableSyncModal = ({
                 onEnabled?.();
             }
         } catch (e: any) {
-            const message = e?.message || (isChangeFlow
+            const message = getErrorMessage(e, isChangeFlow
                 ? t('aux.changeAccessKeyFailed', 'Failed to change access key.')
                 : t('aux.enableSyncFailed', 'Failed to enable sync.'));
             setError(message);

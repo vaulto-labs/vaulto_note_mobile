@@ -26,6 +26,7 @@ import jpeg from 'jpeg-js';
 import jsQR from 'jsqr';
 import { createStyles } from '../theme/createStyles';
 import { appAlert } from './AppAlert';
+import { getErrorMessage } from '../utils/errorMessage';
 
 interface UseRecoveryCodeModalProps {
     visible: boolean;
@@ -101,7 +102,7 @@ export const UseRecoveryCodeModal: React.FC<UseRecoveryCodeModalProps> = ({
             onClose();
         } catch (e: any) {
             const invalidKey = /incorrect passphrase|invalid access key|invalid recovery code|recovery code does not match/i.test(e?.message ?? '');
-            setError(invalidKey ? t('settings.recovery.invalidCode', 'Invalid recovery code. Please check for typos.') : e?.message || t('aux.unlockFailed', 'Unable to unlock.'));
+            setError(invalidKey ? t('settings.recovery.invalidCode', 'Invalid recovery code. Please check for typos.') : getErrorMessage(e, t('aux.unlockFailed', 'Unable to unlock.')));
         } finally {
             inFlight.current = false;
             setLoading(false);
