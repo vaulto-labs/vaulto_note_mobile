@@ -884,6 +884,11 @@
       "audio": "Envoyer l’enregistrement…",
       "audioMissing": "L’enregistrement n’est pas encore sur cet appareil. Ouvrez-le une fois pour le télécharger, puis réessayez.",
       "audioFailed": "Impossible de préparer l’enregistrement."
+    },
+    "firstActions": {
+      "findTasks": "Trouver les tâches",
+      "improve": "Améliorer le texte",
+      "hide": "Masquer ces suggestions"
     }
   },
   "voice": {

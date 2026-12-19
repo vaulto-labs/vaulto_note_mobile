@@ -52,6 +52,7 @@ import { AudioPlayer } from '../components/AudioPlayer';
 import { DeleteConfirmationDialog } from '../components/DeleteConfirmationDialog';
 import { VersionsSheet, VersionListItem } from '../components/VersionsSheet';
 import { TasksSheet, TaskSheetItem } from '../components/TasksSheet';
+import { FirstTextActions } from '../components/FirstTextActions';
 import { ListenSheet } from '../components/ListenSheet';
 import type { PhraseAudio } from '../hooks/usePhrasePlayer';
 import {
@@ -9652,6 +9653,19 @@ export const NoteEditScreen = () => {
                     )}
                 </View>
             </KeyboardAvoidingView>
+
+            {/* The AI actions under the first notes with text, outside the
+                exported image (viewShotRef) and gone while typing. */}
+            <FirstTextActions
+                noteId={localNoteId}
+                plainText={plainContent}
+                busy={isTranscribing || !!transcribingRecordingId || isAIProcessing || isProtected
+                    || keyboardVisibleState || isColorPickerVisible || showVoiceRecorder
+                    || !appearanceReady || !noteViewReady || (routeNoteId !== undefined && routeNoteId !== localNoteId)}
+                reserveEnd={FLOATING_MIC_BUTTON_SIZE + spacing.xl + spacing.s}
+                onFindTasks={handleFindTasks}
+                onImprove={openImprove}
+            />
 
             {editMode === 'visual' && (keyboardVisibleState || isColorPickerVisible) && (
                 <View

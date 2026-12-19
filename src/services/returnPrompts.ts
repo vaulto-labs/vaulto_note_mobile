@@ -36,6 +36,16 @@ export function noteTranscribed(text: string): void {
     void update(state => recordTranscription(state, text, new Date())).catch(() => {});
 }
 
+/** How many transcriptions produced real text on this phone so far (0 when unknown). */
+export async function transcriptionSuccesses(): Promise<number> {
+    try {
+        await queue;
+        return parseReturnPromptState(await AsyncStorage.getItem(STORAGE_KEY)).successes;
+    } catch {
+        return 0;
+    }
+}
+
 export async function recordButtonSupport(): Promise<QuickAccessSupport> {
     const none = { canPinWidget: false, canAddTile: false };
     if (Platform.OS !== 'android' || !noteShortcuts?.getRecordButtonSupport) return none;
