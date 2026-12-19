@@ -13,14 +13,13 @@ import { TRASH_RETENTION_DAYS, type TrashEntry } from '../services/DatabaseServi
 import { richContentToPlainText } from '../utils/richContent';
 import { stripStoredTitleMarkdown } from '../utils/markdownUtils';
 import { haptics } from '../utils/haptics';
+import { trashDaysLeft } from '../utils/trashDays';
+import { DRAWING_MARKER } from '../drawing/drawingFormat';
 import { rtlFlip, textAlignFor } from '../i18n/direction';
 import { UndoSnackbar } from '../components/UndoSnackbar';
 import { appAlert } from '../components/AppAlert';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-const daysLeft = (deletedAt: string): number =>
-    Math.max(0, TRASH_RETENTION_DAYS - Math.floor((Date.now() - new Date(deletedAt).getTime()) / DAY_MS));
+const daysLeft = (deletedAt: string): number => trashDaysLeft(deletedAt, TRASH_RETENTION_DAYS);
 
 const formatDuration = (seconds?: number | null): string => {
     if (!seconds || seconds <= 0) return '';
@@ -102,6 +101,8 @@ export const TrashScreen = () => {
         const title = stripStoredTitleMarkdown(entry.title || '').trim();
         const text = richContentToPlainText(entry.content || '').replace(/\s+/g, ' ').trim();
         const voice = !title && !text && (entry.recordings.length > 0 || !!entry.audio_file_path);
+        // A drawing has no text of its own: label it as the list does, not a blank card.
+        const drawing = !voice && !title && !text && (entry.content || '').includes(DRAWING_MARKER);
         const duration = formatDuration(entry.recordings[0]?.duration ?? entry.audio_duration);
         const deletedOn = new Date(entry.deleted_at).toLocaleDateString(i18n.language, { day: 'numeric', month: 'short' });
         const left = daysLeft(entry.deleted_at);
@@ -114,6 +115,11 @@ export const TrashScreen = () => {
                             {[t('notes.voiceRecording', 'Voice note'), duration].filter(Boolean).join(' · ')}
                         </Text>
                     </View>
+                ) : drawing ? (
+                    <View style={styles.voiceRow}>
+                        <MaterialIcons name="gesture" size={18} color={colors.textSecondary} />
+                        <Text style={styles.voiceLabel}>{t('notes.drawing', 'Drawing')}</Text>
+                    </View>
                 ) : (
                     <>
                         {!!title && <Text style={[styles.title, textAlignFor(title)]} numberOfLines={2}>{title}</Text>}
@@ -123,7 +129,9 @@ export const TrashScreen = () => {
                 <Text style={styles.meta}>
                     {t('trash.deletedOn', 'Deleted {{date}}', { date: deletedOn })}
                     {'  ·  '}
-                    {t('trash.daysLeft', '{{count}} days left', { count: left })}
+                    {left > 0
+                        ? t('trash.daysLeft', '{{count}} days left', { count: left })
+                        : t('trash.erasedToday', 'Erased later today')}
                 </Text>
                 <View style={styles.actions}>
                     <TouchableOpacity
