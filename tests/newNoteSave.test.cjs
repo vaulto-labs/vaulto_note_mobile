@@ -1,0 +1,237 @@
+/**
+ * Fast typing into a new note (smoke test of 1.0.126): text typed while the
+ * note is being created is saved after the create, the latest text wins and
+ * there is never a second note; the keyboard primer hands over to the editor
+ * only after a pause in the typing and forwards text that arrives later.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { createThenCatchUp } = require('../.test-build/newNoteSave/createThenCatchUp');
+const {
+    primerHandoffWait,
+    primerTextToForward,
+    PRIMER_MIN_DELAY_MS,
+    PRIMER_QUIET_MS,
+    PRIMER_MAX_WAIT_MS,
+} = require('../.test-build/newNoteSave/keyboardPrimer');
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * A model of NoteEditScreen's save path: an in-memory store, the screen's
+ * latest text, the creation lock and the pending flag. Writes resolve only
+ * when the test releases them, so typing can land at any point.
+ */
+const makeScreen = () => {
+    const store = new Map();
+    const writes = [];
+    const gates = [];
+    const screen = {
+        text: '',
+        noteId: undefined,
+        creating: false,
+        pending: false,
+        lastSaved: undefined,
+        creates: 0,
+        store,
+        writes,
+    };
+    const gate = () => new Promise((resolve) => gates.push(resolve));
+    screen.release = async () => {
+        while (gates.length === 0) await tick();
+        gates.shift()();
+        await tick();
+    };
+    screen.releaseAll = async () => {
+        for (let i = 0; i < 50; i += 1) {
+            if (gates.length) gates.shift()();
+            await tick();
+        }
+    };
+    screen.save = async () => {
+        const latest = screen.text;
+        if (screen.creating) {
+            screen.pending = true;
+            return;
+        }
+        if (screen.noteId) {
+            if (latest === screen.lastSaved) return;
+            writes.push(['update', latest]);
+            await gate();
+            store.set(screen.noteId, latest);
+            screen.lastSaved = latest;
+            return;
+        }
+        screen.creating = true;
+        screen.pending = false;
+        try {
+            const { saved } = await createThenCatchUp({
+                read: () => screen.text,
+                same: (a, b) => a === b,
+                create: async (snapshot) => {
+                    writes.push(['create', snapshot]);
+                    await gate();
+                    screen.creates += 1;
+                    const id = `note-${screen.creates}`;
+                    store.set(id, snapshot);
+                    return id;
+                },
+                afterCreate: async (id) => {
+                    screen.noteId = id;
+                    await gate();
+                },
+                update: async (id, snapshot) => {
+                    writes.push(['update', snapshot]);
+                    await gate();
+                    store.set(id, snapshot);
+                },
+                takePending: () => {
+                    const pending = screen.pending;
+                    screen.pending = false;
+                    return pending;
+                },
+            });
+            screen.lastSaved = saved;
+        } finally {
+            screen.creating = false;
+        }
+    };
+    screen.type = (text) => {
+        screen.text = text;
+        return screen.save();
+    };
+    return screen;
+};
+
+test('text typed while the note is created is saved after the create', async () => {
+    const screen = makeScreen();
+    const first = screen.type('Smoke126 quick typ');
+    screen.type('Smoke126 quick type Kiwi');
+    await screen.release(); // create
+    await screen.release(); // afterCreate
+    await screen.release(); // catch-up write
+    await first;
+    assert.equal(screen.creates, 1);
+    assert.equal(screen.store.get('note-1'), 'Smoke126 quick type Kiwi');
+    assert.equal(screen.lastSaved, 'Smoke126 quick type Kiwi');
+});
+
+test('a save skipped during the catch-up write is not dropped (1.0.126 regression)', async () => {
+    const screen = makeScreen();
+    const first = screen.type('Third new note Lemon');
+    screen.type('Third new note Lemon Orange');
+    await screen.release(); // create
+    await screen.release(); // afterCreate
+    // The catch-up write of "... Orange" is in flight; the user types on and
+    // the debounced save runs while the lock is still held.
+    while (screen.writes.length < 2) await tick();
+    const late = screen.type('Third new note Lemon Orange Grape Melon');
+    await late;
+    assert.equal(screen.pending, true, 'the late save only marks a pending update');
+    await screen.releaseAll();
+    await first;
+    assert.equal(screen.creates, 1, 'one note, no duplicate');
+    assert.equal(screen.store.get('note-1'), 'Third new note Lemon Orange Grape Melon');
+    assert.deepEqual(screen.writes.map(([kind]) => kind), ['create', 'update', 'update']);
+});
+
+test('the latest text wins over every earlier snapshot', async () => {
+    const screen = makeScreen();
+    const first = screen.type('a');
+    for (const text of ['ab', 'abc', 'abcd', 'abcde']) {
+        screen.type(text);
+        await screen.releaseAll();
+    }
+    await first;
+    assert.equal(screen.creates, 1);
+    assert.equal(screen.store.get('note-1'), 'abcde');
+    assert.equal(screen.lastSaved, 'abcde');
+    assert.equal(screen.pending, false);
+});
+
+test('a pending save with no new text writes nothing', async () => {
+    const screen = makeScreen();
+    const first = screen.type('Hello');
+    screen.save(); // same text, debounced again
+    await screen.releaseAll();
+    await first;
+    assert.deepEqual(screen.writes, [['create', 'Hello']]);
+    assert.equal(screen.pending, false);
+});
+
+test('saves after the create update the same note', async () => {
+    const screen = makeScreen();
+    const first = screen.type('One');
+    await screen.releaseAll();
+    await first;
+    const second = screen.type('One two');
+    await screen.releaseAll();
+    await second;
+    assert.equal(screen.creates, 1);
+    assert.equal(screen.store.get('note-1'), 'One two');
+});
+
+test('a failed create leaves no note and keeps the text for the next save', async () => {
+    let created = 0;
+    await assert.rejects(createThenCatchUp({
+        read: () => 'text',
+        same: (a, b) => a === b,
+        create: async () => { throw new Error('db'); },
+        update: async () => { created += 1; },
+        takePending: () => false,
+    }), /db/);
+    assert.equal(created, 0);
+});
+
+test('a writer that never settles stops after maxRounds', async () => {
+    let n = 0;
+    const result = await createThenCatchUp({
+        read: () => `v${n++}`, // changes on every read
+        same: (a, b) => a === b,
+        create: async () => 'id',
+        update: async () => {},
+        takePending: () => true,
+        maxRounds: 3,
+    });
+    assert.equal(result.rounds, 3);
+});
+
+// ---- Keyboard primer handover ----------------------------------------------
+
+test('nothing typed: the primer hands over shortly after the page is ready', () => {
+    assert.equal(primerHandoffWait({ now: 1000, readyAt: 1000, lastTypedAt: null }), PRIMER_MIN_DELAY_MS);
+    assert.equal(primerHandoffWait({ now: 1000 + PRIMER_MIN_DELAY_MS, readyAt: 1000, lastTypedAt: null }), 0);
+});
+
+test('typing in progress: the handover waits for a pause', () => {
+    const readyAt = 1000;
+    const now = readyAt + PRIMER_MIN_DELAY_MS;
+    // A key 100 ms ago: wait until the typing has been quiet long enough.
+    assert.equal(primerHandoffWait({ now, readyAt, lastTypedAt: now - 100 }), PRIMER_QUIET_MS - 100);
+    // Quiet for long enough: now.
+    assert.equal(primerHandoffWait({ now, readyAt, lastTypedAt: now - PRIMER_QUIET_MS }), 0);
+});
+
+test('typing that never pauses still gets the editor after the maximum wait', () => {
+    const readyAt = 1000;
+    const now = readyAt + PRIMER_MAX_WAIT_MS;
+    assert.equal(primerHandoffWait({ now, readyAt, lastTypedAt: now - 1 }), 0);
+    assert.equal(primerHandoffWait({ now: now - 500, readyAt, lastTypedAt: now - 501 }), 500);
+});
+
+test('primer text arriving after the handover is forwarded once', () => {
+    let state = { forwarded: 'Smoke126 quick typ' };
+    let step = primerTextToForward(state.forwarded, 'Smoke126 quick type');
+    assert.deepEqual(step, { insert: 'e', forwarded: 'Smoke126 quick type' });
+    step = primerTextToForward(step.forwarded, 'Smoke126 quick type Kiwi');
+    assert.equal(step.insert, ' Kiwi');
+    // The same text reported again types nothing.
+    assert.equal(primerTextToForward(step.forwarded, step.forwarded).insert, '');
+});
+
+test('an autocorrected word is not typed twice', () => {
+    const step = primerTextToForward('teh', 'the');
+    assert.deepEqual(step, { insert: '', forwarded: 'the' });
+    assert.equal(primerTextToForward(step.forwarded, 'the cat').insert, ' cat');
+});

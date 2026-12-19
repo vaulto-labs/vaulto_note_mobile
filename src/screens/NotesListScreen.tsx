@@ -399,8 +399,20 @@ export const NotesListScreen = () => {
         navigation.setParams({ filterTag: undefined, filterTagAt: undefined });
     }, [navigation, filterTagAt]);
 
+    // The search box keeps Android's input focus behind the next screen: back on
+    // the list with the keyboard still up (or before a slow "New note" opened),
+    // typing went into the search instead of the note (smoke test of 1.0.126).
+    // Leaving the list lets go of it; a search the user wants is one tap away.
+    const searchInputRef = useRef<TextInput | null>(null);
+    useFocusEffect(
+        useCallback(() => () => {
+            searchInputRef.current?.blur();
+        }, [])
+    );
+
     // A note started while the list shows one tag belongs under it.
     const handleCreateNote = () => {
+        searchInputRef.current?.blur();
         navigation.navigate('NoteEdit', activeTag ? { initialTag: activeTag } : undefined);
     };
 
@@ -419,6 +431,7 @@ export const NotesListScreen = () => {
     }, [isFocused, stylusSeenEver]);
     const inkShown = DRAWING_ENABLED && (isTabletWindow(windowWidth, screenHeight) || stylusSeenEver);
     const handleCreateHandwrittenNote = () => {
+        searchInputRef.current?.blur();
         navigation.navigate('NoteEdit', { initialDrawing: true, ...(activeTag ? { initialTag: activeTag } : {}) });
     };
 
@@ -842,6 +855,7 @@ export const NotesListScreen = () => {
                         <>
                             <MaterialIcons name="search" size={20} color={colors.textSecondary} />
                             <TextInput
+                                ref={searchInputRef}
                                 style={styles.searchInput}
                                 placeholder={t("common.search")}
                                 placeholderTextColor={colors.textTertiary}

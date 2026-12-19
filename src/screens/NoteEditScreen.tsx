@@ -221,6 +221,7 @@ import { instantVoicePass } from '../utils/instantVoice';
 import { cleanDictation, type DictatedList } from '../utils/dictationCleanup';
 import { shouldAutoCleanEmptyNote } from '../utils/emptyNote';
 import { saveThenProceed } from '../utils/saveThenProceed';
+import { createThenCatchUp } from '../utils/createThenCatchUp';
 import { sanitizeDisplayLabel, stripStoredTitleMarkdown } from '../utils/markdownUtils';
 import { MarkdownPreview } from '../components/MarkdownPreview';
 import { createStyles } from '../theme/createStyles';
@@ -4056,58 +4057,63 @@ export const NoteEditScreen = () => {
                     privacy,
                 });
             } else {
-                // LOCK CREATION
+                // LOCK CREATION: saves that arrive meanwhile only mark a pending
+                // update (no second note); createThenCatchUp writes the latest
+                // text into the new note until nothing new arrived.
                 isCreatingNote.current = true;
-                pendingSaveAfterCreate.current = false; // Reset flag
+                pendingSaveAfterCreate.current = false;
 
                 try {
-                    const newNote = await createNote({
-                        title: currentTitle,
-                        content: currentContent,
-                        storage_scope: storageScope,
-                        is_protected: isProtectedRef.current,
-                        privacy,
-                        // Note: createNote signature takes audio object, not has_audio flag directly.
-                        // But if we have no audio object here, it defaults to false.
-                        // If we needed to create with audio, we should likely be in handleRecordingFinish.
+                    const { saved } = await createThenCatchUp({
+                        read: () => ({
+                            title: currentTitleRef.current,
+                            content: stripAudioEmbedsFromRichContent(currentContentRef.current),
+                        }),
+                        same: (a, b) => a.title === b.title && a.content === b.content,
+                        create: async (snapshot) => {
+                            const newNote = await createNote({
+                                title: snapshot.title,
+                                content: snapshot.content,
+                                storage_scope: storageScope,
+                                is_protected: isProtectedRef.current,
+                                privacy,
+                                // createNote takes an audio object, not a has_audio flag;
+                                // a note created with audio goes through handleRecordingFinish.
+                            });
+                            return newNote.id;
+                        },
+                        afterCreate: async (newNoteId, snapshot) => {
+                            // Update ID immediately
+                            if (isMounted.current) {
+                                setLocalNoteId(newNoteId);
+                                localNoteIdRef.current = newNoteId; // Immediate ref update for other async flows
+                                syncTrackedProcessingToNote(newNoteId);
+                                bindCreatedDraftToRoute(newNoteId);
+                            }
+                            await handleCreatedNoteAutoScale(newNoteId, snapshot.content);
+                        },
+                        update: async (newNoteId, snapshot) => {
+                            await updateNote(newNoteId, {
+                                title: snapshot.title,
+                                content: snapshot.content,
+                                has_audio: hasAudio,
+                                storage_scope: storageScope,
+                                is_protected: isProtectedRef.current,
+                                privacy,
+                            });
+                        },
+                        takePending: () => {
+                            const pending = pendingSaveAfterCreate.current;
+                            pendingSaveAfterCreate.current = false;
+                            return pending;
+                        },
+                        onCatchUp: ({ round, pending }) => {
+                            console.log('[NoteEditScreen] Text changed while the note was being created, saving it', { round, pending });
+                        },
                     });
-
-                    // Update ID immediately
-                    if (isMounted.current) {
-                        setLocalNoteId(newNote.id);
-                        localNoteIdRef.current = newNote.id; // Immediate ref update for other async flows
-                        syncTrackedProcessingToNote(newNote.id);
-                        bindCreatedDraftToRoute(newNote.id);
-                    }
-
-                    await handleCreatedNoteAutoScale(newNote.id, currentContent);
-
-                    // CHECK FOR PENDING UPDATES (Race condition fix)
-                    // If user typed more while creation was in flight, or pending flag was set
-                    const latestContent = currentContentRef.current;
-                    const latestTitle = currentTitleRef.current;
-
-                    // currentTitleRef and currentContentRef hold the very latest state from the component
-                    // We check if it differs from what we *just* created.
-                    const contentChanged = latestContent !== currentContent;
-                    const titleChanged = latestTitle !== currentTitle;
-
-                    if (pendingSaveAfterCreate.current || contentChanged || titleChanged) {
-                        console.log('[NoteEditScreen] Identifying pending changes after creation, triggering update...', { pending: pendingSaveAfterCreate.current, contentChanged, titleChanged });
-                        await updateNote(newNote.id, {
-                            title: latestTitle,
-                            content: latestContent,
-                            has_audio: hasAudio,
-                            storage_scope: storageScope,
-                            is_protected: isProtectedRef.current,
-                            privacy,
-                        });
-                        // Update "last saved" to the LATEST values we just pushed
-                        lastSavedTitle.current = latestTitle;
-                        lastSavedContent.current = stripAudioEmbedsFromRichContent(latestContent);
-                        // Return here so we don't overwrite lastSaved with stale closure values below
-                        return;
-                    }
+                    lastSavedTitle.current = saved.title;
+                    lastSavedContent.current = saved.content;
+                    return;
                 } finally {
                     isCreatingNote.current = false;
                 }

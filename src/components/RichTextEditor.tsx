@@ -48,6 +48,7 @@ import {
     stripTransientAudioEmbedState,
 } from '../utils/audioEmbeds';
 import { tiptapDocumentToMarkdown } from '../utils/tiptapMarkdownAdapter';
+import { primerHandoffWait, primerTextToForward } from '../utils/keyboardPrimer';
 import {
     countChecklistItems,
     resolveChecklistScaleFactor,
@@ -1213,12 +1214,48 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // which can take seconds: what is typed meanwhile went into the hidden
     // primer and was lost. It is kept and typed into the note on focus.
     const primerTextRef = useRef('');
+    // The handover waits for a pause in the typing (keyboardPrimer.ts): moving
+    // focus in the middle of a burst dropped the keystrokes typed meanwhile.
+    const primerLastTypedAtRef = useRef<number | null>(null);
+    const primerReadyAtRef = useRef<number | null>(null);
+    // Text typed into the note at the handover; null until then. Primer text
+    // that still arrives after it is typed into the note too.
+    const primerForwardedRef = useRef<string | null>(null);
+    const handlePrimerText = useCallback((text: string) => {
+        primerTextRef.current = text;
+        primerLastTypedAtRef.current = Date.now();
+        const forwarded = primerForwardedRef.current;
+        if (forwarded === null) {
+            return;
+        }
+        const next = primerTextToForward(forwarded, text);
+        primerForwardedRef.current = next.forwarded;
+        if (next.insert) {
+            editorApi.injectJS?.(buildTextCaretJs({ place: 'keep', text: next.insert }));
+        }
+    }, [editorApi]);
     useEffect(() => {
         if (!autoFocusPending || !editorState.isReady) {
             return;
         }
+        if (primerReadyAtRef.current === null) {
+            primerReadyAtRef.current = Date.now();
+        }
 
-        const timer = setTimeout(() => {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const waitMs = () => primerHandoffWait({
+            now: Date.now(),
+            readyAt: primerReadyAtRef.current ?? Date.now(),
+            lastTypedAt: primerLastTypedAtRef.current,
+        });
+        const handOver = () => {
+            const remaining = waitMs();
+            if (remaining > 0) {
+                // Still typing: wait for the pause.
+                timer = setTimeout(handOver, remaining);
+                return;
+            }
+            timer = null;
             setAutoFocusPending(false);
             // The title (or another field) was tapped meanwhile: leave it there.
             const focusedInput = TextInput.State.currentlyFocusedInput();
@@ -1227,12 +1264,15 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 return;
             }
             const typed = primerTextRef.current;
-            primerTextRef.current = '';
+            primerForwardedRef.current = typed;
             editor.focus(false);
             editorApi.injectJS?.(buildTextCaretJs({ place: 'end', text: typed || undefined }));
-        }, 350);
+        };
+        timer = setTimeout(handOver, waitMs());
 
-        return () => clearTimeout(timer);
+        return () => {
+            if (timer) clearTimeout(timer);
+        };
     }, [autoFocusPending, editor, editorApi, editorState.isReady]);
 
 
@@ -1562,9 +1602,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                     autoFocus
                     style={styles.keyboardPrimer}
                     importantForAccessibility="no"
-                    onChangeText={(text) => {
-                        primerTextRef.current = text;
-                    }}
+                    onChangeText={handlePrimerText}
                 />
             )}
             <RichText
