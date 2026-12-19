@@ -5,6 +5,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha';
 import { gcm } from '@noble/ciphers/aes';
 import { getMasterKey, hasMasterKey } from './e2ee';
 import { storage, CryptoMode } from '../utils/storage';
+import { decryptAsciiGcm, encryptAsciiGcm, type NativeGcm } from './largeCipher';
 
 export const V3_MASTER_PREFIX = 'v3m.';
 export const V3_DEVICE_PREFIX = 'v3d.';
@@ -136,6 +137,94 @@ export async function encrypt(plaintext: string): Promise<string> {
 }
 
 /** Local-only metadata must survive sync-key changes without ever being plaintext. */
+/**
+ * expo-crypto's AES-GCM (runs natively, off the JS thread), or null where it is
+ * not there (tests under node, an old native build).
+ */
+const nativeGcm = (): NativeGcm | null => {
+    const aes = Crypto as Partial<typeof Crypto>;
+    if (typeof aes.aesEncryptAsync !== 'function' || typeof aes.aesDecryptAsync !== 'function'
+        || typeof aes.AESEncryptionKey?.import !== 'function' || typeof aes.AESSealedData?.fromParts !== 'function') {
+        return null;
+    }
+    const importKey = async (key: Uint8Array) => await aes.AESEncryptionKey!.import(key) as InstanceType<typeof Crypto.AESEncryptionKey>;
+    return {
+        encrypt: async (key, nonce, plaintext) => {
+            const sealed = await aes.aesEncryptAsync!(plaintext, await importKey(key), { nonce: { bytes: nonce }, tagLength: 16 });
+            return await sealed.ciphertext({ includeTag: true, encoding: 'bytes' });
+        },
+        decrypt: async (key, nonce, ciphertextWithTag) => {
+            const sealed = aes.AESSealedData!.fromParts(nonce, ciphertextWithTag, 16);
+            return await aes.aesDecryptAsync!(sealed, await importKey(key), { output: 'bytes' });
+        },
+    };
+};
+
+/**
+ * `encrypt` for a large payload (a recording as base64): the same output, but
+ * the cipher runs natively and the conversions in slices, so JS stays free
+ * meanwhile (crypto/largeCipher). Falls back to `encrypt` where that cannot be.
+ */
+export async function encryptLarge(plaintext: string): Promise<string> {
+    if (!plaintext) return '';
+    const gcm = nativeGcm();
+    if (!gcm) return encrypt(plaintext);
+    let key: Uint8Array;
+    let prefix: string;
+    if (cryptoMode === 'e2ee' && hasMasterKey()) {
+        const masterKey = getMasterKey();
+        if (!masterKey) throw new Error('Master key missing');
+        key = masterKey;
+        prefix = V3_MASTER_PREFIX;
+    } else {
+        key = await getOrCreateDeviceKey();
+        prefix = V3_DEVICE_PREFIX;
+    }
+    try {
+        const nonce = await Crypto.getRandomBytesAsync(12);
+        const sealed = await encryptAsciiGcm(gcm, plaintext, key, nonce, prefix);
+        if (sealed !== null) return sealed;
+    } catch (error) {
+        console.warn('[encryptLarge] Native AES failed; encrypting in JS', error);
+    }
+    return encryptWithKey(plaintext, key, prefix);
+}
+
+/**
+ * `decrypt` for a large payload: the same result, with the cipher native and
+ * the conversions in slices (crypto/largeCipher). Other formats, or where the
+ * native cipher is not there, go to `decrypt`.
+ */
+export async function decryptLarge(ciphertext: string): Promise<string> {
+    if (!ciphertext) return '';
+    const gcm = nativeGcm();
+    let prefix: string | null = null;
+    let key: Uint8Array | null = null;
+    if (gcm) {
+        if (ciphertext.startsWith(V3_MASTER_PREFIX) || ciphertext.startsWith(V3_COMPAT_PREFIX)) {
+            key = getMasterKey();
+            if (!key) throw new Error('E2EE locked');
+            prefix = ciphertext.startsWith(V3_MASTER_PREFIX) ? V3_MASTER_PREFIX : V3_COMPAT_PREFIX;
+        } else if (ciphertext.startsWith(V3_DEVICE_PREFIX)) {
+            key = await getOrCreateDeviceKey();
+            prefix = V3_DEVICE_PREFIX;
+        }
+    }
+    if (!gcm || !prefix || !key) return decrypt(ciphertext);
+    let plain: string | null;
+    try {
+        plain = await decryptAsciiGcm(gcm, ciphertext, key, prefix);
+    } catch (error: any) {
+        // A wrong key or tag says so as the JS cipher does (callers expect "invalid tag").
+        if (/decryption failed|tag mismatch|AEADBadTag/i.test(String(error?.message ?? error))) {
+            throw new Error('invalid tag');
+        }
+        console.warn('[decryptLarge] Native AES failed; decrypting in JS', error);
+        return decrypt(ciphertext);
+    }
+    return plain !== null ? plain : decrypt(ciphertext);
+}
+
 export async function encryptForDevice(plaintext: string): Promise<string> {
     if (!plaintext) return '';
     return encryptWithKey(plaintext, await getOrCreateDeviceKey(), V3_DEVICE_PREFIX);

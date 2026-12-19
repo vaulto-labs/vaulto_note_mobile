@@ -8063,9 +8063,15 @@ export const NoteEditScreen = () => {
             });
             // A kept transcript may already be in the note (inserted, then the app died
             // before its queue entry went): never a second time.
+            // Read from the stored note as it is now, not the copy the list loaded: an
+            // older copy with the words in it (since overwritten) must not stop Retry
+            // from putting them back into an empty body.
+            const storedNow = !meetingFilled && handedOff && targetVariantId === 'original' && userId
+                ? await getNoteById(currentLocalOwner(userId), targetRecording.note_id).catch(() => null)
+                : null;
             const alreadyInNote = !meetingFilled && !!handedOff && (
                 bodyHasTranscript(richContentToPlainText(resolveVariantContent(targetVariantId)), noteText)
-                || (targetVariantId === 'original' && bodyHasTranscript(richContentToPlainText(existingNote?.content || ''), noteText))
+                || (targetVariantId === 'original' && bodyHasTranscript(richContentToPlainText(storedNow?.content || ''), noteText))
             );
             const shouldUseAgentModeForRetry = !alreadyInNote && !meetingFilled && options.micMode !== 'force_text' && (retryAgentRoute === 'cloud'
                 || (retryAgentRoute === 'device' && isDeviceAgentCandidate(text)));
