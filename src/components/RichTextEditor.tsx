@@ -1376,12 +1376,14 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         // and are forwarded (handlePrimerText), so the primer stays mounted
         // until it loses focus.
         api.injectJS?.(buildPrimerHandoverJs({ text: typed, focus: focusEditor }));
+        if (focusEditor) {
+            bridge.webviewRef.current?.requestFocus();
+            bridge.focus(false);
+        }
         if (!focusEditor || !primerFocused) {
             endPrimer();
             return;
         }
-        bridge.webviewRef.current?.requestFocus();
-        bridge.focus(false);
         primerUnmountTimerRef.current = setTimeout(endPrimer, 1500);
     }, [endPrimer, flushPrimerMirror]);
 
@@ -1817,11 +1819,14 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             {autoFocusPending && Platform.OS === 'android' && (
                 // Over the editor, in its font: empty, it lets taps through and
                 // the page's placeholder show; with text, it covers the page.
+                <View
+                    pointerEvents={primerHasText ? 'auto' : 'none'}
+                    style={styles.keyboardPrimerLayer}
+                >
                 <TextInput
                     ref={keyboardPrimerRef}
                     autoFocus
                     multiline
-                    pointerEvents={primerHasText ? 'auto' : 'none'}
                     style={[
                         styles.keyboardPrimer,
                         {
@@ -1839,6 +1844,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                     onChangeText={handlePrimerText}
                     onBlur={handlePrimerBlur}
                 />
+                </View>
             )}
             {showToolbar && (
                 Platform.OS === 'ios' ? (
@@ -1912,12 +1918,15 @@ const styles = createStyles(() => ({
         flex: 1,
         backgroundColor: colors.background,
     },
-    keyboardPrimer: {
+    keyboardPrimerLayer: {
         position: 'absolute',
         top: 0,
         left: 0,
         right: 0,
         bottom: 0,
+    },
+    keyboardPrimer: {
+        flex: 1,
         margin: 0,
         paddingTop: 0,
         paddingHorizontal: 0,
