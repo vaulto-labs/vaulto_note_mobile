@@ -281,7 +281,7 @@ export async function clearWidgetSnapshots(): Promise<void> {
 }
 
 const NATIVE_KEYS = [
-    'setup', 'missing', 'today', 'reset', 'openApp', 'countsOnly', 'noTasks', 'noNotes', 'updated', 'loadData', 'dataUnavailable', 'loading',
+    'setup', 'missing', 'today', 'reset', 'openApp', 'countsOnly', 'noTasks', 'noNotes', 'updated', 'loadData', 'dataUnavailable', 'dataMissing', 'loading',
     'noMeetings', 'noPlans', 'noEvents', 'calendarOff', 'now', 'inMinutes', 'allDay', 'recordMeeting', 'meetingTag',
     'planCount', 'eventCount', 'markDone', 'decrease', 'increase', 'done', 'notDone',
 ] as const;

@@ -686,3 +686,84 @@ test('exchange rates go against the home currency', () => {
     assert.match(instruction, /never "com\.example/);
     assert.doesNotMatch(prompt.buildWidgetInstruction(new Date(2026, 11, 19), 'en'), /Home currency: /);
 });
+
+// ─── the data service missing on the server (old gateway: 404 on /widgets/data) ─
+
+test('data service: 404/405/501 mean missing; offline and 5xx say nothing; other answers come from the endpoint', () => {
+    for (const status of [404, 405, 501]) assert.equal(data.classifyServiceStatus(status), 'missing', String(status));
+    for (const status of [0, 500, 502, 503, 504]) assert.equal(data.classifyServiceStatus(status), 'unknown', String(status));
+    for (const status of [200, 207, 400, 401, 403, 422, 429]) assert.equal(data.classifyServiceStatus(status), 'present', String(status));
+});
+
+test('data service: "missing" is remembered for hours, then asked again; offline keeps what was known', () => {
+    const missing = data.nextServiceState(null, 'missing', NOW);
+    assert.deepEqual(missing, { missing: true, checkedAt: NOW });
+    assert.equal(data.serviceKnownMissing(missing, NOW + 60_000), true);
+    assert.equal(data.serviceKnownMissing(missing, NOW + data.SERVICE_RECHECK_MS - 1), true);
+    // Time to check again: the next refresh asks the server (a deployed gateway works without an update).
+    assert.equal(data.serviceKnownMissing(missing, NOW + data.SERVICE_RECHECK_MS), false);
+    assert.ok(data.SERVICE_RECHECK_MS >= 60 * 60_000 && data.SERVICE_RECHECK_MS <= 12 * 60 * 60_000);
+    // A clock set back does not freeze the state for ever.
+    assert.equal(data.serviceKnownMissing(missing, NOW - 1000), false);
+    // Offline or a server error after "missing" changes nothing; neither does it turn "present" into "missing".
+    assert.equal(data.nextServiceState(missing, 'unknown', NOW + 5), missing);
+    assert.equal(data.nextServiceState(null, 'unknown', NOW), null);
+    const present = data.nextServiceState(missing, 'present', NOW + 10);
+    assert.deepEqual(present, { missing: false, checkedAt: NOW + 10 });
+    assert.equal(data.serviceKnownMissing(present, NOW + 20), false);
+    assert.equal(data.serviceKnownMissing(null, NOW), false);
+});
+
+test('data service: a missing service shows a short "not available", never a loading state', () => {
+    const view = data.missingServiceView(NOW);
+    assert.equal(view.unavailable, true);
+    assert.equal(view.missing, true);
+    assert.equal(view.value, undefined);
+    assert.equal(view.rows, undefined);
+});
+
+test('data service missing: generated live-data blocks are refused like Gmail; local blocks and existing ones stay', () => {
+    const reason = 'Live data is not available yet.';
+    // Only live data asked: the widget is only the refusal (not offered for the home screen).
+    const onlyRates = ok({ title: 'USD', blocks: [{ type: 'header', text: 'USD' }, { type: 'data', id: 'fx', source: 'fx', base: 'USD', symbols: ['EUR'] }] }).schema;
+    const refused = data.withoutNewServerData(onlyRates, undefined, reason);
+    assert.equal(refused.ok, true);
+    assert.equal(refused.schema.unsupported, reason);
+    assert.equal(data.usesServerData(refused.schema), false);
+    assert.equal(schema.isRefusalOnly(refused.schema), true);
+
+    // Mixed: the countdown stays, the weather goes, the reason is added to the model's own note.
+    const mixed = ok({
+        title: 'Trip', unsupported: 'No photos.', compact: ['cd', 'wx'],
+        blocks: [
+            { type: 'countdown', id: 'cd', date: '2027-07-01', label: 'Trip' },
+            { type: 'data', id: 'wx', source: 'weather', lat: 41.9, lon: 12.5, place: 'Rome' },
+        ],
+    }).schema;
+    const partial = data.withoutNewServerData(mixed, undefined, reason);
+    assert.equal(partial.ok, true);
+    assert.deepEqual(partial.schema.blocks.map(b => b.type), ['countdown']);
+    assert.deepEqual(partial.schema.compact, ['cd']);
+    assert.equal(partial.schema.unsupported, `No photos. ${reason}`);
+    assert.equal(schema.isRefusalOnly(partial.schema), false);
+
+    // A change asked of a widget that already shows rates keeps them; only new live data is refused.
+    const changed = ok({ title: 'USD', blocks: [
+        { type: 'data', id: 'fx', source: 'fx', base: 'USD', symbols: ['EUR'] },
+        { type: 'data', id: 'btc', source: 'crypto', ids: ['bitcoin'] },
+    ] }).schema;
+    const kept = data.withoutNewServerData(changed, onlyRates, reason);
+    assert.deepEqual(kept.schema.blocks.map(b => b.id), ['fx']);
+    // Nothing new: nothing to do.
+    assert.equal(data.withoutNewServerData(onlyRates, onlyRates, reason), null);
+    assert.equal(data.withoutNewServerData(ok({ blocks: [{ type: 'countdown', date: '2027-07-01' }] }).schema, undefined, reason), null);
+});
+
+test('templates offered without AI need no server data (nothing to hide while the service is missing)', () => {
+    for (const template of templates.WIDGET_TEMPLATES) {
+        const values = Object.fromEntries(template.fields.map(f => [f.key, f.kind === 'date' ? '2027-07-01' : f.kind === 'number' ? '3' : f.kind === 'lines' ? 'a\nb' : f.kind === 'choice' ? f.options[0] : 'x']));
+        const built = templates.buildFromTemplate(template.id, values);
+        assert.equal(built.ok, true, template.id);
+        assert.equal(data.usesServerData(built.schema), false, template.id);
+    }
+});
