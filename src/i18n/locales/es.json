@@ -1332,7 +1332,8 @@
     "tooManyRequests": "Demasiadas solicitudes ahora mismo. Inténtalo de nuevo en un minuto.",
     "requestFailed": "Algo salió mal. Inténtalo de nuevo.",
     "signInForAI": "Inicia sesión para usar Vaulto AI.",
-    "aiEmpty": "La IA no devolvió nada. Inténtalo de nuevo."
+    "aiEmpty": "La IA no devolvió nada. Inténtalo de nuevo.",
+    "encryptionChecking": "Todavía se está comprobando tu clave de cifrado. La sincronización empezará sola en un momento."
   },
   "alerts": {
     "shareUnavailable": "No se puede compartir en este dispositivo.",

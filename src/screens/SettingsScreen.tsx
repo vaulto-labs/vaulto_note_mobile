@@ -792,7 +792,7 @@ export const SettingsScreen = () => {
                     style: 'destructive',
                     onPress: () => {
                         void resumeStandardSyncAfterReset().catch((error: any) => {
-                            appAlert(t('common.failed', 'Failed'), error?.message || t('aux.somethingWentWrong', 'Something went wrong'));
+                            appAlert(t('common.failed', 'Failed'), getErrorMessage(error, t('aux.somethingWentWrong', 'Something went wrong')));
                         });
                     },
                 },

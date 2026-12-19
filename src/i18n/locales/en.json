@@ -1334,7 +1334,8 @@
     "tooManyRequests": "Too many requests right now. Try again in a minute.",
     "requestFailed": "Something went wrong. Please try again.",
     "signInForAI": "Sign in to use Vaulto AI.",
-    "aiEmpty": "The AI sent back nothing. Please try again."
+    "aiEmpty": "The AI sent back nothing. Please try again.",
+    "encryptionChecking": "Your encryption key is still being checked. Sync will start by itself in a moment."
   },
   "alerts": {
     "shareUnavailable": "Sharing is not available on this device.",

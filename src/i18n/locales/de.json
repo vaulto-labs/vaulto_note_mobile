@@ -1329,7 +1329,8 @@
     "tooManyRequests": "Gerade zu viele Anfragen. Versuche es in einer Minute erneut.",
     "requestFailed": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
     "signInForAI": "Melde dich an, um Vaulto AI zu nutzen.",
-    "aiEmpty": "Die KI hat nichts zurückgegeben. Bitte versuche es erneut."
+    "aiEmpty": "Die KI hat nichts zurückgegeben. Bitte versuche es erneut.",
+    "encryptionChecking": "Dein Verschlüsselungsschlüssel wird noch geprüft. Die Synchronisierung startet gleich von selbst."
   },
   "alerts": {
     "shareUnavailable": "Teilen ist auf diesem Gerät nicht verfügbar.",

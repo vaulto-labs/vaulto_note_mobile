@@ -93,6 +93,10 @@ const describeKnownFailure = (error: unknown): string | null => {
     if (name === 'AccountRequiredError' || message === 'account_required' || message === 'Sign in required to use Vaulto AI.') {
         return translate('errors.signInForAI', 'Sign in to use Vaulto AI.');
     }
+    // A manual sync while the device key is checked against the server (SyncService).
+    if (name === 'EncryptionCheckInProgressError' || message === 'encryption_check_in_progress') {
+        return translate('errors.encryptionChecking', 'Your encryption key is still being checked. Sync will start by itself in a moment.');
+    }
     if (message === 'LLM returned empty response') {
         return translate('errors.aiEmpty', 'The AI sent back nothing. Please try again.');
     }

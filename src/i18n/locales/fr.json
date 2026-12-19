@@ -1332,7 +1332,8 @@
     "tooManyRequests": "Trop de demandes en ce moment. Réessayez dans une minute.",
     "requestFailed": "Un problème est survenu. Veuillez réessayer.",
     "signInForAI": "Connectez-vous pour utiliser Vaulto AI.",
-    "aiEmpty": "L’IA n’a rien renvoyé. Veuillez réessayer."
+    "aiEmpty": "L’IA n’a rien renvoyé. Veuillez réessayer.",
+    "encryptionChecking": "Votre clé de chiffrement est encore en cours de vérification. La synchronisation démarrera d’elle-même dans un instant."
   },
   "alerts": {
     "shareUnavailable": "Le partage n’est pas disponible sur cet appareil.",

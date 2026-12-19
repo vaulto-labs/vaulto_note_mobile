@@ -610,7 +610,12 @@ class SyncService {
         if (this.keyCheckHolds > 0 && uploadLocalChanges && reason !== 'e2ee_migration') {
             console.log('[SyncService] Checking the encryption state. Skipping sync.');
             this.skippedForKeyCheck = true;
-            if (throwOnError) throw new Error('The encryption state is being checked.');
+            if (throwOnError) {
+                // A code, not a sentence: getErrorMessage turns it into localised copy.
+                const error = new Error('encryption_check_in_progress');
+                error.name = 'EncryptionCheckInProgressError';
+                throw error;
+            }
             return;
         }
         if (Date.now() < this.encryptionHoldUntil && reason !== 'e2ee_migration') {

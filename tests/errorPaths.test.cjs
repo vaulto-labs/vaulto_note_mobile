@@ -56,6 +56,25 @@ test('the session errors are recognised by name and by message', () => {
     assert.equal(getErrorMessage(new limit.UsageLimitError('llm_tokens_exhausted')), 'Usage limit reached');
 });
 
+test('a manual sync during the key check reads as a plain sentence, not the internal code', () => {
+    const error = new Error('encryption_check_in_progress');
+    error.name = 'EncryptionCheckInProgressError';
+    assert.match(getErrorMessage(error), /encryption key is still being checked/);
+    assert.match(getErrorMessage({ message: 'encryption_check_in_progress' }), /Sync will start by itself/);
+    assert.doesNotMatch(getErrorMessage(error), /encryption_check_in_progress/);
+});
+
+test('every locale has the key-check copy next to the other error strings', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const dir = path.join(__dirname, '../src/i18n/locales');
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+        const copy = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).errors?.encryptionChecking;
+        assert.ok(typeof copy === 'string' && copy.trim().length > 0, `${file} lacks errors.encryptionChecking`);
+        if (file === 'ar.json') assert.match(copy, /^[\u0600-\u06FF]/, 'Arabic copy starts with an Arabic word');
+    }
+});
+
 // --- 401: renew silently, retry once ------------------------------------------------
 
 const sessionHarness = (statuses, refresh) => {

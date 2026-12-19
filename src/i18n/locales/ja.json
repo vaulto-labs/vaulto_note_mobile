@@ -1324,7 +1324,8 @@
     "tooManyRequests": "現在リクエストが集中しています。1分後にもう一度お試しください。",
     "requestFailed": "問題が発生しました。もう一度お試しください。",
     "signInForAI": "Vaulto AI を使うにはサインインしてください。",
-    "aiEmpty": "AI から何も返ってきませんでした。もう一度お試しください。"
+    "aiEmpty": "AI から何も返ってきませんでした。もう一度お試しください。",
+    "encryptionChecking": "暗号化キーを確認しています。まもなく同期が自動で始まります。"
   },
   "alerts": {
     "shareUnavailable": "この端末では共有できません。",
