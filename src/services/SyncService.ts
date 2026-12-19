@@ -1287,7 +1287,7 @@ class SyncService {
         }
 
         const plainBase64 = target.enc_scheme === 'e2ee'
-            ? decryptAudioBase64FromSync(payloadBase64)
+            ? await decryptAudioBase64FromSync(payloadBase64)
             : payloadBase64;
 
         if (target.sha256) {
