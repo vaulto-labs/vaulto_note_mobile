@@ -240,6 +240,7 @@ import { cancelTaskReminder, getNoteReminderTitles, scheduleTaskReminder } from 
 import { appAlert } from '../components/AppAlert';
 import { showMicPermissionDenied } from '../utils/micPermission';
 import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionErrors';
+import { isUsageLimitError } from '../utils/usageLimitError';
 
 // Chips stay 40dp tall to keep the row compact; the slop makes the target 48dp.
 
@@ -1578,17 +1579,10 @@ export const NoteEditScreen = () => {
         const originalErrorMsg = getErrorMessage(errorValue, '');
         const raw = originalErrorMsg.toLowerCase();
 
-        // If it's the standard generic usage limit error from our Service layer 403 intercept,
-        // the LimitModal will already handle it via onLimitReached event.
-        if (
-            raw.includes('403') ||
-            raw.includes('usage limit reached') ||
-            raw.includes('token limit exceeded') ||
-            raw.includes('transcription_exhausted') ||
-            raw.includes('not enough transcription minutes') ||
-            raw.includes('trial limit exceeded')
-        ) {
-            console.log('[NoteEditScreen] Skipping normal error modal because LimitModal should handle 403');
+        // A refusal for a usage limit: the LimitModal already answers it via onLimitReached.
+        // Other 403s (a custom AI key, a missing consent) are ordinary errors.
+        if (isUsageLimitError(errorValue) || isUsageLimitError(originalErrorMsg)) {
+            console.log('[NoteEditScreen] Skipping normal error modal because LimitModal handles the usage limit');
             return true;
         }
 

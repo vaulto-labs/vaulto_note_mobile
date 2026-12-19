@@ -1323,6 +1323,7 @@
     "tooLong": "内容太长，无法一次发送。请尝试较短的部分。",
     "tooManyRequests": "当前请求过多。请一分钟后再试。",
     "requestFailed": "出了点问题。请重试。",
+    "forbidden": "你的账户无法使用此功能。请确认已登录，或稍后再试。",
     "signInForAI": "登录后即可使用 Vaulto AI。",
     "aiEmpty": "AI 没有返回任何内容。请重试。"
   },

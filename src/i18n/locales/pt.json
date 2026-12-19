@@ -1331,6 +1331,7 @@
     "tooLong": "É longo demais para enviar de uma vez. Tente uma parte menor.",
     "tooManyRequests": "Muitas solicitações agora. Tente novamente em um minuto.",
     "requestFailed": "Algo deu errado. Tente novamente.",
+    "forbidden": "Isso não está disponível para a sua conta. Verifique se você entrou ou tente novamente mais tarde.",
     "signInForAI": "Entre para usar o Vaulto AI.",
     "aiEmpty": "A IA não retornou nada. Tente novamente."
   },

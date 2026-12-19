@@ -1333,6 +1333,7 @@
     "tooLong": "This is too long to send at once. Try a shorter part.",
     "tooManyRequests": "Too many requests right now. Try again in a minute.",
     "requestFailed": "Something went wrong. Please try again.",
+    "forbidden": "This isn't available for your account. Check that you're signed in, or try again later.",
     "signInForAI": "Sign in to use Vaulto AI.",
     "aiEmpty": "The AI sent back nothing. Please try again."
   },

@@ -1328,6 +1328,7 @@
     "tooLong": "Das ist zu lang für eine Anfrage. Versuche einen kürzeren Teil.",
     "tooManyRequests": "Gerade zu viele Anfragen. Versuche es in einer Minute erneut.",
     "requestFailed": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
+    "forbidden": "Das ist für dein Konto nicht verfügbar. Prüfe, ob du angemeldet bist, oder versuche es später erneut.",
     "signInForAI": "Melde dich an, um Vaulto AI zu nutzen.",
     "aiEmpty": "Die KI hat nichts zurückgegeben. Bitte versuche es erneut."
   },
