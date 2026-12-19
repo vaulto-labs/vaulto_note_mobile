@@ -5,6 +5,12 @@
  * stays open, after saving a widget). Nothing goes from the phone to the data
  * providers directly. A failure keeps the last values; the widget shows
  * their time.
+ *
+ * A server without the data service (404/405/501: the gateway is not deployed
+ * yet, or an older one came back) is remembered for SERVICE_RECHECK_MS: no
+ * requests meanwhile, data blocks say "Data not available", the builder does
+ * not add live data to new widgets. Then it is asked again, so a deployed
+ * gateway works without an app update. Offline is not "missing".
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import i18n from 'i18next';
@@ -12,13 +18,39 @@ import { fetchWithSession } from '../api/sessionFetch';
 import { API_URL } from '../utils/env';
 import { getWidgetData, listWidgets, setWidgetData } from './widgetBridge';
 import {
-    dueDataItems, formatDataView, nextRefreshAt, parseDataResponse, usesServerData,
-    type DataMeta, type DataRequestItem, type DataResponseItem,
+    classifyServiceStatus, dueDataItems, formatDataView, missingServiceView, nextRefreshAt, nextServiceState,
+    parseDataResponse, SERVICE_RECHECK_MS, serviceKnownMissing, usesServerData,
+    type DataMeta, type DataRequestItem, type DataResponseItem, type DataServiceState, type ServiceOutcome,
 } from './widgetData';
 import type { DataBlock, WidgetSchema } from './widgetSchema';
 
 const DATA_URL = `${API_URL}/widgets/data`;
 const META_KEY = 'vaulto_widget_data_meta_v1';
+const SERVICE_KEY = 'vaulto_widget_data_service_v1';
+/** A request that hangs must not keep the preview "loading" for ever. */
+const REQUEST_TIMEOUT_MS = 20_000;
+
+let serviceState: DataServiceState | null | undefined;
+
+const readServiceState = async (): Promise<DataServiceState | null> => {
+    if (serviceState !== undefined) return serviceState;
+    try {
+        const parsed = JSON.parse((await AsyncStorage.getItem(SERVICE_KEY)) || 'null');
+        serviceState = parsed && typeof parsed.missing === 'boolean' && typeof parsed.checkedAt === 'number'
+            ? { missing: parsed.missing, checkedAt: parsed.checkedAt } : null;
+    } catch {
+        serviceState = null;
+    }
+    return serviceState;
+};
+
+const noteServiceOutcome = async (outcome: ServiceOutcome) => {
+    const prev = await readServiceState();
+    const next = nextServiceState(prev, outcome, Date.now());
+    if (next === prev) return;
+    serviceState = next;
+    await AsyncStorage.setItem(SERVICE_KEY, JSON.stringify(next)).catch(() => undefined);
+};
 
 const readMeta = async (): Promise<DataMeta> => {
     try {
@@ -29,23 +61,46 @@ const readMeta = async (): Promise<DataMeta> => {
     }
 };
 
-/** The server's answers by key; none when it cannot be reached or does not answer (404 before it is deployed). */
-const requestItems = async (items: DataRequestItem[]): Promise<Map<string, DataResponseItem>> => {
+/**
+ * The server's answers by key and what the answer said about the service;
+ * no answers when it cannot be reached or has no such endpoint (404).
+ */
+const requestItems = async (items: DataRequestItem[]): Promise<{ byKey: Map<string, DataResponseItem>; outcome: ServiceOutcome }> => {
     let status = 0;
     let body: unknown = null;
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
     try {
         const response = await fetchWithSession(DATA_URL, (token) => ({
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
             body: JSON.stringify({ items }),
+            signal: abort.signal,
         }));
         status = response.status;
         body = await response.json().catch(() => null);
     } catch {
-        // Offline, no session: the widgets keep their last values.
+        // Offline, timeout, no session: the widgets keep their last values.
+    } finally {
+        clearTimeout(timer);
     }
+    const outcome = classifyServiceStatus(status);
+    await noteServiceOutcome(outcome);
     const { items: answers } = parseDataResponse(status, body);
-    return new Map<string, DataResponseItem>(answers.map(item => [item.key, item]));
+    return { byKey: new Map<string, DataResponseItem>(answers.map(item => [item.key, item])), outcome };
+};
+
+/**
+ * Whether the server has no data service. A fresh remembered answer is used
+ * as is; otherwise it is asked (an empty request). Offline or a server error
+ * counts as "not known missing": live data is not refused for a bad network.
+ */
+export const isDataServiceMissing = async (): Promise<boolean> => {
+    const now = Date.now();
+    const state = await readServiceState();
+    if (state && now - state.checkedAt >= 0 && now - state.checkedAt < SERVICE_RECHECK_MS) return state.missing;
+    const { outcome } = await requestItems([]);
+    return outcome === 'missing';
 };
 
 /**
@@ -57,7 +112,10 @@ export const previewWidgetData = async (widget: { id: string; schema: WidgetSche
     const now = Date.now();
     const items = dueDataItems([widget], {}, now, true);
     if (!items.length) return { blocks: {} };
-    const byKey = await requestItems(items);
+    if (serviceKnownMissing(await readServiceState(), now)) {
+        return { blocks: Object.fromEntries(items.map(item => [item.key.slice(widget.id.length + 1), missingServiceView(now)])) };
+    }
+    const { byKey, outcome } = await requestItems(items);
     const locale = i18n.language || 'en';
     const blocks: Record<string, unknown> = {};
     for (const item of items) {
@@ -68,7 +126,7 @@ export const previewWidgetData = async (widget: { id: string; schema: WidgetSche
         const view = answer?.ok
             ? formatDataView(block, answer.data, Date.parse(answer.fetched_at ?? '') || now, locale, answer.stale)
             : null;
-        blocks[blockId] = view ?? { unavailable: true, fetchedAt: 0, triedAt: now };
+        blocks[blockId] = view ?? (outcome === 'missing' ? missingServiceView(now) : { unavailable: true, fetchedAt: 0, triedAt: now });
     }
     return { blocks };
 };
@@ -81,10 +139,16 @@ export const refreshWidgetData = (options: { force?: boolean } = {}): Promise<vo
         if (!widgets.length) return;
         const meta = await readMeta();
         const now = Date.now();
-        const items = dueDataItems(widgets, meta, now, options.force);
+        // No data service on the server: nothing is asked until it is time to check again.
+        const knownMissing = serviceKnownMissing(await readServiceState(), now);
+        const items = knownMissing
+            ? dueDataItems(widgets, {}, now, true)
+            : dueDataItems(widgets, meta, now, options.force);
         if (!items.length) return;
 
-        const byKey = await requestItems(items);
+        const { byKey, outcome } = knownMissing
+            ? { byKey: new Map<string, DataResponseItem>(), outcome: 'missing' as ServiceOutcome }
+            : await requestItems(items);
         const locale = i18n.language || 'en';
 
         for (const widget of widgets) {
@@ -96,7 +160,7 @@ export const refreshWidgetData = (options: { force?: boolean } = {}): Promise<vo
                 const blockId = item.key.slice(widget.id.length + 1);
                 const block = widget.schema.blocks.find((b): b is DataBlock => b.type === 'data' && b.id === blockId);
                 const answer = byKey.get(item.key) ?? null;
-                meta[item.key] = { triedAt: now, nextAt: nextRefreshAt(answer, now) };
+                if (!knownMissing) meta[item.key] = { triedAt: now, nextAt: nextRefreshAt(answer, now) };
                 if (!block) continue;
                 if (answer?.ok) {
                     const fetchedAt = Date.parse(answer.fetched_at ?? '') || now;
@@ -104,6 +168,9 @@ export const refreshWidgetData = (options: { force?: boolean } = {}): Promise<vo
                     if (view) blocks[blockId] = view;
                 } else if (blocks[blockId] && typeof blocks[blockId] === 'object' && !(blocks[blockId] as { unavailable?: boolean }).unavailable) {
                     blocks[blockId] = { ...(blocks[blockId] as object), stale: true };
+                } else if (outcome === 'missing') {
+                    // The server has no data service: a short "Data not available", not "loading".
+                    blocks[blockId] = missingServiceView(now);
                 } else {
                     // Nothing shown yet: say so honestly (and when it was tried), not "open Vaulto".
                     blocks[blockId] = { unavailable: true, fetchedAt: 0, triedAt: now };

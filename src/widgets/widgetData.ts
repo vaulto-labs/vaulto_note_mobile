@@ -5,7 +5,7 @@
  * while the app is open; the widget keeps the last values with their time.
  * Pure, so the contract is unit-tested with mocked answers.
  */
-import type { DataBlock, WidgetSchema } from './widgetSchema';
+import { LIMITS, validateWidgetSchema, type DataBlock, type ValidationResult, type WidgetBlock, type WidgetSchema } from './widgetSchema';
 
 export const MIN_REFRESH_S = 15 * 60;
 export const DEFAULT_REFRESH_S = 30 * 60;
@@ -89,6 +89,92 @@ export const nextRefreshAt = (item: DataResponseItem | null, now: number): numbe
     return now + seconds * 1000;
 };
 
+// ─── is the data service there at all ───────────────────────────────────────
+
+/**
+ * How long a "the server has no /widgets/data" answer is trusted before it is
+ * asked again. Short enough that a deployed gateway is picked up the same day
+ * without an app update, long enough not to knock on a missing door every 15 minutes.
+ */
+export const SERVICE_RECHECK_MS = 6 * 60 * 60 * 1000;
+
+/** What one request said about the service: there, not there (old server), or nothing known (offline, 5xx). */
+export type ServiceOutcome = 'present' | 'missing' | 'unknown';
+
+/** The last word on the service, kept between launches. */
+export type DataServiceState = { missing: boolean; checkedAt: number };
+
+/**
+ * 404/405/501: the server answers but has no such endpoint (not deployed yet,
+ * or an older gateway came back). Status 0 is a request that never got an
+ * answer (offline, timeout): that says nothing about the server. A 5xx (proxy
+ * or the server itself down) says nothing either. Any other answer — 2xx, a
+ * 400/422 for the body, 401/403/429 — comes from the endpoint itself.
+ */
+export const classifyServiceStatus = (status: number): ServiceOutcome => {
+    if (status === 404 || status === 405 || status === 501) return 'missing';
+    if (status <= 0 || status >= 500) return 'unknown';
+    return 'present';
+};
+
+/** The state after a request: an unknown outcome keeps what was known. */
+export const nextServiceState = (prev: DataServiceState | null, outcome: ServiceOutcome, now: number): DataServiceState | null => {
+    if (outcome === 'missing') return { missing: true, checkedAt: now };
+    if (outcome === 'present') return { missing: false, checkedAt: now };
+    return prev;
+};
+
+/** Known to be missing and not yet time to ask again: no requests, widgets say "Data not available". */
+export const serviceKnownMissing = (state: DataServiceState | null | undefined, now: number): boolean =>
+    !!state?.missing && now - state.checkedAt >= 0 && now - state.checkedAt < SERVICE_RECHECK_MS;
+
+/** What a data block shows when the server has no data service: short, and no promise of "loading". */
+export const missingServiceView = (now: number): DataView => ({ unavailable: true, missing: true, fetchedAt: 0, triedAt: now });
+
+/**
+ * A generated widget while the server has no data service: blocks of live
+ * data the request added are taken out and the reason goes into `unsupported`,
+ * as with any other source the app cannot reach (a Gmail inbox). Blocks the
+ * widget already had (a change asked of an existing widget) stay. When nothing
+ * else is left the widget is only the refusal, which is not offered for the
+ * home screen (isRefusalOnly).
+ *
+ * A title or header that names what was refused ("Vacation & Rome Weather":
+ * the place or the label of a removed block) would still promise it: the
+ * header goes and the title is made from the labels of the blocks that stay.
+ */
+export const withoutNewServerData = (schema: WidgetSchema, current: WidgetSchema | undefined, reason: string): ValidationResult | null => {
+    const had = new Set((current?.blocks ?? []).filter(block => block.type === 'data').map(block => block.id));
+    const added = schema.blocks.filter((block): block is DataBlock => block.type === 'data' && !had.has(block.id));
+    if (!added.length) return null;
+    const names = added.flatMap(block => [block.label, block.place])
+        .map(name => (name ?? '').trim().toLowerCase())
+        .filter(name => name.length >= 3);
+    const promisesRemoved = (text: string) => names.some(name => text.toLowerCase().includes(name));
+    const blocks = schema.blocks.filter(block =>
+        !(added as WidgetBlock[]).includes(block) && !(block.type === 'header' && promisesRemoved(block.text)));
+    const unsupported = [schema.unsupported, reason].filter(Boolean).join(' ');
+    const left = blocks.some(block => block.type !== 'header' && block.type !== 'text');
+    let title = schema.title;
+    if (left && promisesRemoved(title)) {
+        const labelOf = (block: WidgetBlock): string => {
+            if (block.type === 'header') return block.text;
+            if (block.type === 'countdown' || block.type === 'counter' || block.type === 'stat') return block.label;
+            if (block.type === 'checklist') return block.title ?? '';
+            return '';
+        };
+        const labels = blocks.map(labelOf).map(label => label.trim()).filter(Boolean);
+        title = [...new Set(labels)].join(' · ').slice(0, LIMITS.title).trim();
+    }
+    return validateWidgetSchema({
+        ...schema,
+        title,
+        blocks: left ? blocks : [{ type: 'text', text: reason }],
+        compact: schema.compact?.filter(id => blocks.some(block => block.id === id)),
+        unsupported,
+    });
+};
+
 // ─── what the widget shows ──────────────────────────────────────────────────
 
 export type DataView = {
@@ -101,6 +187,8 @@ export type DataView = {
     stale?: boolean;
     /** Asked, but the server had nothing (offline, 404 before the endpoint ships): no value yet. */
     unavailable?: boolean;
+    /** The server has no data service at all (old gateway): "Data not available", not "updates while Vaulto is open". */
+    missing?: boolean;
     triedAt?: number;
 };
 
