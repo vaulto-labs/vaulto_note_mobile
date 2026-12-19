@@ -976,6 +976,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
         return true;
     };
+    // The bridge's isReady comes with the first state report, which a blank
+    // note only sends after the first edit or tap: the keyboard primer waited
+    // for it until the editor was tapped. The page's own "editor created"
+    // message comes as soon as the editor exists.
+    const [editorPageReady, setEditorPageReady] = useState(false);
+    const onEditorPageReadyRef = useRef<(() => void) | null>(null);
+    onEditorPageReadyRef.current = () => setEditorPageReady(true);
     // Dark-mode drawing pictures (see darkDrawingCssRule), cached per drawing src.
     const darkDrawingRulesRef = useRef(new Map<string, string | null>());
     const lastDarkDrawingCssRef = useRef('');
@@ -983,6 +990,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         new BridgeExtension({
             forceName: 'vaultoTaskItemRefocusBridge',
             onEditorMessage: (message: { type?: string; payload?: unknown }, editorBridge) => {
+                if (message.type === 'editor-ready') {
+                    // tentap's own "editor created" message; tentap handles it too.
+                    onEditorPageReadyRef.current?.();
+                    return false;
+                }
                 if (message.type === EDITOR_SNAPSHOT_MESSAGE_TYPE) {
                     if (typeof message.payload === 'string') onEditorSnapshotRef.current?.(message.payload);
                     return true;
@@ -1460,15 +1472,16 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         // runs once the page is ready and leaves focus where it is.
     }, [endPrimer, handOverPrimer]);
 
+    const primerPageReady = !!editorState.isReady || editorPageReady;
     useEffect(() => {
-        if (!autoFocusPending || !editorState.isReady) {
+        if (!autoFocusPending || !primerPageReady) {
             return;
         }
         if (primerReadyAtRef.current === null) {
             primerReadyAtRef.current = Date.now();
         }
         schedulePrimerHandover();
-    }, [autoFocusPending, editorState.isReady, schedulePrimerHandover]);
+    }, [autoFocusPending, primerPageReady, schedulePrimerHandover]);
 
     useEffect(() => () => {
         [primerTimerRef, primerMirrorTimerRef, primerReleaseTimerRef, primerUnmountTimerRef].forEach((timerRef) => {
