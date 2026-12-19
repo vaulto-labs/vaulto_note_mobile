@@ -759,6 +759,30 @@ test('data service missing: generated live-data blocks are refused like Gmail; l
     assert.equal(data.withoutNewServerData(ok({ blocks: [{ type: 'countdown', date: '2027-07-01' }] }).schema, undefined, reason), null);
 });
 
+test('data service missing: a title that names the refused weather is made from what stays', () => {
+    const reason = 'Live data is not available in Vaulto yet.';
+    const trip = ok({
+        title: 'Vacation & Rome Weather',
+        blocks: [
+            { type: 'header', id: 'h', text: 'Vacation & Rome Weather' },
+            { type: 'countdown', id: 'cd', date: '2027-07-01', label: 'Vacation' },
+            { type: 'data', id: 'wx', source: 'weather', lat: 41.9, lon: 12.5, place: 'Rome', label: 'Weather' },
+        ],
+    }).schema;
+    const stripped = data.withoutNewServerData(trip, undefined, reason);
+    assert.equal(stripped.ok, true);
+    assert.equal(stripped.schema.title, 'Vacation');
+    assert.deepEqual(stripped.schema.blocks.map(b => b.type), ['countdown']);
+    assert.doesNotMatch(JSON.stringify(stripped.schema.blocks), /Rome|Weather/);
+
+    // A title that does not name the refused block is the person's words: kept.
+    const plain = ok({ title: 'My day', blocks: [
+        { type: 'countdown', id: 'cd', date: '2027-07-01', label: 'Vacation' },
+        { type: 'data', id: 'wx', source: 'weather', lat: 41.9, lon: 12.5, place: 'Rome' },
+    ] }).schema;
+    assert.equal(data.withoutNewServerData(plain, undefined, reason).schema.title, 'My day');
+});
+
 test('templates offered without AI need no server data (nothing to hide while the service is missing)', () => {
     for (const template of templates.WIDGET_TEMPLATES) {
         const values = Object.fromEntries(template.fields.map(f => [f.key, f.kind === 'date' ? '2027-07-01' : f.kind === 'number' ? '3' : f.kind === 'lines' ? 'a\nb' : f.kind === 'choice' ? f.options[0] : 'x']));

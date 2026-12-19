@@ -5,7 +5,7 @@
  * while the app is open; the widget keeps the last values with their time.
  * Pure, so the contract is unit-tested with mocked answers.
  */
-import { validateWidgetSchema, type DataBlock, type ValidationResult, type WidgetSchema } from './widgetSchema';
+import { LIMITS, validateWidgetSchema, type DataBlock, type ValidationResult, type WidgetBlock, type WidgetSchema } from './widgetSchema';
 
 export const MIN_REFRESH_S = 15 * 60;
 export const DEFAULT_REFRESH_S = 30 * 60;
@@ -138,16 +138,37 @@ export const missingServiceView = (now: number): DataView => ({ unavailable: tru
  * widget already had (a change asked of an existing widget) stay. When nothing
  * else is left the widget is only the refusal, which is not offered for the
  * home screen (isRefusalOnly).
+ *
+ * A title or header that names what was refused ("Vacation & Rome Weather":
+ * the place or the label of a removed block) would still promise it: the
+ * header goes and the title is made from the labels of the blocks that stay.
  */
 export const withoutNewServerData = (schema: WidgetSchema, current: WidgetSchema | undefined, reason: string): ValidationResult | null => {
     const had = new Set((current?.blocks ?? []).filter(block => block.type === 'data').map(block => block.id));
-    const added = schema.blocks.filter(block => block.type === 'data' && !had.has(block.id));
+    const added = schema.blocks.filter((block): block is DataBlock => block.type === 'data' && !had.has(block.id));
     if (!added.length) return null;
-    const blocks = schema.blocks.filter(block => !added.includes(block));
+    const names = added.flatMap(block => [block.label, block.place])
+        .map(name => (name ?? '').trim().toLowerCase())
+        .filter(name => name.length >= 3);
+    const promisesRemoved = (text: string) => names.some(name => text.toLowerCase().includes(name));
+    const blocks = schema.blocks.filter(block =>
+        !(added as WidgetBlock[]).includes(block) && !(block.type === 'header' && promisesRemoved(block.text)));
     const unsupported = [schema.unsupported, reason].filter(Boolean).join(' ');
     const left = blocks.some(block => block.type !== 'header' && block.type !== 'text');
+    let title = schema.title;
+    if (left && promisesRemoved(title)) {
+        const labelOf = (block: WidgetBlock): string => {
+            if (block.type === 'header') return block.text;
+            if (block.type === 'countdown' || block.type === 'counter' || block.type === 'stat') return block.label;
+            if (block.type === 'checklist') return block.title ?? '';
+            return '';
+        };
+        const labels = blocks.map(labelOf).map(label => label.trim()).filter(Boolean);
+        title = [...new Set(labels)].join(' · ').slice(0, LIMITS.title).trim();
+    }
     return validateWidgetSchema({
         ...schema,
+        title,
         blocks: left ? blocks : [{ type: 'text', text: reason }],
         compact: schema.compact?.filter(id => blocks.some(block => block.id === id)),
         unsupported,
