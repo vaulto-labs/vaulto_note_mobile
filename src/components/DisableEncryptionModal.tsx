@@ -131,7 +131,9 @@ export const DisableEncryptionModal = ({ visible, onClose, onDisable }: DisableE
                                         onPress={handleDisable}
                                         loading={loading}
                                         disabled={loading || !canConfirm}
-                                        style={[styles.actionButton, styles.dangerButton]}
+                                        // The warning colour only once DISABLE is typed: it would
+                                        // otherwise hide Button's greyed-out disabled look.
+                                        style={[styles.actionButton, canConfirm && styles.dangerButton]}
                                     />
                                 </View>
                             </View>

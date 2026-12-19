@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import React, { useEffect, useMemo, useState, useRef, useCallback, useSyncExternalStore } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, useWindowDimensions, Animated, TextInput, RefreshControl, AppState, LayoutAnimation, UIManager, Platform, StyleSheet, BackHandler, ToastAndroid } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, useWindowDimensions, Animated, TextInput, RefreshControl, AppState, LayoutAnimation, UIManager, Platform, StyleSheet, BackHandler, ToastAndroid } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { NoteCard } from '../components/NoteCard';
@@ -45,6 +45,7 @@ import { appAlert } from '../components/AppAlert';
 import { addRecordTile, askForReview, dueReturnPrompt, pinRecordWidget, returnPromptShown } from '../services/returnPrompts';
 import { isTabletWindow } from '../utils/tabletWindow';
 import { isShareIntakeActive } from '../services/shareIntake';
+import { useNotesUnlockHold } from '../hooks/useNotesUnlockHold';
 
 const DOCK_PREF_KEY = 'vaulto_dock_preference';
 
@@ -52,6 +53,8 @@ const SEARCH_BAR_HEIGHT = 60;
 // Tag chips (36) and the gap under them: the row folds away with the search bar.
 const TAG_ROW_HEIGHT = 44;
 const DOCK_HEIGHT = 68;
+// Placeholder card heights while notes unlock: uneven, like a real masonry grid.
+const SKELETON_HEIGHTS = [132, 96, 164, 112];
 const PROFILE_REFRESH_MS = 20000;
 
 // Shared with the note screen: a note deleted there gets the same Undo bar here.
@@ -109,6 +112,9 @@ export const NotesListScreen = () => {
         isHydrated,
         getAllNotes,
     } = useNotesContext();
+    // While the key is restored, the encrypted notes are still hidden: wait
+    // instead of drawing the old ones and inserting the rest on top (D1).
+    const holdForUnlock = useNotesUnlockHold({ hasUser: !!userId, hydrated: isHydrated, lockedCount, notes });
     const [activeTag, setActiveTag] = useState<string | null>(null);
     const [isVoiceRecorderVisible, setIsVoiceRecorderVisible] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
@@ -628,7 +634,7 @@ export const NotesListScreen = () => {
     // Matches exist, just not under the selected tag: explain it instead of a blank list.
     const tagEmptyReason = !loading ? tagFilterEmptyReason(activeTag, filteredNotes.length, tagFilteredNotes.length) : null;
 
-    const canShowEmptyState = !!userId && !loading && filteredNotes.length === 0;
+    const canShowEmptyState = !!userId && !loading && !holdForUnlock && filteredNotes.length === 0;
     // Asking needs something to ask about: with fewer than two notes the button
     // only led to a wall (UX review 2026-11-20, P2-17).
     const askableCount = useMemo(
@@ -878,7 +884,7 @@ export const NotesListScreen = () => {
             {/* Tag filter: one tap narrows the list to a #tag, like Keep's labels. */}
             {/* Folds away together with the search bar: left alone, the chips
                 floated over cards cut off under them. */}
-            {allTags.length > 0 && (
+            {allTags.length > 0 && !holdForUnlock && (
                 <Animated.View
                     style={{
                         overflow: 'hidden',
@@ -972,7 +978,26 @@ export const NotesListScreen = () => {
                         {t('notes.tagsHint', 'Tip: write #work in a note to filter notes by tag.')}
                     </Text>
                 )}
-                {canShowEmptyState ? (
+                {holdForUnlock ? (
+                    <View accessible accessibilityLabel={t('notes.unlockingNotes', 'Unlocking notes…')} accessibilityLiveRegion="polite">
+                        <View style={styles.unlockingRow}>
+                            <ActivityIndicator size="small" color={colors.textSecondary} />
+                            <Text style={styles.unlockingText}>{t('notes.unlockingNotes', 'Unlocking notes…')}</Text>
+                        </View>
+                        <View style={[styles.masonryContainer, { width: homeStatusContentWidth }]} pointerEvents="none">
+                            {Array.from({ length: grid.columnCount }, (_, columnIndex) => (
+                                <View key={columnIndex} style={styles.column}>
+                                    {[0, 1, 2].map((row) => (
+                                        <View
+                                            key={row}
+                                            style={[styles.skeletonCard, { height: SKELETON_HEIGHTS[(columnIndex + row) % SKELETON_HEIGHTS.length] }]}
+                                        />
+                                    ))}
+                                </View>
+                            ))}
+                        </View>
+                    </View>
+                ) : canShowEmptyState ? (
                     <View style={styles.emptyContainer}>
                         <EmptyState
                             // A fresh device has no local rows yet, but its server
@@ -1402,6 +1427,27 @@ const styles = createStyles(() => ({
         fontSize: 15,
         fontWeight: '600',
         color: colors.primary,
+    },
+    unlockingRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: spacing.s,
+        marginTop: spacing.m,
+        marginBottom: spacing.m,
+    },
+    unlockingText: {
+        ...typography.body,
+        fontSize: 14,
+        color: colors.textSecondary,
+    },
+    skeletonCard: {
+        borderRadius: 14,
+        marginBottom: spacing.s,
+        backgroundColor: colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: isDarkScheme() ? colors.surface : colors.border,
+        opacity: 0.7,
     },
     emptyContainer: {
         marginTop: spacing.xl,
