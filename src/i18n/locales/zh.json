@@ -1363,6 +1363,7 @@
     "emptyConfirmTitle": "清空回收站？",
     "emptyConfirmText": "回收站中的所有笔记及录音将被删除，且无法撤销。",
     "deletedOn": "删除于 {{date}}",
+    "daysLeft_other": "还剩 {{count}} 天",
     "daysLeft": "还剩 {{count}} 天",
     "restored": "笔记已恢复",
     "open": "打开",

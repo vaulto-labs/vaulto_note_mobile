@@ -1363,6 +1363,7 @@
     "emptyConfirmTitle": "ゴミ箱を空にしますか？",
     "emptyConfirmText": "ゴミ箱内のすべてのノートと録音が消去されます。元に戻せません。",
     "deletedOn": "{{date}} に削除",
+    "daysLeft_other": "残り {{count}} 日",
     "daysLeft": "残り {{count}} 日",
     "restored": "ノートを元に戻しました",
     "open": "開く",

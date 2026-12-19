@@ -1368,6 +1368,8 @@
     "emptyConfirmTitle": "ट्रैश खाली करें?",
     "emptyConfirmText": "ट्रैश के सभी नोट्स और रिकॉर्डिंग मिट जाएँगी। इसे वापस नहीं किया जा सकता।",
     "deletedOn": "{{date}} को हटाया",
+    "daysLeft_one": "{{count}} दिन बाकी",
+    "daysLeft_other": "{{count}} दिन बाकी",
     "daysLeft": "{{count}} दिन बाकी",
     "restored": "नोट वापस आ गया",
     "open": "खोलें",

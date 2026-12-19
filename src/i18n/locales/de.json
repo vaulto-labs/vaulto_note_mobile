@@ -1368,6 +1368,8 @@
     "emptyConfirmTitle": "Papierkorb leeren?",
     "emptyConfirmText": "Alle Notizen im Papierkorb und ihre Aufnahmen werden entfernt. Das lässt sich nicht rückgängig machen.",
     "deletedOn": "Gelöscht am {{date}}",
+    "daysLeft_one": "noch {{count}} Tag",
+    "daysLeft_other": "noch {{count}} Tage",
     "daysLeft": "noch {{count}} Tage",
     "restored": "Notiz wiederhergestellt",
     "open": "Öffnen",
