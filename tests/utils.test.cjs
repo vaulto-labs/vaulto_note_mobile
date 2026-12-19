@@ -289,3 +289,45 @@ test('my words: the prompt read back on silence is dropped, real speech with the
     assert.equal(stripPromptEcho('Hello', []), 'Hello');
     assert.equal(stripPromptEcho('Встреча с C++ командой', ['C++', 'Go']), 'Встреча с C++ командой');
 });
+
+const LOCALE_NAMES = ['en', 'ru', 'de', 'es', 'fr', 'pt', 'hi', 'ja', 'zh', 'ar'];
+const localeStrings = (key) => LOCALE_NAMES.map((lang) => {
+    const tree = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, `../src/i18n/locales/${lang}.json`), 'utf8'));
+    return [lang, key.split('.').reduce((node, part) => (node == null ? node : node[part]), tree)];
+});
+const assertInEveryLocale = (keys) => {
+    for (const key of keys) {
+        for (const [lang, value] of localeStrings(key)) {
+            assert.equal(typeof value, 'string', `${lang}: ${key}`);
+            assert.ok(value.trim(), `${lang}: ${key}`);
+            if (lang === 'ar') {
+                // Laid out right to left only when the first strong letter is Arabic.
+                const first = value.replace(/\{\{[^}]*\}\}/g, '').match(/[A-Za-z\u00C0-\u024F\u0600-\u06FF]/);
+                assert.match(first[0], /[\u0600-\u06FF]/, `${lang}: ${key}`);
+            } else if (lang !== 'en') {
+                const en = localeStrings(key)[0][1];
+                assert.notEqual(value, en, `${lang}: ${key} is not translated`);
+            }
+        }
+    }
+};
+
+test('recovery key: the phone unlock is asked when one is set, a warning otherwise', () => {
+    const { recoveryKeyGate, afterDeviceUnlock } = require('../.test-build/utils/recoveryKeyGate.js');
+    assert.equal(recoveryKeyGate(1), 'deviceLock'); // PIN / pattern
+    assert.equal(recoveryKeyGate(3), 'deviceLock'); // strong biometrics
+    assert.equal(recoveryKeyGate(0), 'confirm'); // no screen lock
+    assert.equal(recoveryKeyGate(null), 'confirm'); // could not be read
+    assert.equal(afterDeviceUnlock({ success: true }), 'show');
+    assert.equal(afterDeviceUnlock({ success: false, error: 'user_cancel' }), 'cancel');
+    assert.equal(afterDeviceUnlock({ success: false, error: 'authentication_failed' }), 'cancel');
+    assert.equal(afterDeviceUnlock({ success: false, error: 'lockout' }), 'cancel');
+    assert.equal(afterDeviceUnlock(null), 'cancel');
+    // The lock was removed after the level was read: warn instead of a dead end.
+    assert.equal(afterDeviceUnlock({ success: false, error: 'passcode_not_set' }), 'confirm');
+    assert.equal(afterDeviceUnlock({ success: false, error: 'not_enrolled' }), 'confirm');
+});
+
+test('recovery key warning exists in every language', () => {
+    assertInEveryLocale(['settings.recovery.confirmTitle', 'settings.recovery.confirmNoLock', 'settings.recovery.confirmShow']);
+});

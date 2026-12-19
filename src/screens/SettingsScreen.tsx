@@ -70,6 +70,7 @@ import { CUSTOM_AI_ENABLED, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED, isLocal
 import { getLocalWhisperModelStatus } from '../services/LocalWhisperService';
 import { SearchableLanguageSelector } from '../components/SearchableLanguageSelector';
 import { RecoveryCodeModal } from '../components/RecoveryCodeModal';
+import { afterDeviceUnlock, recoveryKeyGate } from '../utils/recoveryKeyGate';
 import { createStyles } from '../theme/createStyles';
 import { useTheme } from '../theme/ThemeContext';
 import { offsetToRestore, rememberScroll, restoreReached, ScrollMemory } from '../theme/remountScroll';
@@ -521,16 +522,37 @@ export const SettingsScreen = () => {
     } = useEncryption();
 
     // The key is the notes: show it only after the phone's own unlock (fingerprint,
-    // face or PIN) when one is set.
+    // face or PIN) when one is set; without a screen lock, after a plain warning.
     const openRecoveryKey = useCallback(async () => {
-        const { BiometricService } = await import('../services/BiometricService');
-        const LocalAuthentication = await import('expo-local-authentication');
-        const level = await LocalAuthentication.getEnrolledLevelAsync().catch(() => 0);
-        if (level > 0) {
-            const ok = await BiometricService.authenticate(t('settings.recovery.authReason', 'Show your recovery key'));
-            if (!ok) return;
+        const show = () => setShowRecoveryCodeModal(true);
+        const confirmWithoutLock = () => appAlert(
+            t('settings.recovery.confirmTitle', 'Show recovery key?'),
+            t('settings.recovery.confirmNoLock', 'This key gives full access to your notes. This phone has no screen lock, so anyone holding it can see the key. Make sure nobody is looking.'),
+            [
+                { text: t('common.cancel'), style: 'cancel' },
+                { text: t('settings.recovery.confirmShow', 'Show key'), onPress: show },
+            ],
+        );
+        let level: number | null = null;
+        let LocalAuthentication: typeof import('expo-local-authentication') | null = null;
+        try {
+            LocalAuthentication = await import('expo-local-authentication');
+            level = await LocalAuthentication.getEnrolledLevelAsync();
+        } catch {
+            level = null;
         }
-        setShowRecoveryCodeModal(true);
+        if (!LocalAuthentication || recoveryKeyGate(level) === 'confirm') {
+            confirmWithoutLock();
+            return;
+        }
+        const result = await LocalAuthentication.authenticateAsync({
+            promptMessage: t('settings.recovery.authReason', 'Show your recovery key'),
+            cancelLabel: t('common.cancel'),
+            disableDeviceFallback: false,
+        }).catch(() => null);
+        const next = afterDeviceUnlock(result);
+        if (next === 'show') show();
+        else if (next === 'confirm') confirmWithoutLock();
     }, [t]);
     const [overlayKind, setOverlayKind] = useState<'unlock' | 'encrypt'>('unlock');
 
