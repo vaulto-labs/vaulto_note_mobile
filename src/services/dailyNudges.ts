@@ -284,8 +284,13 @@ const tell = (message: string) => {
  * time of this note. Notifications are asked for only after a choice, with the
  * reason. The summary of the day comes with it (the card says so).
  */
-export const offerDailyNudge = (now: Date = new Date()) => {
+/**
+ * "Want a nudge tomorrow?". onAnswered runs for "No, thanks" or a time, not when
+ * the card is closed by system back or a tap outside: that only puts it off.
+ */
+export const offerDailyNudge = (onAnswered: () => void, now: Date = new Date()) => {
     const choose = (time: ClockTime) => {
+        onAnswered();
         void enableDailyNudge(time, { withRecap: true }).then((permission) => {
             if (permission === 'granted') {
                 tell(i18n.t('dailyNudge.set', 'Done: tomorrow at {{time}}. You can change it in Settings.', { time: formatClockTime(time) }));
@@ -299,12 +304,14 @@ export const offerDailyNudge = (now: Date = new Date()) => {
         i18n.t('dailyNudge.title', 'Want a nudge tomorrow?'),
         i18n.t('dailyNudge.body', 'A short reminder to say what’s on your mind: 30 seconds of voice is enough. On days with notes, a summary of the day comes in the evening.'),
         [
-            { text: i18n.t('dailyNudge.notNow', 'No, thanks'), style: 'cancel' },
+            { text: i18n.t('dailyNudge.notNow', 'No, thanks'), style: 'cancel', onPress: onAnswered },
             { text: i18n.t('dailyNudge.sameTime', 'At this time · {{time}}', { time: formatClockTime(sameTime) }), onPress: () => choose(sameTime) },
             { text: i18n.t('dailyNudge.evening', 'Evening · {{time}}', { time: formatClockTime(NUDGE_EVENING) }), onPress: () => choose(NUDGE_EVENING) },
             { text: i18n.t('dailyNudge.morning', 'Morning · {{time}}', { time: formatClockTime(NUDGE_MORNING) }), onPress: () => choose(NUDGE_MORNING) },
         ],
-        { cancelable: true },
+        // Back / a tap outside: closed without an answer (AppAlertHost calls
+        // onDismiss rather than the "No, thanks" button when it is given).
+        { cancelable: true, onDismiss: () => undefined },
     );
 };
 

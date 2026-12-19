@@ -88,16 +88,20 @@ export const AppAlertHost = () => {
         button?.onPress?.();
     };
 
-    // Back / tapping outside: cancel when there is a cancel button, acknowledge a
-    // one-button notice, otherwise only when the caller allowed dismissing.
+    // Back / tapping outside: like Android's own Alert, a dismissable alert with
+    // onDismiss calls it, not the cancel button (a card can tell "No, thanks"
+    // from being closed). Otherwise cancel when there is a cancel button,
+    // acknowledge a one-button notice, or close when the caller allowed it.
     const handleRequestClose = () => {
-        if (cancelButton) {
+        if (current.options?.cancelable && current.options.onDismiss) {
+            dismissCurrent();
+            current.options.onDismiss();
+        } else if (cancelButton) {
             press(cancelButton);
         } else if (buttons.length === 1) {
             press(buttons[0]);
         } else if (current.options?.cancelable) {
             dismissCurrent();
-            current.options.onDismiss?.();
         }
     };
 

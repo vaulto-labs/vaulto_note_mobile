@@ -7,6 +7,8 @@ import { isDailyNudgeOn } from './dailyNudges';
 import { notificationsBlocked } from './notifications';
 import { isMeaningfulNoteText } from '../utils/dailyNudges';
 import {
+    dailyNudgeStillOpen,
+    markDailyNudgeAnswered,
     markReturnPromptShown,
     parseReturnPromptState,
     pickReturnPrompt,
@@ -75,7 +77,7 @@ export async function dueReturnPrompt(): Promise<{ prompt: ReturnPrompt; support
     try {
         await queue;
         const state = parseReturnPromptState(await AsyncStorage.getItem(STORAGE_KEY));
-        const freshNote = state.dailyNudgeOfferedAt === null && lastNoteAt !== null && listLeftAt !== null && lastNoteAt >= listLeftAt;
+        const freshNote = dailyNudgeStillOpen(state) && lastNoteAt !== null && listLeftAt !== null && lastNoteAt >= listLeftAt;
         if (state.successes < 1 && !freshNote) return null;
         const canNudge = freshNote && !(await isDailyNudgeOn().catch(() => true)) && !(await notificationsBlocked());
         const support = await recordButtonSupport();
@@ -91,6 +93,14 @@ export async function dueReturnPrompt(): Promise<{ prompt: ReturnPrompt; support
 /** Call when the prompt is actually put on screen, so it is not repeated. */
 export function returnPromptShown(prompt: ReturnPrompt): Promise<void> {
     return update(state => markReturnPromptShown(state, prompt, Date.now())).catch(() => {});
+}
+
+/**
+ * "No, thanks" or a time was chosen on the reminder card: it is not shown again.
+ * Closing it any other way only puts it off (see utils/returnPrompts.ts).
+ */
+export function dailyNudgeAnswered(): Promise<void> {
+    return update(state => markDailyNudgeAnswered(state, Date.now())).catch(() => {});
 }
 
 export async function pinRecordWidget(): Promise<boolean> {

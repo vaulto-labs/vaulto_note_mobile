@@ -42,7 +42,7 @@ import { noteRecordingStatuses } from '../utils/recordingStatus';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSubscription } from '../context/SubscriptionContext';
 import { appAlert } from '../components/AppAlert';
-import { addRecordTile, askForReview, dueReturnPrompt, notesListLeft, pinRecordWidget, returnPromptShown } from '../services/returnPrompts';
+import { addRecordTile, askForReview, dailyNudgeAnswered, dueReturnPrompt, notesListLeft, pinRecordWidget, returnPromptShown } from '../services/returnPrompts';
 import { offerDailyNudge } from '../services/dailyNudges';
 import { isTabletWindow } from '../utils/tabletWindow';
 import { isShareIntakeActive } from '../services/shareIntake';
@@ -321,7 +321,8 @@ export const NotesListScreen = () => {
         setIsVoiceRecorderVisible(true);
     };
 
-    // Back on the list after the first real note: offer a daily reminder once;
+    // Back on the list after the first real note: offer a daily reminder (closed
+    // without an answer, it comes back on a later day, three times at most);
     // after a transcription, on a later visit, the one-tap record button once;
     // and on a later day ask Google Play for its rating card. Never over the recorder,
     // and never while "Share -> Vaulto" is opening a note: the alert is a global
@@ -340,7 +341,7 @@ export const NotesListScreen = () => {
                     return;
                 }
                 if (due.prompt === 'dailyNudge') {
-                    offerDailyNudge();
+                    offerDailyNudge(() => { void dailyNudgeAnswered(); });
                     return;
                 }
                 appAlert(
