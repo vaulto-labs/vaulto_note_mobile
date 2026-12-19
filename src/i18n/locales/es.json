@@ -1345,6 +1345,7 @@
     "tooLong": "Es demasiado largo para enviarlo de una vez. Prueba con una parte más corta.",
     "tooManyRequests": "Demasiadas solicitudes ahora mismo. Inténtalo de nuevo en un minuto.",
     "requestFailed": "Algo salió mal. Inténtalo de nuevo.",
+    "forbidden": "Esto no está disponible para tu cuenta. Comprueba que has iniciado sesión o inténtalo más tarde.",
     "signInForAI": "Inicia sesión para usar Vaulto AI.",
     "aiEmpty": "La IA no devolvió nada. Inténtalo de nuevo."
   },
@@ -1384,6 +1385,9 @@
     "emptyConfirmTitle": "¿Vaciar la papelera?",
     "emptyConfirmText": "Todas las notas de la papelera y sus grabaciones se borrarán. No se puede deshacer.",
     "deletedOn": "Eliminada el {{date}}",
+    "daysLeft_one": "queda {{count}} día",
+    "daysLeft_many": "quedan {{count}} días",
+    "daysLeft_other": "quedan {{count}} días",
     "daysLeft": "quedan {{count}} días",
     "erasedToday": "Se borra hoy",
     "restored": "Nota restaurada",

@@ -1345,6 +1345,7 @@
     "tooLong": "É longo demais para enviar de uma vez. Tente uma parte menor.",
     "tooManyRequests": "Muitas solicitações agora. Tente novamente em um minuto.",
     "requestFailed": "Algo deu errado. Tente novamente.",
+    "forbidden": "Isso não está disponível para a sua conta. Verifique se você entrou ou tente novamente mais tarde.",
     "signInForAI": "Entre para usar o Vaulto AI.",
     "aiEmpty": "A IA não retornou nada. Tente novamente."
   },
@@ -1384,6 +1385,9 @@
     "emptyConfirmTitle": "Esvaziar a lixeira?",
     "emptyConfirmText": "Todas as notas da lixeira e suas gravações serão apagadas. Não dá para desfazer.",
     "deletedOn": "Excluída em {{date}}",
+    "daysLeft_one": "falta {{count}} dia",
+    "daysLeft_many": "faltam {{count}} dias",
+    "daysLeft_other": "faltam {{count}} dias",
     "daysLeft": "faltam {{count}} dias",
     "erasedToday": "Será apagada hoje",
     "restored": "Nota restaurada",

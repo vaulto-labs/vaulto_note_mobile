@@ -1342,6 +1342,7 @@
     "tooLong": "Das ist zu lang für eine Anfrage. Versuche einen kürzeren Teil.",
     "tooManyRequests": "Gerade zu viele Anfragen. Versuche es in einer Minute erneut.",
     "requestFailed": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
+    "forbidden": "Das ist für dein Konto nicht verfügbar. Prüfe, ob du angemeldet bist, oder versuche es später erneut.",
     "signInForAI": "Melde dich an, um Vaulto AI zu nutzen.",
     "aiEmpty": "Die KI hat nichts zurückgegeben. Bitte versuche es erneut."
   },
@@ -1381,6 +1382,8 @@
     "emptyConfirmTitle": "Papierkorb leeren?",
     "emptyConfirmText": "Alle Notizen im Papierkorb und ihre Aufnahmen werden entfernt. Das lässt sich nicht rückgängig machen.",
     "deletedOn": "Gelöscht am {{date}}",
+    "daysLeft_one": "noch {{count}} Tag",
+    "daysLeft_other": "noch {{count}} Tage",
     "daysLeft": "noch {{count}} Tage",
     "erasedToday": "Wird heute gelöscht",
     "restored": "Notiz wiederhergestellt",

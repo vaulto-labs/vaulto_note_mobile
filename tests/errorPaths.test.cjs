@@ -15,6 +15,7 @@ const { createSessionFetch } = require(`${build}/sessionRetry.js`);
 const { SessionExpiredError, isSessionExpiredError, isServerUnreachableError, isAccountRequiredError, isAccountRequiredAnswer, isAccountRequiredResponse } = require(`${build}/sessionErrors.js`);
 const { accessTokenExpiresAt, expiresWithin, createFreshTokenGetter } = require(`${build}/tokenExpiry.js`);
 const limit = require(`${build}/aiLimitState.js`);
+const { isUsageLimitError } = require(`${build}/usageLimitError.js`);
 const { formatAppDate } = require(`${build}/dateFormat.js`);
 const { isUnreadableNote, summarizeUnlock } = require(`${build}/unreadableNote.js`);
 const { estimateSecondsLeft, roundTimeLeft } = require(`${build}/progressEstimate.js`);
@@ -404,4 +405,35 @@ test('without figures in the refusal, the known balance decides and the length i
     // Not longer after all (another device spent in between): no figures to show.
     assert.equal(recordingOverBalance({ reason: 'transcription_exhausted', remainingSeconds: 120, requestedSeconds: 100 }), null);
     assert.deepEqual(limitDetailOfBody(null), { reason: undefined, remainingSeconds: undefined, requestedSeconds: undefined });
+});
+
+// --- a usage limit vs. any other 403 ------------------------------------------------
+
+test('only the gateway\'s limit refusals count as a usage limit, not every "403"', () => {
+    // Answered by the limit sheet: no error dialog of the screen's own.
+    assert.equal(isUsageLimitError(new limit.UsageLimitError('llm_tokens_exhausted')), true);
+    assert.equal(isUsageLimitError(new limit.UsageLimitError()), true, 'an old server sends no reason');
+    assert.equal(isUsageLimitError('Usage limit reached'), true, 'TranscriptionService on a 403');
+    for (const reason of ['transcription_exhausted', 'llm_tokens_exhausted', 'guest_budget_exhausted', 'guest_unverified']) {
+        assert.equal(isUsageLimitError({ message: 'refused', reason }), true, reason);
+        assert.equal(isUsageLimitError(`Transcription request failed (403): ${reason}`), true, `${reason} in the text`);
+    }
+    assert.equal(isUsageLimitError('Not enough transcription minutes left. Remaining: 12 seconds.'), true);
+    assert.equal(isUsageLimitError('You have reached the trial prompt usage limit.'), true);
+    assert.equal(isUsageLimitError('Free transcription without an account is paused for today. Sign in to keep transcribing.'), true);
+
+    // Ordinary errors with their own words.
+    assert.equal(isUsageLimitError('API Error: 403 - {"error":{"message":"Invalid API key"}}'), false, 'a custom AI key');
+    assert.equal(isUsageLimitError(new Error('LLM API error: 403')), false);
+    assert.equal(isUsageLimitError({ message: 'refused', reason: 'account_required' }), false);
+    assert.equal(isUsageLimitError('Cloud AI permission required.'), false, 'consent');
+    assert.equal(isUsageLimitError('Request failed with status code 403'), false);
+    assert.equal(isUsageLimitError('insufficient_quota'), false);
+    assert.equal(isUsageLimitError(undefined), false);
+    assert.equal(isUsageLimitError(''), false);
+});
+
+test('a 403 that is not a limit reads as plain words, not "Something went wrong"', () => {
+    assert.match(getErrorMessage(new Error('LLM API error: 403')), /available for your account/);
+    assert.match(describeServerStatus(403), /signed in/);
 });

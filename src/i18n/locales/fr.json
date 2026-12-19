@@ -1345,6 +1345,7 @@
     "tooLong": "C’est trop long pour un seul envoi. Essayez avec une partie plus courte.",
     "tooManyRequests": "Trop de demandes en ce moment. Réessayez dans une minute.",
     "requestFailed": "Un problème est survenu. Veuillez réessayer.",
+    "forbidden": "Ce n'est pas disponible pour votre compte. Vérifiez que vous êtes connecté ou réessayez plus tard.",
     "signInForAI": "Connectez-vous pour utiliser Vaulto AI.",
     "aiEmpty": "L’IA n’a rien renvoyé. Veuillez réessayer."
   },
@@ -1384,6 +1385,9 @@
     "emptyConfirmTitle": "Vider la corbeille ?",
     "emptyConfirmText": "Toutes les notes de la corbeille et leurs enregistrements seront effacés. Action irréversible.",
     "deletedOn": "Supprimée le {{date}}",
+    "daysLeft_one": "encore {{count}} jour",
+    "daysLeft_many": "encore {{count}} jours",
+    "daysLeft_other": "encore {{count}} jours",
     "daysLeft": "encore {{count}} jours",
     "erasedToday": "Effacée aujourd’hui",
     "restored": "Note restaurée",
