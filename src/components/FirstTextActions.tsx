@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Text, TouchableOpacity, View } from 'react-native';
+import { Keyboard, Platform, Text, TouchableOpacity, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -46,6 +46,28 @@ const loadState = (): Promise<FirstTextActionsState> => {
     return loading;
 };
 
+/**
+ * The keyboard is up, from the keyboard events themselves. The screen's own
+ * flag goes into `busy` too, but this keeps the strip out of the way however
+ * the editor (a WebView) got focus, and from the first frame: Keyboard.isVisible()
+ * covers a strip that mounts while the keyboard is already open.
+ */
+const useKeyboardUp = (): boolean => {
+    const [up, setUp] = useState(() => Keyboard.isVisible());
+    useEffect(() => {
+        const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+        const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+        const showSub = Keyboard.addListener(showEvent, () => setUp(true));
+        const hideSub = Keyboard.addListener(hideEvent, () => setUp(false));
+        setUp(Keyboard.isVisible());
+        return () => {
+            showSub.remove();
+            hideSub.remove();
+        };
+    }, []);
+    return up;
+};
+
 const saveState = (state: FirstTextActionsState) => {
     cached = state;
     void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)).catch(() => undefined);
@@ -68,6 +90,7 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, reserveEnd, onF
     const insets = useSafeAreaInsets();
     const [state, setState] = useState<FirstTextActionsState | null>(cached);
     const ready = useMemo(() => hasReadyText(plainText), [plainText]);
+    const keyboardUp = useKeyboardUp();
 
     useEffect(() => {
         if (state) return undefined;
@@ -76,7 +99,7 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, reserveEnd, onF
         return () => { active = false; };
     }, [state]);
 
-    const decision = state ? firstTextActionsDecision(state, { noteId, ready, busy }) : null;
+    const decision = state ? firstTextActionsDecision(state, { noteId, ready, busy: busy || keyboardUp }) : null;
     const next = decision?.next;
     useEffect(() => {
         if (!next || next === state) return;
