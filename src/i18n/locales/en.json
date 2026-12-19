@@ -16,7 +16,10 @@
       "audioOnly": "Keep audio only",
       "audioOnlyToast": "Saved · audio only",
       "download": "Transcribe on this phone · download {{size}}"
-    }
+    },
+    "resetConfirmTitle": "Reset cloud AI permission?",
+    "resetConfirmMessage": "Nothing is deleted. The next time a recording or note needs cloud AI, Vaulto will ask for your permission again before sending anything.",
+    "resetConfirmAction": "Reset"
   },
   "common": {
     "settings": "Settings",
@@ -324,7 +327,10 @@
       "requestedGoogle": "Saved on this device. A copy was requested in your Google backup; Vaulto cannot check that backup is on and complete.",
       "onDeviceOnly": "Saved on this device only.",
       "explainRequested": "To be sure you can open your notes on a new phone, save this key yourself too, for example in a password manager. Nobody, including Vaulto, can restore it.",
-      "backupTip": "Turn on a screen lock and Google backup so a copy of this key can also be kept there"
+      "backupTip": "Turn on a screen lock and Google backup so a copy of this key can also be kept there",
+      "confirmTitle": "Show recovery key?",
+      "confirmNoLock": "This key gives full access to your notes. This phone has no screen lock, so anyone holding it can see the key. Make sure nobody is looking.",
+      "confirmShow": "Show key"
     },
     "security": {
       "localProtection": "Local protection",

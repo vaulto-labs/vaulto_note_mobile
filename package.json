@@ -31,7 +31,7 @@
     "test:e2ee": "tsc --ignoreConfig src/crypto/e2ee.ts --target ES2020 --module commonjs --outDir .test-build/crypto --skipLibCheck --esModuleInterop && node tests/e2eeCrypto.test.cjs",
     "test:encryption-lifecycle": "node --test tests/encryptionLifecycle.test.cjs tests/syncStaleWrite.test.cjs tests/offlineKeyLaunch.test.cjs tests/audioCrypto.test.cjs",
     "test:sync-stale-write": "node --test tests/syncStaleWrite.test.cjs",
-    "test:utils": "tsc --ignoreConfig src/utils/checklistScale.ts src/utils/openaiCompat.ts src/utils/errorMessage.ts src/utils/whisperText.ts src/utils/cardPreview.ts src/utils/toolbarLayout.ts --target ES2020 --module commonjs --outDir .test-build/utils --skipLibCheck --esModuleInterop && node tests/utils.test.cjs",
+    "test:utils": "tsc --ignoreConfig src/utils/checklistScale.ts src/utils/openaiCompat.ts src/utils/errorMessage.ts src/utils/whisperText.ts src/utils/cardPreview.ts src/utils/toolbarLayout.ts src/utils/recoveryKeyGate.ts src/utils/voiceDuration.ts --target ES2020 --module commonjs --outDir .test-build/utils --skipLibCheck --esModuleInterop && node tests/utils.test.cjs",
     "test:versions": "tsc --ignoreConfig src/i18n/variantLabels.ts src/utils/textDiff.ts --target ES2020 --module commonjs --outDir .test-build/versions --skipLibCheck --esModuleInterop && node --test tests/versions.test.cjs",
     "test:search": "tsc --ignoreConfig src/utils/noteSearch.ts --target ES2020 --module commonjs --outDir .test-build/search --skipLibCheck --esModuleInterop && node --test tests/noteSearch.test.cjs",
     "test:local-ask": "tsc --ignoreConfig src/utils/localAsk.ts --target ES2020 --module commonjs --outDir .test-build/localAsk --skipLibCheck --esModuleInterop && node --test tests/localAsk.test.cjs",

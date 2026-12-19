@@ -16,7 +16,10 @@
       "audioOnly": "Nur Audio behalten",
       "audioOnlyToast": "Gespeichert · nur Audio",
       "download": "Auf diesem Telefon transkribieren · {{size}} laden"
-    }
+    },
+    "resetConfirmTitle": "Cloud-KI-Erlaubnis zurücksetzen?",
+    "resetConfirmMessage": "Es wird nichts gelöscht. Wenn eine Aufnahme oder Notiz das nächste Mal Cloud-KI braucht, fragt Vaulto erneut um Erlaubnis, bevor etwas gesendet wird.",
+    "resetConfirmAction": "Zurücksetzen"
   },
   "common": {
     "settings": "Einstellungen",
@@ -313,7 +316,10 @@
       "requestedGoogle": "Auf diesem Gerät gespeichert. Eine Kopie wurde in deiner Google-Sicherung angefordert; Vaulto kann nicht prüfen, ob die Sicherung aktiv und abgeschlossen ist.",
       "onDeviceOnly": "Nur auf diesem Gerät gespeichert.",
       "explainRequested": "Damit du deine Notizen sicher auf einem neuen Telefon öffnen kannst, speichere diesen Schlüssel auch selbst, z. B. in einem Passwortmanager. Niemand, auch nicht Vaulto, kann ihn wiederherstellen.",
-      "backupTip": "Aktiviere eine Displaysperre und die Google-Sicherung, damit auch dort eine Kopie dieses Schlüssels liegen kann"
+      "backupTip": "Aktiviere eine Displaysperre und die Google-Sicherung, damit auch dort eine Kopie dieses Schlüssels liegen kann",
+      "confirmTitle": "Wiederherstellungsschlüssel anzeigen?",
+      "confirmNoLock": "Dieser Schlüssel gibt vollen Zugriff auf deine Notizen. Dieses Telefon hat keine Displaysperre, daher kann jeder, der es in der Hand hat, den Schlüssel sehen. Achte darauf, dass niemand zuschaut.",
+      "confirmShow": "Schlüssel anzeigen"
     },
     "resetRecovery": {
       "title": "Verschlüsselter Tresor wurde zurückgesetzt",
