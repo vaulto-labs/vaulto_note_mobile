@@ -1002,8 +1002,10 @@ async function transcribeViaBackend(
 
         if (response.status === 403) {
             if (options.announceLimit !== false) {
-                const { onLimitReached, limitReasonOf } = await import('../utils/limitEvents');
-                onLimitReached.emit(await limitReasonOf(response));
+                // The figures tell "used up" from "longer than what is left" (LimitModal).
+                const { onLimitReached, limitDetailOf } = await import('../utils/limitEvents');
+                const detail = await limitDetailOf(response);
+                onLimitReached.emit(detail.reason, detail);
             }
             return {
                 text: '',
