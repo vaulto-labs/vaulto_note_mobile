@@ -42,6 +42,7 @@ import { generateUUID } from '../utils/uuid';
 import * as ExpoCrypto from 'expo-crypto';
 import { backupKey, removeKeyBackup, restoreKey } from '../services/keyBackup';
 import { clearWidgetSnapshots } from '../widgets/widgetBridge';
+import { settleWithin } from '../utils/requestDeadline';
 
 export type EncryptionStatus = 'loading' | 'uninitialized' | 'locked' | 'ready';
 export type ResetEncryptionResult = { purged: boolean; syncSucceeded: boolean };
@@ -671,7 +672,19 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         // Once the server has answered, the bundle gets the client's usual time: a
         // slow answer must not read as "no valid bundle" and lock a device that holds its key.
         let serverUnreachable = false;
+        // The bundle is asked for together with the state, not after it: on a
+        // network that goes nowhere the two launch waits no longer add up on the
+        // splash screen. Once the server has answered the state, the bundle still
+        // gets the client's usual time (see where it is read below).
+        type BundleAnswer = { bundle: KeyBundle | null } | { error: unknown };
+        let earlyBundle: Promise<BundleAnswer> | null = null;
+        let earlyBundleAt = 0;
         if (!pendingMigrationState || destructiveResetMarker) {
+            earlyBundleAt = Date.now();
+            earlyBundle = e2eeApi.fetchKeyBundle().then(
+                (bundle): BundleAnswer => ({ bundle }),
+                (error): BundleAnswer => ({ error }),
+            );
             try {
                 // An expired access token is renewed by the client and the request
                 // repeated; only a session that could not be renewed throws here.
@@ -1012,7 +1025,22 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             }
 
             try {
-                const serverBundle = await e2eeApi.fetchKeyBundle(serverUnreachable ? LAUNCH_REQUEST_TIMEOUT_MS : undefined);
+                let serverBundle: KeyBundle | null;
+                if (earlyBundle) {
+                    // The state request failed on the way: the bundle gets the
+                    // launch timeout counted from when it was sent, as before.
+                    const answer = serverUnreachable
+                        ? await settleWithin<BundleAnswer>(
+                            earlyBundle,
+                            LAUNCH_REQUEST_TIMEOUT_MS - (Date.now() - earlyBundleAt),
+                            () => ({ error: new Error('Key bundle request timed out (server unreachable)') }),
+                        )
+                        : await earlyBundle;
+                    if ('error' in answer) throw answer.error;
+                    serverBundle = answer.bundle;
+                } else {
+                    serverBundle = await e2eeApi.fetchKeyBundle(serverUnreachable ? LAUNCH_REQUEST_TIMEOUT_MS : undefined);
+                }
                 if (serverBundle && isKeyBundle(serverBundle)) {
                     validServerBundleSeen = true;
                     let hasEncryptedRemoteNotes = false;

@@ -81,3 +81,16 @@ export const installRequestDeadline = (instance: AxiosInstance, graceMs = DEADLI
     instance.defaults.adapter = withRequestDeadline(base, graceMs);
     return instance;
 };
+
+/**
+ * `promise`'s result if it settles within `ms`, else `late()`; the promise goes
+ * on (its result is simply not waited for). Rejections are passed through.
+ */
+export const settleWithin = <T>(promise: Promise<T>, ms: number, late: () => T): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Even with no time left, an answer that is already there wins.
+    const giveUp = new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(late()), Math.max(0, ms));
+    });
+    return Promise.race([promise, giveUp]).finally(() => clearTimeout(timer));
+};

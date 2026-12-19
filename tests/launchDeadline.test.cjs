@@ -147,3 +147,31 @@ test('a launch on a dead network finishes: the check times out and the splash go
     await encryptionCheck;
     assert.equal(encryptionLoading, false);
 });
+
+const { settleWithin } = require(path.join(build, 'requestDeadline.js'));
+
+test('settleWithin: an answer in time wins, a hang gives way, a rejection passes through', async () => {
+    assert.equal(await settleWithin(Promise.resolve('bundle'), 50, () => 'late'), 'bundle');
+    // No time left: an answer already there still wins over "late".
+    assert.equal(await settleWithin(Promise.resolve('bundle'), -100, () => 'late'), 'bundle');
+    const started = Date.now();
+    assert.equal(await settleWithin(new Promise(() => {}), 30, () => 'late'), 'late');
+    assert.ok(Date.now() - started < 500);
+    assert.equal(await settleWithin(new Promise(() => {}), -5, () => 'late'), 'late');
+    await assert.rejects(settleWithin(Promise.reject(new Error('boom')), 50, () => 'late'), /boom/);
+});
+
+// EncryptionContext asks for the state and the bundle together: when the state
+// times out (dead network), the bundle is not given another full timeout.
+test('the launch encryption checks overlap: a dead network costs one timeout, not two', async () => {
+    const client = installRequestDeadline(axios.create({ timeout: 300, adapter: neverAnswers([]) }), 10);
+    const LAUNCH = 60;
+    const started = Date.now();
+    const bundleAt = Date.now();
+    const bundle = client.get('/e2ee/master-key').then((r) => ({ bundle: r.data }), (error) => ({ error }));
+    await client.get('/e2ee/state', { timeout: LAUNCH }).catch(() => null);
+    const answer = await settleWithin(bundle, LAUNCH - (Date.now() - bundleAt), () => ({ error: new Error('late') }));
+    assert.ok('error' in answer);
+    const took = Date.now() - started;
+    assert.ok(took < LAUNCH * 2, `took ${took} ms`);
+});
