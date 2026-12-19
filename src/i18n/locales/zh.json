@@ -16,7 +16,10 @@
       "audioOnly": "只保留音频",
       "audioOnlyToast": "已保存 · 仅音频",
       "download": "在本机转写 · 下载 {{size}}"
-    }
+    },
+    "resetConfirmTitle": "重置云端 AI 许可？",
+    "resetConfirmMessage": "不会删除任何内容。下次录音或笔记需要使用云端 AI 时，Vaulto 会在发送任何内容之前再次征求你的许可。",
+    "resetConfirmAction": "重置"
   },
   "common": {
     "settings": "设置",

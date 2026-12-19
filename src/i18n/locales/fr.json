@@ -16,7 +16,10 @@
       "audioOnly": "Garder l’audio seul",
       "audioOnlyToast": "Sauvegardé · audio seul",
       "download": "Transcrire sur ce téléphone · télécharger {{size}}"
-    }
+    },
+    "resetConfirmTitle": "Réinitialiser l’autorisation de l’IA cloud ?",
+    "resetConfirmMessage": "Rien n’est supprimé. La prochaine fois qu’un enregistrement ou une note aura besoin de l’IA cloud, Vaulto vous redemandera l’autorisation avant d’envoyer quoi que ce soit.",
+    "resetConfirmAction": "Réinitialiser"
   },
   "common": {
     "settings": "Paramètres",

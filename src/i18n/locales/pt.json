@@ -16,7 +16,10 @@
       "audioOnly": "Manter só o áudio",
       "audioOnlyToast": "Salvo · só áudio",
       "download": "Transcrever neste telefone · baixar {{size}}"
-    }
+    },
+    "resetConfirmTitle": "Redefinir a permissão de IA na nuvem?",
+    "resetConfirmMessage": "Nada é apagado. Na próxima vez que uma gravação ou nota precisar de IA na nuvem, a Vaulto pedirá sua permissão de novo antes de enviar qualquer coisa.",
+    "resetConfirmAction": "Redefinir"
   },
   "common": {
     "settings": "Configurações",

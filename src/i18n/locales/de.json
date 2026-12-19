@@ -16,7 +16,10 @@
       "audioOnly": "Nur Audio behalten",
       "audioOnlyToast": "Gespeichert · nur Audio",
       "download": "Auf diesem Telefon transkribieren · {{size}} laden"
-    }
+    },
+    "resetConfirmTitle": "Cloud-KI-Erlaubnis zurücksetzen?",
+    "resetConfirmMessage": "Es wird nichts gelöscht. Wenn eine Aufnahme oder Notiz das nächste Mal Cloud-KI braucht, fragt Vaulto erneut um Erlaubnis, bevor etwas gesendet wird.",
+    "resetConfirmAction": "Zurücksetzen"
   },
   "common": {
     "settings": "Einstellungen",

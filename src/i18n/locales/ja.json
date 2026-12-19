@@ -16,7 +16,10 @@
       "audioOnly": "音声のみ残す",
       "audioOnlyToast": "保存済み · 音声のみ",
       "download": "この端末で文字起こし · {{size}}をダウンロード"
-    }
+    },
+    "resetConfirmTitle": "クラウドAIの許可をリセットしますか？",
+    "resetConfirmMessage": "何も削除されません。次に録音やメモでクラウドAIが必要になったとき、Vaultoは送信する前にもう一度許可を求めます。",
+    "resetConfirmAction": "リセット"
   },
   "common": {
     "settings": "設定",

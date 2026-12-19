@@ -1719,9 +1719,23 @@ export const SettingsScreen = () => {
                     <Row
                         title={t('cloudAIConsent.reset', 'Reset cloud AI permission')}
                         onPress={() => {
-                            void resetCloudAIConsent().then(
-                                () => appAlert(t('cloudAIConsent.resetDone', 'Cloud AI permission reset')),
-                                () => appAlert(t('cloudAIConsent.resetFailed', 'Could not reset cloud AI permission')),
+                            // Says what changes before it does: nothing is deleted, the
+                            // next cloud action simply asks again.
+                            appAlert(
+                                t('cloudAIConsent.resetConfirmTitle', 'Reset cloud AI permission?'),
+                                t('cloudAIConsent.resetConfirmMessage', 'Nothing is deleted. The next time a recording or note needs cloud AI, Vaulto will ask for your permission again before sending anything.'),
+                                [
+                                    { text: t('common.cancel'), style: 'cancel' },
+                                    {
+                                        text: t('cloudAIConsent.resetConfirmAction', 'Reset'),
+                                        onPress: () => {
+                                            void resetCloudAIConsent().then(
+                                                () => appAlert(t('cloudAIConsent.resetDone', 'Cloud AI permission reset')),
+                                                () => appAlert(t('cloudAIConsent.resetFailed', 'Could not reset cloud AI permission')),
+                                            );
+                                        },
+                                    },
+                                ],
                             );
                         }}
                     />

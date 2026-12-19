@@ -16,7 +16,10 @@
       "audioOnly": "Guardar solo el audio",
       "audioOnlyToast": "Guardado · solo audio",
       "download": "Transcribir en este teléfono · descargar {{size}}"
-    }
+    },
+    "resetConfirmTitle": "¿Restablecer el permiso de IA en la nube?",
+    "resetConfirmMessage": "No se borra nada. La próxima vez que una grabación o nota necesite IA en la nube, Vaulto volverá a pedirte permiso antes de enviar nada.",
+    "resetConfirmAction": "Restablecer"
   },
   "common": {
     "settings": "Ajustes",

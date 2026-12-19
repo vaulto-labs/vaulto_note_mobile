@@ -331,3 +331,11 @@ test('recovery key: the phone unlock is asked when one is set, a warning otherwi
 test('recovery key warning exists in every language', () => {
     assertInEveryLocale(['settings.recovery.confirmTitle', 'settings.recovery.confirmNoLock', 'settings.recovery.confirmShow']);
 });
+
+test('cloud AI permission reset is explained before it happens, in every language', () => {
+    assertInEveryLocale(['cloudAIConsent.resetConfirmTitle', 'cloudAIConsent.resetConfirmMessage', 'cloudAIConsent.resetConfirmAction']);
+    const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/screens/SettingsScreen.tsx'), 'utf8');
+    const confirm = src.indexOf("'cloudAIConsent.resetConfirmTitle'");
+    const reset = src.indexOf('resetCloudAIConsent()');
+    assert.ok(confirm > 0 && reset > confirm, 'the reset runs only from the confirmation');
+});

@@ -16,7 +16,10 @@
       "audioOnly": "Keep audio only",
       "audioOnlyToast": "Saved · audio only",
       "download": "Transcribe on this phone · download {{size}}"
-    }
+    },
+    "resetConfirmTitle": "Reset cloud AI permission?",
+    "resetConfirmMessage": "Nothing is deleted. The next time a recording or note needs cloud AI, Vaulto will ask for your permission again before sending anything.",
+    "resetConfirmAction": "Reset"
   },
   "common": {
     "settings": "Settings",
