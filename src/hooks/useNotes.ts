@@ -36,6 +36,7 @@ import { listSearchTerms, matchesListQuery } from '../utils/noteSearch';
 import { plainVariantTitle } from '../i18n/variantLabels';
 import { sanitizeStepLabel } from '../i18n/variantLabels';
 import { nextContentUpdatedAt } from '../utils/contentDate';
+import { noteWritten } from '../services/noteActivity';
 import { createKeyedQueue, updateFromLatest } from '../utils/noteWriteQueue';
 
 // Writes to one note run one at a time, whoever issues them (an editor, the
@@ -591,6 +592,8 @@ export const useNotes = () => {
                 timestamps,
             });
             await refreshFromLocal();
+            // A note restored from the trash is not one written today.
+            if (!timestamps) noteWritten(`${titleToUse}\n${richContentToPlainText(contentToUse)}\n${audio?.transcription ?? ''}`);
 
             // Schedule auto-sync
             syncService.scheduleAutoSync();
@@ -740,6 +743,10 @@ export const useNotes = () => {
                 pending_server_delete: pendingServerDelete,
             };
             await saveNoteLocal(userId, updatedLocal);
+            // The daily reminder and the summary of the day: only a change of what the note says.
+            if (contentUpdatedAt !== existing.content_updated_at) {
+                noteWritten(`${titleToUse}\n${richContentToPlainText(contentToUse)}\n${transcription ?? ''}`);
+            }
             return updatedLocal;
         } catch (err) {
             setError('Failed to update note');

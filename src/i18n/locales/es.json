@@ -1408,9 +1408,16 @@
     "reminderBody": "Recordatorio de tu nota",
     "protectedReminder": "Recordatorio de una nota protegida",
     "askTitle": "¿Permitir notificaciones?",
-    "askReminder": "Para que el recordatorio suene a la hora de la tarea. Vaulto solo te avisa de los recordatorios que pongas y del resumen semanal si lo activas.",
-    "askDigest": "Para que el resumen semanal llegue el domingo por la tarde. Vaulto solo te avisa de él y de los recordatorios que pongas.",
-    "askContinue": "Continuar"
+    "askReminder": "Para que el recordatorio suene a la hora de la tarea. Vaulto solo te avisa de lo que activas: recordatorios de tareas, el recordatorio diario y los resúmenes.",
+    "askDigest": "Para que el resumen semanal llegue el domingo por la tarde. Vaulto solo te avisa de lo que activas: resúmenes, recordatorios de tareas y el recordatorio diario.",
+    "askContinue": "Continuar",
+    "exactTitle": "¿Avisar a la hora exacta?",
+    "exactText": "Android puede entregar este recordatorio hasta una hora después de las {{time}}. Para que suene a su hora, permite Vaulto en «Alarmas y recordatorios». Puedes cambiarlo más tarde en Ajustes de Android → Aplicaciones → Vaulto.",
+    "exactAllow": "Abrir ajustes",
+    "dailyChannel": "Recordatorio diario",
+    "recapChannel": "Resumen del día",
+    "askDaily": "Para que el recordatorio diario llegue a la hora que elegiste. Vaulto solo te avisa de lo que activas: este recordatorio, los de tareas y los resúmenes.",
+    "askRecap": "Para que el resumen del día llegue por la tarde los días con notas. Vaulto solo te avisa de lo que activas: resúmenes, recordatorios de tareas y el recordatorio diario."
   },
   "digest": {
     "title": "Tu semana en notas",
@@ -1873,5 +1880,29 @@
       "large": "Grande"
     },
     "errorSignIn": "Para crear un widget con palabras mediante Vaulto AI necesitas una cuenta. Inicia sesión, elige una plantilla abajo (sin IA) o descarga la IA del teléfono en Ajustes."
+  },
+  "dailyNudge": {
+    "title": "¿Te lo recuerdo mañana?",
+    "body": "Un breve recordatorio para decir lo que tienes en mente: bastan 30 segundos de voz. Los días con notas, por la tarde llega un resumen del día.",
+    "morning": "Por la mañana · {{time}}",
+    "evening": "Por la tarde · {{time}}",
+    "sameTime": "A esta hora · {{time}}",
+    "notNow": "No, gracias",
+    "set": "Listo: mañana a las {{time}}. Puedes cambiarlo en Ajustes.",
+    "notify1": "¿Qué tienes en mente hoy?",
+    "notify2": "¿Una idea? Dila: Vaulto la anota.",
+    "notify3": "30 segundos: ¿qué importa hoy?",
+    "notifyBody": "Toca para grabar una nota de voz.",
+    "pausedToast": "Recordatorio diario en pausa: los últimos 3 no se abrieron. Puedes volver a activarlo en Ajustes.",
+    "settingTitle": "Recordatorio diario",
+    "settingDesc": "Cada día a las {{time}} · toca para cambiar",
+    "settingPaused": "En pausa: 3 recordatorios seguidos sin abrir",
+    "settingOff": "Un aviso para decir lo que tienes en mente"
+  },
+  "dayRecap": {
+    "title": "Tu día en notas",
+    "body": "Lo principal y las tareas pendientes de hoy.",
+    "settingTitle": "Resumen del día",
+    "settingDesc": "Por la tarde, solo los días con notas"
   }
 }

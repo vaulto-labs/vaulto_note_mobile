@@ -1400,9 +1400,16 @@
     "reminderBody": "来自笔记的提醒",
     "protectedReminder": "来自受保护笔记的提醒",
     "askTitle": "允许通知？",
-    "askReminder": "这样提醒才能在任务时间响起。Vaulto 只会通知你设置的提醒，以及你开启后的每周总结。",
-    "askDigest": "这样每周总结才能在周日晚上送达。Vaulto 只会通知每周总结和你设置的提醒。",
-    "askContinue": "继续"
+    "askReminder": "这样提醒才能在任务时间响起。Vaulto 只通知你开启的内容：任务提醒、每日提醒和总结。",
+    "askDigest": "这样每周总结才能在周日晚上送达。Vaulto 只通知你开启的内容：总结、任务提醒和每日提醒。",
+    "askContinue": "继续",
+    "exactTitle": "准时提醒？",
+    "exactText": "Android 可能会在 {{time}} 之后最多一小时才送达此提醒。若要准时响起，请在“闹钟和提醒”中允许 Vaulto。之后可在 Android 设置 → 应用 → Vaulto 中更改。",
+    "exactAllow": "打开设置",
+    "dailyChannel": "每日提醒",
+    "recapChannel": "今日总结",
+    "askDaily": "这样每日提醒才能在你选的时间送达。Vaulto 只通知你开启的内容：这个提醒、任务提醒和总结。",
+    "askRecap": "这样在有笔记的日子，今日总结会在晚上送达。Vaulto 只通知你开启的内容：总结、任务提醒和每日提醒。"
   },
   "digest": {
     "title": "你这一周的笔记",
@@ -1855,5 +1862,29 @@
       "large": "大"
     },
     "errorSignIn": "使用 Vaulto AI 通过文字创建小组件需要账户。请登录、选择下方的模板（无需 AI），或在设置中下载手机端 AI。"
+  },
+  "dailyNudge": {
+    "title": "明天提醒你？",
+    "body": "一个简短的提醒，说说你在想什么：语音 30 秒就够。有笔记的日子，晚上会收到今日总结。",
+    "morning": "早上 · {{time}}",
+    "evening": "晚上 · {{time}}",
+    "sameTime": "这个时间 · {{time}}",
+    "notNow": "不用了",
+    "set": "好了：明天 {{time}}。可在设置中更改。",
+    "notify1": "今天在想什么？",
+    "notify2": "有想法？说出来，Vaulto 帮你记下。",
+    "notify3": "30 秒：今天最重要的是什么？",
+    "notifyBody": "点按录制语音笔记。",
+    "pausedToast": "每日提醒已暂停：最近 3 条都没有打开。可在设置中重新开启。",
+    "settingTitle": "每日提醒",
+    "settingDesc": "每天 {{time}} · 点按更改",
+    "settingPaused": "已暂停：连续 3 条提醒未打开",
+    "settingOff": "提醒你说说在想什么"
+  },
+  "dayRecap": {
+    "title": "你今天的笔记",
+    "body": "今天的要点和未完成的任务。",
+    "settingTitle": "今日总结",
+    "settingDesc": "晚上，仅在有笔记的日子"
   }
 }
