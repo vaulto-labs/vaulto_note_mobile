@@ -84,7 +84,7 @@ const loadAuth = () => {
         './authClient': { default: { post: async () => ({}) } },
         './client': { default: client },
         '../utils/env': { AUTH_AUDIENCE: 'mobile', API_URL: 'https://api.test' },
-        axios: { default: {} },
+        axios: { default: { create: () => ({}) } },
         '@react-native-async-storage/async-storage': {
             default: {
                 getItem: async (k) => (stored.has(k) ? stored.get(k) : null),
@@ -93,6 +93,7 @@ const loadAuth = () => {
             },
         },
         '../utils/guestIntegrity': { integrityChallengeOf: () => null },
+        '../utils/requestDeadline': { installRequestDeadline: (instance) => instance },
         '../utils/guestSignupCooldown': cooldown,
         '../services/guestAttestation': { canAttestGuest: false, attestGuest: async () => ({}) },
     };
