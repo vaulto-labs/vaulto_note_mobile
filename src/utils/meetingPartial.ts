@@ -6,6 +6,8 @@
  * text where the marker is. Pure: no React, storage or i18n.
  */
 
+import { isUsageLimitError } from './usageLimitError';
+
 /** A run of missing parts, `from`..`to` inclusive, and the exact marker line put in the note for it. */
 export interface MeetingGap {
     from: number;
@@ -66,8 +68,9 @@ export const meetingGapLabel = (from: number, to: number, spans: { start: number
 export const meetingGapReason = (error: string | undefined, errorKind: string | undefined, modelRequiredError?: string): MeetingGapReason => {
     if (errorKind === 'network') return 'network';
     if (error && modelRequiredError && error === modelRequiredError) return 'model';
+    // Only a real limit refusal: the gateway and custom servers answer 403 for other reasons too.
+    if (isUsageLimitError(error)) return 'limit';
     const raw = (error || '').toLowerCase();
-    if (/403|usage limit|transcription_exhausted|quota|trial limit|not enough transcription minutes|credit/.test(raw)) return 'limit';
     if (/network|timed out|timeout|offline|connection/.test(raw)) return 'network';
     return 'error';
 };
