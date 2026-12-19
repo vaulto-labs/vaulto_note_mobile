@@ -440,3 +440,39 @@ test('"Could not verify the cloud AI provider" offline follows errorKind into th
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Transcription disabled' }), false);
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'insufficient_quota' }), false);
 });
+
+// --- "longer than the minutes left" is not "minutes used up" (2026-12-19) ---------
+
+const { limitDetailOfBody, recordingOverBalance } = require(`${build}/transcriptionLimit.js`);
+
+test('a recording longer than the balance is told apart from a used-up balance', () => {
+    // The gateway's body for 2 of 3 free minutes left and a 4-minute recording.
+    const longer = limitDetailOfBody({
+        detail: 'Not enough transcription minutes left. Remaining: 120 seconds.',
+        code: 'transcription_exhausted',
+        meta: { reason: 'transcription_exhausted', remaining_seconds: 120, requested_seconds: 230, plan: 'free' },
+    });
+    assert.deepEqual(longer, { reason: 'transcription_exhausted', remainingSeconds: 120, requestedSeconds: 230 });
+    assert.deepEqual(recordingOverBalance(longer), { left: '2', length: 4 });
+
+    // Nothing left: the old "used up" copy stays.
+    const usedUp = limitDetailOfBody({ code: 'transcription_exhausted', meta: { reason: 'transcription_exhausted', remaining_seconds: 0, plan: 'free' } });
+    assert.equal(recordingOverBalance(usedUp), null);
+    // Under a minute left is not "0 min".
+    assert.deepEqual(recordingOverBalance({ reason: 'transcription_exhausted', remainingSeconds: 40, requestedSeconds: 95 }), { left: '<1', length: 2 });
+    // The shown length is never at or under what is left.
+    assert.deepEqual(recordingOverBalance({ reason: 'transcription_exhausted', remainingSeconds: 179, requestedSeconds: 181 }), { left: '2', length: 4 });
+});
+
+test('without figures in the refusal, the known balance decides and the length is left out', () => {
+    const bare = limitDetailOfBody({ detail: 'Not enough transcription minutes left.', code: 'transcription_exhausted' });
+    assert.deepEqual(recordingOverBalance(bare, 150), { left: '2', length: null });
+    assert.equal(recordingOverBalance(bare, 0), null);
+    assert.equal(recordingOverBalance(bare, undefined), null);
+    // Other refusals are not about the recording's length.
+    assert.equal(recordingOverBalance({ reason: 'guest_budget_exhausted', remainingSeconds: 120 }), null);
+    assert.equal(recordingOverBalance({ reason: 'llm_tokens_exhausted', remainingSeconds: 120 }), null);
+    // Not longer after all (another device spent in between): no figures to show.
+    assert.equal(recordingOverBalance({ reason: 'transcription_exhausted', remainingSeconds: 120, requestedSeconds: 100 }), null);
+    assert.deepEqual(limitDetailOfBody(null), { reason: undefined, remainingSeconds: undefined, requestedSeconds: undefined });
+});

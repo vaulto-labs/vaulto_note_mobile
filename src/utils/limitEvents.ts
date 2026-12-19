@@ -3,7 +3,9 @@
  * `guest_budget_exhausted` when the shared guest pool is used up rather than
  * the person's own minutes.
  */
-type LimitEventListener = (reason?: string) => void;
+import { limitDetailOfBody, type LimitDetail } from './transcriptionLimit';
+
+type LimitEventListener = (reason?: string, detail?: LimitDetail) => void;
 
 /** The `meta.reason` of a 403 response, if the body has one. */
 export const limitReasonOf = async (response: Response): Promise<string | undefined> => {
@@ -13,6 +15,19 @@ export const limitReasonOf = async (response: Response): Promise<string | undefi
         return typeof reason === 'string' ? reason : undefined;
     } catch {
         return undefined;
+    }
+};
+
+/**
+ * The reason with the figures of a transcription refusal (`remaining_seconds`,
+ * `requested_seconds`): "minutes used up" and "this recording is longer than
+ * what is left" share one code (utils/transcriptionLimit).
+ */
+export const limitDetailOf = async (response: Response): Promise<LimitDetail> => {
+    try {
+        return limitDetailOfBody(await response.clone().json());
+    } catch {
+        return {};
     }
 };
 
@@ -30,14 +45,14 @@ class LimitEventEmitter {
         };
     }
 
-    public emit(reason?: string) {
+    public emit(reason?: string, detail?: LimitDetail) {
         const now = Date.now();
         // Parallel requests refused together (a batch, a retry) announce it once.
         if (this.last && this.last.reason === reason && now - this.last.at < REPEAT_WINDOW_MS) return;
         this.last = { reason, at: now };
         this.listeners.forEach(listener => {
             try {
-                listener(reason);
+                listener(reason, detail);
             } catch (e) {
                 console.error('[LimitEventEmitter] Listener error:', e);
             }
