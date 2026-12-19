@@ -42,6 +42,7 @@ import { generateUUID } from '../utils/uuid';
 import * as ExpoCrypto from 'expo-crypto';
 import { backupKey, removeKeyBackup, restoreKey } from '../services/keyBackup';
 import { clearWidgetSnapshots } from '../widgets/widgetBridge';
+import { settleWithin } from '../utils/requestDeadline';
 
 export type EncryptionStatus = 'loading' | 'uninitialized' | 'locked' | 'ready';
 export type ResetEncryptionResult = { purged: boolean; syncSucceeded: boolean };
@@ -89,6 +90,20 @@ const EncryptionContext = createContext<EncryptionContextType | undefined>(undef
  * the key and mode stored on the device are used, as with no network at all.
  */
 const LAUNCH_REQUEST_TIMEOUT_MS = 5000;
+/**
+ * When a deferred key check (the server answered the state, not the bundle) asks
+ * again on its own; after that, on coming back to the app or to the network.
+ */
+const DEFERRED_KEY_CHECK_RETRY_MS = [1500, 5000];
+
+type DeferredKeyCheck = {
+    userId: string;
+    /** Releases the SyncService hold: uploads run again. */
+    release: () => void;
+    timers: ReturnType<typeof setTimeout>[];
+    unsubscribe: Array<() => void>;
+    inFlight: boolean;
+};
 const clampProgress = (value: number): number => Math.max(0, Math.min(100, value));
 const createProgressReporter = (onProgress?: EncryptionProgressCallback): EncryptionProgressCallback => {
     let lastProgress = 0;
@@ -126,6 +141,11 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     const encryptionMigrationInFlightRef = useRef(false);
     const disableTransitionInFlightRef = useRef(false);
     const encryptionReconciliationInFlightRef = useRef<Promise<void> | null>(null);
+    // A launch check that got the server state but not its key bundle, on a
+    // device that holds the key of that same generation (see loadStateInner):
+    // the key stays open, uploads wait, and the bundle is asked for again.
+    const deferredKeyCheckRef = useRef<DeferredKeyCheck | null>(null);
+    const loadStateRef = useRef<() => Promise<void>>(async () => {});
     const persistMasterKey = useCallback(async (currentUserId: string, key: Uint8Array) => {
         const hex = bytesToHex(key);
         await storage.setStoredMasterKey(currentUserId, hex);
@@ -144,6 +164,24 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         } catch (error) {
             console.warn('[Encryption] Failed to restore master key:', error);
             return false;
+        }
+    }, []);
+
+    // The key this device keeps for the account, if it belongs to the key bundle
+    // stored with it (the generation this device last used). Nothing else is read.
+    const readDeviceHeldKey = useCallback(async (currentUserId: string): Promise<Uint8Array | null> => {
+        try {
+            const [storedBundle, storedKey] = await Promise.all([
+                storage.getKeyBundle(currentUserId),
+                storage.getStoredMasterKey(currentUserId),
+            ]);
+            if (!storedKey || !storedBundle || !isKeyBundle(storedBundle)) return null;
+            const keyBytes = hexToBytes(storedKey);
+            if (storedBundle.key_id && keyIdFromMasterKey(keyBytes) !== storedBundle.key_id) return null;
+            return keyBytes;
+        } catch (error) {
+            console.warn('[Encryption] Could not read the key kept on this device:', error);
+            return null;
         }
     }, []);
 
@@ -575,7 +613,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         clearEncryptionTransitionToken,
     ]);
 
-    const loadStateInner = useCallback(async () => {
+    const loadStateInner = useCallback(async (
+        holdSyncForKeyCheck: () => void,
+        deferKeyCheck: () => void,
+    ) => {
         setStatus('loading');
         // A key shown for another account (or a guest) must not follow into this one.
         setRecoveryCode(null);
@@ -635,6 +676,30 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             return;
         }
 
+        // Open the notes with the key this device keeps, without waiting for the
+        // server. Offline, or on a network that goes nowhere, the requests below
+        // take seconds to fail, and until then encrypted notes stayed hidden: only
+        // voice cards and unencrypted notes were listed. The key is used to read
+        // only: syncs that upload wait until the server state has been checked,
+        // and every decision below (the key changed or encryption was turned off
+        // on another device, a vault reset, a mismatched bundle) still preserves
+        // local rows and clears or replaces the key as before. Journaled reset and
+        // rescue states keep their own handling.
+        let deviceHeldKey: Uint8Array | null = null;
+        if (
+            storedCryptoMode === 'e2ee'
+            && !destructiveResetMarker
+            && !storedResetRecoveryPending
+            && !remoteDisableRescuePending
+            && !(await storage.getSyncResetBlocked(userId))
+        ) {
+            deviceHeldKey = await readDeviceHeldKey(userId);
+            if (deviceHeldKey) {
+                holdSyncForKeyCheck();
+                setMasterKey(deviceHeldKey);
+            }
+        }
+
         const blockSyncForServerRollback = async (message: string) => {
             console.error(message);
             await storage.setSyncEnabled(false, userId);
@@ -671,7 +736,24 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         // Once the server has answered, the bundle gets the client's usual time: a
         // slow answer must not read as "no valid bundle" and lock a device that holds its key.
         let serverUnreachable = false;
+        // What the server's state said about the key generation, next to the one
+        // this device last used (for a bundle request that fails, below).
+        let serverKeyEpoch: number | null = null;
+        let serverInTransition = false;
+        let localEpochAtCheck = 0;
+        // The bundle is asked for together with the state, not after it: on a
+        // network that goes nowhere the two launch waits no longer add up on the
+        // splash screen. Once the server has answered the state, the bundle still
+        // gets the client's usual time (see where it is read below).
+        type BundleAnswer = { bundle: KeyBundle | null } | { error: unknown };
+        let earlyBundle: Promise<BundleAnswer> | null = null;
+        let earlyBundleAt = 0;
         if (!pendingMigrationState || destructiveResetMarker) {
+            earlyBundleAt = Date.now();
+            earlyBundle = e2eeApi.fetchKeyBundle().then(
+                (bundle): BundleAnswer => ({ bundle }),
+                (error): BundleAnswer => ({ error }),
+            );
             try {
                 // An expired access token is renewed by the client and the request
                 // repeated; only a session that could not be renewed throws here.
@@ -681,6 +763,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 if (serverState) {
                     serverEncMode = serverState.enc_mode;
                     const localEpoch = await storage.getKeyEpoch(userId);
+                    serverKeyEpoch = serverState.key_epoch;
+                    serverInTransition = !!serverState.transition_state;
+                    localEpochAtCheck = localEpoch;
 
                     if (serverState.transition_state && !serverState.transition_owned) {
                         // A token left by an older local operation must never
@@ -807,6 +892,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                                 setCryptoMode('e2ee');
                                 setMode('e2ee');
                                 await storage.setCryptoMode('e2ee', userId);
+                                const retainedKey = getMasterKey();
+                                if (retainedKey) setRecoveryCode(recoveryCodeFromMasterKey(retainedKey));
                                 setSyncUnlocked(hasMasterKey());
                                 setStatus(hasMasterKey() ? 'ready' : 'locked');
                             } finally {
@@ -1002,6 +1089,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
         let activeBundle: KeyBundle | null = null;
         let validServerBundleSeen = false;
+        // The bundle request failed (network, timeout, 5xx, a session not renewed
+        // in time), as opposed to the server answering "no bundle".
+        let bundleRequestFailed = false;
         const syncResetBlocked = await storage.getSyncResetBlocked(userId);
         if (syncResetBlocked) {
             await storage.removeKeyBundle(userId);
@@ -1012,7 +1102,22 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             }
 
             try {
-                const serverBundle = await e2eeApi.fetchKeyBundle(serverUnreachable ? LAUNCH_REQUEST_TIMEOUT_MS : undefined);
+                let serverBundle: KeyBundle | null;
+                if (earlyBundle) {
+                    // The state request failed on the way: the bundle gets the
+                    // launch timeout counted from when it was sent, as before.
+                    const answer = serverUnreachable
+                        ? await settleWithin<BundleAnswer>(
+                            earlyBundle,
+                            LAUNCH_REQUEST_TIMEOUT_MS - (Date.now() - earlyBundleAt),
+                            () => ({ error: new Error('Key bundle request timed out (server unreachable)') }),
+                        )
+                        : await earlyBundle;
+                    if ('error' in answer) throw answer.error;
+                    serverBundle = answer.bundle;
+                } else {
+                    serverBundle = await e2eeApi.fetchKeyBundle(serverUnreachable ? LAUNCH_REQUEST_TIMEOUT_MS : undefined);
+                }
                 if (serverBundle && isKeyBundle(serverBundle)) {
                     validServerBundleSeen = true;
                     let hasEncryptedRemoteNotes = false;
@@ -1069,6 +1174,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                     }
                 }
             } catch (error) {
+                bundleRequestFailed = true;
                 console.warn('[Encryption] Failed to fetch key bundle from server:', error);
             }
 
@@ -1076,7 +1182,36 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             // cached bundle must never substitute for a missing/invalid server
             // bundle. It might belong to a losing concurrent setup or an older
             // generation. Lock and retry the authoritative fetch instead.
-            if (serverEncMode === 'e2ee' && !validServerBundleSeen) {
+            //
+            // One exception, for a request that failed rather than an answer:
+            // the server confirmed the very generation this device holds the key
+            // of (same key epoch, no transition), and that key belongs to the
+            // bundle stored with it. Locking it out of its own notes for a lost
+            // request helps nobody; the key stays open, uploads wait as at launch,
+            // and the bundle is asked for again (deferKeyCheck). A different
+            // epoch or key_id, no bundle, or any other answer decides as before.
+            const openKey = getMasterKey();
+            const canDeferKeyCheck = serverEncMode === 'e2ee'
+                && !validServerBundleSeen
+                && bundleRequestFailed
+                && !serverUnreachable
+                && !serverInTransition
+                && !pendingMigrationState
+                && localEpochAtCheck > 0
+                && serverKeyEpoch === localEpochAtCheck
+                && !!deviceHeldKey
+                && !!openKey
+                && !!localBundle
+                && isKeyBundle(localBundle)
+                && !!localBundle.key_id
+                && keyIdFromMasterKey(deviceHeldKey) === localBundle.key_id
+                && keyIdFromMasterKey(openKey) === localBundle.key_id;
+            if (canDeferKeyCheck) {
+                console.warn('[Encryption] Key bundle unavailable for the confirmed key generation; keeping the device key, uploads wait for the check.');
+                activeBundle = localBundle;
+                setHasRemoteKeyBundle(true);
+                deferKeyCheck();
+            } else if (serverEncMode === 'e2ee' && !validServerBundleSeen) {
                 activeBundle = null;
                 setHasRemoteKeyBundle(false);
             }
@@ -1147,6 +1282,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
                 if (accountIsE2EE) {
                     console.log('[Encryption] Account is e2ee and key is missing. Entering locked state.');
+                    // Nothing opened at launch stays in memory once locked.
+                    clearMasterKey();
                     // Ensure encryptForSync() refuses to emit plaintext while locked.
                     await storage.setCryptoMode('e2ee', userId);
                     setCryptoMode('e2ee');
@@ -1164,7 +1301,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 // Broken/legacy partial transition: the account requires E2EE
                 // but no bundle is available. Never fall back to ready/local,
                 // which would repeatedly attempt plaintext uploads. The reset
-                // action remains available from the locked banner.
+                // action remains available from the locked banner. A key opened
+                // at launch is not kept: the server has no bundle to check it by.
+                clearMasterKey();
                 await storage.setCryptoMode('e2ee', userId);
                 setCryptoMode('e2ee');
                 setMode('e2ee');
@@ -1186,12 +1325,130 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         isAuthenticated,
         isGuest,
         restoreMasterKey,
+        readDeviceHeldKey,
         prepareForRemoteKeyGeneration,
         scheduleDatabaseInit,
         completeEncryptionMigration,
         finalizeDestructiveResetLocally,
         clearEncryptionTransitionToken,
     ]);
+
+    // Ends a deferred key check (only `entry`, when given): its retries and
+    // listeners stop and uploads held for it run.
+    const stopDeferredKeyCheck = useCallback((entry?: DeferredKeyCheck) => {
+        const current = deferredKeyCheckRef.current;
+        if (!current || (entry && entry !== current)) return;
+        deferredKeyCheckRef.current = null;
+        current.timers.forEach(clearTimeout);
+        current.unsubscribe.forEach((unsubscribe) => {
+            try { unsubscribe(); } catch { /* already gone */ }
+        });
+        current.release();
+    }, []);
+
+    // Asks the server again for the state and bundle a launch check could not
+    // finish. The same generation with a bundle for the open key ends the wait;
+    // any other answer is decided by the full check (loadState), exactly as at
+    // launch. A failed request keeps waiting for the next occasion.
+    const recheckDeferredKey = useCallback(async (entry: DeferredKeyCheck) => {
+        if (deferredKeyCheckRef.current !== entry || entry.inFlight) return;
+        entry.inFlight = true;
+        try {
+            const forUser = entry.userId;
+            const [transitionToken, localEpoch, storedGeneration] = await Promise.all([
+                storage.getEncryptionTransitionToken(forUser),
+                storage.getKeyEpoch(forUser),
+                storage.getVaultGeneration(forUser),
+            ]);
+            const [serverState, serverBundle] = await Promise.all([
+                e2eeApi.fetchState(transitionToken, LAUNCH_REQUEST_TIMEOUT_MS),
+                e2eeApi.fetchKeyBundle(LAUNCH_REQUEST_TIMEOUT_MS),
+            ]);
+            if (deferredKeyCheckRef.current !== entry) return;
+            const openKey = getMasterKey();
+            const confirmed = !!serverState
+                && serverState.enc_mode === 'e2ee'
+                && !serverState.transition_state
+                && localEpoch > 0
+                && serverState.key_epoch === localEpoch
+                && serverState.vault_generation === storedGeneration
+                && !!serverBundle
+                && isKeyBundle(serverBundle)
+                && !!serverBundle.key_id
+                && !!openKey
+                && keyIdFromMasterKey(openKey) === serverBundle.key_id;
+            if (confirmed && serverBundle) {
+                console.log('[Encryption] Deferred key check confirmed the device key.');
+                await storage.setKeyBundle(forUser, serverBundle);
+                setBundle(serverBundle);
+                setHasRemoteKeyBundle(true);
+                stopDeferredKeyCheck(entry);
+                return;
+            }
+            console.log('[Encryption] Deferred key check got another answer; reloading the encryption state.');
+            let reconciliation = encryptionReconciliationInFlightRef.current;
+            if (!reconciliation) {
+                reconciliation = loadStateRef.current();
+                encryptionReconciliationInFlightRef.current = reconciliation;
+            }
+            try {
+                await reconciliation;
+            } finally {
+                if (encryptionReconciliationInFlightRef.current === reconciliation) {
+                    encryptionReconciliationInFlightRef.current = null;
+                }
+            }
+        } catch (error) {
+            console.warn('[Encryption] Deferred key check failed; uploads keep waiting:', error);
+        } finally {
+            entry.inFlight = false;
+        }
+    }, [stopDeferredKeyCheck]);
+
+    // Starts (or keeps) a deferred key check for `forUser`: uploads are held
+    // until the server confirms the key, retried shortly, then whenever the app
+    // comes back to the front or the network comes back.
+    const startDeferredKeyCheck = useCallback((forUser: string) => {
+        const current = deferredKeyCheckRef.current;
+        // A reload that deferred again keeps the hold and the listeners it had.
+        if (current?.userId === forUser) return;
+        stopDeferredKeyCheck();
+        const entry: DeferredKeyCheck = {
+            userId: forUser,
+            release: syncService.holdForKeyCheck(),
+            timers: [],
+            unsubscribe: [],
+            inFlight: false,
+        };
+        deferredKeyCheckRef.current = entry;
+        let elapsed = 0;
+        for (const delay of DEFERRED_KEY_CHECK_RETRY_MS) {
+            elapsed += delay;
+            entry.timers.push(setTimeout(() => { void recheckDeferredKey(entry); }, elapsed));
+        }
+        try {
+            const subscription = AppState.addEventListener('change', (nextState) => {
+                if (nextState === 'active') void recheckDeferredKey(entry);
+            });
+            entry.unsubscribe.push(() => subscription.remove());
+        } catch (error) {
+            console.warn('[Encryption] AppState unavailable for the deferred key check:', error);
+        }
+        try {
+            // Only a change from no connection to a connection: the first event
+            // reports the current state.
+            let connected: boolean | null = null;
+            const unsubscribe = NetInfo.addEventListener((state) => {
+                const nowConnected = !!state.isConnected && state.isInternetReachable !== false;
+                const cameBack = connected === false && nowConnected;
+                connected = nowConnected;
+                if (cameBack) void recheckDeferredKey(entry);
+            });
+            entry.unsubscribe.push(unsubscribe);
+        } catch (error) {
+            console.warn('[Encryption] NetInfo unavailable for the deferred key check:', error);
+        }
+    }, [stopDeferredKeyCheck, recheckDeferredKey]);
 
     // Whichever way loadState finishes (it has many early exits), record the
     // account it finished for: automatic encryption setup waits for exactly that.
@@ -1202,13 +1459,27 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         // and back in, reinstall).
         keyRestoreAttemptRef.current = null;
         const forUser = userId && isAuthenticated && !isGuest ? userId : null;
+        let releaseSyncHold: (() => void) | null = null;
+        let keyCheckDeferred = false;
         try {
-            await loadStateInner();
+            await loadStateInner(() => {
+                releaseSyncHold ??= syncService.holdForKeyCheck();
+            }, () => {
+                keyCheckDeferred = true;
+            });
         } finally {
+            // A deferred key check takes over holding uploads before the launch
+            // hold goes; any other outcome ends a check left from before.
+            if (keyCheckDeferred && forUser) startDeferredKeyCheck(forUser);
+            else stopDeferredKeyCheck();
+            // Whatever was decided (and however loading ended), syncs skipped
+            // meanwhile run now.
+            (releaseSyncHold as (() => void) | null)?.();
             loadedForUserRef.current = forUser;
             setLoadedForUser(forUser);
         }
-    }, [loadStateInner, userId, isAuthenticated, isGuest]);
+    }, [loadStateInner, userId, isAuthenticated, isGuest, startDeferredKeyCheck, stopDeferredKeyCheck]);
+    loadStateRef.current = loadState;
 
     // The account state `status` was last loaded for. Until the effect below
     // starts a load, `status` still describes the previous one (no user yet at
@@ -1219,6 +1490,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         setStatusKey(stateKey);
         void loadState();
     }, [loadState, stateKey]);
+    // A deferred key check does not outlive the provider.
+    useEffect(() => () => stopDeferredKeyCheck(), [stopDeferredKeyCheck]);
 
     // When the server rejects a write because the account encryption mode changed
     // underneath us, or reports a new mode in an otherwise successful pull,
