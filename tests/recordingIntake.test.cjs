@@ -99,6 +99,32 @@ test('another account\'s entry, or none signed in, waits; entries handled in thi
     assert.deepEqual(intakesToRecover([a, b], new Set([a.sourceUri])), [b]);
 });
 
+test('uploaded first, killed before the encrypted copy: stored and queued from the journal, once', () => {
+    // The entry written before the request: the recording's id, no copy yet.
+    const entry = {
+        sourceUri: 'file:///data/cache/Audio/recording-1.m4a',
+        kind: 'recording',
+        receivedAt: 1000,
+        owner: 'u1',
+        recordingId: 'voice-1',
+        variantId: 'original',
+        micMode: 'agent',
+        transcribe: true,
+        duration: 600,
+    };
+    const [parsed] = parseIntakeJournal(JSON.stringify(withIntake([], entry)));
+    assert.equal(parsed.recordingId, 'voice-1', 'the id survives the restart (the retry sends it as Idempotency-Key)');
+    assert.equal(parsed.savedPath, undefined);
+    assert.deepEqual(intakeRecoverySteps(parsed, facts()), { kind: 'finish', steps: ['save', 'createNote', 'saveRecording', 'enqueue'] });
+    // Into the note it was recorded in, when that one exists.
+    assert.deepEqual(intakeRecoverySteps({ ...parsed, noteId: 'n1' }, facts({ noteId: 'n1' })), { kind: 'finish', steps: ['save', 'saveRecording', 'enqueue'] });
+    // Killed later, once the row is queued but before the entry went: nothing done twice.
+    const stored = withIntake([parsed], { sourceUri: parsed.sourceUri, savedPath: 'file:///files/audio/a.m4a', noteId: 'n1' })[0];
+    assert.deepEqual(intakeRecoverySteps(stored, facts({ savedExists: true, noteId: 'n1', recordingExists: true, queued: true })), { kind: 'drop', reason: 'done' });
+    // Its text already came back: not queued again.
+    assert.deepEqual(intakeRecoverySteps(stored, facts({ savedExists: true, noteId: 'n1', recordingExists: true, recordingHasText: true })), { kind: 'drop', reason: 'done' });
+});
+
 test('raw copies nobody names any more are swept after a day, named ones never', () => {
     const day = 24 * 60 * 60 * 1000;
     const now = 10 * day;
@@ -132,13 +158,45 @@ test('order in the recording flow: written down, stored, saved, queued, and only
     const flow = bodyOf(screen, 'const handleRecordingFinish = async (', 'const handleInstructionRecordingFinish');
     before(flow, 'tryLockRecording(voiceId)', 'enqueuePendingTranscription(', 'locked before it is queued: the background retry never takes it from under the flow');
     before(flow, 'isIntakeInFlight(intakeKey)', 'AudioService.saveAudioFile(', 'a shared file\'s destination is written down before the slow encrypted copy');
-    before(flow, 'AudioService.saveAudioFile(', "kind: 'recording'", 'a recording is journalled with its encrypted copy');
+    before(flow, 'AudioService.saveAudioFile(', "kind: 'recording', receivedAt: Date.now(), ...intakeDetails, savedPath", 'a recording is journalled with its encrypted copy');
     before(flow, 'saveVoiceRecordingLocal(userId, voiceRecording)', 'enqueuePendingTranscription(', 'queued once its row exists');
     const queued = flow.indexOf('enqueuePendingTranscription(');
-    for (const later of ['await updateNote(currentNoteId', 'requestPrivateAIConsent(', 'isDeviceOffline()', 'transcribeAudio(', 'persistMeetingParts(']) {
+    // Asking (consent with its dialogs) and the slow steps come after the queue.
+    for (const later of ['await updateNote(currentNoteId', 'requestPrivateAIConsent()', 'await isDeviceOffline()', 'await transcribeRecording(protectedNote)', 'persistMeetingParts(']) {
         const at = flow.indexOf(later);
         assert.ok(at > queued, `queued before ${later}`);
     }
+    // The one exception (utils/uploadBeforeEncrypt): cloud text that asks nothing
+    // goes out before the encrypted copy, decided without any dialog.
+    const decide = bodyOf(flow, 'await decideUploadBeforeEncrypt(', 'const early =');
+    assert.match(decide, /requestPrivateAIConsent\(false\)/, 'the early check never shows the consent dialog');
+    assert.doesNotMatch(decide, /requestPrivateAIConsent\(\)/);
+    before(flow, 'await decideUploadBeforeEncrypt(', 'startUploadThenSave<', 'started only once decided');
+    assert.match(flow, /const early = uploadFirst \? startUploadThenSave/);
+    assert.match(flow, /early \? await early\.saved : await AudioService\.saveAudioFile\(/);
+    // Its answer is used only after the note, the row and the queue entry exist.
+    before(flow, 'enqueuePendingTranscription(', 'await early.transcription', 'the early answer waits for the stored recording');
+    // Already sent: not asked again, not dropped as offline.
+    assert.match(flow, /shouldTranscribe && !early && !onDeviceTranscription && !protectedNote\) \{\s*const consentGranted/);
+    // Uploaded first: journalled with its id before the request goes out, so a kill
+    // before the encrypted copy is finished from the journal under the same
+    // Idempotency-Key (not offered back as a new recording, charged again).
+    assert.match(flow, /if \(uploadFirst && intakeKey && intakeDetails\) \{\s*await recordIntake\(\{ sourceUri: intakeKey, kind: 'recording', receivedAt: Date\.now\(\), \.\.\.intakeDetails \}\);/);
+    assert.match(read('src/screens/NoteEditScreen.tsx'), /recordingId: voiceId,/, 'the journal carries the id the request is sent with');
+    assert.match(flow, /idempotencyKey: voiceId,/);
+    before(flow, 'if (uploadFirst && intakeKey && intakeDetails)', 'const early = uploadFirst ? startUploadThenSave', 'written down before the upload starts');
+    // The old order is untouched: nothing written before its encrypted copy.
+    assert.equal(flow.split("kind: 'recording'").length - 1, 2, 'one early entry (upload first only) and the usual one after the copy');
+    // The start-up offer leaves journalled recordings to the journal.
+    const recovery = read('src/services/recordingRecovery.ts');
+    assert.match(recovery, /withoutJournaledGroups\(\s*findRecoveryGroups\(/);
+    before(recovery, 'withoutJournaledGroups([group], await journaledIntakeSources()', 'await ask(group, seconds)', 'checked again right before asking');
+    // The journal's recovery reuses the entry's id, so the queue retries with that key.
+    const intake = read('src/services/recordingIntake.ts');
+    assert.match(intake, /const recordingId = entry\.recordingId \|\|/);
+    assert.match(read('src/services/pendingTranscriptionRetry.ts'), /cloudOnly: true, allowConsentPrompt: false, idempotencyKey: recording\.id/);
+    // The plain file goes only once both the upload and the encrypted copy are over.
+    assert.match(flow, /await early\?\.settled;\s*await FileSystem\.deleteAsync\(recording\.uri/);
     before(flow, 'enqueuePendingTranscription(', 'finishIntake(intakeKey)', 'the journal entry goes only once the queue has it');
     // Not to be transcribed after all: taken out of the queue again.
     assert.match(flow, /!shouldTranscribe && !skippedOffline\) \{[\s\S]{0,200}removePendingTranscription\(userId, currentNoteId, voiceId\)/);
