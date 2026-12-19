@@ -14,6 +14,7 @@ import { typography } from '../theme/typography';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { subscriptionApi, CurrentPeriodUsage } from '../api/subscription';
 import { onLimitReached, setLimitSheetOpen } from '../utils/limitEvents';
+import { recordingOverBalance, type LimitDetail } from '../utils/transcriptionLimit';
 import { aiLimitResetAt, LLM_LIMIT_REASON, markAiLimitReached } from '../utils/aiLimitState';
 import { formatAppDate } from '../utils/dateFormat';
 import { LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
@@ -33,6 +34,8 @@ export const LimitModal: React.FC = () => {
     const [visible, setVisible] = useState(false);
     // The server's reason, when the emitter passes one (`meta.reason` of the 403).
     const [limitReason, setLimitReason] = useState<string | null>(null);
+    // Its figures (minutes left, the recording's length) for a transcription refusal.
+    const [limitDetail, setLimitDetail] = useState<LimitDetail | null>(null);
     const [loading, setLoading] = useState(false);
     const [usage, setUsage] = useState<CurrentPeriodUsage | null>(null);
     const [onDeviceActive, setOnDeviceActive] = useState(true);
@@ -43,9 +46,10 @@ export const LimitModal: React.FC = () => {
     isFocusedRef.current = isFocused;
 
     useEffect(() => {
-        const unsubscribe = onLimitReached.subscribe((reason?: string) => {
+        const unsubscribe = onLimitReached.subscribe((reason?: string, detail?: LimitDetail) => {
             if (!isFocusedRef.current) return;
             setLimitReason(typeof reason === 'string' ? reason : null);
+            setLimitDetail(detail ?? null);
             setVisible(true);
             fetchUsage(typeof reason === 'string' ? reason : null);
             void isOnDeviceTranscriptionActive().then(setOnDeviceActive).catch(() => setOnDeviceActive(true));
@@ -169,6 +173,16 @@ export const LimitModal: React.FC = () => {
         ? limitReason === 'guest_budget_exhausted'
         : typeof guestSecondsLeft === 'number' && guestSecondsLeft > 0);
 
+    // Minutes left, but this recording is longer: the gateway refuses it whole and
+    // charges nothing. Not "used up" (that read as if the minutes were taken);
+    // the recording stays in the note and the ways on are the same.
+    const knownRemainingSeconds = usage
+        ? usage.limits.transcription_trial_remaining_seconds + usage.limits.transcription_subscription_remaining_seconds
+        : user?.transcription_remaining_seconds;
+    const overBalance = limitReason === 'transcription_exhausted'
+        ? recordingOverBalance(limitDetail ?? { reason: limitReason }, knownRemainingSeconds)
+        : null;
+
     // The server could not confirm this install with Google Play (gateway code
     // "guest_unverified"), so free guest minutes are not available here.
     const guestUnverified = isGuestUser && limitReason === 'guest_unverified';
@@ -179,6 +193,33 @@ export const LimitModal: React.FC = () => {
         iconName = 'login';
         isTrial = true;
         isTranscriptionLimit = true;
+    } else if (overBalance) {
+        title = t('aux.recordingOverTitle', 'Longer than the minutes left');
+        const facts = overBalance.length !== null
+            ? t('aux.recordingOverDesc', 'This recording is {{length}} min, and you have {{left}} min of cloud transcription left. Nothing was spent, and the recording is kept in the note.', {
+                length: overBalance.length,
+                left: overBalance.left,
+            })
+            : t('aux.recordingOverDescNoLength', 'This recording is longer than the {{left}} min of cloud transcription you have left. Nothing was spent, and the recording is kept in the note.', {
+                left: overBalance.left,
+            });
+        const device = LOCAL_WHISPER_ENABLED && !onDeviceActive;
+        const next = isGuestUser
+            ? device
+                ? t('aux.recordingOverNextGuest', 'Transcribe it on this device with no limits, or sign in for more free minutes.')
+                : t('aux.recordingOverNextGuestNoDevice', 'Sign in for more free minutes.')
+            : isFreePlan
+                ? device
+                    ? t('aux.recordingOverNextFree', 'Transcribe it on this device with no limits, or get Pro for more minutes.')
+                    : t('aux.recordingOverNextFreeNoDevice', 'Get Pro for more minutes.')
+                : device
+                    ? t('aux.recordingOverNextPro', 'Transcribe it on this device with no limits.')
+                    : '';
+        message = next ? `${facts} ${next}` : facts;
+        iconName = 'timer';
+        isTranscriptionLimit = true;
+        // Signed-in free users and guests get the sign-in / Pro button; a Pro plan has nothing to buy.
+        showUpgrade = isGuestUser || isFreePlan;
     } else if (isGuestUser && !isAiLimit) {
         title = guestCloudBusy
             ? t('aux.guestBusyTitle', 'Cloud transcription is busy')
