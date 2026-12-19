@@ -2,6 +2,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import * as StoreReview from 'expo-store-review';
 import { noteShortcuts } from './noteShortcuts';
+import { onNoteWritten } from './noteActivity';
+import { isDailyNudgeOn } from './dailyNudges';
+import { notificationsBlocked } from './notifications';
+import { isMeaningfulNoteText } from '../utils/dailyNudges';
 import {
     markReturnPromptShown,
     parseReturnPromptState,
@@ -13,8 +17,9 @@ import {
 } from '../utils/returnPrompts';
 
 /**
- * The one-tap record button offer and the Google Play rating request: see
- * utils/returnPrompts.ts for when each is due. The counters stay on the phone.
+ * The daily reminder card, the one-tap record button offer and the Google Play
+ * rating request: see utils/returnPrompts.ts for when each is due. The counters
+ * stay on the phone.
  */
 const STORAGE_KEY = 'vaulto_return_prompts_v1';
 
@@ -31,8 +36,26 @@ function update(change: (state: ReturnPromptState) => ReturnPromptState): Promis
     return next;
 }
 
+/**
+ * The daily reminder card follows a note written away from the list (in the
+ * editor, the recorder), never one saved while the list was showing: at
+ * start-up a background transcription may finish, and that is not a moment
+ * to ask anything.
+ */
+let lastNoteAt: number | null = null;
+let listLeftAt: number | null = null;
+onNoteWritten((text) => {
+    if (isMeaningfulNoteText(text)) lastNoteAt = Date.now();
+});
+
+/** The list lost focus (a note or the recorder opened over it). */
+export function notesListLeft(): void {
+    listLeftAt = Date.now();
+}
+
 /** A transcription produced this text. Never throws: it must not disturb saving the note. */
 export function noteTranscribed(text: string): void {
+    if (isMeaningfulNoteText(text)) lastNoteAt = Date.now();
     void update(state => recordTranscription(state, text, new Date())).catch(() => {});
 }
 
@@ -52,11 +75,13 @@ export async function dueReturnPrompt(): Promise<{ prompt: ReturnPrompt; support
     try {
         await queue;
         const state = parseReturnPromptState(await AsyncStorage.getItem(STORAGE_KEY));
-        if (state.successes < 1) return null;
+        const freshNote = state.dailyNudgeOfferedAt === null && lastNoteAt !== null && listLeftAt !== null && lastNoteAt >= listLeftAt;
+        if (state.successes < 1 && !freshNote) return null;
+        const canNudge = freshNote && !(await isDailyNudgeOn().catch(() => true)) && !(await notificationsBlocked());
         const support = await recordButtonSupport();
         // Play's own card only: no fallback that opens the store uninvited.
         const canReview = Platform.OS === 'android' && await StoreReview.isAvailableAsync().catch(() => false);
-        const prompt = pickReturnPrompt(state, { ...support, canReview }, Date.now());
+        const prompt = pickReturnPrompt(state, { ...support, canReview, canNudge }, Date.now());
         return prompt ? { prompt, support } : null;
     } catch {
         return null;

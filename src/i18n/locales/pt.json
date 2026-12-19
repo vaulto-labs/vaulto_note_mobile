@@ -1408,12 +1408,16 @@
     "reminderBody": "Lembrete da sua nota",
     "protectedReminder": "Lembrete de uma nota protegida",
     "askTitle": "Permitir notificações?",
-    "askReminder": "Para que o lembrete toque na hora da tarefa. O Vaulto só avisa sobre lembretes que você cria e sobre o resumo semanal, se você ativá-lo.",
-    "askDigest": "Para que o resumo semanal chegue no domingo à noite. O Vaulto só avisa sobre ele e sobre lembretes que você cria.",
+    "askReminder": "Para que o lembrete toque na hora da tarefa. O Vaulto só avisa sobre o que você ativa: lembretes de tarefas, o lembrete diário e resumos.",
+    "askDigest": "Para que o resumo semanal chegue no domingo à noite. O Vaulto só avisa sobre o que você ativa: resumos, lembretes de tarefas e o lembrete diário.",
     "askContinue": "Continuar",
     "exactTitle": "Lembrar na hora exata?",
     "exactText": "O Android pode entregar este lembrete até uma hora depois das {{time}}. Para que toque na hora certa, permita o Vaulto em “Alarmes e lembretes”. Você pode mudar isso depois em Configurações do Android → Apps → Vaulto.",
-    "exactAllow": "Abrir configurações"
+    "exactAllow": "Abrir configurações",
+    "dailyChannel": "Lembrete diário",
+    "recapChannel": "Resumo do dia",
+    "askDaily": "Para que o lembrete diário chegue na hora que você escolheu. O Vaulto só avisa sobre o que você ativa: este lembrete, lembretes de tarefas e resumos.",
+    "askRecap": "Para que o resumo do dia chegue à noite nos dias com notas. O Vaulto só avisa sobre o que você ativa: resumos, lembretes de tarefas e o lembrete diário."
   },
   "digest": {
     "title": "Sua semana em notas",
@@ -1877,5 +1881,29 @@
       "large": "Grande"
     },
     "errorSignIn": "Criar um widget com palavras pelo Vaulto AI requer uma conta. Entre, escolha um modelo abaixo (sem IA) ou baixe a IA no aparelho em Ajustes."
+  },
+  "dailyNudge": {
+    "title": "Quer um lembrete amanhã?",
+    "body": "Um lembrete curto para dizer o que está na sua cabeça: 30 segundos de voz bastam. Nos dias com notas, um resumo do dia chega à noite.",
+    "morning": "De manhã · {{time}}",
+    "evening": "À noite · {{time}}",
+    "sameTime": "Neste horário · {{time}}",
+    "notNow": "Não, obrigado",
+    "set": "Pronto: amanhã às {{time}}. Dá para mudar nas Configurações.",
+    "notify1": "O que está na sua cabeça hoje?",
+    "notify2": "Teve uma ideia? Fale — o Vaulto anota.",
+    "notify3": "30 segundos: o que importa hoje?",
+    "notifyBody": "Toque para gravar uma nota de voz.",
+    "pausedToast": "Lembrete diário pausado: os últimos 3 não foram abertos. Você pode reativá-lo nas Configurações.",
+    "settingTitle": "Lembrete diário",
+    "settingDesc": "Todo dia às {{time}} · toque para mudar",
+    "settingPaused": "Pausado: 3 lembretes seguidos não abertos",
+    "settingOff": "Um empurrão para dizer o que está na sua cabeça"
+  },
+  "dayRecap": {
+    "title": "Seu dia em notas",
+    "body": "O principal e as tarefas em aberto de hoje.",
+    "settingTitle": "Resumo do dia",
+    "settingDesc": "À noite, só nos dias com notas"
   }
 }

@@ -1405,12 +1405,16 @@
     "reminderBody": "Erinnerung aus deiner Notiz",
     "protectedReminder": "Erinnerung aus einer geschützten Notiz",
     "askTitle": "Benachrichtigungen erlauben?",
-    "askReminder": "Damit die Erinnerung zur Zeit der Aufgabe kommt. Vaulto benachrichtigt dich nur über Erinnerungen, die du stellst, und über den Wochenrückblick, wenn du ihn einschaltest.",
-    "askDigest": "Damit der Wochenrückblick am Sonntagabend kommt. Vaulto benachrichtigt dich nur darüber und über Erinnerungen, die du stellst.",
+    "askReminder": "Damit die Erinnerung zur Zeit der Aufgabe kommt. Vaulto benachrichtigt dich nur über das, was du einschaltest: Aufgaben-Erinnerungen, die tägliche Erinnerung und Rückblicke.",
+    "askDigest": "Damit der Wochenrückblick am Sonntagabend kommt. Vaulto benachrichtigt dich nur über das, was du einschaltest: Rückblicke, Aufgaben-Erinnerungen und die tägliche Erinnerung.",
     "askContinue": "Weiter",
     "exactTitle": "Genau pünktlich erinnern?",
     "exactText": "Android stellt diese Erinnerung womöglich bis zu einer Stunde nach {{time}} zu. Damit sie pünktlich kommt, erlaube Vaulto unter „Wecker und Erinnerungen“. Später änderbar unter Android-Einstellungen → Apps → Vaulto.",
-    "exactAllow": "Einstellungen öffnen"
+    "exactAllow": "Einstellungen öffnen",
+    "dailyChannel": "Tägliche Erinnerung",
+    "recapChannel": "Tagesrückblick",
+    "askDaily": "Damit die tägliche Erinnerung zur gewählten Zeit kommt. Vaulto benachrichtigt dich nur über das, was du einschaltest: diese Erinnerung, Aufgaben-Erinnerungen und Rückblicke.",
+    "askRecap": "Damit der Tagesrückblick an Tagen mit Notizen abends kommt. Vaulto benachrichtigt dich nur über das, was du einschaltest: Rückblicke, Aufgaben-Erinnerungen und die tägliche Erinnerung."
   },
   "digest": {
     "title": "Deine Woche in Notizen",
@@ -1869,5 +1873,29 @@
       "large": "Groß"
     },
     "errorSignIn": "Um ein Widget in Worten mit Vaulto AI zu erstellen, brauchst du ein Konto. Melde dich an, wähle unten eine Vorlage (ohne KI) oder lade die KI auf dem Gerät in den Einstellungen herunter."
+  },
+  "dailyNudge": {
+    "title": "Morgen erinnern?",
+    "body": "Eine kurze Erinnerung, zu sagen, was dich beschäftigt: 30 Sekunden Sprache reichen. An Tagen mit Notizen kommt abends ein Tagesrückblick.",
+    "morning": "Morgens · {{time}}",
+    "evening": "Abends · {{time}}",
+    "sameTime": "Um diese Zeit · {{time}}",
+    "notNow": "Nein, danke",
+    "set": "Erledigt: morgen um {{time}}. Du kannst es in den Einstellungen ändern.",
+    "notify1": "Was beschäftigt dich heute?",
+    "notify2": "Ein Gedanke? Sag ihn – Vaulto schreibt mit.",
+    "notify3": "30 Sekunden: Was ist heute wichtig?",
+    "notifyBody": "Tippe, um eine Sprachnotiz aufzunehmen.",
+    "pausedToast": "Tägliche Erinnerung pausiert: Die letzten 3 blieben ungeöffnet. Du kannst sie in den Einstellungen wieder einschalten.",
+    "settingTitle": "Tägliche Erinnerung",
+    "settingDesc": "Täglich um {{time}} · tippen zum Ändern",
+    "settingPaused": "Pausiert: 3 Erinnerungen in Folge ungeöffnet",
+    "settingOff": "Ein Anstoß, zu sagen, was dich beschäftigt"
+  },
+  "dayRecap": {
+    "title": "Dein Tag in Notizen",
+    "body": "Das Wichtigste und offene Aufgaben von heute.",
+    "settingTitle": "Tagesrückblick",
+    "settingDesc": "Abends, nur an Tagen mit Notizen"
   }
 }

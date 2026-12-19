@@ -1408,12 +1408,16 @@
     "reminderBody": "Rappel de votre note",
     "protectedReminder": "Rappel d’une note protégée",
     "askTitle": "Autoriser les notifications ?",
-    "askReminder": "Pour que le rappel sonne à l’heure de la tâche. Vaulto ne vous notifie que pour les rappels que vous créez et le résumé hebdomadaire si vous l’activez.",
-    "askDigest": "Pour que le résumé hebdomadaire arrive le dimanche soir. Vaulto ne vous notifie que pour lui et pour les rappels que vous créez.",
+    "askReminder": "Pour que le rappel sonne à l’heure de la tâche. Vaulto ne vous notifie que pour ce que vous activez : rappels de tâches, rappel quotidien et résumés.",
+    "askDigest": "Pour que le résumé hebdomadaire arrive le dimanche soir. Vaulto ne vous notifie que pour ce que vous activez : résumés, rappels de tâches et rappel quotidien.",
     "askContinue": "Continuer",
     "exactTitle": "Sonner à l’heure exacte ?",
     "exactText": "Android peut délivrer ce rappel jusqu’à une heure après {{time}}. Pour qu’il sonne à l’heure, autorisez Vaulto dans « Alarmes et rappels ». Vous pourrez le modifier plus tard dans Paramètres Android → Applications → Vaulto.",
-    "exactAllow": "Ouvrir les paramètres"
+    "exactAllow": "Ouvrir les paramètres",
+    "dailyChannel": "Rappel quotidien",
+    "recapChannel": "Résumé du jour",
+    "askDaily": "Pour que le rappel quotidien arrive à l’heure choisie. Vaulto ne vous notifie que pour ce que vous activez : ce rappel, les rappels de tâches et les résumés.",
+    "askRecap": "Pour que le résumé du jour arrive le soir, les jours avec des notes. Vaulto ne vous notifie que pour ce que vous activez : résumés, rappels de tâches et rappel quotidien."
   },
   "digest": {
     "title": "Votre semaine en notes",
@@ -1877,5 +1881,29 @@
       "large": "Grand"
     },
     "errorSignIn": "Créer un widget avec vos mots via Vaulto AI nécessite un compte. Connectez-vous, choisissez un modèle ci-dessous (sans IA) ou téléchargez l’IA sur l’appareil dans les Réglages."
+  },
+  "dailyNudge": {
+    "title": "Un rappel demain ?",
+    "body": "Un petit rappel pour dire ce qui vous trotte dans la tête : 30 secondes de voix suffisent. Les jours avec des notes, un résumé du jour arrive le soir.",
+    "morning": "Le matin · {{time}}",
+    "evening": "Le soir · {{time}}",
+    "sameTime": "À cette heure · {{time}}",
+    "notNow": "Non merci",
+    "set": "C’est fait : demain à {{time}}. Modifiable dans les Réglages.",
+    "notify1": "Qu’avez-vous en tête aujourd’hui ?",
+    "notify2": "Une idée ? Dites-la, Vaulto la note.",
+    "notify3": "30 secondes : qu’est-ce qui compte aujourd’hui ?",
+    "notifyBody": "Touchez pour enregistrer une note vocale.",
+    "pausedToast": "Rappel quotidien en pause : les 3 derniers n’ont pas été ouverts. Vous pouvez le réactiver dans les Réglages.",
+    "settingTitle": "Rappel quotidien",
+    "settingDesc": "Chaque jour à {{time}} · touchez pour modifier",
+    "settingPaused": "En pause : 3 rappels de suite non ouverts",
+    "settingOff": "Un petit rappel pour dire ce que vous avez en tête"
+  },
+  "dayRecap": {
+    "title": "Votre journée en notes",
+    "body": "L’essentiel et les tâches en cours d’aujourd’hui.",
+    "settingTitle": "Résumé du jour",
+    "settingDesc": "Le soir, seulement les jours avec des notes"
   }
 }

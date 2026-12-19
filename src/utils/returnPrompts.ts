@@ -1,6 +1,6 @@
 /**
- * When to offer the one-tap record button (home-screen widget, Quick Settings tile)
- * and when to ask for a Google Play rating. Pure, so the timing is tested without a
+ * When to offer the daily reminder, the one-tap record button (home-screen widget,
+ * Quick Settings tile) and when to ask for a Google Play rating. Pure, so the timing is tested without a
  * phone: tests/returnPrompts.test.cjs.
  *
  * Both follow a transcription that produced real text. A two-word microphone check
@@ -14,15 +14,18 @@ export type ReturnPromptState = {
     days: string[];
     quickAccessOfferedAt: number | null;
     reviewAskedAt: number | null;
+    /** "Want a nudge tomorrow?" was shown (once, whatever the answer). */
+    dailyNudgeOfferedAt: number | null;
 };
 
-export type ReturnPrompt = 'quickAccess' | 'review';
+export type ReturnPrompt = 'dailyNudge' | 'quickAccess' | 'review';
 
 export const EMPTY_RETURN_PROMPT_STATE: ReturnPromptState = {
     successes: 0,
     days: [],
     quickAccessOfferedAt: null,
     reviewAskedAt: null,
+    dailyNudgeOfferedAt: null,
 };
 
 /** Shorter text is a microphone check ("one two three"), not a note. */
@@ -33,6 +36,8 @@ export const REVIEW_MIN_SUCCESSES = 4;
 export const REVIEW_MIN_DAYS = 2;
 /** Google Play decides whether its card appears; we do not ask more often than this. */
 export const REVIEW_REPEAT_MS = 120 * 24 * 60 * 60 * 1000;
+/** Two prompts are never shown this close together: the second waits for a later visit to the list. */
+export const PROMPT_GAP_MS = 30 * 60 * 1000;
 const MAX_DAYS = 8;
 
 export const localDay = (now: Date): string => {
@@ -58,6 +63,7 @@ export const parseReturnPromptState = (raw: string | null | undefined): ReturnPr
             days,
             quickAccessOfferedAt: timestamp(value.quickAccessOfferedAt),
             reviewAskedAt: timestamp(value.reviewAskedAt),
+            dailyNudgeOfferedAt: timestamp(value.dailyNudgeOfferedAt),
         };
     } catch {
         return EMPTY_RETURN_PROMPT_STATE;
@@ -79,26 +85,45 @@ export type QuickAccessSupport = {
 };
 
 /**
- * At most one prompt at a time. The record button comes first, once, after the first
- * real note. A rating is asked for later, never together with it.
+ * At most one prompt at a time. Right after the first real note (typed or
+ * transcribed) back on the list: "Want a nudge tomorrow?", once. The record
+ * button follows after the first transcription, once, on a later visit to the
+ * list than any other prompt. A rating is asked for later still, never on the
+ * day of another prompt.
  */
 export const pickReturnPrompt = (
     state: ReturnPromptState,
-    support: QuickAccessSupport & { canReview: boolean },
+    support: QuickAccessSupport & {
+        canReview: boolean;
+        /**
+         * A real note was just made away from the list (not at start-up), the
+         * daily reminder is off and notifications are not blocked.
+         */
+        canNudge?: boolean;
+    },
     now: number,
 ): ReturnPrompt | null => {
+    const recent = (at: number | null) => at !== null && now - at >= 0 && now - at < PROMPT_GAP_MS;
+    if (support.canNudge && state.dailyNudgeOfferedAt === null && !recent(state.quickAccessOfferedAt) && !recent(state.reviewAskedAt)) {
+        return 'dailyNudge';
+    }
     if (state.successes < 1) return null;
-    if (state.quickAccessOfferedAt === null && (support.canPinWidget || support.canAddTile)) return 'quickAccess';
+    if (state.quickAccessOfferedAt === null && (support.canPinWidget || support.canAddTile)) {
+        return recent(state.dailyNudgeOfferedAt) ? null : 'quickAccess';
+    }
     if (!support.canReview) return null;
     if (state.successes < REVIEW_MIN_SUCCESSES || state.days.length < REVIEW_MIN_DAYS) return null;
-    // Not in the session that already showed the record-button offer.
-    if (state.quickAccessOfferedAt !== null && localDay(new Date(state.quickAccessOfferedAt)) === localDay(new Date(now))) return null;
+    // Not in the session that already showed another offer.
+    const sameDay = (at: number | null) => at !== null && localDay(new Date(at)) === localDay(new Date(now));
+    if (sameDay(state.quickAccessOfferedAt) || sameDay(state.dailyNudgeOfferedAt)) return null;
     if (state.reviewAskedAt !== null && now - state.reviewAskedAt < REVIEW_REPEAT_MS) return null;
     return 'review';
 };
 
 export const markReturnPromptShown = (state: ReturnPromptState, prompt: ReturnPrompt, now: number): ReturnPromptState =>
-    prompt === 'quickAccess' ? { ...state, quickAccessOfferedAt: now } : { ...state, reviewAskedAt: now };
+    prompt === 'quickAccess' ? { ...state, quickAccessOfferedAt: now }
+        : prompt === 'dailyNudge' ? { ...state, dailyNudgeOfferedAt: now }
+            : { ...state, reviewAskedAt: now };
 
 /**
  * After "Share -> Vaulto" the app opens on the list for a moment and then on the

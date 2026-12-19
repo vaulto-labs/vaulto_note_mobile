@@ -1410,12 +1410,16 @@
     "reminderBody": "Reminder from your note",
     "protectedReminder": "Reminder from a protected note",
     "askTitle": "Allow notifications?",
-    "askReminder": "So the reminder can ring at the task’s time. Vaulto only notifies you about reminders you set and the weekly summary if you turn it on.",
-    "askDigest": "So the weekly summary can arrive on Sunday evening. Vaulto only notifies you about it and about reminders you set.",
+    "askReminder": "So the reminder can ring at the task’s time. Vaulto notifies you only about what you turn on: task reminders, the daily reminder and summaries.",
+    "askDigest": "So the weekly summary can arrive on Sunday evening. Vaulto notifies you only about what you turn on: summaries, task reminders and the daily reminder.",
     "askContinue": "Continue",
     "exactTitle": "Ring exactly on time?",
     "exactText": "Android may deliver this reminder up to an hour after {{time}}. To have it ring right on time, allow Vaulto in “Alarms & reminders”. You can change this later in Android settings → Apps → Vaulto.",
-    "exactAllow": "Open settings"
+    "exactAllow": "Open settings",
+    "dailyChannel": "Daily reminder",
+    "recapChannel": "Summary of the day",
+    "askDaily": "So the daily reminder can arrive at the time you chose. Vaulto notifies you only about what you turn on: this reminder, task reminders and summaries.",
+    "askRecap": "So the summary of the day can arrive in the evening on days with notes. Vaulto notifies you only about what you turn on: summaries, task reminders and the daily reminder."
   },
   "digest": {
     "title": "Your week in notes",
@@ -1874,5 +1878,29 @@
       "large": "Large"
     },
     "errorSignIn": "Creating a widget in words with Vaulto AI needs an account. Sign in, pick a template below (no AI needed), or download the on-device AI in Settings."
+  },
+  "dailyNudge": {
+    "title": "Want a nudge tomorrow?",
+    "body": "A short reminder to say what’s on your mind: 30 seconds of voice is enough. On days with notes, a summary of the day comes in the evening.",
+    "morning": "Morning · {{time}}",
+    "evening": "Evening · {{time}}",
+    "sameTime": "At this time · {{time}}",
+    "notNow": "No, thanks",
+    "set": "Done: tomorrow at {{time}}. You can change it in Settings.",
+    "notify1": "What’s on your mind today?",
+    "notify2": "Got a thought? Say it — Vaulto writes it down.",
+    "notify3": "30 seconds: what matters today?",
+    "notifyBody": "Tap to record a voice note.",
+    "pausedToast": "Daily reminder paused: the last 3 went unopened. You can turn it back on in Settings.",
+    "settingTitle": "Daily reminder",
+    "settingDesc": "Every day at {{time}} · tap to change",
+    "settingPaused": "Paused: 3 reminders in a row went unopened",
+    "settingOff": "A nudge to say what’s on your mind"
+  },
+  "dayRecap": {
+    "title": "Your day in notes",
+    "body": "Main points and open tasks from today.",
+    "settingTitle": "Summary of the day",
+    "settingDesc": "In the evening, only on days with notes"
   }
 }

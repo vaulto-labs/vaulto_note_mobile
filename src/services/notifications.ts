@@ -19,6 +19,9 @@ import {
 
 const REMINDER_CHANNEL = 'reminders';
 const DIGEST_CHANNEL = 'digest';
+/** The daily reminder and the summary of the day (services/dailyNudges.ts). */
+export const DAILY_NUDGE_CHANNEL = 'daily';
+export const DAY_RECAP_CHANNEL = 'recap';
 const DIGEST_ID_KEY = 'vaulto_digest_notification_id';
 const DIGEST_ENABLED_KEY = 'vaulto_weekly_digest_enabled';
 /** Scheduled task reminders with their note and task, so they can be cancelled. */
@@ -48,10 +51,18 @@ const ensureChannels = async () => {
         name: i18n.t('notify.digestChannel', 'Weekly summary'),
         importance: Notifications.AndroidImportance.DEFAULT,
     });
+    await Notifications.setNotificationChannelAsync(DAILY_NUDGE_CHANNEL, {
+        name: i18n.t('notify.dailyChannel', 'Daily reminder'),
+        importance: Notifications.AndroidImportance.DEFAULT,
+    });
+    await Notifications.setNotificationChannelAsync(DAY_RECAP_CHANNEL, {
+        name: i18n.t('notify.recapChannel', 'Summary of the day'),
+        importance: Notifications.AndroidImportance.DEFAULT,
+    });
     channelsReady = true;
 };
 
-export type NotificationReason = 'reminder' | 'digest';
+export type NotificationReason = 'reminder' | 'digest' | 'daily' | 'recap';
 /** granted; denied (only Settings can turn them on now); declined: "Not now" to our explanation. */
 export type NotificationPermission = 'granted' | 'denied' | 'declined';
 
@@ -61,8 +72,12 @@ const explainNotifications = (reason: NotificationReason): Promise<boolean> =>
         appAlert(
             i18n.t('notify.askTitle', 'Allow notifications?'),
             reason === 'reminder'
-                ? i18n.t('notify.askReminder', 'So the reminder can ring at the task’s time. Vaulto only notifies you about reminders you set and the weekly summary if you turn it on.')
-                : i18n.t('notify.askDigest', 'So the weekly summary can arrive on Sunday evening. Vaulto only notifies you about it and about reminders you set.'),
+                ? i18n.t('notify.askReminder', 'So the reminder can ring at the task’s time. Vaulto notifies you only about what you turn on: task reminders, the daily reminder and summaries.')
+                : reason === 'daily'
+                    ? i18n.t('notify.askDaily', 'So the daily reminder can arrive at the time you chose. Vaulto notifies you only about what you turn on: this reminder, task reminders and summaries.')
+                    : reason === 'recap'
+                        ? i18n.t('notify.askRecap', 'So the summary of the day can arrive in the evening on days with notes. Vaulto notifies you only about what you turn on: summaries, task reminders and the daily reminder.')
+                        : i18n.t('notify.askDigest', 'So the weekly summary can arrive on Sunday evening. Vaulto notifies you only about what you turn on: summaries, task reminders and the daily reminder.'),
             [
                 { text: i18n.t('common.notNow', 'Not now'), style: 'cancel', onPress: () => resolve(false) },
                 { text: i18n.t('notify.askContinue', 'Continue'), onPress: () => resolve(true) },
@@ -84,6 +99,18 @@ export const ensureNotificationPermission = async (reason: NotificationReason): 
     const requested = await Notifications.requestPermissionsAsync();
     return requested.granted ? 'granted' : 'denied';
 };
+
+/** Only Android/iOS Settings can turn notifications on now: offering anything that needs them is pointless. */
+export const notificationsBlocked = async (): Promise<boolean> => {
+    try {
+        return notificationAskStep(await Notifications.getPermissionsAsync()) === 'blocked';
+    } catch {
+        return true;
+    }
+};
+
+/** Channels exist before anything is set on them (Android drops a notification on an unknown channel). */
+export const prepareNotificationChannels = (): Promise<void> => ensureChannels();
 
 export type ReminderResult = { id: string; at: Date } | { error: 'permission' | 'declined' | 'past' | 'invalid' };
 

@@ -79,6 +79,8 @@ import { haptics } from '../utils/haptics';
 import { rtlFlip } from '../i18n/direction';
 import { useNotesContext } from '../contexts/NotesContext';
 import { isWeeklyDigestEnabled, setWeeklyDigestEnabled } from '../services/notifications';
+import { disableDailyNudge, enableDailyNudge, formatClockTime, getDailyNudgeSettings, pickDailyNudgeTime, setDayRecapEnabled, type DailyNudgeSettings } from '../services/dailyNudges';
+import { NUDGE_EVENING, type ClockTime } from '../utils/dailyNudges';
 import { exportNotesAsZip, pickNotesToImport, planNotesAudio, planNotesExport } from '../services/notesTransfer';
 import { exportChoice, formatApproxSize } from '../utils/noteTransferFormat';
 import { appAlert } from '../components/AppAlert';
@@ -357,9 +359,38 @@ export const SettingsScreen = () => {
     const { getAllNotes, createNote } = useNotesContext();
     const [digestEnabled, setDigestEnabled] = useState(false);
     const [transferBusy, setTransferBusy] = useState<'export' | 'import' | null>(null);
+    const [daily, setDaily] = useState<DailyNudgeSettings | null>(null);
     useEffect(() => {
         void isWeeklyDigestEnabled().then(setDigestEnabled).catch(() => undefined);
+        void getDailyNudgeSettings().then(setDaily).catch(() => undefined);
     }, []);
+
+    const notificationsOff = () => {
+        appAlert(t('dailyNudge.settingTitle', 'Daily reminder'), t('digest.permissionDenied', 'Allow notifications in Settings'), [
+            { text: t('common.cancel', 'Cancel'), style: 'cancel' },
+            { text: t('edit.tasks.openSettings', 'Open settings'), onPress: () => { void Linking.openSettings(); } },
+        ]);
+    };
+    const reloadDaily = () => getDailyNudgeSettings().then(setDaily).catch(() => undefined);
+    const turnDailyNudgeOn = async (time: ClockTime) => {
+        const permission = await enableDailyNudge(time).catch(() => 'declined' as const);
+        if (permission === 'denied') notificationsOff();
+        await reloadDaily();
+    };
+    // On (or resumed after a pause): the time chosen before, otherwise 20:00. A tap on the row changes the time.
+    const toggleDailyNudge = async (value: boolean) => {
+        if (value) await turnDailyNudgeOn(daily?.time ?? NUDGE_EVENING);
+        else {
+            await disableDailyNudge().catch(() => undefined);
+            await reloadDaily();
+        }
+    };
+    const toggleDayRecap = async (value: boolean) => {
+        const permission = await setDayRecapEnabled(value).catch(() => 'declined' as const);
+        if (permission === 'denied') notificationsOff();
+        await reloadDaily();
+    };
+    const dailyActive = !!daily?.nudgeEnabled && !daily.nudgePaused;
 
     const toggleDigest = async (value: boolean) => {
         setDigestEnabled(value);
@@ -1860,7 +1891,7 @@ export const SettingsScreen = () => {
                     </View>
                 )}
 
-                {/* Your notes: digest, trash, export, import */}
+                {/* Your notes: digest, daily reminder, summary of the day, trash, export, import */}
                 <Section label={t('data.title', 'Notes')}>
                     <Row
                         title={t('digest.settingTitle', 'Weekly summary')}
@@ -1871,6 +1902,39 @@ export const SettingsScreen = () => {
                                 value={digestEnabled}
                                 onChange={(value) => { void toggleDigest(value); }}
                                 label={t('digest.settingTitle', 'Weekly summary')}
+                            />
+                        )}
+                    />
+                    <Divider />
+                    <Row
+                        title={t('dailyNudge.settingTitle', 'Daily reminder')}
+                        detail={daily?.nudgePaused
+                            ? t('dailyNudge.settingPaused', 'Paused: 3 reminders in a row went unopened')
+                            : dailyActive && daily?.time
+                                ? t('dailyNudge.settingDesc', 'Every day at {{time}} · tap to change', { time: formatClockTime(daily.time) })
+                                : t('dailyNudge.settingOff', 'A nudge to say what’s on your mind')}
+                        onPress={() => {
+                            if (dailyActive) pickDailyNudgeTime((time) => { void turnDailyNudgeOn(time); });
+                            else void toggleDailyNudge(true);
+                        }}
+                        accessory={(
+                            <Toggle
+                                value={dailyActive}
+                                onChange={(value) => { void toggleDailyNudge(value); }}
+                                label={t('dailyNudge.settingTitle', 'Daily reminder')}
+                            />
+                        )}
+                    />
+                    <Divider />
+                    <Row
+                        title={t('dayRecap.settingTitle', 'Summary of the day')}
+                        detail={t('dayRecap.settingDesc', 'In the evening, only on days with notes')}
+                        onPress={() => { void toggleDayRecap(!daily?.recapEnabled); }}
+                        accessory={(
+                            <Toggle
+                                value={!!daily?.recapEnabled}
+                                onChange={(value) => { void toggleDayRecap(value); }}
+                                label={t('dayRecap.settingTitle', 'Summary of the day')}
                             />
                         )}
                     />
