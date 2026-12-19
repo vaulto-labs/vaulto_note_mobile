@@ -53,3 +53,14 @@ test('trash "N days left" has every plural form of each language', () => {
     }
   }
 });
+
+test('Arabic "N notes moved to trash" has every Arabic plural form', () => {
+  // Only one/other existed, so 2 read "نُقلت 2 ملاحظات" and 11+ took the 3–10 plural.
+  const path = require('node:path');
+  const notes = require(path.join(__dirname, '../src/i18n/locales/ar.json')).notes;
+  for (const cat of pluralCategoriesFor('ar')) {
+    const form = notes[`deletedCount_${cat}`];
+    assert.equal(typeof form, 'string', `ar deletedCount_${cat}`);
+    if (!['zero', 'one', 'two'].includes(cat)) assert.match(form, /\{\{count\}\}/, `ar deletedCount_${cat}`);
+  }
+});
