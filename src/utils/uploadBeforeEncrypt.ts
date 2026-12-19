@@ -17,8 +17,16 @@
  * Everything else keeps the old order (stored, queued, then asked).
  *
  * The plain file may go only once both are over, and only if the encrypted
- * copy was written. Otherwise it is all that is left of the recording (offered
- * back at the next start, services/recordingRecovery and recordingIntake).
+ * copy was written. Otherwise it is all that is left of the recording.
+ *
+ * The recording is written into the intake journal (services/recordingIntake)
+ * with its id before the request goes out. Killed between the upload and the
+ * end of the encrypted copy, the next start stores and queues it from the
+ * journal under that same id, so the retry carries the same Idempotency-Key
+ * and the server answers from its store instead of charging the minutes again.
+ * The start-up offer of unfinished recordings (services/recordingRecovery)
+ * leaves journalled files alone: otherwise it would make a second note under a
+ * new id.
  *
  * Pure: tested under node (tests/uploadBeforeEncrypt.test.cjs).
  */

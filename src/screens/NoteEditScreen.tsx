@@ -6371,6 +6371,14 @@ export const NoteEditScreen = () => {
                     offline: () => isDeviceOffline(),
                 },
             );
+            // Written down before the request goes out, with the recording's id: killed
+            // after the upload but before the encrypted copy, the next start finishes it
+            // from the journal under this id (the same Idempotency-Key, so the server's
+            // stored answer, not a second charge) instead of offering the raw file back
+            // as a new recording (services/recordingRecovery leaves journalled files alone).
+            if (uploadFirst && intakeKey && intakeDetails) {
+                await recordIntake({ sourceUri: intakeKey, kind: 'recording', receivedAt: Date.now(), ...intakeDetails });
+            }
             const early = uploadFirst ? startUploadThenSave<TranscriptionResult, string>({
                 transcribe: (onSent) => transcribeRecording(false, onSent),
                 save: () => AudioService.saveAudioFile(recording.uri, false),
