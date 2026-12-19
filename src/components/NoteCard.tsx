@@ -22,6 +22,7 @@ import { searchSnippet, splitSearchHighlights } from '../utils/noteSearch';
 import { isUnreadableNote } from '../utils/unreadableNote';
 import { appAlert } from './AppAlert';
 import { useIsRecordingSilent } from '../services/silentRecordings';
+import { formatVoiceDuration, pickVoiceDuration } from '../utils/voiceDuration';
 import type { RecordingStatus } from '../utils/recordingStatus';
 
 const VOICE_WAVE = [6, 12, 8, 16, 10, 14, 6, 18, 9, 13, 7, 15, 8, 11, 5, 12, 9, 6];
@@ -43,12 +44,6 @@ const RECORDING_STATUS_ICON: Record<RecordingStatus, keyof typeof MaterialIcons.
     awaitingNote: 'notes',
     audioOnly: 'mic-none',
     queued: 'schedule',
-};
-
-const formatVoiceDuration = (seconds?: number | null): string => {
-    if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
-    const total = Math.round(seconds);
-    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 };
 
 interface NoteCardProps {
@@ -225,7 +220,13 @@ export const NoteCard = ({ note, onPress, onLongPress, isSelectionMode = false, 
     const isDrawingOnly = !isVoiceOnly && hasDrawing && !title && !fullPreview.trim();
     // A thumbnail shows what is drawn; the stored preview picture is reused.
     const drawingSvg = useMemo(() => (hasDrawing ? firstDrawingSvg(content) : null), [hasDrawing, content]);
-    const voiceDuration = hasAudio ? formatVoiceDuration(note.audio_duration) || formatVoiceDuration(embeddedAudio?.duration) : '';
+    // From stored metadata only; the recording rows fill in for notes synced without audio_duration.
+    const voiceDuration = hasAudio ? formatVoiceDuration(pickVoiceDuration({
+        noteDuration: note.audio_duration,
+        embeddedDuration: embeddedAudio?.duration,
+        audioPath: note.audio_file_path || embeddedAudio?.path,
+        recordings: note.voice_files,
+    })) : '';
 
     // When the text last changed, not when it was last pinned or switched.
     const dateLabel = formatDate(contentDateOf(note));

@@ -339,3 +339,22 @@ test('cloud AI permission reset is explained before it happens, in every languag
     const reset = src.indexOf('resetCloudAIConsent()');
     assert.ok(confirm > 0 && reset > confirm, 'the reset runs only from the confirmation');
 });
+
+test('voice card length comes from stored metadata, the recording row filling in', () => {
+    const { pickVoiceDuration, formatVoiceDuration } = require('../.test-build/utils/voiceDuration.js');
+    assert.equal(pickVoiceDuration({ noteDuration: 18 }), 18);
+    assert.equal(pickVoiceDuration({ noteDuration: 0, embeddedDuration: 7 }), 7);
+    // Stored as 0 / null (synced or older notes): the recording row has it.
+    const recordings = [
+        { file_path: 'file:///data/rec-b.m4a', duration: 42, created_at: '2026-12-18T10:05:00Z' },
+        { file_path: 'file:///data/rec-a.m4a', duration: 11, created_at: '2026-12-18T10:00:00Z' },
+    ];
+    assert.equal(pickVoiceDuration({ noteDuration: 0, audioPath: '/cache/rec-b.m4a', recordings }), 42);
+    assert.equal(pickVoiceDuration({ noteDuration: null, audioPath: null, recordings }), 11);
+    assert.equal(pickVoiceDuration({ recordings: [{ file_path: 'x.m4a', duration: 0 }] }), 0);
+    assert.equal(pickVoiceDuration({ noteDuration: Number.NaN, recordings: null }), 0);
+    assert.equal(formatVoiceDuration(0), '');
+    assert.equal(formatVoiceDuration(0.2), '');
+    assert.equal(formatVoiceDuration(11), '0:11');
+    assert.equal(formatVoiceDuration(750.4), '12:30');
+});
