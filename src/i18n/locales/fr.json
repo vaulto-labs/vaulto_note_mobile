@@ -1341,8 +1341,19 @@
     "encryptionLocked": "La synchronisation chiffrée est verrouillée sur ce téléphone. Déverrouillez-la avec votre phrase secrète et réessayez.",
     "encryptionSettingUp": "Le chiffrement de votre compte est encore en cours de configuration. La synchronisation démarrera d’elle-même sous peu.",
     "encryptionMigrationPending": "Vos notes sont encore en cours de chiffrement. Cela continue tout seul tant que le téléphone est en ligne ; réessayez une fois terminé.",
-    "encryptionChanged": "Les réglages de chiffrement de votre compte ont changé pendant la synchronisation, peut-être sur un autre appareil. Réessayez dans un instant.",
-    "audioNotDownloaded": "Certains enregistrements ne sont pas encore téléchargés sur ce téléphone. Restez en ligne et réessayez."
+    "encryptionChanged": "Les réglages de chiffrement de votre compte ont changé, peut-être sur un autre appareil. Réessayez dans un instant.",
+    "audioNotDownloaded": "Certains enregistrements ne sont pas encore téléchargés sur ce téléphone. Restez en ligne et réessayez.",
+    "encryptionSignIn": "Connectez-vous à votre compte pour utiliser la synchronisation chiffrée.",
+    "encryptionAlreadyOn": "Le chiffrement est déjà activé pour votre compte. Déverrouillez-le plutôt sur ce téléphone.",
+    "encryptionBusy": "Le chiffrement est déjà en cours de modification sur ce téléphone. Attendez la fin, puis réessayez.",
+    "encryptionBusyElsewhere": "Le chiffrement est en cours de modification sur un autre appareil. Attendez la fin là-bas, puis réessayez.",
+    "encryptionEnabledElsewhere": "Le chiffrement de votre compte a été activé au même moment depuis un autre appareil. Déverrouillez-le avec la phrase secrète ou la clé de récupération définie là-bas.",
+    "encryptionServer": "Impossible de terminer la modification du chiffrement avec le serveur. Vérifiez votre connexion et réessayez.",
+    "wrongPassphrase": "Cette phrase secrète ne correspond pas. Vérifiez-la et réessayez.",
+    "wrongRecoveryKey": "Cette clé de récupération ne correspond pas à votre compte. Vérifiez-la et réessayez.",
+    "unlockFailed": "Impossible de déverrouiller pour le moment. Veuillez réessayer.",
+    "resetArchiveChoice": "Choisissez d’abord dans les Réglages que faire des notes conservées après la réinitialisation du chiffrement, puis activez la synchronisation.",
+    "previousKeyNeeded": "Certaines notes de ce téléphone sont encore verrouillées avec votre ancienne phrase secrète. Déverrouillez-les d’abord, puis activez la synchronisation."
   },
   "alerts": {
     "shareUnavailable": "Le partage n’est pas disponible sur cet appareil.",

@@ -10,7 +10,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const build = '../.test-build/errorPaths';
-const { getErrorMessage, describeServerStatus } = require(`${build}/errorMessage.js`);
+const { getErrorMessage, describeServerStatus, isWrongSecretError } = require(`${build}/errorMessage.js`);
 const { createSessionFetch } = require(`${build}/sessionRetry.js`);
 const { SessionExpiredError, isSessionExpiredError, isServerUnreachableError, isAccountRequiredError, isAccountRequiredAnswer, isAccountRequiredResponse } = require(`${build}/sessionErrors.js`);
 const { accessTokenExpiresAt, expiresWithin, createFreshTokenGetter } = require(`${build}/tokenExpiry.js`);
@@ -74,7 +74,7 @@ const SYNC_ERRORS = {
     encryption_locked: ['EncryptionLockedError', 'encryptionLocked', /locked on this phone\. Unlock it/],
     encryption_setup_in_progress: ['EncryptionSetupInProgressError', 'encryptionSettingUp', /being set up.*start by itself/],
     encryption_migration_pending: ['EncryptionMigrationPendingError', 'encryptionMigrationPending', /still being encrypted.*by itself/],
-    encryption_changed: ['EncryptionChangedError', 'encryptionChanged', /changed during sync/],
+    encryption_changed: ['EncryptionChangedError', 'encryptionChanged', /changed, perhaps on another device/],
     audio_not_downloaded: ['AudioNotDownloadedError', 'audioNotDownloaded', /not downloaded to this phone yet/],
 };
 
@@ -123,6 +123,145 @@ test('every locale has the sync error copy next to the other error strings', () 
     }
     // The English file and the built-in fallback say the same thing.
     for (const [code, [, key]] of Object.entries(SYNC_ERRORS)) {
+        assert.equal(getErrorMessage({ message: code }), en[key], `errors.${key} differs from its fallback`);
+    }
+});
+
+// Every coded error EncryptionContext throws to the encryption screens (encryptionError
+// there) that is not one of the sync codes above.
+const ENCRYPTION_ERRORS = {
+    encryption_sign_in_required: ['EncryptionSignInRequiredError', 'encryptionSignIn', /Sign in to your account to use encrypted sync/],
+    encryption_already_on: ['EncryptionAlreadyOnError', 'encryptionAlreadyOn', /already turned on.*Unlock it on this phone/],
+    encryption_busy: ['EncryptionBusyError', 'encryptionBusy', /already being changed on this phone\. Wait/],
+    encryption_busy_elsewhere: ['EncryptionBusyElsewhereError', 'encryptionBusyElsewhere', /changed on another device\. Wait for it to finish there/],
+    encryption_enabled_elsewhere: ['E2EEEnableConflictError', 'encryptionEnabledElsewhere', /turned on .* from another device at the same time/],
+    encryption_server_failed: ['EncryptionServerError', 'encryptionServer', /Could not finish the encryption change with the server/],
+    wrong_passphrase: ['WrongPassphraseError', 'wrongPassphrase', /passphrase didn’t match/],
+    wrong_recovery_key: ['WrongRecoveryKeyError', 'wrongRecoveryKey', /recovery key does not match your account/],
+    unlock_failed: ['UnlockFailedError', 'unlockFailed', /Couldn’t unlock right now/],
+    reset_archive_choice_needed: ['ResetArchiveChoiceNeededError', 'resetArchiveChoice', /choose in Settings what to do with the notes kept/],
+    previous_key_needed: ['PreviousKeyNeededError', 'previousKeyNeeded', /still locked with your previous passphrase/],
+};
+
+test('encryption failures a screen shows read as plain sentences, by name and by code', () => {
+    for (const [code, [name, , copy]] of Object.entries(ENCRYPTION_ERRORS)) {
+        const error = new Error(code);
+        error.name = name;
+        assert.match(getErrorMessage(error), copy, code);
+        assert.match(getErrorMessage({ message: code }), copy, code);
+        assert.doesNotMatch(getErrorMessage(error), new RegExp(code), code);
+    }
+    // The server's own text for a concurrent enable is not shown either.
+    const conflict = new Error('Encryption was enabled concurrently on another device.');
+    conflict.name = 'E2EEEnableConflictError';
+    assert.match(getErrorMessage(conflict), ENCRYPTION_ERRORS.encryption_enabled_elsewhere[2]);
+});
+
+test('a wrong passphrase or recovery key is told from other unlock failures by its code', () => {
+    for (const code of ['wrong_passphrase', 'wrong_recovery_key']) {
+        const error = new Error(code);
+        error.name = ENCRYPTION_ERRORS[code][0];
+        assert.equal(isWrongSecretError(error), true, code);
+        assert.equal(isWrongSecretError({ message: code }), true, code);
+    }
+    const failed = new Error('unlock_failed');
+    failed.name = 'UnlockFailedError';
+    assert.equal(isWrongSecretError(failed), false);
+    assert.equal(isWrongSecretError(new Error('Network Error')), false);
+    // The old English sentences no longer mean anything.
+    assert.equal(isWrongSecretError(new Error('Incorrect passphrase.')), false);
+});
+
+test('every error EncryptionContext throws to a screen has plain copy, none is an English sentence', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '../src/context/EncryptionContext.tsx'), 'utf8');
+    const thrown = [...source.matchAll(/encryptionError\('([a-z_]+)', '([A-Za-z0-9]+)'\)/g)];
+    assert.ok(thrown.length >= 30, `only ${thrown.length} coded errors`);
+    const known = { ...SYNC_ERRORS, ...ENCRYPTION_ERRORS };
+    const used = new Set();
+    for (const [, code, name] of thrown) {
+        assert.deepEqual(known[code]?.[0], name, `${code} (${name}) is not covered here`);
+        used.add(code);
+    }
+    for (const code of Object.keys(ENCRYPTION_ERRORS)) {
+        if (code === 'encryption_enabled_elsewhere') continue; // the E2EEEnableConflictError class
+        assert.ok(used.has(code), `${code} is no longer thrown`);
+    }
+    // The actions the screens call (enable … force reset) throw only coded errors;
+    // the passphrase rules (getSecretValidationError) and an empty secret are
+    // checked by the screens before they call, so those never show.
+    const actions = source.slice(source.indexOf('const enableE2EE = useCallback('), source.indexOf('const lock = useCallback('));
+    const sentences = [...actions.matchAll(/throw new Error\(([^)]*)\)/g)].map((m) => m[1]);
+    assert.deepEqual(sentences.filter((arg) => arg !== 'validationError'), ["'Access key is required.'"]);
+    // A concurrent enable (adopted or not) is the coded E2EEEnableConflictError.
+    assert.match(source, /active server key is unavailable\.'\);\s*throw new E2EEEnableConflictError\(\);/);
+});
+
+test('the e2ee API throws codes, not English sentences, for what the screens show', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '../src/api/e2ee.ts'), 'utf8');
+    assert.match(source, /super\('encryption_enabled_elsewhere'\)/);
+    assert.doesNotMatch(source, /Server rejected key bundle'\)/);
+    const store = source.slice(source.indexOf('storeKeyBundle:'), source.indexOf('deleteKeyBundle:'));
+    assert.match(store, /new Error\('encryption_changed'\)/);
+    assert.match(store, /error\.name = 'EncryptionChangedError'/);
+    assert.match(store, /console\.warn\(/);
+});
+
+test('no screen or service compares the text of an encryption error', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const old = [
+        'Incorrect passphrase', 'incorrect passphrase', 'recovery code does not match', 'Recovery code does not match',
+        'Encryption setup is already pending', 'Encryption migration is pending', 'Encryption is already enabled for this account',
+        'Encryption setup is already running', 'Encryption disable is already in progress', 'Another encryption transition',
+        'Another device is changing encryption', 'Encryption setup is still being completed', 'Server encryption state is unavailable',
+        'Server encryption state changed. Refresh', 'Could not reach the server to', 'Server could not confirm deletion',
+        'Unlock encryption on this device', 'Sync key is locked', 'Finish unlocking the retained vault', 'Choose how to recover the local',
+        'Enter the previous encryption passphrase', 'Key bundle missing', 'Failed to unlock\'', 'Sign in required to enable sync',
+        'Sign in required to change', 'Sign in required to recover sync', 'Sign in required to reset', 'User not available',
+        'Server rejected key bundle', 'Encryption was enabled concurrently', 'Concurrent encryption setup was detected, but',
+    ];
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) return walk(full);
+        return /\.(ts|tsx)$/.test(entry.name) ? [full] : [];
+    });
+    for (const file of walk(path.join(__dirname, '../src'))) {
+        const text = fs.readFileSync(file, 'utf8')
+            // Log lines may keep the details.
+            .split('\n').filter((line) => !/console\.(warn|log|error)\(/.test(line)).join('\n');
+        for (const sentence of old) {
+            assert.ok(!text.includes(sentence), `${path.relative(path.join(__dirname, '..'), file)} still has "${sentence}"`);
+        }
+    }
+});
+
+test('every locale has the encryption error copy next to the other error strings', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const dir = path.join(__dirname, '../src/i18n/locales');
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+    assert.equal(files.length, 10);
+    const en = JSON.parse(fs.readFileSync(path.join(dir, 'en.json'), 'utf8')).errors;
+    for (const file of files) {
+        const locale = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        const errors = locale.errors ?? {};
+        for (const [code, [, key]] of Object.entries(ENCRYPTION_ERRORS)) {
+            const copy = errors[key];
+            assert.ok(typeof copy === 'string' && copy.trim().length > 0, `${file} lacks errors.${key}`);
+            assert.doesNotMatch(copy, new RegExp(code), `${file} errors.${key} shows the code`);
+            if (file === 'ar.json') assert.match(copy, /^[\u0600-\u06FF]/, `Arabic errors.${key} starts with an Arabic word`);
+            if (file !== 'en.json') assert.notEqual(copy, en[key], `${file} errors.${key} is not translated`);
+        }
+        // The same words the unlock screen already uses for these two.
+        assert.equal(errors.wrongPassphrase, locale.aux.passphraseMismatch, `${file} errors.wrongPassphrase`);
+        assert.equal(errors.unlockFailed, locale.aux.unlockFailedRetry, `${file} errors.unlockFailed`);
+    }
+    // The English file and the built-in fallback say the same thing.
+    for (const [code, [, key]] of Object.entries(ENCRYPTION_ERRORS)) {
         assert.equal(getErrorMessage({ message: code }), en[key], `errors.${key} differs from its fallback`);
     }
 });

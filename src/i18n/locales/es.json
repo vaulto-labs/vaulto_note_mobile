@@ -1341,8 +1341,19 @@
     "encryptionLocked": "La sincronización cifrada está bloqueada en este teléfono. Desbloquéala con tu frase de contraseña e inténtalo de nuevo.",
     "encryptionSettingUp": "Todavía se está configurando el cifrado de tu cuenta. La sincronización empezará sola en breve.",
     "encryptionMigrationPending": "Tus notas todavía se están cifrando. Esto continúa solo mientras el teléfono esté conectado; inténtalo de nuevo cuando termine.",
-    "encryptionChanged": "La configuración de cifrado de tu cuenta cambió durante la sincronización, quizá en otro dispositivo. Inténtalo de nuevo en un momento.",
-    "audioNotDownloaded": "Algunas grabaciones aún no se han descargado en este teléfono. Mantén la conexión e inténtalo de nuevo."
+    "encryptionChanged": "La configuración de cifrado de tu cuenta cambió, quizá en otro dispositivo. Inténtalo de nuevo en un momento.",
+    "audioNotDownloaded": "Algunas grabaciones aún no se han descargado en este teléfono. Mantén la conexión e inténtalo de nuevo.",
+    "encryptionSignIn": "Inicia sesión en tu cuenta para usar la sincronización cifrada.",
+    "encryptionAlreadyOn": "El cifrado ya está activado en tu cuenta. Desbloquéalo en este teléfono.",
+    "encryptionBusy": "El cifrado ya se está cambiando en este teléfono. Espera a que termine e inténtalo de nuevo.",
+    "encryptionBusyElsewhere": "El cifrado se está cambiando en otro dispositivo. Espera a que termine allí e inténtalo de nuevo.",
+    "encryptionEnabledElsewhere": "Al mismo tiempo se activó el cifrado de tu cuenta desde otro dispositivo. Desbloquéalo con la frase de contraseña o la clave de recuperación creadas allí.",
+    "encryptionServer": "No se pudo completar el cambio de cifrado con el servidor. Revisa tu conexión e inténtalo de nuevo.",
+    "wrongPassphrase": "Esa frase de contraseña no coincide. Revísala e inténtalo de nuevo.",
+    "wrongRecoveryKey": "Esta clave de recuperación no corresponde a tu cuenta. Revísala e inténtalo de nuevo.",
+    "unlockFailed": "No se pudo desbloquear ahora. Inténtalo de nuevo.",
+    "resetArchiveChoice": "Primero elige en Ajustes qué hacer con las notas conservadas tras restablecer el cifrado y luego activa la sincronización.",
+    "previousKeyNeeded": "Algunas notas de este teléfono siguen bloqueadas con tu frase de contraseña anterior. Desbloquéalas primero y luego activa la sincronización."
   },
   "alerts": {
     "shareUnavailable": "No se puede compartir en este dispositivo.",

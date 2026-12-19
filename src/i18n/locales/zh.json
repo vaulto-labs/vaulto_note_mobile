@@ -1333,8 +1333,19 @@
     "encryptionLocked": "此手机上的加密同步已锁定。请用你的密码短语解锁后再试。",
     "encryptionSettingUp": "正在为你的账户设置加密，同步稍后会自动开始。",
     "encryptionMigrationPending": "你的笔记仍在加密中。只要手机联网，加密会自动继续；完成后再试。",
-    "encryptionChanged": "同步期间你账户的加密设置发生了变化，可能是在另一台设备上更改的。请稍后再试。",
-    "audioNotDownloaded": "部分录音尚未下载到此手机。请保持联网后再试。"
+    "encryptionChanged": "你账户的加密设置发生了变化，可能是在另一台设备上更改的。请稍后再试。",
+    "audioNotDownloaded": "部分录音尚未下载到此手机。请保持联网后再试。",
+    "encryptionSignIn": "请登录你的账户以使用加密同步。",
+    "encryptionAlreadyOn": "你的账户已开启加密。请改为在此手机上解锁。",
+    "encryptionBusy": "此手机上的加密设置正在更改中。请等待完成后再试。",
+    "encryptionBusyElsewhere": "另一台设备正在更改加密设置。请等待那边完成后再试。",
+    "encryptionEnabledElsewhere": "另一台设备同时为你的账户开启了加密。请使用在那台设备上设置的密码短语或恢复密钥解锁。",
+    "encryptionServer": "无法在服务器上完成加密更改。请检查网络连接后重试。",
+    "wrongPassphrase": "密码短语不匹配。请检查后重试。",
+    "wrongRecoveryKey": "此恢复密钥与你的账户不匹配。请检查后重试。",
+    "unlockFailed": "暂时无法解锁。请重试。",
+    "resetArchiveChoice": "请先在设置中选择如何处理加密重置后保留的笔记，然后再开启同步。",
+    "previousKeyNeeded": "此手机上的部分笔记仍由你之前的密码短语锁定。请先解锁它们，再开启同步。"
   },
   "alerts": {
     "shareUnavailable": "此设备无法分享。",
