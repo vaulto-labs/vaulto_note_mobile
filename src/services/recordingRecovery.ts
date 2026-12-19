@@ -12,12 +12,14 @@ import {
     playableParts,
     pruneRecoveryState,
     withHandled,
+    withoutJournaledGroups,
     type RawAudioFile,
     type RecoveryGroup,
 } from '../utils/recordingRecovery';
 import { AudioService } from './AudioService';
 import { Sound } from './audioPlayback';
 import { loadRecoveryState, updateRecoveryState } from './recordingJournal';
+import { journaledIntakeSources } from './recordingIntake';
 
 /**
  * At start-up: a recording cut off by the app being killed (the system, a
@@ -85,6 +87,14 @@ const ask = (group: RecoveryGroup, seconds: number): Promise<Choice> => new Prom
     );
 });
 
+const filesExist = async (uris: string[]): Promise<boolean> => {
+    for (const uri of uris) {
+        const info = await FileSystem.getInfoAsync(uri).catch(() => null);
+        if (!info?.exists) return false;
+    }
+    return true;
+};
+
 const deleteFiles = async (uris: string[]) => {
     for (const uri of uris) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
 };
@@ -128,7 +138,10 @@ const recoverInterruptedRecordings = async () => {
     const existing = new Set(files.map((f) => f.name));
     await updateRecoveryState((state) => pruneRecoveryState(state, existing, now));
     const state = await loadRecoveryState();
-    const groups = findRecoveryGroups(files, state, now, AudioService.getFilesRecordedThisRun());
+    const groups = withoutJournaledGroups(
+        findRecoveryGroups(files, state, now, AudioService.getFilesRecordedThisRun()),
+        await journaledIntakeSources().catch(() => []),
+    );
     if (!groups.length) return;
 
     for (let attempt = 0; attempt < 50 && !navigationRef.isReady(); attempt += 1) {
@@ -144,6 +157,10 @@ const recoverInterruptedRecordings = async () => {
         // Recorded again in the meantime: these could be in use now.
         const active = AudioService.getFilesRecordedThisRun();
         if (group.files.some((name) => active.has(name))) continue;
+        // Read again right before asking: the intake recovery runs at the same
+        // time and finishes these itself (or has just done so and deleted them).
+        if (!withoutJournaledGroups([group], await journaledIntakeSources().catch(() => [])).length) continue;
+        if (!(await filesExist(uris))) continue;
 
         const choice = await ask(group, seconds);
         if (choice === 'later') continue;

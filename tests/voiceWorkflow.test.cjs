@@ -107,13 +107,13 @@ test('failed persistence rejects instead of promising a durable retry', async ()
 });
 function transcription(options = {}) {
   const state = { downloaded: false, offline: false, privateMode: false, localEnabled: true, converted: false, limited: false, networkFailure: false, status: 200, provider: 'vaulto_ai', ...options };
-  const calls = { cloud: 0, local: 0, limit: 0, keys: [], timings: [], uploads: [], keepAlive: [], progress: [] };
+  const calls = { cloud: 0, local: 0, limit: 0, keys: [], timings: [], uploads: [], keepAlive: [], progress: [], events: [] };
   class CloudAIConsentRequired extends Error {}
   class CloudAIProviderUnavailable extends Error {}
   const imports = {
     axios: { isAxiosError: () => false },
     'expo-file-system/legacy': { getInfoAsync: async (uri) => ({ exists: true, size: uri.endsWith('.wav') ? 44 + 32 * 5000 : 100 }), deleteAsync: async () => {} },
-    'expo-file-system': { File: class File { constructor(uri) { this.name = uri.split('/').pop(); } } },
+    'expo-file-system': { File: class File { constructor(uri) { this.name = uri.split('/').pop(); } async bytes() { calls.events.push('read'); return new Uint8Array(4); } } },
     'react-native': { Platform: { OS: 'android' } },
     '../utils/env': { API_URL: 'https://qa.invalid' },
     '../utils/storage': { storage: { getToken: async () => 'synthetic-token' }, getAIProvider: async () => state.provider, getOnDeviceTranscription: async () => state.privateMode, getLocalModelsEnabled: async () => state.localEnabled, getTranscriptionLanguage: async () => 'auto', getSpeechVocabulary: async () => state.vocabulary ?? '', getOpenAIApiKey: async () => 'synthetic-key', getOpenAIBaseUrl: async () => 'https://qa.invalid' },
@@ -145,6 +145,7 @@ function transcription(options = {}) {
         return () => ({ 'X-Vaulto-AI-Provider': 'vaulto_local' });
       },
       requireCloudAIConsent: async () => () => {},
+      forgetCloudAIProvider: () => {},
     },
     './heardLanguages': { noteHeardSpeech: async () => {}, getHeardLanguages: async () => [], phoneLocaleTags: () => ['ru-RU'] },
     '../utils/speechLanguage': { knownLanguages: () => ['ru'], misheardLanguage: (text) => (state.misheard && text === 'Kupiłem kurczaka' ? 'pl' : ''), retryLanguage: () => 'ru' },
@@ -176,8 +177,10 @@ function transcription(options = {}) {
   };
   const service = load('src/services/TranscriptionService.ts', imports, {
     Error, TypeError,
-    FormData: class { append(field, value, filename) { if (field === 'file') calls.uploads.push(filename); if (field === 'language') calls.formLanguage = value; if (field === 'prompt') calls.prompts = [...(calls.prompts || []), value]; } },
+    FormData: class { append(field, value, filename) { if (field === 'file') { calls.uploads.push(filename); calls.filePart = value; } if (field === 'language') calls.formLanguage = value; if (field === 'prompt') calls.prompts = [...(calls.prompts || []), value]; } },
     fetch: async (_url, init) => {
+      // Like expo/fetch: the file part is read, then the body goes to the native request.
+      if (state.readsBody) { await calls.filePart.bytes(); calls.events.push('native request started'); await new Promise((resolve) => setTimeout(resolve, 5)); }
       calls.cloud++; calls.keys.push(init.headers['Idempotency-Key']);
       if (state.networkFailure === 'timeout') { const error = new Error('Aborted'); error.name = 'AbortError'; throw error; }
       if (state.networkFailure) throw new TypeError('Network request failed');
@@ -189,6 +192,42 @@ function transcription(options = {}) {
   });
   return { service, calls, state };
 }
+test('"request sent" comes once the upload is with the native request, once per transcription, never for the phone', async () => {
+  const cloud = transcription({ readsBody: true, statuses: [412] });
+  const result = await cloud.service.transcribeAudio('file:///cache/a.m4a', undefined, { onSent: () => cloud.calls.events.push('sent') });
+  assert.equal(result.success, true);
+  // Sent again (the server switched providers, 412): the signal has already gone.
+  assert.deepEqual(cloud.calls.events, ['read', 'native request started', 'sent', 'read', 'native request started']);
+  const custom = transcription({ readsBody: true, provider: 'openai' });
+  await custom.service.transcribeAudio('file:///cache/a.m4a', undefined, { onSent: () => custom.calls.events.push('sent') });
+  assert.deepEqual(custom.calls.events, ['read', 'native request started', 'sent']);
+  const phone = transcription({ readsBody: true, privateMode: true, downloaded: true });
+  await phone.service.transcribeAudio('file:///cache/a.m4a', undefined, { onSent: () => phone.calls.events.push('sent') });
+  assert.deepEqual(phone.calls.events, []);
+  const plainUpload = transcription({ readsBody: true });
+  await plainUpload.service.transcribeAudio('file:///cache/a.m4a');
+  assert.deepEqual(plainUpload.calls.events, ['read', 'native request started'], 'without a listener nothing changes');
+});
+test('the consent asked before a recording is prepared: an answer, or "unknown" to let the request ask', async () => {
+  assert.equal(await transcription().service.askCloudConsentForTranscription(), 'granted');
+  assert.equal(await transcription({ denyCloudConsent: true }).service.askCloudConsentForTranscription(), 'refused');
+  assert.equal(await transcription({ providerUnavailable: true }).service.askCloudConsentForTranscription(), 'unknown');
+  assert.equal(await transcription({ provider: 'local_whisper' }).service.askCloudConsentForTranscription(), 'unknown');
+  assert.equal(await transcription({ provider: 'openai' }).service.askCloudConsentForTranscription(), 'granted');
+  // Nothing is sent while asking.
+  const asked = transcription();
+  await asked.service.askCloudConsentForTranscription();
+  assert.equal(asked.calls.cloud, 0);
+  // Refused early, model on the phone: the request asks nothing and the phone transcribes.
+  const refused = transcription({ denyCloudConsent: true, downloaded: true });
+  const result = await refused.service.transcribeAudio('file:///cache/a.m4a', undefined, { allowConsentPrompt: false });
+  assert.equal(refused.calls.cloud, 0);
+  assert.equal(refused.calls.local, 1);
+  assert.equal(result.success, true);
+  // No model: a refusal, which offers its choices.
+  const noModel = await transcription({ denyCloudConsent: true }).service.transcribeAudio('file:///cache/a.m4a', undefined, { allowConsentPrompt: false });
+  assert.equal(noModel.errorKind, 'cloudConsent');
+});
 test('phrase timestamps: requested opt-in, read when the server sends them, absent otherwise', async () => {
   const old = transcription();
   const plainResult = await old.service.transcribeAudio('file:///cache/a.m4a');

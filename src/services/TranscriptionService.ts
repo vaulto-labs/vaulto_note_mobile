@@ -316,19 +316,44 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
 }
 
 /**
+ * Tells when the request is on its way (utils/uploadBeforeEncrypt). expo/fetch
+ * reads the part's bytes, then builds the body and hands it to the native
+ * request in the same run of JS (microtasks only); a timer set when the bytes
+ * arrive fires after that. From then on the upload needs no JS.
+ */
+class AudioPartWithSentSignal extends ExpoFile {
+    onSent: (() => void) | null = null;
+
+    override async bytes(): Promise<Awaited<ReturnType<ExpoFile['bytes']>>> {
+        const bytes = await super.bytes();
+        const onSent = this.onSent;
+        this.onSent = null;
+        if (onSent) setTimeout(onSent, 0);
+        return bytes;
+    }
+}
+
+/**
  * Since SDK 57 the global fetch is expo/fetch, which cannot serialise React
  * Native's `{ uri, name, type }` file parts and rejects the whole request with
  * "Unsupported FormDataPart implementation". A File from expo-file-system
  * exposes `bytes()`, which it can stream as a proper multipart part.
  */
-const appendAudioFilePart = (formData: FormData, audioUri: string) => {
-    const file = new ExpoFile(audioUri);
+const appendAudioFilePart = (formData: FormData, audioUri: string, onSent?: () => void) => {
+    let file: ExpoFile;
+    if (onSent) {
+        const part = new AudioPartWithSentSignal(audioUri);
+        part.onSent = onSent;
+        file = part;
+    } else {
+        file = new ExpoFile(audioUri);
+    }
     formData.append('file', file as unknown as Blob, file.name);
 };
 
-const buildBackendTranscriptionFormData = (audioUri: string, language?: string, prompt?: string): FormData => {
+const buildBackendTranscriptionFormData = (audioUri: string, language?: string, prompt?: string, onSent?: () => void): FormData => {
     const formData = new FormData();
-    appendAudioFilePart(formData, audioUri);
+    appendAudioFilePart(formData, audioUri, onSent);
     if (language) {
         formData.append('language', language);
     }
@@ -348,6 +373,7 @@ async function performBackendTranscriptionRequest(
     accessToken: string,
     language?: string,
     prompt?: string,
+    onSent?: () => void,
 ): Promise<Response> {
     // Use fetch for native multipart audio uploads to avoid Axios adapter issues and the shared 30s client timeout.
     return fetchWithTimeout(
@@ -359,7 +385,7 @@ async function performBackendTranscriptionRequest(
                 Authorization: `Bearer ${accessToken}`,
                 'Idempotency-Key': idempotencyKey,
             },
-            body: buildBackendTranscriptionFormData(audioUri, language, prompt),
+            body: buildBackendTranscriptionFormData(audioUri, language, prompt, onSent),
         },
         BACKEND_TRANSCRIBE_TIMEOUT_MS,
     );
@@ -371,6 +397,7 @@ async function fetchBackendTranscriptionWithAuth(
     language?: string,
     allowConsentPrompt?: boolean,
     prompt?: string,
+    onSent?: () => void,
 ): Promise<Response> {
     const authorized = await authorizeBackendCall(allowConsentPrompt);
     const { accessToken } = authorized;
@@ -382,6 +409,7 @@ async function fetchBackendTranscriptionWithAuth(
         accessToken,
         language,
         prompt,
+        onSent,
     );
 
     // The server switched AI providers after we asked (412, nothing was
@@ -624,6 +652,25 @@ export async function hasCloudConsentForTranscription(): Promise<boolean> {
 }
 
 /**
+ * Asks "Allow cloud AI?" for where recordings go now, before anything is sent
+ * or prepared (utils/earlyCloudConsent). 'granted' / 'refused' is the person's
+ * answer (a "yes" is stored, as from the request itself); 'unknown' means it
+ * could not be asked (the phone's model is the provider, the server could not
+ * say which AI it uses): the request then asks on its own, as before.
+ */
+export async function askCloudConsentForTranscription(): Promise<'granted' | 'refused' | 'unknown'> {
+    try {
+        const provider = await getAIProvider();
+        if (provider === 'local_whisper' || provider === 'local_llm' || provider === 'local') return 'unknown';
+        if (provider === 'vaulto_ai') await authorizeVaultoAIRequest(true);
+        else await requireCloudAIConsent((await getOpenAIBaseUrl()) || DEFAULT_OPENAI_BASE_URL, true);
+        return 'granted';
+    } catch (error) {
+        return error instanceof CloudAIConsentRequired ? 'refused' : 'unknown';
+    }
+}
+
+/**
  * The speech model's file is on the phone (whether local models are switched on
  * or not): what "Transcribe on this phone" and protected notes need.
  */
@@ -715,6 +762,12 @@ async function transcribeAudioOnce(
          * stays queued for the background retry).
          */
         yieldWhen?: () => boolean;
+        /**
+         * The cloud request has been handed to the network layer (the upload
+         * goes on natively): heavy JS work may start (utils/uploadBeforeEncrypt).
+         * Not called for the phone's model or when nothing is sent.
+         */
+        onSent?: () => void;
     } = {},
 ): Promise<TranscriptionResult> {
     const selectedLanguage = language || await resolvePreferredTranscriptionLanguage();
@@ -747,7 +800,7 @@ async function transcribeAudioOnce(
         // A downloaded model handles exhausted minutes or a lost connection.
         // Keep the cloud preference for the next request after reconnection.
         const localReady = await localReadyForFallback();
-        const cloud = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, allowConsentPrompt: options.allowConsentPrompt, idempotencyKey: options.idempotencyKey, vocabulary });
+        const cloud = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, allowConsentPrompt: options.allowConsentPrompt, idempotencyKey: options.idempotencyKey, vocabulary, onSent: options.onSent });
         if (localReady && (cloud.error === USAGE_LIMIT_REACHED || cloud.errorKind === 'network' || cloud.errorKind === 'cloudConsent')) {
             return local();
         }
@@ -798,7 +851,7 @@ async function transcribeAudioOnce(
             // Create form data
             const formData = new FormData();
 
-            appendAudioFilePart(formData, audioUri);
+            appendAudioFilePart(formData, audioUri, options.onSent);
             formData.append('model', 'whisper-1');
             if (selectedLanguage) {
                 formData.append('language', selectedLanguage);
@@ -974,7 +1027,7 @@ const USAGE_LIMIT_REACHED = 'Usage limit reached';
 async function transcribeViaBackend(
     audioUri: string,
     language?: string,
-    options: { announceLimit?: boolean; allowConsentPrompt?: boolean; idempotencyKey?: string; vocabulary?: string[] } = {},
+    options: { announceLimit?: boolean; allowConsentPrompt?: boolean; idempotencyKey?: string; vocabulary?: string[]; onSent?: () => void } = {},
 ): Promise<TranscriptionResult> {
     const vocabulary = options.vocabulary ?? [];
     const idempotencyKey = options.idempotencyKey || await generateUUID();
@@ -995,7 +1048,7 @@ async function transcribeViaBackend(
 
         // A long recording's upload and the server's work take long enough for a
         // backgrounded app to be killed meanwhile.
-        const request = () => fetchBackendTranscriptionWithAuth(audioUri, idempotencyKey, language, options.allowConsentPrompt, vocabularyPrompt(vocabulary));
+        const request = () => fetchBackendTranscriptionWithAuth(audioUri, idempotencyKey, language, options.allowConsentPrompt, vocabularyPrompt(vocabulary), options.onSent);
         const response = shouldKeepAliveForUpload(sizeBytes)
             ? await withTranscriptionKeepAlive(request)
             : await request();
