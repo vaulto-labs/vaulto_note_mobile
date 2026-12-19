@@ -16,7 +16,10 @@
       "audioOnly": "Guardar solo el audio",
       "audioOnlyToast": "Guardado · solo audio",
       "download": "Transcribir en este teléfono · descargar {{size}}"
-    }
+    },
+    "resetConfirmTitle": "¿Restablecer el permiso de IA en la nube?",
+    "resetConfirmMessage": "No se borra nada. La próxima vez que una grabación o nota necesite IA en la nube, Vaulto volverá a pedirte permiso antes de enviar nada.",
+    "resetConfirmAction": "Restablecer"
   },
   "common": {
     "settings": "Ajustes",
@@ -312,7 +315,10 @@
       "requestedGoogle": "Guardada en este dispositivo. Se solicitó una copia en tu copia de seguridad de Google; Vaulto no puede comprobar que esté activada y completa.",
       "onDeviceOnly": "Guardada solo en este dispositivo.",
       "explainRequested": "Para asegurarte de poder abrir tus notas en un teléfono nuevo, guarda tú también esta clave, por ejemplo en un gestor de contraseñas. Nadie, ni siquiera Vaulto, puede recuperarla.",
-      "backupTip": "Activa un bloqueo de pantalla y la copia de seguridad de Google para que también se pueda guardar allí una copia de esta clave"
+      "backupTip": "Activa un bloqueo de pantalla y la copia de seguridad de Google para que también se pueda guardar allí una copia de esta clave",
+      "confirmTitle": "¿Mostrar la clave de recuperación?",
+      "confirmNoLock": "Esta clave da acceso completo a tus notas. Este teléfono no tiene bloqueo de pantalla, así que cualquiera que lo tenga puede ver la clave. Asegúrate de que nadie esté mirando.",
+      "confirmShow": "Mostrar clave"
     },
     "resetRecovery": {
       "title": "El almacén cifrado se restableció",

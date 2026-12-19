@@ -16,7 +16,10 @@
       "audioOnly": "Garder l’audio seul",
       "audioOnlyToast": "Sauvegardé · audio seul",
       "download": "Transcrire sur ce téléphone · télécharger {{size}}"
-    }
+    },
+    "resetConfirmTitle": "Réinitialiser l’autorisation de l’IA cloud ?",
+    "resetConfirmMessage": "Rien n’est supprimé. La prochaine fois qu’un enregistrement ou une note aura besoin de l’IA cloud, Vaulto vous redemandera l’autorisation avant d’envoyer quoi que ce soit.",
+    "resetConfirmAction": "Réinitialiser"
   },
   "common": {
     "settings": "Paramètres",
@@ -312,7 +315,10 @@
       "requestedGoogle": "Enregistrée sur cet appareil. Une copie a été demandée dans votre sauvegarde Google ; Vaulto ne peut pas vérifier qu'elle est activée et terminée.",
       "onDeviceOnly": "Enregistrée uniquement sur cet appareil.",
       "explainRequested": "Pour être sûr de pouvoir ouvrir vos notes sur un nouveau téléphone, enregistrez aussi cette clé vous-même, par exemple dans un gestionnaire de mots de passe. Personne, pas même Vaulto, ne peut la restaurer.",
-      "backupTip": "Activez un verrouillage de l'écran et la sauvegarde Google pour qu'une copie de cette clé puisse aussi y être conservée"
+      "backupTip": "Activez un verrouillage de l'écran et la sauvegarde Google pour qu'une copie de cette clé puisse aussi y être conservée",
+      "confirmTitle": "Afficher la clé de récupération ?",
+      "confirmNoLock": "Cette clé donne un accès complet à vos notes. Ce téléphone n’a pas de verrouillage d’écran : toute personne qui l’a en main peut voir la clé. Vérifiez que personne ne regarde.",
+      "confirmShow": "Afficher la clé"
     },
     "resetRecovery": {
       "title": "Le coffre chiffré a été réinitialisé",

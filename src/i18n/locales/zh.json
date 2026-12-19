@@ -16,7 +16,10 @@
       "audioOnly": "只保留音频",
       "audioOnlyToast": "已保存 · 仅音频",
       "download": "在本机转写 · 下载 {{size}}"
-    }
+    },
+    "resetConfirmTitle": "重置云端 AI 许可？",
+    "resetConfirmMessage": "不会删除任何内容。下次录音或笔记需要使用云端 AI 时，Vaulto 会在发送任何内容之前再次征求你的许可。",
+    "resetConfirmAction": "重置"
   },
   "common": {
     "settings": "设置",
@@ -311,7 +314,10 @@
       "requestedGoogle": "已保存在此设备上。已请求在你的 Google 备份中保存副本；Vaulto 无法确认备份已开启并完成。",
       "onDeviceOnly": "仅保存在此设备上。",
       "explainRequested": "为确保在新手机上也能打开笔记，请你自己也保存这个密钥，例如保存在密码管理器中。任何人（包括 Vaulto）都无法恢复它。",
-      "backupTip": "开启屏幕锁定和 Google 备份，这样此密钥的副本也可以保存在那里"
+      "backupTip": "开启屏幕锁定和 Google 备份，这样此密钥的副本也可以保存在那里",
+      "confirmTitle": "显示恢复密钥？",
+      "confirmNoLock": "此密钥可完全访问你的笔记。这部手机没有设置锁屏，任何拿到手机的人都能看到密钥。请确保旁边没有人在看。",
+      "confirmShow": "显示密钥"
     },
     "resetRecovery": {
       "title": "加密保险库已重置",

@@ -16,7 +16,10 @@
       "audioOnly": "Manter só o áudio",
       "audioOnlyToast": "Salvo · só áudio",
       "download": "Transcrever neste telefone · baixar {{size}}"
-    }
+    },
+    "resetConfirmTitle": "Redefinir a permissão de IA na nuvem?",
+    "resetConfirmMessage": "Nada é apagado. Na próxima vez que uma gravação ou nota precisar de IA na nuvem, a Vaulto pedirá sua permissão de novo antes de enviar qualquer coisa.",
+    "resetConfirmAction": "Redefinir"
   },
   "common": {
     "settings": "Configurações",
@@ -312,7 +315,10 @@
       "requestedGoogle": "Salva neste dispositivo. Uma cópia foi solicitada no seu backup do Google; o Vaulto não consegue verificar se o backup está ativado e concluído.",
       "onDeviceOnly": "Salva apenas neste dispositivo.",
       "explainRequested": "Para ter certeza de que poderá abrir suas notas em um telefone novo, salve esta chave você também, por exemplo em um gerenciador de senhas. Ninguém, nem mesmo o Vaulto, pode recuperá-la.",
-      "backupTip": "Ative um bloqueio de tela e o backup do Google para que uma cópia desta chave também possa ficar lá"
+      "backupTip": "Ative um bloqueio de tela e o backup do Google para que uma cópia desta chave também possa ficar lá",
+      "confirmTitle": "Mostrar a chave de recuperação?",
+      "confirmNoLock": "Esta chave dá acesso total às suas notas. Este telefone não tem bloqueio de tela, então qualquer pessoa com ele em mãos pode ver a chave. Verifique se ninguém está olhando.",
+      "confirmShow": "Mostrar chave"
     },
     "resetRecovery": {
       "title": "O cofre criptografado foi redefinido",
