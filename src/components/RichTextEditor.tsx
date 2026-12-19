@@ -1429,9 +1429,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             primerTimerRef.current = null;
             const wait = primerHandoffWait({
                 now: Date.now(),
-                readyAt: primerReadyAtRef.current ?? Date.now(),
+                text: primerTextRef.current,
                 lastTypedAt: primerLastTypedAtRef.current,
             });
+            if (wait === null) {
+                // Mid-word: the next key schedules it again.
+                return;
+            }
             if (wait > 0) {
                 primerTimerRef.current = setTimeout(check, wait);
                 return;

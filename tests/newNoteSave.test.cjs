@@ -12,8 +12,8 @@ const assert = require('node:assert/strict');
 const { createThenCatchUp } = require('../.test-build/newNoteSave/createThenCatchUp');
 const {
     primerHandoffWait,
+    primerTextAtWordBoundary,
     primerTextToForward,
-    PRIMER_MIN_DELAY_MS,
     PRIMER_QUIET_MS,
     primerTextToHtml,
     editorTextCoversPrimer,
@@ -202,33 +202,55 @@ test('a writer that never settles stops after maxRounds', async () => {
 
 // ---- Keyboard primer handover ----------------------------------------------
 
-test('nothing typed: the primer hands over shortly after the page is ready', () => {
-    assert.equal(primerHandoffWait({ now: 1000, readyAt: 1000, lastTypedAt: null }), PRIMER_MIN_DELAY_MS);
-    assert.equal(primerHandoffWait({ now: 1000 + PRIMER_MIN_DELAY_MS, readyAt: 1000, lastTypedAt: null }), 0);
+test('nothing typed: the primer hands over as soon as the page is ready', () => {
+    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: null }), 0);
+    // Typed, then deleted: nothing to carry over either.
+    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: 990 }), 0);
 });
 
-test('typing in progress: the handover waits for a pause', () => {
-    const readyAt = 1000;
-    const now = readyAt + PRIMER_MIN_DELAY_MS;
+test('typing in progress: the handover waits for a 1.2 s pause', () => {
+    assert.equal(PRIMER_QUIET_MS, 1200);
+    const now = 5000;
     // A key 100 ms ago: wait until the typing has been quiet long enough.
-    assert.equal(primerHandoffWait({ now, readyAt, lastTypedAt: now - 100 }), PRIMER_QUIET_MS - 100);
+    assert.equal(primerHandoffWait({ now, text: 'Buy milk ', lastTypedAt: now - 100 }), PRIMER_QUIET_MS - 100);
     // Quiet for long enough: now.
-    assert.equal(primerHandoffWait({ now, readyAt, lastTypedAt: now - PRIMER_QUIET_MS }), 0);
+    assert.equal(primerHandoffWait({ now, text: 'Buy milk ', lastTypedAt: now - PRIMER_QUIET_MS }), 0);
 });
 
 test('typing that never pauses keeps the primer: focus never moves mid-burst', () => {
-    const readyAt = 1000;
     // Ten seconds of continuous typing: still waiting for a pause.
-    const now = readyAt + 10000;
-    assert.equal(primerHandoffWait({ now, readyAt, lastTypedAt: now - 1 }), PRIMER_QUIET_MS - 1);
+    const now = 11000;
+    assert.equal(primerHandoffWait({ now, text: 'a b c d ', lastTypedAt: now - 1 }), PRIMER_QUIET_MS - 1);
 });
 
-test('short pauses between bursts (0.3 s, 0.8 s) do not hand over; a longer one does', () => {
-    const readyAt = 1000;
-    const lastTypedAt = readyAt + 2000;
-    assert.ok(primerHandoffWait({ now: lastTypedAt + 300, readyAt, lastTypedAt }) > 0);
-    assert.ok(primerHandoffWait({ now: lastTypedAt + 800, readyAt, lastTypedAt }) > 0);
-    assert.equal(primerHandoffWait({ now: lastTypedAt + 1500, readyAt, lastTypedAt }), 0);
+test('short pauses between bursts (0.3 s, 0.8 s, 1.1 s) do not hand over; 1.2 s does', () => {
+    const lastTypedAt = 3000;
+    const text = 'Alpha bravo ';
+    assert.ok(primerHandoffWait({ now: lastTypedAt + 300, text, lastTypedAt }) > 0);
+    assert.ok(primerHandoffWait({ now: lastTypedAt + 800, text, lastTypedAt }) > 0);
+    assert.ok(primerHandoffWait({ now: lastTypedAt + 1100, text, lastTypedAt }) > 0);
+    assert.equal(primerHandoffWait({ now: lastTypedAt + 1200, text, lastTypedAt }), 0);
+});
+
+test('a pause in the middle of a word does not hand over (the keyboard is still composing it)', () => {
+    const lastTypedAt = 3000;
+    // "X" then a pause: handing over here doubled it ("XXray").
+    assert.equal(primerHandoffWait({ now: lastTypedAt + 10000, text: 'X', lastTypedAt }), null);
+    assert.equal(primerHandoffWait({ now: lastTypedAt + 10000, text: 'Buy mil', lastTypedAt }), null);
+    // The word ended: a space, a line break or punctuation.
+    assert.equal(primerHandoffWait({ now: lastTypedAt + 1500, text: 'Xray ', lastTypedAt }), 0);
+    assert.equal(primerHandoffWait({ now: lastTypedAt + 1500, text: 'Xray\n', lastTypedAt }), 0);
+    assert.equal(primerHandoffWait({ now: lastTypedAt + 1500, text: 'Done.', lastTypedAt }), 0);
+});
+
+test('word boundary detection', () => {
+    assert.equal(primerTextAtWordBoundary(''), true);
+    assert.equal(primerTextAtWordBoundary('word '), true);
+    assert.equal(primerTextAtWordBoundary('word,'), true);
+    assert.equal(primerTextAtWordBoundary('word?'), true);
+    assert.equal(primerTextAtWordBoundary('word'), false);
+    assert.equal(primerTextAtWordBoundary('слово'), false);
+    assert.equal(primerTextAtWordBoundary('123'), false);
 });
 
 test('primer text becomes editor paragraphs, escaped', () => {

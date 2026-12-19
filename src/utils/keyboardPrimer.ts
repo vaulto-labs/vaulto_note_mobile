@@ -14,38 +14,54 @@
  *
  * Now the primer is a visible field laid over the editor in the same font, so
  * what is typed shows at once; its text is reported to the screen as the note
- * content (saved, one note); it hands over only at a pause in the typing, and
- * text that still reaches it during the handover is forwarded.
+ * content (saved, one note). Empty, it hands over as soon as the page is
+ * ready; with text, only at a pause (1.2 s) at the end of a word, and text that
+ * still reaches it during the handover is forwarded.
  */
 
-export const PRIMER_MIN_DELAY_MS = 350;
-export const PRIMER_QUIET_MS = 1000;
+export const PRIMER_QUIET_MS = 1200;
 
 export interface PrimerHandoffTiming {
     now: number;
-    /** When the editor page reported ready. */
-    readyAt: number;
+    /** The primer's text. */
+    text: string;
     /** Last change of the primer's text, or null when nothing was typed. */
     lastTypedAt: number | null;
-    minDelayMs?: number;
     quietMs?: number;
 }
 
 /**
- * Milliseconds to wait before handing over; 0 means now. There is no upper
- * bound: the primer shows and saves what is typed, so a user who never pauses
- * loses nothing by staying in it, while moving focus mid-burst drops keys.
+ * Whether the keyboard is done with the word in front of the caret. Keyboards
+ * (Gboard, AOSP) keep the word being typed "composing" until a space, a line
+ * break or punctuation; a handover in the middle of one carried the composing
+ * word on into the editor while the primer had already handed its start over,
+ * and the note began with that start twice ("XXray", redroid check of f74097a).
+ */
+export const primerTextAtWordBoundary = (text: string): boolean => (
+    text === '' || /[\s.,;:!?…)\]}"'»”’-]$/u.test(text)
+);
+
+/**
+ * Milliseconds to wait before handing over (the editor page is ready); 0 means
+ * now, null means not until more is typed. An empty primer hands over at once.
+ * With text, the handover waits for a pause in the typing and for the end of a
+ * word. There is no upper bound: the primer shows and saves what is typed, so
+ * a user who never pauses loses nothing by staying in it, while moving focus
+ * mid-burst dropped keys and moving it mid-word doubled the word's start.
  */
 export const primerHandoffWait = ({
     now,
-    readyAt,
+    text,
     lastTypedAt,
-    minDelayMs = PRIMER_MIN_DELAY_MS,
     quietMs = PRIMER_QUIET_MS,
-}: PrimerHandoffTiming): number => {
-    const earliest = readyAt + minDelayMs;
-    const quietAt = lastTypedAt === null ? earliest : lastTypedAt + quietMs;
-    return Math.max(0, Math.max(earliest, quietAt) - now);
+}: PrimerHandoffTiming): number | null => {
+    if (text === '' || lastTypedAt === null) {
+        return 0;
+    }
+    if (!primerTextAtWordBoundary(text)) {
+        return null;
+    }
+    return Math.max(0, lastTypedAt + quietMs - now);
 };
 
 /**
