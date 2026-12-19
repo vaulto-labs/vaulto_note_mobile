@@ -155,3 +155,170 @@ export async function bytesToUtf8Async(bytes: Uint8Array): Promise<string> {
     }
     return parts.join('');
 }
+
+// ---------------------------------------------------------------------------
+// Base64 for the VAE1 audio sync payloads. React Native file APIs hand audio
+// over as base64 text (~20 MB for a 30-minute recording). @scure/base decodes it
+// with a generic radix converter, which under `node --jitless` takes seconds
+// per megabyte. Here the base64 <-> binary string step runs in the engine's
+// native atob/btoa (Hermes has both) and only the binary string <-> bytes step
+// is a JS loop, sliced with event loop turns. Same alphabet and the same strict
+// rules as @scure/base `base64`: padding required, no whitespace or URL-safe
+// letters, zero padding bits. Output is identical.
+
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+/** char code -> 6-bit value, 255 for chars outside the alphabet */
+const B64_VALUES: Uint8Array = /* @__PURE__ */ (() => {
+    const table = new Uint8Array(128).fill(255);
+    for (let i = 0; i < 64; i++) table[B64_ALPHABET.charCodeAt(i)] = i;
+    return table;
+})();
+/** Base64 chars validated by one native regex run. */
+const B64_RUN = 8192;
+const B64_DIGITS_RUN = /[A-Za-z0-9+/]{0,8192}/y;
+/** Bytes per btoa call: a multiple of 3, so the pieces join without padding. */
+const B64_ENCODE_SLICE = 3 * 4096;
+/** Base64 chars decoded between checks of the time budget (a multiple of 4). */
+const B64_DECODE_SLICE = 4 * 4096;
+
+type NativeBase64 = { atob(data: string): string; btoa(data: string): string };
+const nativeBase64 = (): NativeBase64 | null => {
+    const scope = globalThis as unknown as Partial<NativeBase64>;
+    return typeof scope.atob === 'function' && typeof scope.btoa === 'function' ? scope as NativeBase64 : null;
+};
+
+/**
+ * Length and padding checks; returns the decoded byte length and where the
+ * padding starts. The characters themselves are checked by checkBase64Chars.
+ */
+function base64Shape(b64: string): { bytes: number; body: number } {
+    if (typeof b64 !== 'string') throw new Error('base64: string expected');
+    const length = b64.length;
+    if (length % 4) throw new Error('base64: invalid padding, string should have whole number of bytes');
+    let padding = 0;
+    while (padding < length && b64.charCodeAt(length - 1 - padding) === 61 /* = */) padding++;
+    if (padding > 2) throw new Error('base64: excess padding');
+    const body = length - padding;
+    // The bits after the last byte must be zero ("QR==" is not "QQ==").
+    if (padding && (B64_VALUES[b64.charCodeAt(body - 1)] ?? 0) & (padding === 1 ? 0x03 : 0x0f)) {
+        throw new Error('base64: non-zero padding');
+    }
+    return { bytes: (length / 4) * 3 - padding, body };
+}
+
+/** Throws unless `b64.slice(from, to)` is all base64 letters (no padding, no whitespace). */
+function checkBase64Chars(b64: string, from: number, to: number): void {
+    for (let run = from; run < to; run += B64_RUN) {
+        const runEnd = Math.min(run + B64_RUN, to);
+        B64_DIGITS_RUN.lastIndex = run;
+        B64_DIGITS_RUN.test(b64);
+        if (B64_DIGITS_RUN.lastIndex < runEnd) {
+            throw new Error('base64: unknown letter "' + b64[B64_DIGITS_RUN.lastIndex] + '"');
+        }
+    }
+}
+
+/**
+ * Checks `b64` against the strict base64 rules and returns the byte length it
+ * decodes to. Throws on anything @scure/base `base64.decode` rejects. The
+ * regex pass is interpreted on Hermes: use checkBase64Async for long strings.
+ */
+export function base64ByteLength(b64: string): number {
+    const { bytes, body } = base64Shape(b64);
+    checkBase64Chars(b64, 0, body);
+    return bytes;
+}
+
+/** base64ByteLength for long strings, yielding between slices. */
+export async function checkBase64Async(b64: string): Promise<number> {
+    const { bytes, body } = base64Shape(b64);
+    const breather = new Breather();
+    for (let start = 0; start < body; start += B64_DECODE_SLICE) {
+        checkBase64Chars(b64, start, Math.min(start + B64_DECODE_SLICE, body));
+        await breather.maybe();
+    }
+    return bytes;
+}
+
+/** Decoded byte length from length and padding alone (cheap; letters are not checked). */
+export const base64ShapeByteLength = (b64: string): number => base64Shape(b64).bytes;
+
+/** Decodes the 4-aligned, already validated `b64.slice(start, end)` into `out` at `offset`. */
+function base64DecodeSlice(b64: string, start: number, end: number, out: Uint8Array, offset: number, native: NativeBase64 | null): number {
+    let o = offset;
+    if (native) {
+        const binary = native.atob(b64.slice(start, end));
+        for (let i = 0; i < binary.length; i++) out[o++] = binary.charCodeAt(i);
+        return o;
+    }
+    for (let i = start; i < end; i += 4) {
+        const c2 = b64.charCodeAt(i + 2);
+        const c3 = b64.charCodeAt(i + 3);
+        const v = (B64_VALUES[b64.charCodeAt(i)] << 18) | (B64_VALUES[b64.charCodeAt(i + 1)] << 12)
+            | ((c2 === 61 ? 0 : B64_VALUES[c2]) << 6) | (c3 === 61 ? 0 : B64_VALUES[c3]);
+        out[o++] = v >>> 16;
+        if (c2 !== 61) out[o++] = (v >>> 8) & 255;
+        if (c3 !== 61) out[o++] = v & 255;
+    }
+    return o;
+}
+
+/** Bytes of a short base64 string, or of its first `chars` chars (a multiple of 4, no padding inside). */
+export function base64HeadToBytes(b64: string, chars = b64.length): Uint8Array {
+    if (chars % 4) throw new Error('base64: head must be a multiple of 4 chars');
+    const head = b64.slice(0, chars);
+    const out = new Uint8Array(base64ByteLength(head));
+    base64DecodeSlice(head, 0, head.length, out, 0, null);
+    return out;
+}
+
+/** Strict base64 decoding (as @scure/base), yielding between slices. */
+export async function base64ToBytesAsync(b64: string): Promise<Uint8Array> {
+    const { bytes, body } = base64Shape(b64);
+    const out = new Uint8Array(bytes);
+    const native = nativeBase64();
+    const breather = new Breather();
+    let o = 0;
+    for (let start = 0; start < b64.length; start += B64_DECODE_SLICE) {
+        const end = Math.min(start + B64_DECODE_SLICE, b64.length);
+        checkBase64Chars(b64, start, Math.min(end, body));
+        o = base64DecodeSlice(b64, start, end, out, o, native);
+        await breather.maybe();
+    }
+    if (o !== out.length) throw new Error('base64: unexpected decoded length');
+    return out;
+}
+
+function base64EncodeSlice(bytes: Uint8Array, start: number, end: number, native: NativeBase64 | null): string {
+    if (native) {
+        const pieces: string[] = [];
+        for (let p = start; p < end; p += PIECE) pieces.push(fromCodes(bytes.subarray(p, Math.min(p + PIECE, end))));
+        return native.btoa(pieces.join(''));
+    }
+    const chars: string[] = [];
+    let i = start;
+    for (; i + 3 <= end; i += 3) {
+        const v = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+        chars.push(B64_ALPHABET[v >>> 18] + B64_ALPHABET[(v >>> 12) & 63] + B64_ALPHABET[(v >>> 6) & 63] + B64_ALPHABET[v & 63]);
+    }
+    if (end - i === 1) {
+        const v = bytes[i] << 16;
+        chars.push(B64_ALPHABET[v >>> 18] + B64_ALPHABET[(v >>> 12) & 63] + '==');
+    } else if (end - i === 2) {
+        const v = (bytes[i] << 16) | (bytes[i + 1] << 8);
+        chars.push(B64_ALPHABET[v >>> 18] + B64_ALPHABET[(v >>> 12) & 63] + B64_ALPHABET[(v >>> 6) & 63] + '=');
+    }
+    return chars.join('');
+}
+
+/** Padded standard base64 of `bytes` (as @scure/base), yielding between slices. */
+export async function bytesToBase64Async(bytes: Uint8Array): Promise<string> {
+    const native = nativeBase64();
+    const parts: string[] = [];
+    const breather = new Breather();
+    for (let start = 0; start < bytes.length; start += B64_ENCODE_SLICE) {
+        parts.push(base64EncodeSlice(bytes, start, Math.min(start + B64_ENCODE_SLICE, bytes.length), native));
+        await breather.maybe();
+    }
+    return parts.join('');
+}

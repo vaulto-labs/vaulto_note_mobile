@@ -245,3 +245,132 @@ test('wrong key and malformed payloads fail as before', async () => {
         console.error = error;
     }
 });
+
+// ---------------------------------------------------------------------------
+// VAE1 audio sync payloads: 'VAE1' || nonce (12) || AES-256-GCM, as base64.
+// The reference is the previous synchronous @scure/base + @noble version.
+const { base64: scure } = require('@scure/base');
+
+const vae1Reference = {
+    encrypt(plainBase64, key, nonce) {
+        const ciphertext = gcm(key, nonce).encrypt(scure.decode(plainBase64));
+        const framed = new Uint8Array(16 + ciphertext.length);
+        framed.set(Buffer.from('VAE1'), 0);
+        framed.set(nonce, 4);
+        framed.set(ciphertext, 16);
+        return scure.encode(framed);
+    },
+    decrypt(payloadBase64, key) {
+        const raw = scure.decode(payloadBase64);
+        if (raw.length < 32 || Buffer.from(raw.subarray(0, 4)).toString('latin1') !== 'VAE1') return payloadBase64;
+        return scure.encode(gcm(key, raw.subarray(4, 16)).decrypt(raw.subarray(16)));
+    },
+};
+
+/** Runs `fn` as on an engine without atob/btoa (the pure JS fallback). */
+async function withoutNativeBase64(fn) {
+    const { atob, btoa } = globalThis;
+    globalThis.atob = undefined;
+    globalThis.btoa = undefined;
+    try { return await fn(); } finally { Object.assign(globalThis, { atob, btoa }); }
+}
+
+for (const engine of ['atob/btoa', 'JS fallback']) {
+    const run = (fn) => (engine === 'JS fallback' ? withoutNativeBase64(fn) : fn());
+
+    test(`${engine}: base64 codec matches @scure/base`, () => run(async () => {
+        for (const length of [0, 1, 2, 3, 4, 5, 17, 18, 31, 32, 33, 12287, 12288, 12289, 16383, 16384, 65537, 300001]) {
+            const bytes = new Uint8Array(crypto.randomBytes(length));
+            const b64 = scure.encode(bytes);
+            assert.equal(await codec.bytesToBase64Async(bytes), b64, `encode ${length}`);
+            assert.deepEqual(await codec.base64ToBytesAsync(b64), bytes, `decode ${length}`);
+            assert.equal(codec.base64ByteLength(b64), length);
+            assert.equal(await codec.checkBase64Async(b64), length);
+        }
+    }));
+
+    test(`${engine}: base64 codec rejects what @scure/base rejects`, () => run(async () => {
+        const bad = ['QR==', 'QUJ=', 'QQ=', 'QQ', 'Q', 'QUJ', 'QUJD\n', 'QU JD', ' QUJD', 'QUJD====', 'Q===', '====',
+            '-_-_', 'QQ==QUJD', 'QUJDé===', 'QUJD\u20ac===', 'QUJD' + 'A'.repeat(9000) + '!AAA'];
+        for (const value of bad) {
+            assert.throws(() => scure.decode(value), undefined, `scure accepts ${JSON.stringify(value)}`);
+            await assert.rejects(codec.base64ToBytesAsync(value), undefined, JSON.stringify(value));
+            await assert.rejects(codec.checkBase64Async(value), undefined, JSON.stringify(value));
+            assert.throws(() => codec.base64ByteLength(value), undefined, JSON.stringify(value));
+        }
+        await assert.rejects(codec.base64ToBytesAsync(42));
+    }));
+}
+
+test('base64 codec yields to the event loop on long recordings', async () => {
+    const bytes = new Uint8Array(crypto.randomBytes(4 * 1024 * 1024 + 1));
+    let ticks = 0;
+    const timer = setInterval(() => { ticks++; }, 1);
+    const b64 = await codec.bytesToBase64Async(bytes);
+    const back = await codec.base64ToBytesAsync(b64);
+    clearInterval(timer);
+    assert.equal(b64, Buffer.from(bytes).toString('base64'));
+    assert.deepEqual(back, bytes);
+    assert.ok(ticks > 0, 'timers ran while converting');
+});
+
+for (const mode of ['noble only', 'native AES-GCM']) {
+    test(`${mode}: VAE1 audio is compatible with the previous version both ways`, async () => {
+        const masterKey = new Uint8Array(crypto.randomBytes(32));
+        const calls = { encrypt: 0, decrypt: 0 };
+        const enc = encryption({ masterKey, native: mode === 'native AES-GCM' ? nativeAes({ calls }) : null });
+        for (const size of [0, 1, 100, 64 * 1024, 300001]) {
+            const audio = audioBase64(size);
+            const fresh = await enc.encryptAudioBase64ForSync(audio);
+            assert.equal(vae1Reference.decrypt(fresh, masterKey), audio, `old code reads new payload (${size})`);
+            const old = vae1Reference.encrypt(audio, masterKey, new Uint8Array(crypto.randomBytes(12)));
+            assert.equal(await enc.decryptAudioBase64FromSync(old), audio, `new code reads old payload (${size})`);
+            assert.equal(await enc.decryptAudioBase64FromSync(fresh), audio);
+        }
+        if (mode === 'native AES-GCM') {
+            assert.ok(calls.encrypt >= 2 && calls.decrypt >= 2, 'large payloads used the native path');
+        }
+    });
+
+    test(`${mode}: VAE1 payload is byte-identical to the previous version for the same nonce`, async () => {
+        const masterKey = new Uint8Array(crypto.randomBytes(32));
+        const nonce = new Uint8Array(crypto.randomBytes(12));
+        const enc = encryption({
+            masterKey,
+            native: mode === 'native AES-GCM' ? nativeAes() : null,
+            random: (n) => (n === 12 ? nonce : new Uint8Array(crypto.randomBytes(n))),
+        });
+        for (const size of [0, 5, 30 * 1024, 100000, 100001, 100002]) {
+            const audio = audioBase64(size);
+            assert.equal(await enc.encryptAudioBase64ForSync(audio), vae1Reference.encrypt(audio, masterKey, nonce), `${size}`);
+        }
+    });
+}
+
+test('VAE1 decryption keeps the previous outcomes for plaintext, locked, foreign and broken payloads', async () => {
+    const masterKey = new Uint8Array(crypto.randomBytes(32));
+    const otherKey = new Uint8Array(crypto.randomBytes(32));
+    const enc = encryption({ masterKey, native: nativeAes() });
+    const locked = encryption({ masterKey: null, native: nativeAes() });
+    const plainAudio = audioBase64(100000);
+    const shortVae1 = Buffer.from('VAE1' + 'x'.repeat(27)).toString('base64'); // 31 bytes: too short to be VAE1
+    for (const payload of [plainAudio, '', shortVae1, audioBase64(10)]) {
+        assert.equal(await enc.decryptAudioBase64FromSync(payload), vae1Reference.decrypt(payload, masterKey));
+        assert.equal(await locked.decryptAudioBase64FromSync(payload), payload, 'plaintext passes through while locked');
+    }
+    for (const size of [10, 100000]) {
+        const foreign = vae1Reference.encrypt(audioBase64(size), otherKey, new Uint8Array(crypto.randomBytes(12)));
+        assert.throws(() => vae1Reference.decrypt(foreign, masterKey), /ghash tag/);
+        await assert.rejects(enc.decryptAudioBase64FromSync(foreign), /ghash tag/, `wrong key ${size}`);
+        await assert.rejects(locked.decryptAudioBase64FromSync(foreign), { message: 'E2EE locked' });
+        const tampered = Buffer.from(foreign, 'base64');
+        tampered[tampered.length - 1] ^= 1;
+        await assert.rejects(enc.decryptAudioBase64FromSync(tampered.toString('base64')), /ghash tag/);
+    }
+    for (const bad of ['QR==', 'not base64!', plainAudio.slice(0, -1), plainAudio + '\n']) {
+        await assert.rejects(enc.decryptAudioBase64FromSync(bad), /base64/, JSON.stringify(bad.slice(0, 20)));
+        await assert.rejects(locked.decryptAudioBase64FromSync(bad), /base64/, 'invalid base64 fails before the key check');
+    }
+    await assert.rejects(locked.encryptAudioBase64ForSync(plainAudio), { message: 'E2EE locked' });
+    await assert.rejects(enc.encryptAudioBase64ForSync('QR=='), /base64/);
+});
