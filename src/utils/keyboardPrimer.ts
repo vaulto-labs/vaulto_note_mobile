@@ -1,20 +1,25 @@
 /**
- * A new note opens with the keyboard up on a hidden "primer" input, because
- * Android does not raise the keyboard for a WebView focused from code. Once the
- * editor page is ready the primer hands over: what was typed into it goes into
- * the note and the editor takes focus.
+ * A new note opens with the keyboard up on a "primer" input, because Android
+ * does not raise the keyboard for a WebView focused from code. Once the editor
+ * page is ready the primer hands over: what was typed into it goes into the
+ * note and the editor takes focus.
  *
- * The handover used to happen a fixed 350 ms after the page was ready, in the
- * middle of a burst of typing: keystrokes that arrived while focus moved from
- * the primer to the WebView went nowhere, and a fast typist lost the tail of
- * the first words (smoke test of 1.0.126, "Smoke126 quick typ|e Kiwi ...").
- * The handover now waits for a pause in the typing (never longer than
- * `maxWaitMs`), and primer text that still arrives after it is forwarded.
+ * History (smoke test of 1.0.126, then the APK check of the first fix):
+ * - The handover happened a fixed 350 ms after the page was ready, in the
+ *   middle of a burst of typing: keystrokes that arrived while focus moved went
+ *   nowhere, and a fast typist lost the tail of the first words.
+ * - Waiting for a pause fixed the timing, but the primer was an invisible 1×1
+ *   field: everything typed before the handover stayed invisible ("Start
+ *   typing…" for 10+ s on a slow page) until the editor was tapped.
+ *
+ * Now the primer is a visible field laid over the editor in the same font, so
+ * what is typed shows at once; its text is reported to the screen as the note
+ * content (saved, one note); it hands over only at a pause in the typing, and
+ * text that still reaches it during the handover is forwarded.
  */
 
 export const PRIMER_MIN_DELAY_MS = 350;
-export const PRIMER_QUIET_MS = 600;
-export const PRIMER_MAX_WAIT_MS = 3000;
+export const PRIMER_QUIET_MS = 1000;
 
 export interface PrimerHandoffTiming {
     now: number;
@@ -24,24 +29,23 @@ export interface PrimerHandoffTiming {
     lastTypedAt: number | null;
     minDelayMs?: number;
     quietMs?: number;
-    maxWaitMs?: number;
 }
 
-/** Milliseconds to wait before handing over; 0 means now. */
+/**
+ * Milliseconds to wait before handing over; 0 means now. There is no upper
+ * bound: the primer shows and saves what is typed, so a user who never pauses
+ * loses nothing by staying in it, while moving focus mid-burst drops keys.
+ */
 export const primerHandoffWait = ({
     now,
     readyAt,
     lastTypedAt,
     minDelayMs = PRIMER_MIN_DELAY_MS,
     quietMs = PRIMER_QUIET_MS,
-    maxWaitMs = PRIMER_MAX_WAIT_MS,
 }: PrimerHandoffTiming): number => {
     const earliest = readyAt + minDelayMs;
-    // A user who never pauses still gets the editor; late text is forwarded.
-    const latest = readyAt + Math.max(minDelayMs, maxWaitMs);
     const quietAt = lastTypedAt === null ? earliest : lastTypedAt + quietMs;
-    const handoffAt = Math.min(Math.max(earliest, quietAt), latest);
-    return Math.max(0, handoffAt - now);
+    return Math.max(0, Math.max(earliest, quietAt) - now);
 };
 
 /**
@@ -59,3 +63,31 @@ export const primerTextToForward = (
     }
     return { insert: '', forwarded: current };
 };
+
+const escapeHtml = (value: string): string => value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+/** The primer's plain text as editor HTML: one paragraph per line. */
+export const primerTextToHtml = (text: string): string => {
+    if (!text) {
+        return '<p></p>';
+    }
+    return text
+        .split(/\r\n|\r|\n/)
+        .map((line) => (line ? `<p>${escapeHtml(line)}</p>` : '<p></p>'))
+        .join('');
+};
+
+const comparable = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * Whether a report of the editor's text already holds what the primer handed
+ * over. Until it does, a report is older than the primer's text (the empty
+ * page, a page still loading) and must not replace it.
+ */
+export const editorTextCoversPrimer = (editorText: string, primerText: string): boolean => (
+    comparable(editorText).startsWith(comparable(primerText))
+);

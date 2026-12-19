@@ -1,8 +1,10 @@
 /**
  * Fast typing into a new note (smoke test of 1.0.126): text typed while the
  * note is being created is saved after the create, the latest text wins and
- * there is never a second note; the keyboard primer hands over to the editor
- * only after a pause in the typing and forwards text that arrives later.
+ * there is never a second note; the keyboard primer (a visible field over the
+ * editor) hands over only after a pause in the typing, forwards text that
+ * arrives later, and an editor page that does not hold its text yet cannot
+ * replace it.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,7 +15,8 @@ const {
     primerTextToForward,
     PRIMER_MIN_DELAY_MS,
     PRIMER_QUIET_MS,
-    PRIMER_MAX_WAIT_MS,
+    primerTextToHtml,
+    editorTextCoversPrimer,
 } = require('../.test-build/newNoteSave/keyboardPrimer');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -213,11 +216,35 @@ test('typing in progress: the handover waits for a pause', () => {
     assert.equal(primerHandoffWait({ now, readyAt, lastTypedAt: now - PRIMER_QUIET_MS }), 0);
 });
 
-test('typing that never pauses still gets the editor after the maximum wait', () => {
+test('typing that never pauses keeps the primer: focus never moves mid-burst', () => {
     const readyAt = 1000;
-    const now = readyAt + PRIMER_MAX_WAIT_MS;
-    assert.equal(primerHandoffWait({ now, readyAt, lastTypedAt: now - 1 }), 0);
-    assert.equal(primerHandoffWait({ now: now - 500, readyAt, lastTypedAt: now - 501 }), 500);
+    // Ten seconds of continuous typing: still waiting for a pause.
+    const now = readyAt + 10000;
+    assert.equal(primerHandoffWait({ now, readyAt, lastTypedAt: now - 1 }), PRIMER_QUIET_MS - 1);
+});
+
+test('short pauses between bursts (0.3 s, 0.8 s) do not hand over; a longer one does', () => {
+    const readyAt = 1000;
+    const lastTypedAt = readyAt + 2000;
+    assert.ok(primerHandoffWait({ now: lastTypedAt + 300, readyAt, lastTypedAt }) > 0);
+    assert.ok(primerHandoffWait({ now: lastTypedAt + 800, readyAt, lastTypedAt }) > 0);
+    assert.equal(primerHandoffWait({ now: lastTypedAt + 1500, readyAt, lastTypedAt }), 0);
+});
+
+test('primer text becomes editor paragraphs, escaped', () => {
+    assert.equal(primerTextToHtml(''), '<p></p>');
+    assert.equal(primerTextToHtml('Buy milk'), '<p>Buy milk</p>');
+    assert.equal(primerTextToHtml('a < b & c\n\nnext'), '<p>a &lt; b &amp; c</p><p></p><p>next</p>');
+});
+
+test('an editor report older than the primer text does not replace it', () => {
+    // The empty page, or a page that loaded with the start of the text.
+    assert.equal(editorTextCoversPrimer('', 'Quick brown fox'), false);
+    assert.equal(editorTextCoversPrimer('Quick bro', 'Quick brown fox'), false);
+    // The page holds the text (whitespace and line breaks aside), or more.
+    assert.equal(editorTextCoversPrimer('Quick brown fox', 'Quick brown fox'), true);
+    assert.equal(editorTextCoversPrimer('Quick\n\nbrown fox jumps', 'Quick\nbrown fox'), true);
+    assert.equal(editorTextCoversPrimer('anything', ''), true);
 });
 
 test('primer text arriving after the handover is forwarded once', () => {
