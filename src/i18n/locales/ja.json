@@ -1085,7 +1085,7 @@
     "unableDownloadWhisper": "Whisperモデルをダウンロードできませんでした。",
     "purchaseProRequired": "Proを購入するにはアカウントを作成してください。",
     "unlimitedCloudSync": "無制限のクラウド同期",
-    "minsMonthTranscription": "Vaulto AIで月間{{minutes}}分の文字起こし",
+    "minsMonthTranscription": "毎月{{minutes}}分の音声文字起こし",
     "customApiKeyServer": "カスタムAPIキーとサーバー",
     "signInRestorePurchases": "購入内容を復元するにはログインしてください。",
     "yearlyPlan": "年額プラン",

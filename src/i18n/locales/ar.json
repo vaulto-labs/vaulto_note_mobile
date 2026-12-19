@@ -1096,7 +1096,7 @@
     "unableDownloadWhisper": "تعذّر تنزيل نموذج Whisper.",
     "purchaseProRequired": "أنشئ حسابًا لشراء Pro.",
     "unlimitedCloudSync": "مزامنة سحابية غير محدودة",
-    "minsMonthTranscription": "{{minutes}} دقيقة/شهريًا من النسخ مع Vaulto AI",
+    "minsMonthTranscription": "{{minutes}} دقيقة من تحويل الكلام إلى نص كل شهر",
     "customApiKeyServer": "مفتاح API وخادم مخصصان",
     "signInRestorePurchases": "سجّل الدخول لاستعادة مشترياتك.",
     "yearlyPlan": "الخطة السنوية",
@@ -1458,7 +1458,7 @@
   },
   "paywall": {
     "headline": "تفريغ صوتي أكثر في السحابة",
-    "subtitle": "Vaulto Pro: دقائق جديدة كل شهر وذكاء اصطناعي بلا حدود.",
+    "subtitle": "دقائق جديدة كل شهر وذكاء اصطناعي بلا حدود مع Vaulto Pro.",
     "benefitAI": "ذكاء اصطناعي بلا حدود شهرية: ترتيب النص وإيجاد المهام وسؤال ملاحظاتك",
     "includedLabel": "بالإضافة إلى كل ما في حسابك المجاني",
     "benefitSync": "مزامنة وتشفير تام بين الطرفين على كل أجهزتك",

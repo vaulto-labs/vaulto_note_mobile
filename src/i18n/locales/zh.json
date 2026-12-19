@@ -1085,7 +1085,7 @@
     "unableDownloadWhisper": "无法下载 Whisper 模型。",
     "purchaseProRequired": "请创建账户以购买 Pro。",
     "unlimitedCloudSync": "无限云同步",
-    "minsMonthTranscription": "Vaulto AI 每月提供 {{minutes}} 分钟转录时长",
+    "minsMonthTranscription": "每月 {{minutes}} 分钟语音转文字",
     "customApiKeyServer": "自定义 API 密钥和服务器",
     "signInRestorePurchases": "请登录以恢复购买记录。",
     "yearlyPlan": "年度套餐",

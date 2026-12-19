@@ -1088,7 +1088,7 @@
     "unableDownloadWhisper": "Whisper मॉडल डाउनलोड नहीं हो सका।",
     "purchaseProRequired": "Pro खरीदने के लिए खाता बनाएं।",
     "unlimitedCloudSync": "असीमित क्लाउड सिंक",
-    "minsMonthTranscription": "Vaulto AI के साथ {{minutes}} मिनट/माह ट्रांसक्रिप्शन",
+    "minsMonthTranscription": "हर महीने {{minutes}} मिनट स्पीच-टू-टेक्स्ट",
     "customApiKeyServer": "कस्टम API कुंजी और सर्वर",
     "signInRestorePurchases": "अपनी खरीदारी पुनर्स्थापित करने के लिए साइन इन करें।",
     "yearlyPlan": "वार्षिक योजना",

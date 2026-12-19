@@ -297,3 +297,19 @@ test('native ink layer config is retried until the view takes it', async () => {
     assert.strictEqual(timers.length, 0);
     assert.ok(logs.some((m) => m.includes('gave up after 2 attempts')));
 });
+
+test('the paywall minutes line means speech to text in every language, not "with Vaulto AI"', () => {
+    for (const lang of LOCALES) {
+        const line = get(locales[lang], 'aux.minsMonthTranscription');
+        assert.match(line, /\{\{minutes\}\}/, lang);
+        assert.doesNotMatch(line, /Vaulto AI/, lang);
+    }
+});
+
+test('Arabic paywall subtitle starts with Arabic, so it is laid out right to left', () => {
+    // A paragraph takes its direction from its first strong letter: "Vaulto Pro: …"
+    // put the Arabic sentence in a left-to-right line with the colon in the wrong place.
+    const subtitle = get(locales.ar, 'paywall.subtitle');
+    const firstStrong = subtitle.match(/[A-Za-z\u0600-\u06FF]/)[0];
+    assert.match(firstStrong, /[\u0600-\u06FF]/, subtitle);
+});
