@@ -1329,7 +1329,17 @@
     "tooManyRequests": "Gerade zu viele Anfragen. Versuche es in einer Minute erneut.",
     "requestFailed": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
     "signInForAI": "Melde dich an, um Vaulto AI zu nutzen.",
-    "aiEmpty": "Die KI hat nichts zurückgegeben. Bitte versuche es erneut."
+    "aiEmpty": "Die KI hat nichts zurückgegeben. Bitte versuche es erneut.",
+    "encryptionChecking": "Dein Verschlüsselungsschlüssel wird noch geprüft. Die Synchronisierung startet gleich von selbst.",
+    "syncInProgress": "Die Synchronisierung läuft bereits. Versuche es gleich noch einmal.",
+    "syncTimeout": "Die Synchronisierung dauert länger als sonst. Deine Notizen auf diesem Telefon sind sicher; versuche es in einer Minute erneut.",
+    "syncSignIn": "Melde dich an, um deine Notizen zu synchronisieren.",
+    "syncDisabled": "Die Synchronisierung ist ausgeschaltet. Schalte sie in den Einstellungen ein und versuche es erneut.",
+    "encryptionLocked": "Die verschlüsselte Synchronisierung ist auf diesem Telefon gesperrt. Entsperre sie mit deiner Passphrase und versuche es erneut.",
+    "encryptionSettingUp": "Die Verschlüsselung für dein Konto wird noch eingerichtet. Die Synchronisierung startet gleich von selbst.",
+    "encryptionMigrationPending": "Deine Notizen werden noch verschlüsselt. Das läuft von selbst weiter, solange das Telefon online ist; versuche es danach erneut.",
+    "encryptionChanged": "Die Verschlüsselungseinstellungen deines Kontos haben sich während der Synchronisierung geändert, vielleicht auf einem anderen Gerät. Versuche es gleich noch einmal.",
+    "audioNotDownloaded": "Einige Aufnahmen sind noch nicht auf dieses Telefon heruntergeladen. Bleib online und versuche es erneut."
   },
   "alerts": {
     "shareUnavailable": "Teilen ist auf diesem Gerät nicht verfügbar.",

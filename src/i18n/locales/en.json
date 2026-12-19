@@ -1334,7 +1334,17 @@
     "tooManyRequests": "Too many requests right now. Try again in a minute.",
     "requestFailed": "Something went wrong. Please try again.",
     "signInForAI": "Sign in to use Vaulto AI.",
-    "aiEmpty": "The AI sent back nothing. Please try again."
+    "aiEmpty": "The AI sent back nothing. Please try again.",
+    "encryptionChecking": "Your encryption key is still being checked. Sync will start by itself in a moment.",
+    "syncInProgress": "Sync is already running. Try again in a moment.",
+    "syncTimeout": "Sync is taking longer than usual. Your notes are safe on this phone; try again in a minute.",
+    "syncSignIn": "Sign in to sync your notes.",
+    "syncDisabled": "Sync is turned off. Turn it on in Settings and try again.",
+    "encryptionLocked": "Encrypted sync is locked on this phone. Unlock it with your passphrase and try again.",
+    "encryptionSettingUp": "Encryption is still being set up for your account. Sync will start by itself shortly.",
+    "encryptionMigrationPending": "Your notes are still being encrypted. This continues by itself while the phone is online; try again when it is done.",
+    "encryptionChanged": "Encryption settings for your account changed during sync, perhaps on another device. Try again in a moment.",
+    "audioNotDownloaded": "Some recordings have not downloaded to this phone yet. Stay online and try again."
   },
   "alerts": {
     "shareUnavailable": "Sharing is not available on this device.",

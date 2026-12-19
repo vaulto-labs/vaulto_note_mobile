@@ -786,7 +786,7 @@ export const SettingsScreen = () => {
                     void syncService.syncNow('manual');
                 }, 0);
             } catch (error: any) {
-                appAlert(t("common.failed"), error?.message || t("aux.unableEnableSync"));
+                appAlert(t("common.failed"), getErrorMessage(error, t("aux.unableEnableSync")));
             }
             return;
         }
@@ -804,7 +804,7 @@ export const SettingsScreen = () => {
                     text: t('settings.resetRecovery.keepLocal', 'Keep local'),
                     onPress: () => {
                         void keepResetArchiveLocal().catch((error: any) => {
-                            appAlert(t('common.failed', 'Failed'), error?.message || t('aux.somethingWentWrong', 'Something went wrong'));
+                            appAlert(t('common.failed', 'Failed'), getErrorMessage(error, t('aux.somethingWentWrong', 'Something went wrong')));
                         });
                     },
                 },
@@ -823,7 +823,7 @@ export const SettingsScreen = () => {
                     style: 'destructive',
                     onPress: () => {
                         void resumeStandardSyncAfterReset().catch((error: any) => {
-                            appAlert(t('common.failed', 'Failed'), error?.message || t('aux.somethingWentWrong', 'Something went wrong'));
+                            appAlert(t('common.failed', 'Failed'), getErrorMessage(error, t('aux.somethingWentWrong', 'Something went wrong')));
                         });
                     },
                 },
@@ -2257,7 +2257,7 @@ export const SettingsScreen = () => {
                     try {
                         await setSyncEnabledPreference(false);
                     } catch (error: any) {
-                        appAlert(t("settings.ui.failed", "Failed"), error?.message || t("settings.ui.unableDisableSync", "Unable to disable sync."));
+                        appAlert(t("settings.ui.failed", "Failed"), getErrorMessage(error, t("settings.ui.unableDisableSync", "Unable to disable sync.")));
                     }
                 }}
             />

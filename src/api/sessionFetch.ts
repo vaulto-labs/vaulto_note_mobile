@@ -54,6 +54,26 @@ const isGuestSession = async (): Promise<boolean> => {
 };
 
 /**
+ * A plain fetch() has no timeout at all on React Native (OkHttp is set up with
+ * none): on a dead network (Wi-Fi up, packets dropped) it hangs for minutes and
+ * holds one of the few connections to our server that requests share. A caller
+ * that passes its own signal decides for itself; the rest give up after this,
+ * which is well past any AI answer the server gives (it is not used for audio).
+ */
+export const SESSION_FETCH_TIMEOUT_MS = 120_000;
+
+const fetchWithDefaultTimeout = async (url: string, init: RequestInit): Promise<Response> => {
+    if (init.signal) return fetch(url, init);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SESSION_FETCH_TIMEOUT_MS);
+    try {
+        return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+        clearTimeout(timer);
+    }
+};
+
+/**
  * fetch() to our own API (the AI endpoints) with the session handling of the
  * axios clients: an expired access token is renewed silently and the request
  * sent once more; a session that cannot be renewed throws SessionExpiredError.
@@ -66,7 +86,7 @@ export const fetchWithSession = createSessionFetch<Response>({
             ? { kind: 'success', accessToken: result.accessToken }
             : result;
     },
-    send: (url, init) => fetch(url, init),
+    send: (url, init) => fetchWithDefaultTimeout(url, init),
     onExpired: announceSessionExpired,
     isAccountRequired: (response) => isAccountRequiredResponse(response),
     isGuest: isGuestSession,

@@ -1324,7 +1324,17 @@
     "tooManyRequests": "当前请求过多。请一分钟后再试。",
     "requestFailed": "出了点问题。请重试。",
     "signInForAI": "登录后即可使用 Vaulto AI。",
-    "aiEmpty": "AI 没有返回任何内容。请重试。"
+    "aiEmpty": "AI 没有返回任何内容。请重试。",
+    "encryptionChecking": "正在检查你的加密密钥，同步稍后会自动开始。",
+    "syncInProgress": "同步已在进行中。请稍后再试。",
+    "syncTimeout": "同步比平时慢。此手机上的笔记是安全的，请一分钟后再试。",
+    "syncSignIn": "登录后即可同步你的笔记。",
+    "syncDisabled": "同步已关闭。请在设置中开启后再试。",
+    "encryptionLocked": "此手机上的加密同步已锁定。请用你的密码短语解锁后再试。",
+    "encryptionSettingUp": "正在为你的账户设置加密，同步稍后会自动开始。",
+    "encryptionMigrationPending": "你的笔记仍在加密中。只要手机联网，加密会自动继续；完成后再试。",
+    "encryptionChanged": "同步期间你账户的加密设置发生了变化，可能是在另一台设备上更改的。请稍后再试。",
+    "audioNotDownloaded": "部分录音尚未下载到此手机。请保持联网后再试。"
   },
   "alerts": {
     "shareUnavailable": "此设备无法分享。",

@@ -17,6 +17,7 @@ import { Button } from './Button';
 import { TextInput } from './TextInput';
 import { createStyles } from '../theme/createStyles';
 import { appAlert } from './AppAlert';
+import { getErrorMessage } from '../utils/errorMessage';
 
 interface DisableEncryptionModalProps {
     visible: boolean;
@@ -68,7 +69,7 @@ export const DisableEncryptionModal = ({ visible, onClose, onDisable }: DisableE
             onDisable?.(purged && syncSucceeded ? 'purged' : 'partial');
             onClose();
         } catch (e: any) {
-            setError(e?.message || t('aux.disableEncryptionFailed', 'Failed to disable encryption.'));
+            setError(getErrorMessage(e, t('aux.disableEncryptionFailed', 'Failed to disable encryption.')));
         } finally {
             setLoading(false);
         }

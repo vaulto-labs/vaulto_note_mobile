@@ -5,6 +5,7 @@ import axios from 'axios';
 import { API_URL } from '../utils/env';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { integrityChallengeOf } from '../utils/guestIntegrity';
+import { installRequestDeadline } from '../utils/requestDeadline';
 import {
     guestSignupCooldownUntil,
     GuestSignupsCoolingDownError,
@@ -12,6 +13,11 @@ import {
 } from '../utils/guestSignupCooldown';
 
 /** Until when (ms since epoch) no new guest is asked for after a 429 (utils/guestSignupCooldown). */
+// The profile right after sign-in, with the new token (not the stored one the
+// client would attach): bounded like every other request.
+const PROFILE_TIMEOUT_MS = 30000;
+const profileHttp = installRequestDeadline(axios.create());
+
 const GUEST_SIGNUP_COOLDOWN_KEY = 'vaulto_guest_signup_cooldown_until_v1';
 
 export interface AuthTokens {
@@ -151,7 +157,8 @@ export const authApi = {
 
     getProfile: async (accessToken?: string): Promise<UserProfile> => {
         if (accessToken) {
-            const response = await axios.get(`${API_URL}/usage/me`, {
+            const response = await profileHttp.get(`${API_URL}/usage/me`, {
+                timeout: PROFILE_TIMEOUT_MS,
                 headers: {
                     Authorization: `Bearer ${accessToken}`,
                 },
