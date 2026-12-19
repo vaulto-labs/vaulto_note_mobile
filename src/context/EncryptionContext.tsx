@@ -148,6 +148,24 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         }
     }, []);
 
+    // The key this device keeps for the account, if it belongs to the key bundle
+    // stored with it (the generation this device last used). Nothing else is read.
+    const readDeviceHeldKey = useCallback(async (currentUserId: string): Promise<Uint8Array | null> => {
+        try {
+            const [storedBundle, storedKey] = await Promise.all([
+                storage.getKeyBundle(currentUserId),
+                storage.getStoredMasterKey(currentUserId),
+            ]);
+            if (!storedKey || !storedBundle || !isKeyBundle(storedBundle)) return null;
+            const keyBytes = hexToBytes(storedKey);
+            if (storedBundle.key_id && keyIdFromMasterKey(keyBytes) !== storedBundle.key_id) return null;
+            return keyBytes;
+        } catch (error) {
+            console.warn('[Encryption] Could not read the key kept on this device:', error);
+            return null;
+        }
+    }, []);
+
     const ensureEncryptionTransitionToken = useCallback(async (
         currentUserId: string,
         kind: 'enable' | 'disable',
@@ -576,7 +594,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         clearEncryptionTransitionToken,
     ]);
 
-    const loadStateInner = useCallback(async () => {
+    const loadStateInner = useCallback(async (holdSyncForKeyCheck: () => void) => {
         setStatus('loading');
         // A key shown for another account (or a guest) must not follow into this one.
         setRecoveryCode(null);
@@ -634,6 +652,29 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 scheduleDatabaseInit(userId);
             }
             return;
+        }
+
+        // Open the notes with the key this device keeps, without waiting for the
+        // server. Offline, or on a network that goes nowhere, the requests below
+        // take seconds to fail, and until then encrypted notes stayed hidden: only
+        // voice cards and unencrypted notes were listed. The key is used to read
+        // only: syncs that upload wait until the server state has been checked,
+        // and every decision below (the key changed or encryption was turned off
+        // on another device, a vault reset, a mismatched bundle) still preserves
+        // local rows and clears or replaces the key as before. Journaled reset and
+        // rescue states keep their own handling.
+        if (
+            storedCryptoMode === 'e2ee'
+            && !destructiveResetMarker
+            && !storedResetRecoveryPending
+            && !remoteDisableRescuePending
+            && !(await storage.getSyncResetBlocked(userId))
+        ) {
+            const deviceHeldKey = await readDeviceHeldKey(userId);
+            if (deviceHeldKey) {
+                holdSyncForKeyCheck();
+                setMasterKey(deviceHeldKey);
+            }
         }
 
         const blockSyncForServerRollback = async (message: string) => {
@@ -820,6 +861,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                                 setCryptoMode('e2ee');
                                 setMode('e2ee');
                                 await storage.setCryptoMode('e2ee', userId);
+                                const retainedKey = getMasterKey();
+                                if (retainedKey) setRecoveryCode(recoveryCodeFromMasterKey(retainedKey));
                                 setSyncUnlocked(hasMasterKey());
                                 setStatus(hasMasterKey() ? 'ready' : 'locked');
                             } finally {
@@ -1175,6 +1218,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
                 if (accountIsE2EE) {
                     console.log('[Encryption] Account is e2ee and key is missing. Entering locked state.');
+                    // Nothing opened at launch stays in memory once locked.
+                    clearMasterKey();
                     // Ensure encryptForSync() refuses to emit plaintext while locked.
                     await storage.setCryptoMode('e2ee', userId);
                     setCryptoMode('e2ee');
@@ -1192,7 +1237,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 // Broken/legacy partial transition: the account requires E2EE
                 // but no bundle is available. Never fall back to ready/local,
                 // which would repeatedly attempt plaintext uploads. The reset
-                // action remains available from the locked banner.
+                // action remains available from the locked banner. A key opened
+                // at launch is not kept: the server has no bundle to check it by.
+                clearMasterKey();
                 await storage.setCryptoMode('e2ee', userId);
                 setCryptoMode('e2ee');
                 setMode('e2ee');
@@ -1214,6 +1261,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         isAuthenticated,
         isGuest,
         restoreMasterKey,
+        readDeviceHeldKey,
         prepareForRemoteKeyGeneration,
         scheduleDatabaseInit,
         completeEncryptionMigration,
@@ -1230,9 +1278,15 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         // and back in, reinstall).
         keyRestoreAttemptRef.current = null;
         const forUser = userId && isAuthenticated && !isGuest ? userId : null;
+        let releaseSyncHold: (() => void) | null = null;
         try {
-            await loadStateInner();
+            await loadStateInner(() => {
+                releaseSyncHold ??= syncService.holdForKeyCheck();
+            });
         } finally {
+            // Whatever was decided (and however loading ended), syncs skipped
+            // meanwhile run now.
+            (releaseSyncHold as (() => void) | null)?.();
             loadedForUserRef.current = forUser;
             setLoadedForUser(forUser);
         }

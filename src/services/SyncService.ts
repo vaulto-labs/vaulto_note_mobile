@@ -462,6 +462,27 @@ class SyncService {
         this.encryptionHoldUntil = Date.now() + ms;
     }
 
+    // Encryption state loads that opened the notes with the key kept on this
+    // device before the server state was checked (see EncryptionContext): syncs
+    // that upload wait for them, so nothing is sent with a key the server may
+    // have replaced or retired meanwhile. Pull-only passes are not held back.
+    private keyCheckHolds = 0;
+    private skippedForKeyCheck = false;
+
+    public holdForKeyCheck(): () => void {
+        this.keyCheckHolds++;
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            this.keyCheckHolds = Math.max(0, this.keyCheckHolds - 1);
+            if (this.keyCheckHolds === 0 && this.skippedForKeyCheck) {
+                this.skippedForKeyCheck = false;
+                void this.syncNow('auto');
+            }
+        };
+    }
+
     public releaseEncryptionHold() {
         if (this.encryptionHoldUntil === 0) return;
         this.encryptionHoldUntil = 0;
@@ -584,6 +605,12 @@ class SyncService {
             console.log('[SyncService] Encryption locked. Skipping sync.');
             this.skippedWhileLocked = true;
             if (throwOnError) throw new Error('Encryption is locked.');
+            return;
+        }
+        if (this.keyCheckHolds > 0 && uploadLocalChanges && reason !== 'e2ee_migration') {
+            console.log('[SyncService] Checking the encryption state. Skipping sync.');
+            this.skippedForKeyCheck = true;
+            if (throwOnError) throw new Error('The encryption state is being checked.');
             return;
         }
         if (Date.now() < this.encryptionHoldUntil && reason !== 'e2ee_migration') {
