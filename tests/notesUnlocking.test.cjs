@@ -8,7 +8,6 @@ const restoring = {
     hydrated: true,
     lockedCount: 7,
     keyAvailable: false,
-    keyRefreshPending: false,
     encryptionStatus: 'loading',
     timedOut: false,
     settled: false,
@@ -26,10 +25,12 @@ test('shows the list when nothing is locked', () => {
     assert.equal(shouldHoldNotesList({ ...restoring, lockedCount: 0 }), false);
 });
 
-test('keeps waiting after the key arrives until the notes are read again', () => {
-    assert.equal(shouldHoldNotesList({ ...restoring, keyAvailable: true, keyRefreshPending: true }), true);
-    // Read again, still some locked (another key generation): show them.
-    assert.equal(shouldHoldNotesList({ ...restoring, keyAvailable: true, keyRefreshPending: false }), false);
+test('keeps waiting while notes read before the key are read again', () => {
+    // The splash waits for encryption, so the home screen mounts with the key
+    // already set and the old read still locked (APK check 2026-12-19, D1).
+    assert.equal(shouldHoldNotesList({ ...restoring, keyAvailable: true, encryptionStatus: 'ready' }), true);
+    // Read again with the key: nothing locked, the full list shows.
+    assert.equal(shouldHoldNotesList({ ...restoring, keyAvailable: true, encryptionStatus: 'ready', lockedCount: 0 }), false);
 });
 
 test('a key that is missing for real shows the readable notes, as before', () => {

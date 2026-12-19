@@ -1312,6 +1312,11 @@ export const SettingsScreen = () => {
             <KeyboardAvoidingView behavior={form.keyboardBehavior} style={styles.keyboardArea}>
             <ScrollView
                 ref={scrollRef}
+                // Modals opened from these rows (language search, disable encryption)
+                // are still children of this ScrollView for the touch responder: with
+                // the default "never" it captured the first tap in their lists to
+                // hide the keyboard, so picking a language took two taps.
+                keyboardShouldPersistTaps="handled"
                 contentContainerStyle={[styles.scrollContent, { paddingBottom: spacing.xxl + insets.bottom }]}
                 showsVerticalScrollIndicator={false}
                 scrollEventThrottle={32}

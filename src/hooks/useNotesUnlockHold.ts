@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { hasMasterKey, subscribeMasterKey } from '../crypto/e2ee';
 import { useEncryption } from '../context/EncryptionContext';
-import { NOTES_KEY_REFRESH_GRACE_MS, NOTES_UNLOCK_WAIT_MS, shouldHoldNotesList } from '../utils/notesUnlocking';
+import { NOTES_UNLOCK_WAIT_MS, shouldHoldNotesList } from '../utils/notesUnlocking';
 
 /**
  * True while the home list should show "Unlocking notes…" instead of the notes
@@ -12,42 +12,21 @@ export const useNotesUnlockHold = ({
     hasUser,
     hydrated,
     lockedCount,
-    notes,
 }: {
     hasUser: boolean;
     hydrated: boolean;
     lockedCount: number;
-    /** The visible notes: a new array means they were read again. */
-    notes: unknown;
 }): boolean => {
     const { status } = useEncryption();
+    // Read at mount too: the screen usually mounts after the key is already set.
     const [keyAvailable, setKeyAvailable] = useState(hasMasterKey);
-    const [keyRefreshPending, setKeyRefreshPending] = useState(false);
-    const pendingRef = useRef(false);
     const [timedOut, setTimedOut] = useState(false);
     const settledRef = useRef(false);
 
-    useEffect(() => subscribeMasterKey((available) => {
-        setKeyAvailable(available);
-        pendingRef.current = available;
-        setKeyRefreshPending(available);
-    }), []);
-
-    // The notes (or the locked count) changed after the key arrived: re-read.
     useEffect(() => {
-        if (!pendingRef.current) return;
-        pendingRef.current = false;
-        setKeyRefreshPending(false);
-    }, [notes, lockedCount]);
-
-    useEffect(() => {
-        if (!keyRefreshPending) return;
-        const timer = setTimeout(() => {
-            pendingRef.current = false;
-            setKeyRefreshPending(false);
-        }, NOTES_KEY_REFRESH_GRACE_MS);
-        return () => clearTimeout(timer);
-    }, [keyRefreshPending]);
+        setKeyAvailable(hasMasterKey());
+        return subscribeMasterKey(setKeyAvailable);
+    }, []);
 
     useEffect(() => {
         const timer = setTimeout(() => setTimedOut(true), NOTES_UNLOCK_WAIT_MS);
@@ -59,7 +38,6 @@ export const useNotesUnlockHold = ({
         hydrated,
         lockedCount,
         keyAvailable,
-        keyRefreshPending,
         encryptionStatus: status,
         timedOut,
         settled: settledRef.current,

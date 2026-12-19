@@ -114,7 +114,7 @@ export const NotesListScreen = () => {
     } = useNotesContext();
     // While the key is restored, the encrypted notes are still hidden: wait
     // instead of drawing the old ones and inserting the rest on top (D1).
-    const holdForUnlock = useNotesUnlockHold({ hasUser: !!userId, hydrated: isHydrated, lockedCount, notes });
+    const holdForUnlock = useNotesUnlockHold({ hasUser: !!userId, hydrated: isHydrated, lockedCount });
     const [activeTag, setActiveTag] = useState<string | null>(null);
     const [isVoiceRecorderVisible, setIsVoiceRecorderVisible] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
