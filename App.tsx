@@ -4,7 +4,7 @@ import './src/i18n';
 import React, { useEffect, useState } from 'react';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { ThemeProvider } from './src/theme/ThemeContext';
+import { ThemeProvider, themePreferenceLoaded } from './src/theme/ThemeContext';
 import { AuthProvider } from './src/context/AuthContext';
 import { SubscriptionProvider } from './src/context/SubscriptionContext';
 import { EncryptionProvider } from './src/context/EncryptionContext';
@@ -47,6 +47,15 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     const [splashHidden, setSplashHidden] = useState(false);
     const [bootTimedOut, setBootTimedOut] = useState(false);
     const [bootHardTimedOut, setBootHardTimedOut] = useState(false);
+    // The theme provider draws nothing until the stored theme is known: keep the
+    // splash up until then (it is read at start, see themePreferenceLoaded), so
+    // the splash never gives way to an empty background.
+    const [themeReady, setThemeReady] = useState(false);
+    useEffect(() => {
+        let active = true;
+        void themePreferenceLoaded.finally(() => { if (active) setThemeReady(true); });
+        return () => { active = false; };
+    }, []);
     // Notes already on the device are shown at once and the first sync carries on
     // in the background; an empty device waits for it so it does not flash empty,
     // but not past the boot timeout (offline the sync only fails, slowly).
@@ -55,7 +64,7 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     // re-reads it (useNotes), so wait for that instead of showing an empty list.
     const listAwaitsKey = notes.length === 0 && lockedCount > 0 && hasMasterKey();
     // Never held by the network for good (dead Wi-Fi): see bootGate.
-    const appReady = isBootReady({
+    const appReady = (themeReady || bootHardTimedOut) && isBootReady({
         authLoading: isLoading,
         encryptionLoading: status === 'loading',
         isHydrated,
