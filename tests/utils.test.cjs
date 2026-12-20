@@ -333,11 +333,13 @@ test('recovery key warning exists in every language', () => {
 });
 
 test('the Cloud AI switch replaces the permission reset, in every language', () => {
-    assertInEveryLocale(['cloudAI.toggle', 'cloudAI.onDesc', 'cloudAI.offDesc', 'cloudAI.offError', 'cloudAI.offSaved', 'cloudAI.turnOn', 'recordingStatus.note.cloudOff', 'widgets.errorCloudOff']);
+    assertInEveryLocale(['cloudAI.toggle', 'cloudAI.onDesc', 'cloudAI.onDescCustom', 'cloudAI.offDesc', 'cloudAI.offError', 'cloudAI.offSaved', 'cloudAI.turnOn', 'recordingStatus.note.cloudOff', 'widgets.errorCloudOff']);
     const fs = require('node:fs');
     const path = require('node:path');
     const settings = fs.readFileSync(path.join(__dirname, '../src/screens/SettingsScreen.tsx'), 'utf8');
     assert.ok(settings.includes("t('cloudAI.toggle', 'Cloud AI')"));
+    // A custom OpenAI-compatible server is not "Vaulto servers".
+    assert.match(settings, /usingOpenAI\s*\? t\('cloudAI\.onDescCustom'/);
     assert.ok(!settings.includes('resetCloudAIConsent'), 'no "Reset cloud AI permission" row');
     // No question about the cloud is left anywhere in the app's texts.
     for (const file of fs.readdirSync(path.join(__dirname, '../src/i18n/locales'))) {

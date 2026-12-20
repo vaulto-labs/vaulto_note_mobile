@@ -2,6 +2,7 @@
   "cloudAI": {
     "toggle": "Cloud-KI",
     "onDesc": "Aufnahmen und Notiztext werden auf Vaulto-Servern verarbeitet",
+    "onDescCustom": "Aufnahmen und Notiztext werden auf deinem eigenen Server verarbeitet",
     "offDesc": "Aus · nichts wird für Transkription oder KI in die Cloud gesendet",
     "offError": "Cloud-KI ist in den Einstellungen ausgeschaltet.",
     "offSaved": "Als Audio gespeichert · Cloud-KI ist in den Einstellungen aus",

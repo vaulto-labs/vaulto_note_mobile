@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
     isCloudOff,
     cloudWaitRetryRoute,
+    cloudOffBeforeTranscribing,
 } = require('../.test-build/consentRefusal/utils/cloudRefusal.js');
 const {
     recordingStatusOf,
@@ -58,6 +59,73 @@ test('a recording waiting for cloud AI (or a legacy "declined" one) shows as aud
     });
     assert.equal(statuses.get('n1'), 'failed');
     assert.equal(statuses.get('n2'), 'audioOnly');
+});
+
+test('"Cloud AI is off" is said only while it really is off, not for an old "declined" recording with cloud AI on', () => {
+    const env = { activeRecordingIds: new Set(), offline: false, canTranscribeOnDevice: false };
+    for (const failure of ['consent', 'declined']) {
+        const item = { noteId: 'n1', recordingId: 'r1', failure };
+        // Known off: audio only, as before.
+        assert.equal(recordingStatusOf(item, { ...env, cloudAIEnabled: false }), 'audioOnly');
+        // Known on: it waits for its turn (the background pass sends it), never "Cloud AI is off".
+        assert.equal(recordingStatusOf(item, { ...env, cloudAIEnabled: true }), 'queued');
+        assert.equal(recordingStatusOf(item, { ...env, cloudAIEnabled: true, offline: true }), 'waitingNetwork');
+        assert.equal(recordingStatusOf(item, { ...env, cloudAIEnabled: true, activeRecordingIds: new Set(['r1']) }), 'transcribing');
+    }
+    const statuses = noteRecordingStatuses({ ...env, cloudAIEnabled: true, pending: [{ noteId: 'n1', recordingId: 'r1', failure: 'declined' }] });
+    assert.equal(statuses.get('n1'), 'queued');
+});
+
+test('the note reads the Cloud AI switch for its banner and counts it as on until read', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '../src/screens/NoteEditScreen.tsx'), 'utf8');
+    assert.match(source, /const \[cloudAIOn, setCloudAIOn\] = useState\(true\)/);
+    assert.match(source, /cloudAIEnabled: cloudAIOn,/);
+});
+
+test('cloud AI off and no model on the phone is known before "Transcribing…" is shown', async () => {
+    const yes = async () => true;
+    const no = async () => false;
+    const checks = { onDevice: no, cloudAllowed: no, localSpeechReady: no };
+    const facts = { transcribe: true, protectedNote: false };
+    assert.equal(await cloudOffBeforeTranscribing(facts, checks), true);
+    // Cloud AI on: it is transcribed as usual.
+    assert.equal(await cloudOffBeforeTranscribing(facts, { ...checks, cloudAllowed: yes }), false);
+    // The phone's model takes it (downloaded, or chosen / offline): transcribed on the phone as before.
+    assert.equal(await cloudOffBeforeTranscribing(facts, { ...checks, localSpeechReady: yes }), false);
+    assert.equal(await cloudOffBeforeTranscribing(facts, { ...checks, onDevice: yes }), false);
+    // "To text" off, or a protected note (its own model prompt): not this case.
+    assert.equal(await cloudOffBeforeTranscribing({ ...facts, transcribe: false }, checks), false);
+    assert.equal(await cloudOffBeforeTranscribing({ ...facts, protectedNote: true }, checks), false);
+    // A failing check means "try as before", never a silent skip.
+    const boom = async () => { throw new Error('storage'); };
+    assert.equal(await cloudOffBeforeTranscribing(facts, { ...checks, cloudAllowed: boom }), false);
+    assert.equal(await cloudOffBeforeTranscribing(facts, { ...checks, localSpeechReady: boom }), false);
+    // Stops at the first "no": with cloud AI on the model is not even looked at.
+    let modelAsked = false;
+    await cloudOffBeforeTranscribing(facts, { ...checks, cloudAllowed: yes, localSpeechReady: async () => { modelAsked = true; return false; } });
+    assert.equal(modelAsked, false);
+});
+
+test('a new recording with cloud AI off never shows "Transcribing…" and is queued as audio only', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '../src/screens/NoteEditScreen.tsx'), 'utf8');
+    const start = source.indexOf('const handleRecordingFinish = async (');
+    const flow = source.slice(start, source.indexOf('// 1. TRY TO TRANSCRIBE', start));
+    const check = flow.indexOf('const cloudOffAtStart = await cloudOffBeforeTranscribing(');
+    assert.ok(check > 0);
+    // Checked before the early "Transcribing…" is decided and shown.
+    assert.ok(check < flow.indexOf('const showsTranscribingEarly = transcribe && !cloudOffAtStart;'));
+    assert.ok(check < flow.indexOf('setTrackedIsTranscribing(true)'));
+    // Kept in the queue like an offline recording (marked 'consent' afterwards).
+    assert.match(flow, /if \(skippedCloudOff\) shouldTranscribe = false;/);
+    assert.match(flow, /const keptForLater = skippedOffline \|\| skippedCloudOff;/);
+    assert.match(source, /transcription = skippedCloudOff\s*\? \{ success: false, text: '', error: t\('cloudAI\.offError'[^}]*errorKind: 'cloudOff' \}/);
+    // The retry checks it too, before decrypting the audio and saying "Transcribing…".
+    const retry = source.slice(source.indexOf('const onDeviceOnly = !!options.onDevice'));
+    assert.ok(retry.indexOf('cloudOffBeforeTranscribing(') < retry.indexOf("setRecordingOutcomeStatus(targetRecording.id, 'Transcribing...')"));
 });
 
 test('with cloud AI off and no model, the background asks the server nothing', () => {

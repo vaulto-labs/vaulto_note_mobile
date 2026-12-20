@@ -26,3 +26,34 @@ export const cloudWaitRetryRoute = (context: { cloudAllowed: boolean; localSpeec
     if (context.cloudAllowed) return 'cloud';
     return context.localSpeechReady ? 'device' : null;
 };
+
+/**
+ * Before "Transcribing…" is shown for a new recording (or a retry): will this
+ * one surely end as "cloud AI is off"? Cloud AI is off in Settings, the phone's
+ * model will not take it (not chosen, not downloaded) and it is not a protected
+ * note (those never go to the cloud and have their own prompt). Then nothing
+ * is transcribed: the note says at once that the audio is kept without text,
+ * instead of "Transcribing…" for as long as the encrypted copy takes (a minute
+ * for a long shared file) and only then "cloud AI is off". A check that fails
+ * means "no": the old way (try, then say) is always safe.
+ */
+export const cloudOffBeforeTranscribing = async (
+    facts: { transcribe: boolean; protectedNote: boolean },
+    checks: {
+        /** The phone's model transcribes (chosen, or offline with the model ready). */
+        onDevice: () => Promise<boolean>;
+        /** "Cloud AI" is on in Settings (and a custom server's address is usable). */
+        cloudAllowed: () => Promise<boolean>;
+        /** The phone's speech model is downloaded and on: the fallback when the cloud is off. */
+        localSpeechReady: () => Promise<boolean>;
+    },
+): Promise<boolean> => {
+    if (!facts.transcribe || facts.protectedNote) return false;
+    try {
+        if (await checks.onDevice()) return false;
+        if (await checks.cloudAllowed()) return false;
+        return !(await checks.localSpeechReady());
+    } catch {
+        return false;
+    }
+};

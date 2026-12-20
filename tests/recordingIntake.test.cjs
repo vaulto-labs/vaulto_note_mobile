@@ -198,8 +198,10 @@ test('order in the recording flow: written down, stored, saved, queued, and only
     // The plain file goes only once both the upload and the encrypted copy are over.
     assert.match(flow, /await early\?\.settled;\s*await FileSystem\.deleteAsync\(recording\.uri/);
     before(flow, 'enqueuePendingTranscription(', 'finishIntake(intakeKey)', 'the journal entry goes only once the queue has it');
-    // Not to be transcribed after all: taken out of the queue again.
-    assert.match(flow, /!shouldTranscribe && !skippedOffline\) \{[\s\S]{0,200}removePendingTranscription\(userId, currentNoteId, voiceId\)/);
+    // Not to be transcribed after all ("To text" off): taken out of the queue again.
+    // Kept for later (offline, or cloud AI off with no model on the phone) it stays.
+    assert.match(flow, /const keptForLater = skippedOffline \|\| skippedCloudOff;/);
+    assert.match(flow, /!shouldTranscribe && !keptForLater\) \{[\s\S]{0,200}removePendingTranscription\(userId, currentNoteId, voiceId\)/);
     // The person decides about the model with no service running.
     assert.match(flow, /ON_DEVICE_MODEL_REQUIRED\) \{[\s\S]{0,200}endKeepAlive\(\);\s*promptOnDeviceModelRequired\(\)/);
     // A run given up for the person is not a failure and is picked up again.
