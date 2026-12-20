@@ -89,3 +89,49 @@ export const firstTextActionsDecision = (
 /** An action was used or the strip was closed: never offered again. */
 export const finishFirstTextActions = (state: FirstTextActionsState): FirstTextActionsState =>
     state.done ? state : { ...state, done: true };
+
+// Scripts written without spaces (Japanese, Chinese, Korean) break between
+// characters by design: no word there must be kept whole.
+const NO_SPACE_SCRIPT = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+
+/**
+ * The part of a chip label that must never break inside: its longest word
+ * ("verbessern" in "Text verbessern"). Empty for scripts without spaces.
+ */
+export const longestUnbreakableWord = (label: string): string => {
+    if (NO_SPACE_SCRIPT.test(label)) return '';
+    return label.trim().split(/\s+/).reduce((longest, word) => (word.length > longest.length ? word : longest), '');
+};
+
+export type FirstTextChipsLayout = {
+    /** Narrowest each chip may get: its longest word on one line, plus the icon and padding. */
+    chipMinWidths: number[];
+    /**
+     * Even at those widths the chips do not fit side by side (a long language
+     * with a large font): one chip per line, × still at the end of the row.
+     */
+    stacked: boolean;
+};
+
+/**
+ * How the chips share the row so a label breaks only between words. The
+ * chips shrink (their labels go to two lines) but never below their longest
+ * word: Android otherwise cuts the word ("Text verbe / ssern"). Null until
+ * everything is measured: the plain shrinking row meanwhile.
+ */
+export const firstTextChipsLayout = ({ areaWidth, wordWidths, chrome, gap }: {
+    /** The width the chips share (the row without × and the mic). */
+    areaWidth: number | null | undefined;
+    /** Measured one-line width of each chip's longest word (0 for none). */
+    wordWidths: ReadonlyArray<number | null | undefined>;
+    /** A chip's own width around its label: padding, icon and their gap. */
+    chrome: number;
+    /** Between the chips. */
+    gap: number;
+}): FirstTextChipsLayout | null => {
+    if (!areaWidth || areaWidth <= 0 || wordWidths.some((width) => width == null || !Number.isFinite(width))) return null;
+    // Rounded up with a pixel to spare: a label measured a fraction too narrow breaks again.
+    const chipMinWidths = wordWidths.map((width) => (width! > 0 ? Math.ceil(width!) + 1 + chrome : 0));
+    const needed = chipMinWidths.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, chipMinWidths.length - 1);
+    return { chipMinWidths, stacked: needed > areaWidth };
+};

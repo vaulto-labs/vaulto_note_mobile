@@ -88,3 +88,34 @@ test('stored state from anywhere parses without throwing', () => {
     });
     assert.deepEqual(parseFirstTextActionsState('{"done":true}'), { noteIds: [], done: true });
 });
+
+test('a chip label keeps its longest word whole; scripts without spaces have none', () => {
+    const { longestUnbreakableWord: word } = require('../.test-build/firstTextActions/firstTextActions.js');
+    assert.equal(word('Text verbessern'), 'verbessern');
+    assert.equal(word('Aufgaben finden'), 'Aufgaben');
+    assert.equal(word('Améliorer le texte'), 'Améliorer');
+    assert.equal(word('Encontrar tarefas'), 'Encontrar');
+    assert.equal(word('  Find   tasks '), 'tasks');
+    assert.equal(word('テキストを改善'), '');
+    assert.equal(word('改进文本'), '');
+    assert.equal(word('पाठ सुधारें'), 'सुधारें');
+});
+
+test('chips shrink only down to their longest word, else one per line with × kept in the row', () => {
+    const { firstTextChipsLayout: layout } = require('../.test-build/firstTextActions/firstTextActions.js');
+    // Not measured yet: the plain row.
+    assert.equal(layout({ areaWidth: null, wordWidths: [60, 80], chrome: 40, gap: 8 }), null);
+    assert.equal(layout({ areaWidth: 260, wordWidths: [60, undefined], chrome: 40, gap: 8 }), null);
+    // de on a 411 dp phone: "Aufgaben" and "verbessern" fit side by side, never cut.
+    assert.deepEqual(layout({ areaWidth: 255, wordWidths: [70.4, 86.2], chrome: 40, gap: 8 }), {
+        chipMinWidths: [112, 128],
+        stacked: false,
+    });
+    // A large font: the words do not fit side by side any more.
+    assert.equal(layout({ areaWidth: 255, wordWidths: [105, 130], chrome: 40, gap: 8 }).stacked, true);
+    // Japanese: no word to keep whole.
+    assert.deepEqual(layout({ areaWidth: 200, wordWidths: [0, 0], chrome: 40, gap: 8 }), {
+        chipMinWidths: [0, 0],
+        stacked: false,
+    });
+});
