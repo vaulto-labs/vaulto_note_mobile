@@ -982,6 +982,8 @@
     "bgTranscribing": "正在转写笔记…",
     "bgTranscribingProgress": "已完成 {{percent}}%",
     "bgTranscribingHint": "离开应用后也会继续",
+    "bgSaving": "正在保存录音…",
+    "bgSavingHint": "云端 AI 已关闭：仅保存为音频，不生成文字",
     "cloudMinutes": {
       "left": "云端还剩 {{minutes}} 分钟",
       "over": "已超过云端剩余的 {{minutes}} 分钟",

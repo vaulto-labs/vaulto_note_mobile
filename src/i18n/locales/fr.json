@@ -986,6 +986,8 @@
     "bgTranscribing": "Transcription de la note…",
     "bgTranscribingProgress": "{{percent}} % terminé",
     "bgTranscribingHint": "Continue même si vous quittez l’app",
+    "bgSaving": "Sauvegarde de l’enregistrement…",
+    "bgSavingHint": "L’IA dans le cloud est désactivée : gardé en audio, sans texte",
     "cloudMinutes": {
       "left": "Encore {{minutes}} min cloud",
       "over": "Plus long que les {{minutes}} min cloud restantes",

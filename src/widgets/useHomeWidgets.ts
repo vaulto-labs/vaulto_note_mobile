@@ -21,6 +21,7 @@ import { refreshWidgetData } from './widgetDataService';
 import { syncService } from '../services/SyncService';
 import { readNotesChecked } from '../services/DatabaseService';
 import { subscribeMasterKey } from '../crypto/e2ee';
+import { afterFirstScreen } from '../utils/firstScreen';
 
 const DATA_POLL_MS = 15 * 60 * 1000;
 
@@ -220,10 +221,11 @@ export function useHomeWidgets(
 
     useEffect(() => {
         if (!hydrated || !homeScreenWidgetsAvailable()) return;
-        const timer = setTimeout(() => {
+        // A full read of the notes: never under the splash, where it competed
+        // with the first frame of the list (afterFirstScreen runs at once later).
+        return afterFirstScreen(() => {
             void refreshWidgetSnapshots(latest.current.userId);
         }, DEBOUNCE_MS);
-        return () => clearTimeout(timer);
     }, [fingerprint, hydrated]);
 
     // Not on timers: React Native pauses them while the app is in the background,

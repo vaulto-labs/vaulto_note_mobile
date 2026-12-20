@@ -991,6 +991,8 @@
     "bgTranscribing": "Расшифровка заметки…",
     "bgTranscribingProgress": "Готово {{percent}}%",
     "bgTranscribingHint": "Продолжится, даже если выйти из приложения",
+    "bgSaving": "Сохранение записи…",
+    "bgSavingHint": "Облачный ИИ выключен: сохраняется как аудио, без текста",
     "cloudMinutes": {
       "left": "Облако: ещё {{minutes}} мин",
       "over": "Длиннее остатка облака ({{minutes}} мин)",

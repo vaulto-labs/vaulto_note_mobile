@@ -163,16 +163,100 @@ export const createTranscriptionKeepAlive = (getNative: () => KeepAliveNative | 
         return () => { refusedListeners.delete(listener); };
     };
 
+    /** The text changed (not the progress): shown again if the service is up. */
+    const refresh = (): Promise<void> => enqueue(async () => {
+        if (!running || holders === 0) return;
+        await getNative()?.update(shownPercent);
+    });
+
     return {
         acquire,
         run,
         retryStart,
+        refresh,
         onRefused,
         isRefused: () => refused && holders > 0,
         /** Resolves once every queued native call has run (tests). */
         settled: () => chain,
         isRunning: () => running,
         holders: () => holders,
+    };
+};
+
+/**
+ * What the notification says. A hold is often taken before anyone knows
+ * whether the recording will become text (saving, conversion and the cloud
+ * check come after it): with "Cloud AI" off and no speech model on the phone
+ * nothing is transcribed, and "Transcribing note…" would not be true. Then it
+ * says "Saving recording…" until real transcription work (Whisper on the
+ * phone, an upload) begins.
+ */
+export type KeepAliveWork = 'transcribing' | 'saving';
+
+export type KeepAliveCopy = {
+    title: { key: string; defaultValue: string };
+    text: { key: string; defaultValue: string; percent?: number };
+};
+
+export const keepAliveCopy = (work: KeepAliveWork, progress: number | null): KeepAliveCopy => {
+    if (work === 'saving') {
+        return {
+            title: { key: 'voice.bgSaving', defaultValue: 'Saving recording…' },
+            text: { key: 'voice.bgSavingHint', defaultValue: 'Cloud AI is off: kept as audio, without text' },
+        };
+    }
+    return {
+        title: { key: 'voice.bgTranscribing', defaultValue: 'Transcribing note…' },
+        text: progress === null
+            ? { key: 'voice.bgTranscribingHint', defaultValue: 'Keeps going if you leave the app' }
+            : { key: 'voice.bgTranscribingProgress', defaultValue: '{{percent}}% done', percent: progress },
+    };
+};
+
+/**
+ * Which copy the service shows. `savesOnly` answers, when the service starts,
+ * whether this recording will surely not be transcribed (cloud AI off, no
+ * model: utils/cloudRefusal `cloudOffBeforeTranscribing`); a failing check
+ * means "transcribing", the old text. Real work (`beginTranscribing`, or
+ * Whisper's progress) always says "transcribing".
+ */
+export const createKeepAliveCopyState = (savesOnly: () => Promise<boolean>) => {
+    let work: KeepAliveWork = 'transcribing';
+    let transcribingRuns = 0;
+
+    return {
+        /** Before the service starts. */
+        atStart: async (): Promise<KeepAliveWork> => {
+            if (transcribingRuns > 0) {
+                work = 'transcribing';
+                return work;
+            }
+            let saving = false;
+            try {
+                saving = await savesOnly();
+            } catch {
+                saving = false;
+            }
+            // Transcription may have begun while the check ran.
+            work = saving && transcribingRuns === 0 ? 'saving' : 'transcribing';
+            return work;
+        },
+        /** A progress update: a percentage comes only from real work. */
+        atUpdate: (progress: number | null): KeepAliveWork => {
+            if (progress !== null || transcribingRuns > 0) work = 'transcribing';
+            return work;
+        },
+        /** Transcription work begins; true when the text shown must change. */
+        beginTranscribing: (): boolean => {
+            transcribingRuns += 1;
+            const changed = work !== 'transcribing';
+            work = 'transcribing';
+            return changed;
+        },
+        endTranscribing: (): void => {
+            transcribingRuns = Math.max(0, transcribingRuns - 1);
+        },
+        current: (): KeepAliveWork => work,
     };
 };
 

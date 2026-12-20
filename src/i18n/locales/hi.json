@@ -985,6 +985,8 @@
     "bgTranscribing": "नोट को टेक्स्ट में बदला जा रहा है…",
     "bgTranscribingProgress": "{{percent}}% पूरा",
     "bgTranscribingHint": "ऐप छोड़ने पर भी जारी रहेगा",
+    "bgSaving": "रिकॉर्डिंग सहेजी जा रही है…",
+    "bgSavingHint": "क्लाउड AI बंद है: बिना टेक्स्ट के ऑडियो के रूप में सहेजा जा रहा है",
     "cloudMinutes": {
       "left": "क्लाउड में {{minutes}} मिनट बचे",
       "over": "क्लाउड के बचे {{minutes}} मिनट से लंबा",
