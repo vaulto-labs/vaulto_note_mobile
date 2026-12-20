@@ -208,6 +208,26 @@ test('"request sent" comes once the upload is with the native request, once per 
   await plainUpload.service.transcribeAudio('file:///cache/a.m4a');
   assert.deepEqual(plainUpload.calls.events, ['read', 'native request started'], 'without a listener nothing changes');
 });
+test('the consent asked before a recording is prepared: an answer, or "unknown" to let the request ask', async () => {
+  assert.equal(await transcription().service.askCloudConsentForTranscription(), 'granted');
+  assert.equal(await transcription({ denyCloudConsent: true }).service.askCloudConsentForTranscription(), 'refused');
+  assert.equal(await transcription({ providerUnavailable: true }).service.askCloudConsentForTranscription(), 'unknown');
+  assert.equal(await transcription({ provider: 'local_whisper' }).service.askCloudConsentForTranscription(), 'unknown');
+  assert.equal(await transcription({ provider: 'openai' }).service.askCloudConsentForTranscription(), 'granted');
+  // Nothing is sent while asking.
+  const asked = transcription();
+  await asked.service.askCloudConsentForTranscription();
+  assert.equal(asked.calls.cloud, 0);
+  // Refused early, model on the phone: the request asks nothing and the phone transcribes.
+  const refused = transcription({ denyCloudConsent: true, downloaded: true });
+  const result = await refused.service.transcribeAudio('file:///cache/a.m4a', undefined, { allowConsentPrompt: false });
+  assert.equal(refused.calls.cloud, 0);
+  assert.equal(refused.calls.local, 1);
+  assert.equal(result.success, true);
+  // No model: a refusal, which offers its choices.
+  const noModel = await transcription({ denyCloudConsent: true }).service.transcribeAudio('file:///cache/a.m4a', undefined, { allowConsentPrompt: false });
+  assert.equal(noModel.errorKind, 'cloudConsent');
+});
 test('phrase timestamps: requested opt-in, read when the server sends them, absent otherwise', async () => {
   const old = transcription();
   const plainResult = await old.service.transcribeAudio('file:///cache/a.m4a');

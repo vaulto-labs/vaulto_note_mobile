@@ -652,6 +652,25 @@ export async function hasCloudConsentForTranscription(): Promise<boolean> {
 }
 
 /**
+ * Asks "Allow cloud AI?" for where recordings go now, before anything is sent
+ * or prepared (utils/earlyCloudConsent). 'granted' / 'refused' is the person's
+ * answer (a "yes" is stored, as from the request itself); 'unknown' means it
+ * could not be asked (the phone's model is the provider, the server could not
+ * say which AI it uses): the request then asks on its own, as before.
+ */
+export async function askCloudConsentForTranscription(): Promise<'granted' | 'refused' | 'unknown'> {
+    try {
+        const provider = await getAIProvider();
+        if (provider === 'local_whisper' || provider === 'local_llm' || provider === 'local') return 'unknown';
+        if (provider === 'vaulto_ai') await authorizeVaultoAIRequest(true);
+        else await requireCloudAIConsent((await getOpenAIBaseUrl()) || DEFAULT_OPENAI_BASE_URL, true);
+        return 'granted';
+    } catch (error) {
+        return error instanceof CloudAIConsentRequired ? 'refused' : 'unknown';
+    }
+}
+
+/**
  * The speech model's file is on the phone (whether local models are switched on
  * or not): what "Transcribe on this phone" and protected notes need.
  */

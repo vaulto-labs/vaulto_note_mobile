@@ -96,7 +96,7 @@ import { useSettledVisibility } from '../components/statusPill';
 import { persistMeetingParts, transcribeMeetingParts, type MeetingTranscriptionResult } from '../services/meetingTranscription';
 import { getMeetingPartial, removeMeetingPartial, saveMeetingPart } from '../services/meetingPartialStore';
 import { applyMeetingPartial, completeMeetingPartial, type MeetingPartialNote } from '../services/meetingPartialFlow';
-import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLocalSpeechModelDownloaded, isLocalSpeechReady, hasCloudConsentForTranscription, ON_DEVICE_MODEL_REQUIRED, type TranscriptionResult } from '../services/TranscriptionService';
+import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLocalSpeechModelDownloaded, isLocalSpeechReady, hasCloudConsentForTranscription, askCloudConsentForTranscription, ON_DEVICE_MODEL_REQUIRED, type TranscriptionResult } from '../services/TranscriptionService';
 import { hasSharedAudioKeepAlive, holdTranscriptionKeepAlive, releaseSharedAudioKeepAlive, shouldKeepAliveForRecording } from '../services/transcriptionForeground';
 import { watchTranscriptionForResume } from '../services/transcriptionResume';
 import { getCryptoMode } from '../crypto/encryption';
@@ -232,6 +232,7 @@ import { getOfflineStatus, planOfflineModels } from '../services/offlineMode';
 import { formatModelSize } from '../components/OnDeviceModelSection';
 import { choicesAfterCloudRefusal, consentWaitRetryRoute, declinedRetryRoute, isCloudRefusal, modelDownloadStart, refusalNotice } from '../utils/cloudRefusal';
 import { isDeviceOffline } from '../utils/connectivity';
+import { requestMayAskConsent, shouldAskCloudConsentEarly, type EarlyConsentAnswer } from '../utils/earlyCloudConsent';
 import { decideUploadBeforeEncrypt, startUploadThenSave } from '../utils/uploadBeforeEncrypt';
 import { isTranscriptionTransportFailure } from '../utils/transportFailure';
 import { contentDateOf } from '../utils/contentDate';
@@ -6345,8 +6346,22 @@ export const NoteEditScreen = () => {
 
             let currentNoteId = localNoteIdRef.current;
 
+            // "Allow cloud AI?" first, before the slow preparation (utils/earlyCloudConsent):
+            // a long shared file no longer keeps a guest waiting minutes for the question.
+            const askEarly = await shouldAskCloudConsentEarly(
+                { transcribe, meeting: !!recording.meeting, protectedNote: isProtectedRef.current },
+                {
+                    onDevice: async () => await getOnDeviceTranscription() || await isOnDeviceTranscriptionActive(),
+                    cloudConsent: () => hasCloudConsentForTranscription(),
+                    privateQuestion: async () => !(await requestPrivateAIConsent(false)),
+                    offline: () => isDeviceOffline(),
+                },
+            );
+            const earlyConsent: EarlyConsentAnswer | null = askEarly ? await askCloudConsentForTranscription() : null;
             const transcribeRecording = (onDeviceOnly: boolean, onSent?: () => void) => transcribeAudio(recording.uri, undefined, {
                 onDeviceOnly,
+                // Answered "no" a moment ago: not asked again (the phone's model, or the refusal's choices).
+                allowConsentPrompt: requestMayAskConsent(earlyConsent),
                 idempotencyKey: voiceId,
                 onMode: (mode) => setTranscribingOnDevice(mode === 'device'),
                 // Left the note: the run on the phone gives way to whatever the
@@ -8042,9 +8057,15 @@ export const NoteEditScreen = () => {
             });
             // A kept transcript may already be in the note (inserted, then the app died
             // before its queue entry went): never a second time.
+            // Read from the stored note as it is now, not the copy the list loaded: an
+            // older copy with the words in it (since overwritten) must not stop Retry
+            // from putting them back into an empty body.
+            const storedNow = !meetingFilled && handedOff && targetVariantId === 'original' && userId
+                ? await getNoteById(currentLocalOwner(userId), targetRecording.note_id).catch(() => null)
+                : null;
             const alreadyInNote = !meetingFilled && !!handedOff && (
                 bodyHasTranscript(richContentToPlainText(resolveVariantContent(targetVariantId)), noteText)
-                || (targetVariantId === 'original' && bodyHasTranscript(richContentToPlainText(existingNote?.content || ''), noteText))
+                || (targetVariantId === 'original' && bodyHasTranscript(richContentToPlainText(storedNow?.content || ''), noteText))
             );
             const shouldUseAgentModeForRetry = !alreadyInNote && !meetingFilled && options.micMode !== 'force_text' && (retryAgentRoute === 'cloud'
                 || (retryAgentRoute === 'device' && isDeviceAgentCandidate(text)));
