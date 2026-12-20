@@ -1361,8 +1361,19 @@
     "encryptionLocked": "A sincronização criptografada está bloqueada neste telefone. Desbloqueie com sua frase-senha e tente novamente.",
     "encryptionSettingUp": "A criptografia da sua conta ainda está sendo configurada. A sincronização começará sozinha em breve.",
     "encryptionMigrationPending": "Suas notas ainda estão sendo criptografadas. Isso continua sozinho enquanto o telefone estiver online; tente novamente quando terminar.",
-    "encryptionChanged": "As configurações de criptografia da sua conta mudaram durante a sincronização, talvez em outro dispositivo. Tente novamente daqui a pouco.",
-    "audioNotDownloaded": "Algumas gravações ainda não foram baixadas para este telefone. Fique online e tente novamente."
+    "encryptionChanged": "As configurações de criptografia da sua conta mudaram, talvez em outro dispositivo. Tente novamente daqui a pouco.",
+    "audioNotDownloaded": "Algumas gravações ainda não foram baixadas para este telefone. Fique online e tente novamente.",
+    "encryptionSignIn": "Entre na sua conta para usar a sincronização criptografada.",
+    "encryptionAlreadyOn": "A criptografia já está ativada na sua conta. Desbloqueie-a neste telefone.",
+    "encryptionBusy": "A criptografia já está sendo alterada neste telefone. Aguarde terminar e tente novamente.",
+    "encryptionBusyElsewhere": "A criptografia está sendo alterada em outro dispositivo. Aguarde terminar lá e tente novamente.",
+    "encryptionEnabledElsewhere": "A criptografia da sua conta foi ativada ao mesmo tempo em outro dispositivo. Desbloqueie com a frase-senha ou a chave de recuperação definida lá.",
+    "encryptionServer": "Não foi possível concluir a mudança de criptografia no servidor. Verifique sua conexão e tente novamente.",
+    "wrongPassphrase": "Essa frase-senha não confere. Verifique e tente novamente.",
+    "wrongRecoveryKey": "Esta chave de recuperação não corresponde à sua conta. Verifique e tente novamente.",
+    "unlockFailed": "Não foi possível desbloquear agora. Tente novamente.",
+    "resetArchiveChoice": "Primeiro escolha nas Configurações o que fazer com as notas mantidas após a redefinição da criptografia e depois ative a sincronização.",
+    "previousKeyNeeded": "Algumas notas neste telefone ainda estão bloqueadas com sua frase-senha anterior. Desbloqueie-as primeiro e depois ative a sincronização."
   },
   "alerts": {
     "shareUnavailable": "Não é possível compartilhar neste dispositivo.",

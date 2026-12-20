@@ -134,7 +134,7 @@ const SYNC_FAILURES: { code: string; name: string; key: string; fallback: string
         code: 'encryption_changed',
         name: 'EncryptionChangedError',
         key: 'errors.encryptionChanged',
-        fallback: 'Encryption settings for your account changed during sync, perhaps on another device. Try again in a moment.',
+        fallback: 'Encryption settings for your account changed, perhaps on another device. Try again in a moment.',
     },
     {
         code: 'audio_not_downloaded',
@@ -143,6 +143,89 @@ const SYNC_FAILURES: { code: string; name: string; key: string; fallback: string
         fallback: 'Some recordings have not downloaded to this phone yet. Stay online and try again.',
     },
 ];
+
+/**
+ * The coded errors EncryptionContext (and the e2ee API under it) throws to the
+ * encryption screens (see encryptionError there). It also throws some of the
+ * sync codes above: encryption_locked, encryption_migration_pending,
+ * encryption_changed, sync_sign_in_required.
+ */
+const ENCRYPTION_FAILURES: { code: string; name: string; key: string; fallback: string }[] = [
+    {
+        code: 'encryption_sign_in_required',
+        name: 'EncryptionSignInRequiredError',
+        key: 'errors.encryptionSignIn',
+        fallback: 'Sign in to your account to use encrypted sync.',
+    },
+    {
+        code: 'encryption_already_on',
+        name: 'EncryptionAlreadyOnError',
+        key: 'errors.encryptionAlreadyOn',
+        fallback: 'Encryption is already turned on for your account. Unlock it on this phone instead.',
+    },
+    {
+        code: 'encryption_busy',
+        name: 'EncryptionBusyError',
+        key: 'errors.encryptionBusy',
+        fallback: 'Encryption is already being changed on this phone. Wait for it to finish, then try again.',
+    },
+    {
+        code: 'encryption_busy_elsewhere',
+        name: 'EncryptionBusyElsewhereError',
+        key: 'errors.encryptionBusyElsewhere',
+        fallback: 'Encryption is being changed on another device. Wait for it to finish there, then try again.',
+    },
+    {
+        code: 'encryption_enabled_elsewhere',
+        name: 'E2EEEnableConflictError',
+        key: 'errors.encryptionEnabledElsewhere',
+        fallback: 'Encryption was turned on for your account from another device at the same time. Unlock with the passphrase or recovery key set there.',
+    },
+    {
+        code: 'encryption_server_failed',
+        name: 'EncryptionServerError',
+        key: 'errors.encryptionServer',
+        fallback: 'Could not finish the encryption change with the server. Check your connection and try again.',
+    },
+    {
+        code: 'wrong_passphrase',
+        name: 'WrongPassphraseError',
+        key: 'errors.wrongPassphrase',
+        fallback: 'That passphrase didn’t match. Check it and try again.',
+    },
+    {
+        code: 'wrong_recovery_key',
+        name: 'WrongRecoveryKeyError',
+        key: 'errors.wrongRecoveryKey',
+        fallback: 'This recovery key does not match your account. Check it and try again.',
+    },
+    {
+        code: 'unlock_failed',
+        name: 'UnlockFailedError',
+        key: 'errors.unlockFailed',
+        fallback: 'Couldn’t unlock right now. Please try again.',
+    },
+    {
+        code: 'reset_archive_choice_needed',
+        name: 'ResetArchiveChoiceNeededError',
+        key: 'errors.resetArchiveChoice',
+        fallback: 'First choose in Settings what to do with the notes kept after the encryption reset, then turn on sync.',
+    },
+    {
+        code: 'previous_key_needed',
+        name: 'PreviousKeyNeededError',
+        key: 'errors.previousKeyNeeded',
+        fallback: 'Some notes on this phone are still locked with your previous passphrase. Unlock them first, then turn on sync.',
+    },
+];
+
+/** A wrong passphrase or recovery key (EncryptionContext), as opposed to any other failure to unlock. */
+export const isWrongSecretError = (error: unknown): boolean => {
+    const name = (error as any)?.name;
+    const message = messageOf(error);
+    return name === 'WrongPassphraseError' || name === 'WrongRecoveryKeyError'
+        || message === 'wrong_passphrase' || message === 'wrong_recovery_key';
+};
 
 /** Errors the app itself raises around a request, in plain words; null for others. */
 const describeKnownFailure = (error: unknown): string | null => {
@@ -164,6 +247,9 @@ const describeKnownFailure = (error: unknown): string | null => {
     // A sync a screen waits for (manual sync, encryption changes) that could not run (SyncService).
     const syncFailure = SYNC_FAILURES.find((entry) => entry.name === name || entry.code === message);
     if (syncFailure) return translate(syncFailure.key, syncFailure.fallback);
+    // Enabling, unlocking, changing or turning off encryption (EncryptionContext).
+    const encryptionFailure = ENCRYPTION_FAILURES.find((entry) => entry.name === name || entry.code === message);
+    if (encryptionFailure) return translate(encryptionFailure.key, encryptionFailure.fallback);
     if (message === 'LLM returned empty response') {
         return translate('errors.aiEmpty', 'The AI sent back nothing. Please try again.');
     }
