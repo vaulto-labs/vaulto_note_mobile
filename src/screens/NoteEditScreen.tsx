@@ -3060,6 +3060,12 @@ export const NoteEditScreen = () => {
         options?: {
             persist?: boolean;
             updateHistory?: boolean;
+            /**
+             * Called once the new text is in the editor, before it is saved:
+             * the save can wait long behind a running sync on a busy phone,
+             * and what waits for "the text is in" must not wait for it.
+             */
+            onShown?: () => void;
         }
     ): Promise<boolean> => {
         const persist = options?.persist ?? true;
@@ -3102,6 +3108,7 @@ export const NoteEditScreen = () => {
                 if (updateHistoryState) {
                     updateHistoryImmediate(currentTitleRef.current, sanitizedText, 'original');
                 }
+                options?.onShown?.();
                 if (persist && localNoteIdRef.current) {
                     // Claimed before the store answers: while the write is in
                     // flight, the duplicate-save check and the external-sync
@@ -3131,6 +3138,7 @@ export const NoteEditScreen = () => {
             if (updateHistoryState) {
                 updateHistoryImmediate(resolveImprovementVariantTitle(variantId), sanitizedText, variantId);
             }
+            options?.onShown?.();
             if (persist && localNoteIdRef.current) {
                 try {
                     await updateImprovement(localNoteIdRef.current, variantId, { content: sanitizedText });
@@ -3201,7 +3209,9 @@ export const NoteEditScreen = () => {
 
     const applyPlainTextToVariant = useCallback(async (
         variantId: string,
-        dictatedText: string
+        dictatedText: string,
+        /** The text is in the editor (the save may still be running). */
+        onShown?: () => void,
     ): Promise<boolean> => {
         const normalizedText = dictatedText.trim();
         if (!normalizedText) return false;
@@ -3214,6 +3224,7 @@ export const NoteEditScreen = () => {
             {
                 persist: true,
                 updateHistory: true,
+                onShown,
             },
         );
     }, [buildInsertedTextForVariant, setVariantContentWithOptions]);
@@ -7971,6 +7982,16 @@ export const NoteEditScreen = () => {
         let sourceUri: string | undefined;
         let yieldedToUser = false;
         let textLanded = false;
+        // The text is in the note: "Transcribing…" ends and Improve is free
+        // again now, not after the note, the recording row and the queue are
+        // saved (each can wait long behind a running sync on a busy phone; the
+        // pill then looked like it was about another recording of the batch).
+        const endTranscribingHere = () => {
+            if (textLanded) return;
+            textLanded = true;
+            setTrackedIsTranscribing(false, transcribingNoteId);
+            setTranscribingRecordingId((current) => (current === targetRecording.id ? null : current));
+        };
         try {
             sourceUri = options.segments?.length || handedOff ? undefined : await AudioService.readAudioFile(targetRecording.file_path, `transcription_${targetRecording.id}`);
             const transcription: MeetingTranscriptionResult | TranscriptionResult = handedOff ?? (options.segments?.length
@@ -8058,18 +8079,12 @@ export const NoteEditScreen = () => {
             const shouldUseAgentModeForRetry = !alreadyInNote && !meetingFilled && options.micMode !== 'force_text' && (retryAgentRoute === 'cloud'
                 || (retryAgentRoute === 'device' && isDeviceAgentCandidate(text)));
             const insertedEarly = meetingFilled || alreadyInNote || (!shouldUseAgentModeForRetry
-                ? await applyPlainTextToVariant(targetVariantId, noteText)
+                ? await applyPlainTextToVariant(targetVariantId, noteText, endTranscribingHere)
                 : await insertPendingTranscriptionToVariant(targetVariantId, targetRecording.id, noteText));
             if (insertedEarly && !alreadyInNote && !meetingFilled && !shouldUseAgentModeForRetry) {
                 registerTranscribedInsertion(noteText);
             }
-            // The text is in the note: "Transcribing…" ends now, not after the
-            // recording row and the note are saved again (that can take long on a
-            // busy phone, and it looked like the pill was about another recording).
-            if (insertedEarly) {
-                textLanded = true;
-                setTrackedIsTranscribing(false, transcribingNoteId);
-            }
+            if (insertedEarly) endTranscribingHere();
 
             if (userId) {
                 await saveVoiceRecordingLocal(userId, {
@@ -8116,7 +8131,7 @@ export const NoteEditScreen = () => {
             if (!shouldUseAgentModeForRetry) {
                 const inserted = insertedEarly
                     ? true
-                    : await applyPlainTextToVariant(targetVariantId, noteText);
+                    : await applyPlainTextToVariant(targetVariantId, noteText, endTranscribingHere);
                 const status = inserted
                     ? (targetVariantId === 'original' ? 'Added to Original' : 'Added to Improved')
                     : 'Saved recording';
