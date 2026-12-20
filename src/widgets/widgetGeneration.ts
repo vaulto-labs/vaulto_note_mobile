@@ -69,8 +69,13 @@ export async function generateWidget(
             // honestly like any source the app cannot reach, instead of a widget that never fills.
             if (usesServerData(kept) && await isDataServiceMissing()) {
                 const reason = i18n.t('widgets.dataServiceMissing', 'Live data (exchange rates, crypto, weather, news) is not available in Vaulto yet.');
-                const stripped = withoutNewServerData(kept, options.current, reason);
-                if (stripped?.ok) return { ok: true, schema: stripped.schema, warnings: [...result.warnings, ...stripped.warnings], onDevice };
+                // Fitted again from the size the reply asked for: "made bigger" only if still needed.
+                const asked = result.warnings.find(issue => issue.code === 'size_grown')?.asked;
+                const stripped = withoutNewServerData(kept, options.current, reason, asked);
+                if (stripped?.ok) {
+                    const warnings = [...result.warnings.filter(issue => issue.code !== 'size_grown'), ...stripped.warnings];
+                    return { ok: true, schema: stripped.schema, warnings, onDevice };
+                }
             }
             return { ok: true, schema: kept, warnings: result.warnings, onDevice };
         }
