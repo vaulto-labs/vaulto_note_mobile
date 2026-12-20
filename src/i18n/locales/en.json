@@ -889,6 +889,11 @@
       "audio": "Send recording…",
       "audioMissing": "The recording is not on this device yet. Open it once to download it, then try again.",
       "audioFailed": "Could not prepare the recording."
+    },
+    "firstActions": {
+      "findTasks": "Find tasks",
+      "improve": "Improve text",
+      "hide": "Hide these suggestions"
     }
   },
   "voice": {
