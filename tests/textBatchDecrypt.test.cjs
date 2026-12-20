@@ -224,3 +224,27 @@ test('many texts go in bounded chunks and all come back', async () => {
     texts.forEach((t, i) => assert.equal(map.get(t), plain[i]));
     assert.ok(calls.count > 2, `split into chunks (${calls.count} calls)`);
 });
+
+test('chunks are sent one at a time, not all held together', async () => {
+    const masterKey = new Uint8Array(crypto.randomBytes(32));
+    const { mod, quiet } = encryption({ masterKey });
+    mod.setCryptoMode('e2ee');
+    const inner = javaLike().fn;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    mod.setNativeTextDecrypt(async (key, texts) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            return await inner(key, texts);
+        } finally {
+            inFlight -= 1;
+        }
+    });
+    const plain = Array.from({ length: 400 }, (_, i) => `note ${i} ` + 'текст '.repeat(200));
+    const texts = await Promise.all(plain.map((p) => mod.encrypt(p)));
+    const map = await quiet(() => mod.decryptBatch(texts));
+    assert.equal(map.size, texts.length);
+    assert.equal(maxInFlight, 1);
+});

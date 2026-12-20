@@ -317,7 +317,10 @@ const decryptGroupNatively = async (
         chars += text.length;
     }
     if (chunk.length > 0) chunks.push(chunk);
-    const results = await Promise.all(chunks.map((part) => native(key, part)));
+    // One chunk at a time: the native side decrypts them one after another
+    // anyway, and sent all at once every chunk's copy would be held together.
+    const results: (string | null)[][] = [];
+    for (const part of chunks) results.push(await native(key, part));
     const found = new Map<string, string>();
     results.forEach((plain, c) => {
         const part = chunks[c];
