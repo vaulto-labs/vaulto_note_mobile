@@ -121,6 +121,8 @@ export const NotesListScreen = () => {
     } = useNotesContext();
     // While the key is restored, the encrypted notes are still hidden: wait
     // instead of drawing the old ones and inserting the rest on top (D1).
+    const hydratedAtFocusRef = useRef(isHydrated);
+    hydratedAtFocusRef.current = isHydrated;
     const holdForUnlock = useNotesUnlockHold({ hasUser: !!userId, hydrated: isHydrated, lockedCount });
     const [activeTag, setActiveTag] = useState<string | null>(null);
     const [isVoiceRecorderVisible, setIsVoiceRecorderVisible] = useState(false);
@@ -185,8 +187,14 @@ export const NotesListScreen = () => {
             const now = Date.now();
             const shouldFetch = !initialFetchDoneRef.current || now - lastFetchAtRef.current > 30000;
             if (!shouldFetch) return;
+            const firstFocus = !initialFetchDoneRef.current;
             initialFetchDoneRef.current = true;
             lastFetchAtRef.current = now;
+            // Mounted on notes just read (the launch: the splash waits for that
+            // read): reading them all again here only competed with this
+            // screen's first frame under the splash. The first sync follows on
+            // its own (useNotes); coming back to the screen still re-reads.
+            if (firstFocus && hydratedAtFocusRef.current) return;
             fetchNotes();
         }, [fetchNotes, userId])
     );

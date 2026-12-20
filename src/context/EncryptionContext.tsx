@@ -728,15 +728,16 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         }
         // What this device can read, it can read now: the notes are opened and
         // shown without waiting for the server's answer below (the splash no
-        // longer waits for it). Not for the journaled reset, rescue or migration
-        // states, nor for an encrypted account without its key here: those keep
-        // waiting for the server, as before.
+        // longer waits for it). An encrypted account without its key here opens
+        // too: what is readable is listed and the encrypted notes wait behind
+        // "Unlocking notes…" (useNotesUnlockHold, while the state still loads)
+        // instead of the splash waiting for the server. Not for the journaled
+        // reset, rescue or migration states: those keep waiting for the server.
         if (
             !destructiveResetMarker
             && !storedResetRecoveryPending
             && !remoteDisableRescuePending
             && !pendingMigrationState
-            && (storedCryptoMode !== 'e2ee' || deviceHeldKey)
         ) {
             localReady();
         }
