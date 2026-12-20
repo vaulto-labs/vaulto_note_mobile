@@ -86,12 +86,13 @@ import { isNetworkError } from '../utils/errorMessage';
 import { getAIProvider, getDictationCleanupEnabled, getOnDeviceTranscription, storage } from '../utils/storage';
 import { cleanDictation } from '../utils/dictationCleanup';
 import { contentWithDictation } from '../utils/dictationInsert';
-import { deriveTitleFromTranscript } from '../utils/richContent';
+import { deriveTitleFromTranscript, richContentToPlainText } from '../utils/richContent';
 import { sanitizeDisplayLabel } from '../utils/markdownUtils';
 import { timingsFromTranscription } from '../utils/phraseTiming';
 import { looksLikeVoiceCommand } from '../utils/voiceCommand';
 import {
     BACKGROUND_RETRY_GAP_MS,
+    bodyHasTranscript,
     backgroundInsertsDirectly,
     backgroundMayWriteNote,
     backgroundRouteWithCloud,
@@ -370,8 +371,13 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
             if (!(await sameAccount(ctx)) || isNoteOpen(job.noteId) || !(await mayWriteNote(latest, route))) return null;
             const untitled = !(latest.title || '').trim();
             const title = untitled ? sanitizeDisplayLabel(deriveTitleFromTranscript(words)) : '';
+            // Already in its text: a new note shows its words at the server's answer,
+            // before the recording's row and queue entry are written; killed in
+            // between, the recording is sent again (same Idempotency-Key, no second
+            // charge) and must not add the same words twice.
+            const inBody = bodyHasTranscript(richContentToPlainText(latest.content || ''), words);
             return {
-                content: contentWithDictation(latest.content || '', words),
+                ...(inBody ? {} : { content: contentWithDictation(latest.content || '', words) }),
                 encrypted_transcription: raw,
                 ...(title ? { title } : {}),
             };

@@ -174,8 +174,26 @@ test('order in the recording flow: written down, stored, saved, queued, and only
     before(flow, 'await decideUploadBeforeEncrypt(', 'startUploadThenSave<', 'started only once decided');
     assert.match(flow, /const early = uploadFirst \? startUploadThenSave/);
     assert.match(flow, /early \? await early\.saved : await AudioService\.saveAudioFile\(/);
-    // Its answer is used only after the note, the row and the queue entry exist.
+    // The queue and the row learn of its answer only after the note, the row and
+    // the queue entry exist.
     before(flow, 'enqueuePendingTranscription(', 'await early.transcription', 'the early answer waits for the stored recording');
+    // But a new note's first text is shown the moment the server answers, not
+    // after the encrypted copy, the note and the queue (minutes on a busy phone).
+    assert.match(flow, /const textAtAnswer = early && showsTextAtAnswer\(\{[\s\S]*?\}\) \? whenAnswered\(early\.transcription, async \(answer\) => \{/);
+    before(flow, 'const textAtAnswer = early', 'early ? await early.saved', 'the text waits for nothing that is written after the answer');
+    before(flow, 'whenAnswered(early.transcription', 'await createNote(', 'not after the note is created');
+    const atAnswer = bodyOf(flow, 'whenAnswered(early.transcription', ') : null;');
+    assert.doesNotMatch(atAnswer, /saveVoiceRecordingLocal|enqueuePendingTranscription|removePendingTranscription|recordIntake|finishIntake/, 'the bookkeeping keeps its order');
+    assert.match(atAnswer, /await applyPlainTextToVariant\(targetVariantId, noteText\)/);
+    assert.match(flow, /if \(atAnswer\?\.inserted\) \{/, 'not put in a second time below');
+    assert.match(flow, /if \(!textShownAtAnswer\) \{\s*setTrackedIsTranscribing\(true\);/, 'no "Transcribing…" again after its text is in');
+    // Whichever save creates the note names it in the journal (a kill then finishes
+    // into that note, not a second one).
+    assert.match(flow, /if \(intakeKey && wasNewNoteCreation\) intakeAwaitingNoteRef\.current = intakeKey;/);
+    assert.match(screen, /const intake = intakeAwaitingNoteRef\.current;\s*if \(intake\) \{\s*intakeAwaitingNoteRef\.current = null;\s*void recordIntake\(\{ sourceUri: intake, noteId \}\);/);
+    // Sent again after a kill: the same words are not added twice.
+    const retry = read('src/services/pendingTranscriptionRetry.ts');
+    assert.match(retry, /const inBody = bodyHasTranscript\(richContentToPlainText\(latest\.content \|\| ''\), words\);\s*return \{\s*\.\.\.\(inBody \? \{\} : \{ content: contentWithDictation/);
     // Already sent: not dropped as offline.
     assert.match(flow, /shouldTranscribe && !early && !onDeviceTranscription && !protectedNote\) \{\s*if \(await isDeviceOffline\(\)\)/);
     // Uploaded first: journalled with its id before the request goes out, so a kill
