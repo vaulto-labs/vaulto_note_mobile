@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { NotesListScreen } from '../screens/NotesListScreen';
 import { NoteEditScreen } from '../screens/NoteEditScreen';
@@ -6,6 +6,7 @@ import { SettingsScreen } from '../screens/SettingsScreen';
 import { AskNotesScreen } from '../screens/AskNotesScreen';
 import { PaywallScreen } from '../screens/PaywallScreen';
 import { colors } from '../theme/colors';
+import { afterFirstScreen } from '../utils/firstScreen';
 
 import { SignInScreen } from '../screens/SignInScreen';
 import { SignUpScreen } from '../screens/SignUpScreen';
@@ -19,8 +20,21 @@ import { WidgetBuilderScreen } from '../screens/WidgetBuilderScreen';
 
 const Stack = createNativeStackNavigator();
 
+/**
+ * Screens other than the list load when first opened (getComponent: with
+ * inline requires, see metro.config.js, a module loads where it is first
+ * used), so a cold start does not run their code before the notes appear.
+ * The note screen, opened most, is loaded this long after the list is on
+ * screen, so the first tap on a note does not wait for it.
+ */
+const NOTE_SCREEN_PRELOAD_MS = 1500;
+
 export const AppNavigator = ({ initialRouteName }: { initialRouteName?: string }) => {
     const resolvedInitialRoute = initialRouteName ?? 'NotesList';
+    useEffect(() => afterFirstScreen(() => {
+        // Referencing the screen is what loads its module (inline requires).
+        void NoteEditScreen;
+    }, NOTE_SCREEN_PRELOAD_MS), []);
     return (
         <Stack.Navigator
             initialRouteName={resolvedInitialRoute}
@@ -37,32 +51,32 @@ export const AppNavigator = ({ initialRouteName }: { initialRouteName?: string }
         >
             <Stack.Screen
                 name="SignIn"
-                component={SignInScreen}
+                getComponent={() => SignInScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="SignUp"
-                component={SignUpScreen}
+                getComponent={() => SignUpScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="EmailVerification"
-                component={EmailVerificationScreen}
+                getComponent={() => EmailVerificationScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="ForgotPassword"
-                component={ForgotPasswordScreen}
+                getComponent={() => ForgotPasswordScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="ResetPassword"
-                component={ResetPasswordScreen}
+                getComponent={() => ResetPasswordScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="LegalAcceptance"
-                component={LegalAcceptanceScreen}
+                getComponent={() => LegalAcceptanceScreen}
                 options={{ headerShown: false }}
             />
 
@@ -76,38 +90,38 @@ export const AppNavigator = ({ initialRouteName }: { initialRouteName?: string }
             />
             <Stack.Screen
                 name="NoteEdit"
-                component={NoteEditScreen}
+                getComponent={() => NoteEditScreen}
                 options={{
                     headerShown: false,
                 }}
             />
             <Stack.Screen
                 name="Settings"
-                component={SettingsScreen}
+                getComponent={() => SettingsScreen}
                 options={{
                     headerShown: false,
                 }}
             />
             <Stack.Screen
                 name="Trash"
-                component={TrashScreen}
+                getComponent={() => TrashScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="Widgets"
-                component={WidgetBuilderScreen}
+                getComponent={() => WidgetBuilderScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="AskNotes"
-                component={AskNotesScreen}
+                getComponent={() => AskNotesScreen}
                 options={{
                     headerShown: false,
                 }}
             />
             <Stack.Screen
                 name="Paywall"
-                component={PaywallScreen}
+                getComponent={() => PaywallScreen}
                 options={{
                     headerShown: false,
                     presentation: 'modal',

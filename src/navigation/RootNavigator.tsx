@@ -19,6 +19,14 @@ import { requestPendingTranscriptionRetry, usePendingTranscriptionRetry } from '
 import { useRecordingIntakeRecovery } from '../services/recordingIntake';
 // Recording takes the CPU from transcriptions nobody is waiting for.
 import '../services/recordingPriority';
+// Bare imports stay eager under inline requires (metro.config.js): these
+// modules set things up when loaded (the notification handler, note-written
+// and app-state listeners), which must not wait for their first named use.
+import '../services/notifications';
+import '../services/returnPrompts';
+import '../services/dailyNudges';
+import '../services/pendingTranscriptionRetry';
+import '../services/transcriptionForeground';
 import { afterFirstScreen, isFirstScreenReady } from '../utils/firstScreen';
 
 // Upkeep that reads every note (widget snapshots, shortcut labels, interrupted
