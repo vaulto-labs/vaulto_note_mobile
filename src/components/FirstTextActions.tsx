@@ -128,11 +128,11 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, reserveEnd, onF
             <View style={styles.row}>
                 <TouchableOpacity onPress={findTasks} style={styles.chip} accessibilityRole="button">
                     <MaterialIcons name="auto-awesome" size={16} color={colors.primary} />
-                    <Text style={styles.chipText}>{t('edit.firstActions.findTasks', 'Find tasks')}</Text>
+                    <Text style={styles.chipText} numberOfLines={2}>{t('edit.firstActions.findTasks', 'Find tasks')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity onPress={improve} style={styles.chip} accessibilityRole="button">
                     <MaterialIcons name="auto-awesome" size={16} color={colors.primary} />
-                    <Text style={styles.chipText}>{t('edit.firstActions.improve', 'Improve text')}</Text>
+                    <Text style={styles.chipText} numberOfLines={2}>{t('edit.firstActions.improve', 'Improve text')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                     onPress={finish}
@@ -156,9 +156,11 @@ const styles = createStyles(() => ({
         paddingTop: spacing.s,
         backgroundColor: colors.background,
     },
+    // One row, never wrapped: × wrapped alone under the chips on a 411 dp
+    // phone (1080 px at 2.625). The chips shrink instead, and a long label
+    // (de, fr, ru) breaks inside its chip; × keeps its size.
     row: {
         flexDirection: 'row',
-        flexWrap: 'wrap',
         alignItems: 'center',
         gap: spacing.s,
     },
@@ -166,11 +168,11 @@ const styles = createStyles(() => ({
         flexDirection: 'row',
         alignItems: 'center',
         minHeight: 40,
-        paddingHorizontal: spacing.m - 4,
+        paddingHorizontal: spacing.s + 2,
         paddingVertical: 6,
         borderRadius: 20,
         backgroundColor: colors.primaryLight,
-        gap: 6,
+        gap: spacing.xs,
         flexShrink: 1,
     },
     chipText: {
@@ -180,6 +182,7 @@ const styles = createStyles(() => ({
         flexShrink: 1,
     },
     close: {
+        flexShrink: 0,
         width: 40,
         height: 40,
         alignItems: 'center',
