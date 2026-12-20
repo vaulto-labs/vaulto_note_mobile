@@ -14,6 +14,7 @@ import { noteAccountPlan, noteAiTokensRemaining } from '../utils/aiLimitState';
 import { guestSessionRetryDelay, registerGuestSessionStarter } from '../utils/guestSession';
 import { warmUpGuestAttestation } from '../services/guestAttestation';
 import { prefetchCloudAIProvider } from '../services/cloudAIConsent';
+import { afterFirstScreen } from '../utils/firstScreen';
 import { clearWidgetSnapshots } from '../widgets/widgetBridge';
 
 interface AuthContextType {
@@ -264,14 +265,18 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
     useEffect(() => {
         // Which AI the server uses, asked at launch so the first recording does
         // not wait for it after "Stop" (cached; a failure is asked again later).
-        prefetchCloudAIProvider();
+        // Once the list is on screen: the launch's own requests go first.
+        const cancelPrefetch = afterFirstScreen(prefetchCloudAIProvider, 1000);
         const loadSession = async () => {
             console.log('[AuthContext] Loading session...');
-            const storedToken = await storage.getToken();
-            const storedRefreshToken = await storage.getRefreshToken();
-            const storedUserId = await storage.getUserId();
-            const storedProfile = await storage.getUserProfile();
-            const keepLocalNotes = await storage.getKeepLocalNotes();
+            // Read at once (two of them from the keystore): the first screen waits for these.
+            const [storedToken, storedRefreshToken, storedUserId, storedProfile, keepLocalNotes] = await Promise.all([
+                storage.getToken(),
+                storage.getRefreshToken(),
+                storage.getUserId(),
+                storage.getUserProfile(),
+                storage.getKeepLocalNotes(),
+            ]);
 
             if (storedToken && storedProfile) {
                 console.log('[AuthContext] cached profile found, loading immediately...');
@@ -374,6 +379,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
             }
         };
         loadSession();
+        return cancelPrefetch;
     }, []);
 
     const signIn = async (newAccessToken: string, newRefreshToken: string) => {

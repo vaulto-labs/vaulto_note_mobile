@@ -48,10 +48,14 @@ import { isTabletWindow } from '../utils/tabletWindow';
 import { isShareIntakeActive } from '../services/shareIntake';
 
 import { startupMark, startupMarked } from '../utils/startupTrace';
+import { reportFirstScreenLaidOut, isFirstScreenReady, onFirstScreenReady } from '../utils/firstScreen';
+import { DOCK_PREF_KEY, STYLUS_SEEN_KEY, peekLaunchPref, rememberLaunchPref } from '../utils/launchPrefs';
+import { setDrawingThumbnailWidthHint } from '../drawing/DrawingThumbnail';
 
-const DOCK_PREF_KEY = 'vaulto_dock_preference';
 
 const SEARCH_BAR_HEIGHT = 60;
+// Rows of cards drawn in the frame that replaces the splash (the rest a moment later).
+const FIRST_FRAME_ROWS = 5;
 // Tag chips (36) and the gap under them: the row folds away with the search bar.
 const TAG_ROW_HEIGHT = 44;
 const DOCK_HEIGHT = 68;
@@ -147,7 +151,18 @@ export const NotesListScreen = () => {
 
     // true = Mic is Center (Primary), Note is Right (Secondary)
     // false = Note is Center (Primary), Mic is Right (Secondary)
-    const [isMicPrimary, setIsMicPrimary] = useState(true);
+    // Until the splash is gone only the cards that fit on screen are built (see noteSections).
+    const [firstFrameOnly, setFirstFrameOnly] = useState(() => !isFirstScreenReady());
+    useEffect(() => {
+        if (!firstFrameOnly) return undefined;
+        return onFirstScreenReady(() => setFirstFrameOnly(false));
+    }, [firstFrameOnly]);
+
+    // Read as the app started (launchPrefs), so the first frame has the right dock.
+    const [isMicPrimary, setIsMicPrimary] = useState(() => {
+        const stored = peekLaunchPref(DOCK_PREF_KEY);
+        return stored == null ? true : stored === 'true';
+    });
 
     // Search Bar Animation
     // The search bar (with settings) is shown at the top and slides away while
@@ -237,6 +252,7 @@ export const NotesListScreen = () => {
         const newValue = !isMicPrimary;
         setIsMicPrimary(newValue);
         haptics.medium();
+        rememberLaunchPref(DOCK_PREF_KEY, String(newValue));
         try {
             await AsyncStorage.setItem(DOCK_PREF_KEY, String(newValue));
         } catch (e) {
@@ -409,7 +425,7 @@ export const NotesListScreen = () => {
 
     // A handwritten note opens straight on a blank drawing. Offered in the dock
     // where a pen is likely: on a tablet, or once a pen has touched a drawing here.
-    const [stylusSeenEver, setStylusSeenEver] = useState(false);
+    const [stylusSeenEver, setStylusSeenEver] = useState(() => peekLaunchPref(STYLUS_SEEN_KEY) === '1');
     useEffect(() => {
         if (!isFocused || stylusSeenEver) return;
         let cancelled = false;
@@ -736,6 +752,13 @@ export const NotesListScreen = () => {
         startupMark('list_layout', `notes=${orderedNotes.length}`);
         requestAnimationFrame(() => startupMark('list_frame'));
     }, [orderedNotes.length]);
+    // Drawings in the cards are as wide as a card's content (column margins
+    // 2 x 4, card padding 2 x 14 and its hairline border): known before layout.
+    setDrawingThumbnailWidthHint(
+        (grid.width - grid.usedColumns * spacing.xs * 2) / grid.usedColumns - 28 - StyleSheet.hairlineWidth * 2,
+    );
+    // Cards in the first frame: enough rows to fill a tall screen.
+    const cardLimit = firstFrameOnly ? grid.columnCount * FIRST_FRAME_ROWS : null;
     const toColumns = (list: typeof sortedNotes) => {
         const columns: (typeof sortedNotes)[] = Array.from({ length: grid.usedColumns }, () => []);
         list.forEach((note, index) => {
@@ -744,8 +767,14 @@ export const NotesListScreen = () => {
         return columns;
     };
     // Like Keep: with anything pinned, "Pinned" and "Others" head two grids.
-    const pinnedNotes = orderedNotes.filter(note => note.is_pinned);
-    const otherNotes = pinnedNotes.length > 0 ? orderedNotes.filter(note => !note.is_pinned) : orderedNotes;
+    // The frame that replaces the splash builds only the cards that can be on
+    // screen; the rest follow right after it (cards go round the columns in
+    // order, so the top of every column is the same either way).
+    const firstFrameLimit = cardLimit ?? Number.POSITIVE_INFINITY;
+    const allPinned = orderedNotes.filter(note => note.is_pinned);
+    const pinnedNotes = allPinned.slice(0, firstFrameLimit);
+    const otherNotes = (allPinned.length > 0 ? orderedNotes.filter(note => !note.is_pinned) : orderedNotes)
+        .slice(0, Math.max(0, firstFrameLimit - pinnedNotes.length));
     const noteSections: { key: string; title: string | null; columns: (typeof sortedNotes)[] }[] = pinnedNotes.length > 0
         ? [
             { key: 'pinned', title: t('notes.sectionPinned', 'Pinned'), columns: toColumns(pinnedNotes) },
@@ -955,6 +984,8 @@ export const NotesListScreen = () => {
             <ScrollView
                 ref={listScrollRef}
                 style={{ flex: 1 }}
+                // Under the splash: its content is laid out, the splash may go (App.tsx).
+                onLayout={reportFirstScreenLaidOut}
                 contentContainerStyle={[
                     styles.scrollContent,
                     { flexGrow: 1, minHeight: screenHeight + 20 } // Ensure scrollable even with few notes

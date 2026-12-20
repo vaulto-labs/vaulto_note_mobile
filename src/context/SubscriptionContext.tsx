@@ -10,6 +10,10 @@ import i18n from 'i18next';
 import { formatAppDate } from '../utils/dateFormat';
 import { getProTrialState, ProTrialState } from '../utils/proTrial';
 import { getErrorMessage, isNetworkError } from '../utils/errorMessage';
+import { afterFirstScreen } from '../utils/firstScreen';
+
+/** The store is set up this long after the list is on screen. */
+const STORE_SETUP_AFTER_SCREEN_MS = 1500;
 
 // Android emulators can use Test Store; iOS development uses Apple's sandbox
 // with the same App Store products as release builds.
@@ -115,6 +119,16 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     const { userId, user, refreshProfile, isAuthenticated, isGuest } = useAuth();
     const isConfigured = useRef(false);
+    // The store is set up after the launch (below): by then the account is known.
+    const userIdRef = useRef(userId);
+    userIdRef.current = userId;
+    // Set up once, after the launch or at the first store action, whichever comes first.
+    const storeInitRef = useRef<Promise<void> | null>(null);
+    const initStoreRef = useRef<() => Promise<void>>(async () => undefined);
+    const ensureStore = (): Promise<void> => {
+        storeInitRef.current ??= initStoreRef.current();
+        return storeInitRef.current;
+    };
     const plansRef = useRef<SubscriptionPlan[]>([]);
     const customerInfoRef = useRef<CustomerInfo | null>(null);
     const backendProRef = useRef(false);
@@ -248,10 +262,11 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
             if (isConfigured.current) return;
 
             try {
+                const appUserID = userIdRef.current || undefined;
                 if (Platform.OS === 'android') {
-                    await Purchases.configure({ apiKey: API_KEYS.google, appUserID: userId || undefined });
+                    await Purchases.configure({ apiKey: API_KEYS.google, appUserID });
                 } else if (Platform.OS === 'ios') {
-                    await Purchases.configure({ apiKey: API_KEYS.apple, appUserID: userId || undefined });
+                    await Purchases.configure({ apiKey: API_KEYS.apple, appUserID });
                 }
 
                 Purchases.setLogHandler((level, message) => {
@@ -292,7 +307,10 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
             }
         };
 
-        init();
+        initStoreRef.current = init;
+        // Not on the launch path: the billing client and the store's requests
+        // start once the list is on screen (nothing there needs them).
+        return afterFirstScreen(() => { void ensureStore(); }, STORE_SETUP_AFTER_SCREEN_MS);
     }, []);
 
     // Identify user when they log in or update profile
@@ -366,6 +384,7 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const reloadOfferings = async () => {
         setIsLoading(true);
         try {
+            await ensureStore();
             await loadOfferings();
         } finally {
             setIsLoading(false);
@@ -379,6 +398,7 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 return false;
             }
             setIsLoading(true);
+            await ensureStore();
             const { customerInfo } = await Purchases.purchasePackage(pack.rcPackage);
             const revenueCatStatus = buildSubscriptionStatus(customerInfo, plansRef.current);
             checkSubscriptionStatus(customerInfo);
@@ -460,6 +480,7 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 return;
             }
             setIsLoading(true);
+            await ensureStore();
             const customerInfo = await Purchases.restorePurchases();
             const revenueCatStatus = buildSubscriptionStatus(customerInfo, plansRef.current);
             checkSubscriptionStatus(customerInfo);

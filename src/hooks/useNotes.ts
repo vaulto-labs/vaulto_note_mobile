@@ -38,6 +38,13 @@ import { sanitizeStepLabel } from '../i18n/variantLabels';
 import { nextContentUpdatedAt } from '../utils/contentDate';
 import { noteWritten } from '../services/noteActivity';
 import { createKeyedQueue, updateFromLatest } from '../utils/noteWriteQueue';
+import { waitForLaunchKey } from '../utils/launchKeyGate';
+import { afterFirstScreen } from '../utils/firstScreen';
+
+/** Longest the first read of the notes waits for the key kept on this device. */
+const LAUNCH_KEY_WAIT_MS = 2500;
+/** The first sync starts this long after the list is on screen. */
+const FIRST_SYNC_AFTER_SCREEN_MS = 300;
 
 // Writes to one note run one at a time, whoever issues them (an editor, the
 // background transcription): each is a read-modify-write of the whole note.
@@ -440,7 +447,13 @@ export const useNotes = () => {
         const bootstrap = async () => {
             if (userId) {
                 // Older versions stored note text in the (unencrypted) label; drop it locally too.
-                await sanitizeLocalImprovementLabels(userId);
+                // Read once the key kept on this device is in memory (launchKeyGate):
+                // the notes are decrypted in one pass instead of read locked first.
+                await Promise.all([
+                    sanitizeLocalImprovementLabels(userId),
+                    waitForLaunchKey(userId, LAUNCH_KEY_WAIT_MS),
+                ]);
+                if (cancelled) return;
             }
             await refreshFromLocal();
             if (cancelled || !userId) {
@@ -457,6 +470,19 @@ export const useNotes = () => {
                 }
                 markInitialSyncComplete();
                 return;
+            }
+
+            // The first sync starts once the list is on screen, not during the
+            // frame that replaces the splash (it decrypts and writes on the JS thread).
+            // Notes already on the device are shown without it; an empty device
+            // waits for it (the splash does), so it starts at once there.
+            if (notesRef.current.length > 0 || allNotesRef.current.length > 0) {
+                await new Promise<void>((resolve) => {
+                    const cancel = afterFirstScreen(resolve, FIRST_SYNC_AFTER_SCREEN_MS);
+                    // Never longer than the launch itself may take.
+                    setTimeout(() => { cancel(); resolve(); }, INITIAL_SYNC_TIMEOUT_MS);
+                });
+                if (cancelled) return;
             }
 
             let timeoutId: NodeJS.Timeout | null = null;

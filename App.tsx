@@ -2,11 +2,11 @@
 import { startupMark } from './src/utils/startupTrace';
 import 'react-native-gesture-handler';
 import 'react-native-reanimated';
-import './src/i18n';
+import { i18nReady } from './src/i18n';
 import React, { useEffect, useState } from 'react';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { ThemeProvider } from './src/theme/ThemeContext';
+import { ThemeProvider, themePreferenceLoaded } from './src/theme/ThemeContext';
 import { AuthProvider } from './src/context/AuthContext';
 import { SubscriptionProvider } from './src/context/SubscriptionContext';
 import { EncryptionProvider } from './src/context/EncryptionContext';
@@ -16,6 +16,9 @@ import { RootNavigator } from './src/navigation/RootNavigator';
 import { EncryptionGate } from './src/components/EncryptionGate';
 import { AppAlertHost } from './src/components/AppAlert';
 import * as SplashScreen from 'expo-splash-screen';
+import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
+import { launchPrefsLoaded } from './src/utils/launchPrefs';
+import { markFirstScreenReady, onFirstScreenLaidOut } from './src/utils/firstScreen';
 import { useAuth } from './src/hooks/useAuth';
 import { useEncryption } from './src/context/EncryptionContext';
 import { useNotesContext } from './src/contexts/NotesContext';
@@ -42,13 +45,38 @@ SplashScreen.preventAutoHideAsync().catch((error) => {
     console.warn('[App] Failed to prevent auto hide of splash screen', error);
 });
 
+// Icon fonts load on first use, and an icon drawn before its font is empty: on
+// the home screen the dock and card icons appeared a moment after the rest.
+// Loaded as the app starts, so the splash gives way to a complete screen.
+const iconFontsLoaded: Promise<void> = Promise.all([MaterialIcons.loadFont(), MaterialCommunityIcons.loadFont()])
+    .then(() => undefined)
+    .catch((error) => console.warn('[App] Icon fonts did not load', error));
+
+/** How long the first screen may take to lay out under the splash before it is shown anyway. */
+const FIRST_LAYOUT_WAIT_MS = 2500;
+
 const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     const { isLoading, userId } = useAuth();
-    const { status } = useEncryption();
+    const { status, localReady: encryptionLocalReady } = useEncryption();
     const { notes, lockedCount, isHydrated, isInitialSyncComplete } = useNotesContext();
+    // The app is mounted under the splash once what the first screen needs is on
+    // the device, and the splash goes when that screen has laid out (firstScreen):
+    // the notes appear in one frame, not piece by piece after the splash.
+    const [mounted, setMounted] = useState(false);
     const [splashHidden, setSplashHidden] = useState(false);
     const [bootTimedOut, setBootTimedOut] = useState(false);
     const [bootHardTimedOut, setBootHardTimedOut] = useState(false);
+    // The theme provider draws nothing until the stored theme is known: keep the
+    // splash up until then (it is read at start, see themePreferenceLoaded), so
+    // the splash never gives way to an empty background.
+    // The same for the icon fonts, the texts and the home screen's settings (launchPrefs).
+    const [themeReady, setThemeReady] = useState(false);
+    useEffect(() => {
+        let active = true;
+        void Promise.all([themePreferenceLoaded, iconFontsLoaded, launchPrefsLoaded, i18nReady])
+            .finally(() => { if (active) setThemeReady(true); });
+        return () => { active = false; };
+    }, []);
     // Notes already on the device are shown at once and the first sync carries on
     // in the background; an empty device waits for it so it does not flash empty,
     // but not past the boot timeout (offline the sync only fails, slowly).
@@ -57,9 +85,11 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     // re-reads it (useNotes), so wait for that instead of showing an empty list.
     const listAwaitsKey = notes.length === 0 && lockedCount > 0 && hasMasterKey();
     // Never held by the network for good (dead Wi-Fi): see bootGate.
-    const appReady = isBootReady({
+    const appReady = (themeReady || bootHardTimedOut) && isBootReady({
         authLoading: isLoading,
-        encryptionLoading: status === 'loading',
+        // The key kept on this device is enough to open the notes; the server's
+        // encryption state is checked after the list is up (see localReady).
+        encryptionLoading: status === 'loading' && !encryptionLocalReady,
         isHydrated,
         isInitialSyncComplete,
         hasLocalNotes,
@@ -93,23 +123,41 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     }, [appReady]);
 
     useEffect(() => {
-        if (!appReady || splashHidden) {
-            return;
+        if (appReady && !mounted) setMounted(true);
+    }, [appReady, mounted]);
+
+    useEffect(() => {
+        if (!mounted || splashHidden) {
+            return undefined;
         }
+        let done = false;
+        const hide = () => {
+            if (done) return;
+            done = true;
+            void (async () => {
+                try {
+                    startupMark('splash_hide');
+                    await SplashScreen.hideAsync();
+                } catch (error) {
+                    console.warn('[App] Failed to hide splash screen', error);
+                } finally {
+                    setSplashHidden(true);
+                    // The frame with the screen goes out first; launch work waiting
+                    // for it (afterFirstScreen) starts after that.
+                    requestAnimationFrame(() => setTimeout(markFirstScreenReady, 0));
+                }
+            })();
+        };
+        const unsubscribe = onFirstScreenLaidOut(hide);
+        // Another first screen, or one that never reports: shown anyway.
+        const fallback = setTimeout(hide, FIRST_LAYOUT_WAIT_MS);
+        return () => {
+            unsubscribe();
+            clearTimeout(fallback);
+        };
+    }, [mounted, splashHidden]);
 
-        void (async () => {
-            try {
-                startupMark('splash_hide');
-                await SplashScreen.hideAsync();
-            } catch (error) {
-                console.warn('[App] Failed to hide splash screen', error);
-            } finally {
-                setSplashHidden(true);
-            }
-        })();
-    }, [appReady, splashHidden]);
-
-    if (!splashHidden) {
+    if (!mounted) {
         return null;
     }
 

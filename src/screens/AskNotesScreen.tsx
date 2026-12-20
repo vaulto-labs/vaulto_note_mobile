@@ -53,6 +53,7 @@ import { stripStoredTitleMarkdown } from '../utils/markdownUtils';
 import { createStyles } from '../theme/createStyles';
 import { haptics } from '../utils/haptics';
 import { rtlFlip } from '../i18n/direction';
+import { ensureLanguageLoaded } from '../i18n';
 import { getEffectiveAIProvider } from '../services/effectiveProvider';
 import { getSelectedLocalLLMModel, isLocalLLMRuntimeAvailable } from '../services/LocalLLMService';
 import { LOCAL_MODELS_ENABLED } from '../utils/featureFlags';
@@ -180,7 +181,7 @@ export const AskNotesScreen = () => {
         // Lines that stand for the answer follow the question's language, not the app's:
         // a Russian question in an English app gets a Russian "not found".
         const language = questionLanguage(question);
-        const lng = i18n.hasResourceBundle(language, 'translation') ? language : undefined;
+        const lng = ensureLanguageLoaded(language) ? language : undefined;
         const notFoundText = t('ask.notFound', { lng, defaultValue: 'Your notes don\'t seem to mention this.' });
         if (plan.kind === 'no-notes') {
             add({ id, role: 'assistant', text: t('ask.noNotes', 'There are no notes to search yet.'), sources: [] });
