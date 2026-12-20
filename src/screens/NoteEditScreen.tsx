@@ -233,6 +233,7 @@ import { getOfflineStatus, planOfflineModels } from '../services/offlineMode';
 import { formatModelSize } from '../components/OnDeviceModelSection';
 import { choicesAfterCloudRefusal, consentWaitRetryRoute, declinedRetryRoute, isCloudRefusal, modelDownloadStart, refusalNotice } from '../utils/cloudRefusal';
 import { isDeviceOffline } from '../utils/connectivity';
+import { decideUploadBeforeEncrypt, startUploadThenSave } from '../utils/uploadBeforeEncrypt';
 import { isTranscriptionTransportFailure } from '../utils/transportFailure';
 import { contentDateOf } from '../utils/contentDate';
 import { takeSlowTranscriptionHint } from '../services/localSpeechSpeed';
@@ -241,6 +242,7 @@ import { cancelTaskReminder, getNoteReminderTitles, scheduleTaskReminder } from 
 import { appAlert } from '../components/AppAlert';
 import { showMicPermissionDenied } from '../utils/micPermission';
 import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionErrors';
+import { isUsageLimitError } from '../utils/usageLimitError';
 
 // Chips stay 40dp tall to keep the row compact; the slop makes the target 48dp.
 
@@ -1579,17 +1581,10 @@ export const NoteEditScreen = () => {
         const originalErrorMsg = getErrorMessage(errorValue, '');
         const raw = originalErrorMsg.toLowerCase();
 
-        // If it's the standard generic usage limit error from our Service layer 403 intercept,
-        // the LimitModal will already handle it via onLimitReached event.
-        if (
-            raw.includes('403') ||
-            raw.includes('usage limit reached') ||
-            raw.includes('token limit exceeded') ||
-            raw.includes('transcription_exhausted') ||
-            raw.includes('not enough transcription minutes') ||
-            raw.includes('trial limit exceeded')
-        ) {
-            console.log('[NoteEditScreen] Skipping normal error modal because LimitModal should handle 403');
+        // A refusal for a usage limit: the LimitModal already answers it via onLimitReached.
+        // Other 403s (a custom AI key, a missing consent) are ordinary errors.
+        if (isUsageLimitError(errorValue) || isUsageLimitError(originalErrorMsg)) {
+            console.log('[NoteEditScreen] Skipping normal error modal because LimitModal handles the usage limit');
             return true;
         }
 
@@ -6356,8 +6351,45 @@ export const NoteEditScreen = () => {
 
             let currentNoteId = localNoteIdRef.current;
 
+            const transcribeRecording = (onDeviceOnly: boolean, onSent?: () => void) => transcribeAudio(recording.uri, undefined, {
+                onDeviceOnly,
+                idempotencyKey: voiceId,
+                onMode: (mode) => setTranscribingOnDevice(mode === 'device'),
+                // Left the note: the run on the phone gives way to whatever the
+                // person starts next (a recording); the queue finishes it later.
+                yieldWhen: personLeftNote,
+                onSent,
+            });
+            // Cloud text that asks nothing on the way: the plain recording is uploaded
+            // first and the encrypted copy is written while it goes (encrypting in JS
+            // holds everything else up). Otherwise stored first, as before.
+            const uploadFirst = await decideUploadBeforeEncrypt(
+                { transcribe, meeting: !!recording.meeting, protectedNote: isProtectedRef.current },
+                {
+                    onDevice: async () => await getOnDeviceTranscription() || await isOnDeviceTranscriptionActive(),
+                    consentWithoutPrompt: async () => await hasCloudConsentForTranscription() && await requestPrivateAIConsent(false),
+                    offline: () => isDeviceOffline(),
+                },
+            );
+            // Written down before the request goes out, with the recording's id: killed
+            // after the upload but before the encrypted copy, the next start finishes it
+            // from the journal under this id (the same Idempotency-Key, so the server's
+            // stored answer, not a second charge) instead of offering the raw file back
+            // as a new recording (services/recordingRecovery leaves journalled files alone).
+            if (uploadFirst && intakeKey && intakeDetails) {
+                await recordIntake({ sourceUri: intakeKey, kind: 'recording', receivedAt: Date.now(), ...intakeDetails });
+            }
+            const early = uploadFirst ? startUploadThenSave<TranscriptionResult, string>({
+                transcribe: (onSent) => transcribeRecording(false, onSent),
+                save: () => AudioService.saveAudioFile(recording.uri, false),
+                onTranscriptionError: (err) => {
+                    console.error('[NoteEditScreen] Transcription unexpected error:', err);
+                    return { success: false, text: '', error: 'Unexpected transcription error' };
+                },
+            }) : null;
+
             // Persist before network/model work. A force-stop must not lose the recording.
-            const savedPath = await AudioService.saveAudioFile(
+            const savedPath = early ? await early.saved : await AudioService.saveAudioFile(
                 recording.uri,
                 false
             );
@@ -6478,7 +6510,8 @@ export const NoteEditScreen = () => {
             // Guests transcribe in the cloud too, from their free trial minutes;
             // when those run out the limit sheet offers sign-in or the phone model.
             let shouldTranscribe = transcribe;
-            if (shouldTranscribe && !onDeviceTranscription && !protectedNote) {
+            // Already on its way: asked nothing, and nothing more to decide.
+            if (shouldTranscribe && !early && !onDeviceTranscription && !protectedNote) {
                 const consentGranted = await requestPrivateAIConsent();
                 if (!consentGranted) {
                     shouldTranscribe = false;
@@ -6488,7 +6521,7 @@ export const NoteEditScreen = () => {
             // request that can only time out (up to 90 s on a weak network) -
             // save the recording right away and say it can be transcribed later.
             let skippedOffline = false;
-            if (shouldTranscribe && !onDeviceTranscription && !protectedNote) {
+            if (shouldTranscribe && !early && !onDeviceTranscription && !protectedNote) {
                 if (await isDeviceOffline()) {
                     shouldTranscribe = false;
                     skippedOffline = true;
@@ -6545,14 +6578,7 @@ export const NoteEditScreen = () => {
                     endActiveTranscription = beginTranscription(voiceId);
                     transcription = recording.meeting && meetingParts && meetingParts.length > 1
                         ? await transcribeMeetingSegments(meetingParts, protectedNote, voiceId, meetingPartsEncrypted)
-                        : await transcribeAudio(recording.uri, undefined, {
-                            onDeviceOnly: protectedNote,
-                            idempotencyKey: voiceId,
-                            onMode: (mode) => setTranscribingOnDevice(mode === 'device'),
-                            // Left the note: the run on the phone gives way to whatever the
-                            // person starts next (a recording); the queue finishes it later.
-                            yieldWhen: personLeftNote,
-                        });
+                        : early ? await early.transcription : await transcribeRecording(protectedNote);
                     if (transcription.error === ON_DEVICE_MODEL_REQUIRED) {
                         // Nothing runs while the person decides: no "Transcribing" service meanwhile.
                         endKeepAlive();
@@ -6574,6 +6600,9 @@ export const NoteEditScreen = () => {
             const ownerId = userId ? currentLocalOwner(userId) : userId;
             // Sign-out with deletion must not resurrect an old account's note.
             if (ownerId && await storage.getUserId() !== ownerId) return;
+            // The plain file goes once the upload and the encrypted copy are both over
+            // (both are by now: the copy was awaited above).
+            await early?.settled;
             await FileSystem.deleteAsync(recording.uri, { idempotent: true }).catch(() => undefined);
             if (ownerId && !(await getVoiceRecordingsLocal(ownerId, currentNoteId)).some((item) => item.id === voiceId)) return;
 

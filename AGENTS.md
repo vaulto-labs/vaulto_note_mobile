@@ -67,8 +67,9 @@ terminal only).
 
 Follow steps 0–3 above, including any required backend deployment. Run
 **Android Google Play release** from `master` with the merged `versionName`.
-Use `build-only` to validate the signed AAB or `internal` to submit an update to
-internal testing. Internal testing uses rollout 0. For production, dispatch
+Use `build-only` to check the signed AAB, `validate` to have Google Play check
+the AAB and release notes in an uncommitted edit, or `internal` to release
+to internal testing. These three targets use rollout 0. For production, dispatch
 with `production` and the explicitly agreed rollout percentage (1–100).
 Supply both Play release notes (`en-US` and `ru-RU`, up to 500 characters each).
 

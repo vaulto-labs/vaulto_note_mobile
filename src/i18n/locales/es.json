@@ -16,7 +16,10 @@
       "audioOnly": "Guardar solo el audio",
       "audioOnlyToast": "Guardado · solo audio",
       "download": "Transcribir en este teléfono · descargar {{size}}"
-    }
+    },
+    "resetConfirmTitle": "¿Restablecer el permiso de IA en la nube?",
+    "resetConfirmMessage": "No se borra nada. La próxima vez que una grabación o nota necesite IA en la nube, Vaulto volverá a pedirte permiso antes de enviar nada.",
+    "resetConfirmAction": "Restablecer"
   },
   "common": {
     "settings": "Ajustes",
@@ -312,7 +315,10 @@
       "requestedGoogle": "Guardada en este dispositivo. Se solicitó una copia en tu copia de seguridad de Google; Vaulto no puede comprobar que esté activada y completa.",
       "onDeviceOnly": "Guardada solo en este dispositivo.",
       "explainRequested": "Para asegurarte de poder abrir tus notas en un teléfono nuevo, guarda tú también esta clave, por ejemplo en un gestor de contraseñas. Nadie, ni siquiera Vaulto, puede recuperarla.",
-      "backupTip": "Activa un bloqueo de pantalla y la copia de seguridad de Google para que también se pueda guardar allí una copia de esta clave"
+      "backupTip": "Activa un bloqueo de pantalla y la copia de seguridad de Google para que también se pueda guardar allí una copia de esta clave",
+      "confirmTitle": "¿Mostrar la clave de recuperación?",
+      "confirmNoLock": "Esta clave da acceso completo a tus notas. Este teléfono no tiene bloqueo de pantalla, así que cualquiera que lo tenga puede ver la clave. Asegúrate de que nadie esté mirando.",
+      "confirmShow": "Mostrar clave"
     },
     "resetRecovery": {
       "title": "El almacén cifrado se restableció",
@@ -1133,6 +1139,14 @@
     "perMonth": "{{price}} al mes",
     "guestMinutesUsedTitle": "Se acabaron los minutos gratis",
     "guestMinutesUsedDesc": "Inicia sesión para obtener más minutos gratis y sincronizar tus notas. O convierte la voz en texto en este dispositivo, gratis y sin conexión.",
+    "recordingOverTitle": "Más larga que los minutos restantes",
+    "recordingOverDesc": "Esta grabación dura {{length}} min y te quedan {{left}} min de transcripción en la nube. No se gastó nada y la grabación se guarda en la nota.",
+    "recordingOverDescNoLength": "Esta grabación es más larga que los {{left}} min de transcripción en la nube que te quedan. No se gastó nada y la grabación se guarda en la nota.",
+    "recordingOverNextGuest": "Transcríbela en este dispositivo sin límites o inicia sesión para obtener más minutos gratis.",
+    "recordingOverNextGuestNoDevice": "Inicia sesión para obtener más minutos gratis.",
+    "recordingOverNextFree": "Transcríbela en este dispositivo sin límites o hazte Pro para tener más minutos.",
+    "recordingOverNextFreeNoDevice": "Hazte Pro para tener más minutos.",
+    "recordingOverNextPro": "Transcríbela en este dispositivo sin límites.",
     "perYear": "{{price}} al año",
     "markdownSource": "Editar como Markdown",
     "markdownSourceDesc": "El formato aparece como caracteres simples, por ejemplo **negrita**.",
@@ -1331,8 +1345,19 @@
     "tooLong": "Es demasiado largo para enviarlo de una vez. Prueba con una parte más corta.",
     "tooManyRequests": "Demasiadas solicitudes ahora mismo. Inténtalo de nuevo en un minuto.",
     "requestFailed": "Algo salió mal. Inténtalo de nuevo.",
+    "forbidden": "Esto no está disponible para tu cuenta. Comprueba que has iniciado sesión o inténtalo más tarde.",
     "signInForAI": "Inicia sesión para usar Vaulto AI.",
-    "aiEmpty": "La IA no devolvió nada. Inténtalo de nuevo."
+    "aiEmpty": "La IA no devolvió nada. Inténtalo de nuevo.",
+    "encryptionChecking": "Todavía se está comprobando tu clave de cifrado. La sincronización empezará sola en un momento.",
+    "syncInProgress": "La sincronización ya está en curso. Inténtalo de nuevo en un momento.",
+    "syncTimeout": "La sincronización está tardando más de lo normal. Tus notas están a salvo en este teléfono; inténtalo de nuevo en un minuto.",
+    "syncSignIn": "Inicia sesión para sincronizar tus notas.",
+    "syncDisabled": "La sincronización está desactivada. Actívala en Ajustes e inténtalo de nuevo.",
+    "encryptionLocked": "La sincronización cifrada está bloqueada en este teléfono. Desbloquéala con tu frase de contraseña e inténtalo de nuevo.",
+    "encryptionSettingUp": "Todavía se está configurando el cifrado de tu cuenta. La sincronización empezará sola en breve.",
+    "encryptionMigrationPending": "Tus notas todavía se están cifrando. Esto continúa solo mientras el teléfono esté conectado; inténtalo de nuevo cuando termine.",
+    "encryptionChanged": "La configuración de cifrado de tu cuenta cambió durante la sincronización, quizá en otro dispositivo. Inténtalo de nuevo en un momento.",
+    "audioNotDownloaded": "Algunas grabaciones aún no se han descargado en este teléfono. Mantén la conexión e inténtalo de nuevo."
   },
   "alerts": {
     "shareUnavailable": "No se puede compartir en este dispositivo.",
@@ -1370,6 +1395,9 @@
     "emptyConfirmTitle": "¿Vaciar la papelera?",
     "emptyConfirmText": "Todas las notas de la papelera y sus grabaciones se borrarán. No se puede deshacer.",
     "deletedOn": "Eliminada el {{date}}",
+    "daysLeft_one": "queda {{count}} día",
+    "daysLeft_many": "quedan {{count}} días",
+    "daysLeft_other": "quedan {{count}} días",
     "daysLeft": "quedan {{count}} días",
     "restored": "Nota restaurada",
     "open": "Abrir",
@@ -1408,9 +1436,16 @@
     "reminderBody": "Recordatorio de tu nota",
     "protectedReminder": "Recordatorio de una nota protegida",
     "askTitle": "¿Permitir notificaciones?",
-    "askReminder": "Para que el recordatorio suene a la hora de la tarea. Vaulto solo te avisa de los recordatorios que pongas y del resumen semanal si lo activas.",
-    "askDigest": "Para que el resumen semanal llegue el domingo por la tarde. Vaulto solo te avisa de él y de los recordatorios que pongas.",
-    "askContinue": "Continuar"
+    "askReminder": "Para que el recordatorio suene a la hora de la tarea. Vaulto solo te avisa de lo que activas: recordatorios de tareas, el recordatorio diario y los resúmenes.",
+    "askDigest": "Para que el resumen semanal llegue el domingo por la tarde. Vaulto solo te avisa de lo que activas: resúmenes, recordatorios de tareas y el recordatorio diario.",
+    "askContinue": "Continuar",
+    "exactTitle": "¿Avisar a la hora exacta?",
+    "exactText": "Android puede entregar este recordatorio hasta una hora después de las {{time}}. Para que suene a su hora, permite Vaulto en «Alarmas y recordatorios». Puedes cambiarlo más tarde en Ajustes de Android → Aplicaciones → Vaulto.",
+    "exactAllow": "Abrir ajustes",
+    "dailyChannel": "Recordatorio diario",
+    "recapChannel": "Resumen del día",
+    "askDaily": "Para que el recordatorio diario llegue a la hora que elegiste. Vaulto solo te avisa de lo que activas: este recordatorio, los de tareas y los resúmenes.",
+    "askRecap": "Para que el resumen del día llegue por la tarde los días con notas. Vaulto solo te avisa de lo que activas: resúmenes, recordatorios de tareas y el recordatorio diario."
   },
   "digest": {
     "title": "Tu semana en notas",
@@ -1713,6 +1748,7 @@
     "tryOnDevice": "Probar con la IA de este teléfono",
     "sizeGrown": "Se agrandó para que quepa todo.",
     "refusalHint": "Esto no se puede mostrar en un widget. Descríbelo de otra forma o elige una plantilla abajo.",
+    "dataServiceMissing": "Los datos en vivo (tipos de cambio, cripto, tiempo, noticias) aún no están disponibles en Vaulto.",
     "generating": "Creando tu widget…",
     "changing": "Cambiando…",
     "changed": "Cambiado",
@@ -1775,6 +1811,7 @@
       "eventCount": "Reuniones",
       "markDone": "Marcar como hecha",
       "dataUnavailable": "Aún sin datos · se actualiza con Vaulto abierto",
+      "dataMissing": "Datos no disponibles",
       "decrease": "Quitar uno: {label}",
       "increase": "Añadir uno: {label}",
       "done": "hecho",
@@ -1873,5 +1910,29 @@
       "large": "Grande"
     },
     "errorSignIn": "Para crear un widget con palabras mediante Vaulto AI necesitas una cuenta. Inicia sesión, elige una plantilla abajo (sin IA) o descarga la IA del teléfono en Ajustes."
+  },
+  "dailyNudge": {
+    "title": "¿Te lo recuerdo mañana?",
+    "body": "Un breve recordatorio para decir lo que tienes en mente: bastan 30 segundos de voz. Los días con notas, por la tarde llega un resumen del día.",
+    "morning": "Por la mañana · {{time}}",
+    "evening": "Por la tarde · {{time}}",
+    "sameTime": "A esta hora · {{time}}",
+    "notNow": "No, gracias",
+    "set": "Listo: mañana a las {{time}}. Puedes cambiarlo en Ajustes.",
+    "notify1": "¿Qué tienes en mente hoy?",
+    "notify2": "¿Una idea? Dila: Vaulto la anota.",
+    "notify3": "30 segundos: ¿qué importa hoy?",
+    "notifyBody": "Toca para grabar una nota de voz.",
+    "pausedToast": "Recordatorio diario en pausa: los últimos 3 no se abrieron. Puedes volver a activarlo en Ajustes.",
+    "settingTitle": "Recordatorio diario",
+    "settingDesc": "Cada día a las {{time}} · toca para cambiar",
+    "settingPaused": "En pausa: 3 recordatorios seguidos sin abrir",
+    "settingOff": "Un aviso para decir lo que tienes en mente"
+  },
+  "dayRecap": {
+    "title": "Tu día en notas",
+    "body": "Lo principal y las tareas pendientes de hoy.",
+    "settingTitle": "Resumen del día",
+    "settingDesc": "Por la tarde, solo los días con notas"
   }
 }

@@ -350,7 +350,9 @@ export const WidgetPreview: React.FC<Props> = ({ schema, state = {}, snapshot, d
                         <View key={block.id} style={styles.blockGap}>
                             {!!label && <Text style={{ color: palette.text, fontSize: 16, fontWeight: '600' }} numberOfLines={2}>{label}</Text>}
                             <Text style={{ color: palette.secondary, fontSize: 13 }} numberOfLines={2}>
-                                {[t('widgets.native.dataUnavailable', 'No data yet · updates while Vaulto is open'), tried].filter(Boolean).join(' · ')}
+                                {view.missing
+                                    ? t('widgets.native.dataMissing', 'Data not available')
+                                    : [t('widgets.native.dataUnavailable', 'No data yet · updates while Vaulto is open'), tried].filter(Boolean).join(' · ')}
                             </Text>
                         </View>
                     );

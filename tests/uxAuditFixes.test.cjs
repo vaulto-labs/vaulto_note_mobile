@@ -297,3 +297,45 @@ test('native ink layer config is retried until the view takes it', async () => {
     assert.strictEqual(timers.length, 0);
     assert.ok(logs.some((m) => m.includes('gave up after 2 attempts')));
 });
+
+test('the paywall minutes line means speech to text in every language, not "with Vaulto AI"', () => {
+    for (const lang of LOCALES) {
+        const line = get(locales[lang], 'aux.minsMonthTranscription');
+        assert.match(line, /\{\{minutes\}\}/, lang);
+        assert.doesNotMatch(line, /Vaulto AI/, lang);
+    }
+});
+
+test('Arabic paywall subtitle starts with Arabic, so it is laid out right to left', () => {
+    // A paragraph takes its direction from its first strong letter: "Vaulto Pro: …"
+    // put the Arabic sentence in a left-to-right line with the colon in the wrong place.
+    const subtitle = get(locales.ar, 'paywall.subtitle');
+    const firstStrong = subtitle.match(/[A-Za-z\u0600-\u06FF]/)[0];
+    assert.match(firstStrong, /[\u0600-\u06FF]/, subtitle);
+});
+
+test('Arabic lines that mix in Latin words still start with Arabic, so they are laid out right to left', () => {
+    // "Whisper · …", "Vaulto · …", "Pro مجاني …": the first strong letter set the
+    // line left to right and the Arabic read scrambled around the dot. Placeholders
+    // and markup do not count; all-Latin values (brand names, an email) are left alone.
+    const bad = [];
+    const walk = (node, key) => {
+        if (typeof node === 'string') {
+            const text = node.replace(/\{\{[^}]*\}\}/g, '').replace(/<[^>]*>/g, '');
+            if (!/[\u0600-\u06FF]/.test(text)) return;
+            const first = text.match(/[A-Za-z\u00C0-\u024F\u0600-\u06FF\u200E\u200F]/)[0];
+            if (!/[\u0600-\u06FF\u200F]/.test(first)) bad.push(`${key}: ${node}`);
+            return;
+        }
+        if (node && typeof node === 'object') for (const [k, v] of Object.entries(node)) walk(v, key ? `${key}.${k}` : k);
+    };
+    walk(locales.ar, '');
+    assert.deepEqual(bad, []);
+});
+
+test('Arabic reset-encryption warnings are translated', () => {
+    for (const key of ['aux.resetEncryptionWarn1', 'aux.resetEncryptionWarn3']) {
+        assert.match(get(locales.ar, key), /[\u0600-\u06FF]/, key);
+        assert.doesNotMatch(get(locales.ar, key), /[A-Za-z]{3}/, key);
+    }
+});

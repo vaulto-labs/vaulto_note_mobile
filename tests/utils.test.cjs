@@ -289,3 +289,72 @@ test('my words: the prompt read back on silence is dropped, real speech with the
     assert.equal(stripPromptEcho('Hello', []), 'Hello');
     assert.equal(stripPromptEcho('Встреча с C++ командой', ['C++', 'Go']), 'Встреча с C++ командой');
 });
+
+const LOCALE_NAMES = ['en', 'ru', 'de', 'es', 'fr', 'pt', 'hi', 'ja', 'zh', 'ar'];
+const localeStrings = (key) => LOCALE_NAMES.map((lang) => {
+    const tree = JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, `../src/i18n/locales/${lang}.json`), 'utf8'));
+    return [lang, key.split('.').reduce((node, part) => (node == null ? node : node[part]), tree)];
+});
+const assertInEveryLocale = (keys) => {
+    for (const key of keys) {
+        for (const [lang, value] of localeStrings(key)) {
+            assert.equal(typeof value, 'string', `${lang}: ${key}`);
+            assert.ok(value.trim(), `${lang}: ${key}`);
+            if (lang === 'ar') {
+                // Laid out right to left only when the first strong letter is Arabic.
+                const first = value.replace(/\{\{[^}]*\}\}/g, '').match(/[A-Za-z\u00C0-\u024F\u0600-\u06FF]/);
+                assert.match(first[0], /[\u0600-\u06FF]/, `${lang}: ${key}`);
+            } else if (lang !== 'en') {
+                const en = localeStrings(key)[0][1];
+                assert.notEqual(value, en, `${lang}: ${key} is not translated`);
+            }
+        }
+    }
+};
+
+test('recovery key: the phone unlock is asked when one is set, a warning otherwise', () => {
+    const { recoveryKeyGate, afterDeviceUnlock } = require('../.test-build/utils/recoveryKeyGate.js');
+    assert.equal(recoveryKeyGate(1), 'deviceLock'); // PIN / pattern
+    assert.equal(recoveryKeyGate(3), 'deviceLock'); // strong biometrics
+    assert.equal(recoveryKeyGate(0), 'confirm'); // no screen lock
+    assert.equal(recoveryKeyGate(null), 'confirm'); // could not be read
+    assert.equal(afterDeviceUnlock({ success: true }), 'show');
+    assert.equal(afterDeviceUnlock({ success: false, error: 'user_cancel' }), 'cancel');
+    assert.equal(afterDeviceUnlock({ success: false, error: 'authentication_failed' }), 'cancel');
+    assert.equal(afterDeviceUnlock({ success: false, error: 'lockout' }), 'cancel');
+    assert.equal(afterDeviceUnlock(null), 'cancel');
+    // The lock was removed after the level was read: warn instead of a dead end.
+    assert.equal(afterDeviceUnlock({ success: false, error: 'passcode_not_set' }), 'confirm');
+    assert.equal(afterDeviceUnlock({ success: false, error: 'not_enrolled' }), 'confirm');
+});
+
+test('recovery key warning exists in every language', () => {
+    assertInEveryLocale(['settings.recovery.confirmTitle', 'settings.recovery.confirmNoLock', 'settings.recovery.confirmShow']);
+});
+
+test('cloud AI permission reset is explained before it happens, in every language', () => {
+    assertInEveryLocale(['cloudAIConsent.resetConfirmTitle', 'cloudAIConsent.resetConfirmMessage', 'cloudAIConsent.resetConfirmAction']);
+    const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/screens/SettingsScreen.tsx'), 'utf8');
+    const confirm = src.indexOf("'cloudAIConsent.resetConfirmTitle'");
+    const reset = src.indexOf('resetCloudAIConsent()');
+    assert.ok(confirm > 0 && reset > confirm, 'the reset runs only from the confirmation');
+});
+
+test('voice card length comes from stored metadata, the recording row filling in', () => {
+    const { pickVoiceDuration, formatVoiceDuration } = require('../.test-build/utils/voiceDuration.js');
+    assert.equal(pickVoiceDuration({ noteDuration: 18 }), 18);
+    assert.equal(pickVoiceDuration({ noteDuration: 0, embeddedDuration: 7 }), 7);
+    // Stored as 0 / null (synced or older notes): the recording row has it.
+    const recordings = [
+        { file_path: 'file:///data/rec-b.m4a', duration: 42, created_at: '2026-12-18T10:05:00Z' },
+        { file_path: 'file:///data/rec-a.m4a', duration: 11, created_at: '2026-12-18T10:00:00Z' },
+    ];
+    assert.equal(pickVoiceDuration({ noteDuration: 0, audioPath: '/cache/rec-b.m4a', recordings }), 42);
+    assert.equal(pickVoiceDuration({ noteDuration: null, audioPath: null, recordings }), 11);
+    assert.equal(pickVoiceDuration({ recordings: [{ file_path: 'x.m4a', duration: 0 }] }), 0);
+    assert.equal(pickVoiceDuration({ noteDuration: Number.NaN, recordings: null }), 0);
+    assert.equal(formatVoiceDuration(0), '');
+    assert.equal(formatVoiceDuration(0.2), '');
+    assert.equal(formatVoiceDuration(11), '0:11');
+    assert.equal(formatVoiceDuration(750.4), '12:30');
+});

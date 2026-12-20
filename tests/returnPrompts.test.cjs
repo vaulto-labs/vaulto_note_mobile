@@ -3,6 +3,10 @@ const assert = require('node:assert/strict');
 const {
     EMPTY_RETURN_PROMPT_STATE: EMPTY,
     REVIEW_REPEAT_MS,
+    DAILY_NUDGE_MAX_SHOWS,
+    dailyNudgeStillOpen,
+    markDailyNudgeAnswered,
+    PROMPT_GAP_MS,
     SHARE_QUIET_MS,
     quietForShare,
     markReturnPromptShown,
@@ -82,7 +86,7 @@ test('stored state survives a round trip and bad input falls back to empty', () 
     }
     assert.deepEqual(
         parseReturnPromptState('{"successes":2,"days":["2026-12-17","junk",5],"quickAccessOfferedAt":"soon","reviewAskedAt":12}'),
-        { successes: 2, days: ['2026-12-17'], quickAccessOfferedAt: null, reviewAskedAt: 12 },
+        { successes: 2, days: ['2026-12-17'], quickAccessOfferedAt: null, reviewAskedAt: 12, dailyNudgeOfferedAt: null, dailyNudgeShows: 0, dailyNudgeAnsweredAt: null },
     );
 });
 
@@ -94,4 +98,84 @@ test('no prompt while a share is imported or just after it', () => {
     assert.equal(quietForShare(false, now - SHARE_QUIET_MS, now), false);
     // A clock moved back does not silence prompts for good.
     assert.equal(quietForShare(false, now + 60 * 60 * 1000, now), false);
+});
+
+const nudge = { ...all, canNudge: true };
+
+test('the daily reminder card comes first, right after the first note, once that day', () => {
+    // A typed note: no transcription counted, still a reason to offer the reminder.
+    assert.equal(pickReturnPrompt(EMPTY, nudge, at(17).getTime()), 'dailyNudge');
+    const first = recordTranscription(EMPTY, NOTE, at(17));
+    assert.equal(pickReturnPrompt(first, nudge, at(17).getTime()), 'dailyNudge');
+    const shown = markReturnPromptShown(first, 'dailyNudge', at(17).getTime());
+    assert.equal(shown.dailyNudgeOfferedAt, at(17).getTime());
+    assert.equal(shown.dailyNudgeShows, 1);
+    assert.notEqual(pickReturnPrompt(shown, nudge, at(17, 20).getTime()), 'dailyNudge', 'not again the same day');
+});
+
+test('closed by back or a tap outside, the reminder card comes back on a later day, three times at most', () => {
+    let state = recordTranscription(EMPTY, NOTE, at(17));
+    for (let i = 0; i < DAILY_NUDGE_MAX_SHOWS; i += 1) {
+        const now = at(17 + i, 21).getTime();
+        assert.equal(pickReturnPrompt(state, nudge, now), 'dailyNudge', `show ${i + 1}`);
+        // Closed without an answer: only the show is counted.
+        state = markReturnPromptShown(state, 'dailyNudge', now);
+    }
+    assert.equal(state.dailyNudgeShows, DAILY_NUDGE_MAX_SHOWS);
+    assert.equal(dailyNudgeStillOpen(state), false);
+    assert.notEqual(pickReturnPrompt(state, nudge, at(25).getTime()), 'dailyNudge');
+});
+
+test('"No, thanks" (or a chosen time) removes the reminder card for good', () => {
+    const shown = markReturnPromptShown(EMPTY, 'dailyNudge', at(17).getTime());
+    const answered = markDailyNudgeAnswered(shown, at(17).getTime() + 1000);
+    assert.equal(dailyNudgeStillOpen(answered), false);
+    assert.notEqual(pickReturnPrompt(answered, nudge, at(18).getTime()), 'dailyNudge');
+    assert.notEqual(pickReturnPrompt(answered, nudge, at(30).getTime()), 'dailyNudge');
+    // A second answer keeps the first time.
+    assert.equal(markDailyNudgeAnswered(answered, at(20).getTime()), answered);
+    assert.equal(parseReturnPromptState(JSON.stringify(answered)).dailyNudgeAnsweredAt, at(17).getTime() + 1000);
+});
+
+test('a card shown by an earlier version counts as one show, not as an answer', () => {
+    const legacy = parseReturnPromptState(JSON.stringify({ successes: 1, days: ['2026-12-17'], dailyNudgeOfferedAt: at(17).getTime() }));
+    assert.equal(legacy.dailyNudgeShows, 1);
+    assert.equal(legacy.dailyNudgeAnsweredAt, null);
+    assert.equal(pickReturnPrompt(legacy, nudge, at(18).getTime()), 'dailyNudge');
+});
+
+test('the record button waits for a later visit after the reminder card, and is not dropped', () => {
+    const first = recordTranscription(EMPTY, NOTE, at(17));
+    const shown = markReturnPromptShown(first, 'dailyNudge', at(17).getTime());
+    assert.equal(pickReturnPrompt(shown, all, at(17).getTime() + 5 * 60_000), null);
+    assert.equal(pickReturnPrompt(shown, all, at(17).getTime() + PROMPT_GAP_MS), 'quickAccess');
+});
+
+test('the reminder card does not follow another prompt in the same visit', () => {
+    const first = recordTranscription(EMPTY, NOTE, at(17));
+    const quick = markReturnPromptShown(first, 'quickAccess', at(17).getTime());
+    assert.equal(pickReturnPrompt(quick, nudge, at(17).getTime() + 60_000), null);
+    assert.equal(pickReturnPrompt(quick, nudge, at(17).getTime() + PROMPT_GAP_MS), 'dailyNudge');
+});
+
+test('without a fresh note (start-up) or with the reminder already on, the old order holds', () => {
+    const first = recordTranscription(EMPTY, NOTE, at(17));
+    assert.equal(pickReturnPrompt(first, { ...all, canNudge: false }, at(17).getTime()), 'quickAccess');
+    assert.equal(pickReturnPrompt(EMPTY, { ...all, canNudge: false }, at(17).getTime()), null);
+});
+
+test('no rating on the day of the reminder card', () => {
+    const state = markReturnPromptShown(
+        markReturnPromptShown(notes(EMPTY, [17, 17, 18, 19]), 'quickAccess', at(17).getTime()),
+        'dailyNudge',
+        at(19, 9).getTime(),
+    );
+    assert.equal(pickReturnPrompt(state, all, at(19, 15).getTime()), null);
+    assert.equal(pickReturnPrompt(state, all, at(20).getTime()), 'review');
+});
+
+test('the reminder card mark survives a restart', () => {
+    const shown = markReturnPromptShown(EMPTY, 'dailyNudge', at(17).getTime());
+    assert.equal(parseReturnPromptState(JSON.stringify(shown)).dailyNudgeOfferedAt, at(17).getTime());
+    assert.equal(parseReturnPromptState(JSON.stringify({ successes: 2 })).dailyNudgeOfferedAt, null);
 });
