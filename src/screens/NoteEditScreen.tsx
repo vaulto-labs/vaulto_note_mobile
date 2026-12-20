@@ -92,7 +92,7 @@ import { beginTranscription, enqueuePendingTranscription, getPendingTranscriptio
 import { deliverTranscriptAfterLeaving, takeTranscriptForNote } from '../services/handedOffTranscripts';
 import { bodyHasTranscript, isBackgroundRetryable, isLimitOrAuthFailure, mayPostponeNoteRetry, pendingEntryAction, queuePollDelay, transcriptsToRestore } from '../utils/pendingRetryPlan';
 import { usePendingTranscriptions } from '../hooks/useRecordingStatus';
-import { noteRecordingStatuses, recordingFailureFor } from '../utils/recordingStatus';
+import { initialRecordingFailure, noteRecordingStatuses, recordingFailureFor } from '../utils/recordingStatus';
 import { useSettledVisibility } from '../components/statusPill';
 import { persistMeetingParts, transcribeMeetingParts, type MeetingTranscriptionResult } from '../services/meetingTranscription';
 import { getMeetingPartial, removeMeetingPartial, saveMeetingPart } from '../services/meetingPartialStore';
@@ -1355,6 +1355,24 @@ export const NoteEditScreen = () => {
 
     const [playingRecordingId, setPlayingRecordingId] = useState<string | null>(null);
     const [transcribingRecordingId, setTranscribingRecordingId] = useState<string | null>(null);
+    // Recordings this screen is working on right now (a new one being saved and
+    // sent, a Retry from the tap until its text is in): the banner under the
+    // title says nothing about them meanwhile (utils/recordingStatus).
+    // One entry per hold: a Retry tapped on the banner holds it, and so does the retry itself.
+    const [recordingHolds, setRecordingHolds] = useState<string[]>([]);
+    const heldRecordingIds = useMemo<ReadonlySet<string>>(() => new Set(recordingHolds), [recordingHolds]);
+    const holdRecordingInNote = useCallback((recordingId: string) => {
+        setRecordingHolds((current) => [...current, recordingId]);
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            setRecordingHolds((current) => {
+                const index = current.indexOf(recordingId);
+                return index < 0 ? current : [...current.slice(0, index), ...current.slice(index + 1)];
+            });
+        };
+    }, []);
     const [, setTranscriptionEnabled] = useState(true);
     const lastTranscribedExpectationRef = useRef<{
         text: string;
@@ -2340,6 +2358,9 @@ export const NoteEditScreen = () => {
         setRecordingsPreviewUri(null);
         setRecordingsPreviewDuration(0);
         setPlayingRecordingId(null);
+        // A retry still running for the previous note keeps its own state; this
+        // note's banner and buttons must not wait on it.
+        setTranscribingRecordingId(null);
 
         if (!routeNoteId) {
             setActiveVariantId('original');
@@ -2409,7 +2430,11 @@ export const NoteEditScreen = () => {
     }, []);
 
     const setTrackedIsTranscribing = useCallback((value: boolean, noteIdOverride?: string) => {
-        setIsTranscribingState(value);
+        // For another note (a retry that began there before this screen moved on):
+        // only that note's state, not the pill of the note on screen.
+        if (!noteIdOverride || !localNoteIdRef.current || noteIdOverride === localNoteIdRef.current) {
+            setIsTranscribingState(value);
+        }
         applyTrackedProcessingState({ isTranscribing: value }, noteIdOverride);
     }, [applyTrackedProcessingState]);
 
@@ -6235,6 +6260,12 @@ export const NoteEditScreen = () => {
         // (services/pendingTranscriptionRetry) leaves the recording alone meanwhile,
         // also once it is queued (which happens as soon as it is saved).
         const releaseRecordingLock: (() => void) | null = tryLockRecording(voiceId);
+        // Until this flow ends the note's banner leaves it alone: its text (or
+        // why there is none) comes from here, not "not ready · Retry" meanwhile.
+        const releaseHeldInNote = holdRecordingInNote(voiceId);
+        // Cloud AI off is known already: queued as audio only from the first
+        // write, so the note says "Cloud AI is off" at once (utils/recordingStatus).
+        const queuedFailure = initialRecordingFailure({ cloudOff: cloudOffAtStart });
         // Meetings keep their own path (their parts are stored and queued later).
         const intakeKey = !recording.meeting && userId ? recording.uri : null;
         /** Set when the phone's model was taken back for the person (a recording started elsewhere). */
@@ -6390,7 +6421,7 @@ export const NoteEditScreen = () => {
                 // again below if it is not to be transcribed after all.
                 if (transcribe && !recording.meeting) {
                     try {
-                        await enqueuePendingTranscription(userId, { noteId: currentNoteId, recordingId: voiceId, variantId: targetVariantId, micMode });
+                        await enqueuePendingTranscription(userId, { noteId: currentNoteId, recordingId: voiceId, variantId: targetVariantId, micMode, ...(queuedFailure ? { failure: queuedFailure } : {}) });
                     } catch (error) {
                         console.warn('[Transcription] Could not queue the recording yet', error);
                     }
@@ -6469,6 +6500,7 @@ export const NoteEditScreen = () => {
                     await enqueuePendingTranscription(userId, {
                         noteId: currentNoteId, recordingId: voiceId, variantId: targetVariantId, micMode: recording.meeting ? 'force_text' : micMode,
                         ...(recording.meeting && meetingParts && meetingParts.length > 1 ? { segments: meetingParts, segmentsEncrypted: meetingPartsEncrypted } : {}),
+                        ...(queuedFailure ? { failure: queuedFailure } : {}),
                     });
                 } catch (error) {
                     console.warn('[Transcription] Audio saved, but could not queue retry', error);
@@ -6588,8 +6620,13 @@ export const NoteEditScreen = () => {
                 shouldUseAgentModeForThisRecording = false;
             }
             let contentBeforeInstantList: string | null = null;
+            // A new note's first recording goes in as text before its AI step too
+            // (that step only names and tags it, see below): put in now, as soon as
+            // the text is here, not after the recording row and the note are saved
+            // again (slow on a busy phone, minutes while a sync runs).
+            const newNoteTextFirst = wasNewNoteCreation && targetVariantId === 'original';
             if (isTranscriptionSuccess && !instantTick) {
-                if (shouldBypassAgentForThisRecording || !shouldUseAgentModeForThisRecording || instantList) {
+                if (shouldBypassAgentForThisRecording || !shouldUseAgentModeForThisRecording || instantList || newNoteTextFirst) {
                     if (instantList) contentBeforeInstantList = resolveVariantContent(targetVariantId);
                     insertedPlainTextEarly = await applyPlainTextToVariant(targetVariantId, noteText);
                     if (insertedPlainTextEarly) {
@@ -6913,6 +6950,7 @@ export const NoteEditScreen = () => {
             // Not finished here (an error midway): the next start finishes it from the journal.
             if (intakeKey) releaseIntake(intakeKey);
             releaseRecordingLock?.();
+            releaseHeldInNote();
             endKeepAlive();
             recordingFlowsInFlightRef.current--;
             setIsRecordingFlowActive(recordingFlowsInFlightRef.current > 0);
@@ -7822,6 +7860,16 @@ export const NoteEditScreen = () => {
     // Returns whether recognition finished (including a successful empty answer). `silent` (the automatic retry
     // once the network is back) shows no error: the recording simply stays queued.
     const handleRetryTranscription = async (recording?: VoiceRecording, options: RetryTranscriptionOptions = {}): Promise<boolean> => {
+        // From the tap on: the banner stops offering Retry for this recording
+        // while the checks before "Transcribing…" run, and until its text is in.
+        const releaseHeldInNote = recording ? holdRecordingInNote(recording.id) : null;
+        try {
+            return await retryTranscriptionNow(recording, options);
+        } finally {
+            releaseHeldInNote?.();
+        }
+    };
+    const retryTranscriptionNow = async (recording?: VoiceRecording, options: RetryTranscriptionOptions = {}): Promise<boolean> => {
         const targetRecording = recording
             || voiceRecordings.find((rec) => rec.id === playingRecordingId)
             || voiceRecordings[0];
@@ -7872,7 +7920,10 @@ export const NoteEditScreen = () => {
             ? holdTranscriptionKeepAlive()
             : null;
         const stopResumeWatch = userId ? watchTranscriptionForResume(userId, targetRecording.note_id) : null;
-        setTrackedIsTranscribing(true);
+        // Bound to the recording's own note: "Transcribing…" is never shown in
+        // (or left stuck on) another note the screen moves to meanwhile.
+        const transcribingNoteId = targetRecording.note_id || localNoteIdRef.current;
+        setTrackedIsTranscribing(true, transcribingNoteId);
         setTranscribingRecordingId(targetRecording.id);
         setRecordingOutcomeStatus(targetRecording.id, 'Transcribing...');
         const endActiveTranscription = beginTranscription(targetRecording.id);
@@ -7890,6 +7941,7 @@ export const NoteEditScreen = () => {
         };
         let sourceUri: string | undefined;
         let yieldedToUser = false;
+        let textLanded = false;
         try {
             sourceUri = options.segments?.length || handedOff ? undefined : await AudioService.readAudioFile(targetRecording.file_path, `transcription_${targetRecording.id}`);
             const transcription: MeetingTranscriptionResult | TranscriptionResult = handedOff ?? (options.segments?.length
@@ -7982,6 +8034,13 @@ export const NoteEditScreen = () => {
             if (insertedEarly && !alreadyInNote && !meetingFilled && !shouldUseAgentModeForRetry) {
                 registerTranscribedInsertion(noteText);
             }
+            // The text is in the note: "Transcribing…" ends now, not after the
+            // recording row and the note are saved again (that can take long on a
+            // busy phone, and it looked like the pill was about another recording).
+            if (insertedEarly) {
+                textLanded = true;
+                setTrackedIsTranscribing(false, transcribingNoteId);
+            }
 
             if (userId) {
                 await saveVoiceRecordingLocal(userId, {
@@ -8068,8 +8127,9 @@ export const NoteEditScreen = () => {
             keepAliveHold?.release();
             stopResumeWatch?.();
             if (sourceUri) await FileSystem.deleteAsync(sourceUri, { idempotent: true }).catch(() => undefined);
-            setTrackedIsTranscribing(false);
-            setTranscribingRecordingId(null);
+            // Already ended when the text went in: another transcription may own it now.
+            if (!textLanded) setTrackedIsTranscribing(false, transcribingNoteId);
+            setTranscribingRecordingId((current) => (current === targetRecording.id ? null : current));
             // Unlocked now: the background retry finishes it once the person's recording is done.
             if (yieldedToUser) void requestPendingTranscriptionRetry('resume');
         }
@@ -8565,6 +8625,7 @@ export const NoteEditScreen = () => {
         offline: editorOffline,
         canTranscribeOnDevice: speechModel.activeNow,
         cloudAIEnabled: cloudAIOn,
+        heldRecordingIds,
     }).get(localNoteId) ?? null : null;
     // Opening the note retries on its own: give that a moment before showing anything.
     const pendingBannerShown = useSettledVisibility(
@@ -8574,23 +8635,33 @@ export const NoteEditScreen = () => {
     );
     const pendingBannerStatus = pendingBannerShown && pendingStatus !== 'transcribing' ? pendingStatus : null;
     const onDeviceOnlyHere = isProtectedRef.current;
-    const pendingActionsRef = useRef<{ retry: (onDevice?: boolean) => void; downloadModel: () => void }>({
+    const pendingActionsRef = useRef<{ retry: (onDevice?: boolean) => void; allowCloud: () => void; downloadModel: () => void }>({
         retry: () => undefined,
+        allowCloud: () => undefined,
         downloadModel: () => undefined,
     });
+    // "Audio only" acts on the recording kept while cloud AI was off.
+    const bannerJob = (pendingBannerStatus === 'audioOnly' ? pendingHere.find((item) => item.failure === 'declined' || item.failure === 'consent') : undefined) ?? pendingHere[0];
+    const bannerRecording = bannerJob && voiceRecordings.find((rec) => rec.id === bannerJob.recordingId);
+    const retryBannerRecording = (onDevice?: boolean) => (bannerJob && bannerRecording
+        ? handleRetryTranscription(bannerRecording, {
+            variantId: bannerJob.variantId,
+            micMode: bannerJob.micMode,
+            segments: bannerJob.segments,
+            segmentsEncrypted: bannerJob.segmentsEncrypted,
+            onDevice,
+        })
+        : Promise.resolve(false));
     pendingActionsRef.current = {
-        retry: (onDevice) => {
-            // "Audio only" acts on the recording kept while cloud AI was off.
-            const job = (pendingBannerStatus === 'audioOnly' ? pendingHere.find((item) => item.failure === 'declined' || item.failure === 'consent') : undefined) ?? pendingHere[0];
-            const recording = job && voiceRecordings.find((rec) => rec.id === job.recordingId);
-            if (!job || !recording) return;
-            void handleRetryTranscription(recording, {
-                variantId: job.variantId,
-                micMode: job.micMode,
-                segments: job.segments,
-                segmentsEncrypted: job.segmentsEncrypted,
-                onDevice,
-            });
+        retry: (onDevice) => { void retryBannerRecording(onDevice); },
+        allowCloud: () => {
+            // Held before the switch flips: turned on, the recording would read
+            // "not ready · Retry" for the moment until its retry starts.
+            const release = bannerRecording ? holdRecordingInNote(bannerRecording.id) : () => undefined;
+            void setCloudAIEnabled(true)
+                .then(() => retryBannerRecording())
+                .catch(() => false)
+                .finally(release);
         },
         downloadModel: () => {
             // After the download the saved recordings are transcribed (purpose 'protected').
@@ -8735,7 +8806,7 @@ export const NoteEditScreen = () => {
                             )}
                             {pendingBanner.allowCloud && (
                                 <TouchableOpacity
-                                    onPress={() => { void setCloudAIEnabled(true).then(() => pendingActionsRef.current.retry()); }}
+                                    onPress={() => pendingActionsRef.current.allowCloud()}
                                     style={styles.noSpeechButton}
                                     accessibilityRole="button"
                                 >
@@ -10130,6 +10201,9 @@ export const NoteEditScreen = () => {
                                                                     style={styles.recordingActionChip}
                                                                     disabled={isAnyTranscribing}
                                                                     onPress={() => {
+                                                                        // The result ("Transcribing…", the text, "cloud AI is off")
+                                                                        // shows in the note: under this sheet it looked like nothing happened.
+                                                                        closeRecordingsList();
                                                                         void (async () => {
                                                                             // The mode it was recorded in wins (a meeting or a held mic
                                                                             // stays plain text); otherwise the current mic mode. Meetings

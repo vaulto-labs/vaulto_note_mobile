@@ -56,6 +56,13 @@ export type RecordingStatusInput = {
      * yet): shown as audio only, as before.
      */
     cloudAIEnabled?: boolean;
+    /**
+     * Recordings the open note is working on right now (saving, sending,
+     * putting the text in, a Retry just tapped): their outcome comes by
+     * itself, so they read as 'transcribing', not "not ready · Retry". One
+     * already known to be audio only (cloud AI off) still says so at once.
+     */
+    heldRecordingIds?: ReadonlySet<string>;
 };
 
 export const isRecordingFailure = (value: unknown): value is RecordingFailure =>
@@ -63,6 +70,14 @@ export const isRecordingFailure = (value: unknown): value is RecordingFailure =>
 
 /** The state of one recording still waiting for text. */
 export const recordingStatusOf = (
+    item: PendingRecordingInfo,
+    input: Omit<RecordingStatusInput, 'pending'>,
+): RecordingStatus => {
+    const status = settledStatusOf(item, input);
+    return status !== 'audioOnly' && status !== 'transcribing' && input.heldRecordingIds?.has(item.recordingId) ? 'transcribing' : status;
+};
+
+const settledStatusOf = (
     item: PendingRecordingInfo,
     { activeRecordingIds, offline, canTranscribeOnDevice, cloudAIEnabled }: Omit<RecordingStatusInput, 'pending'>,
 ): RecordingStatus => {
@@ -113,3 +128,12 @@ export const recordingFailureFor = ({ offline, networkError, limitOrAuth, modelR
     if (limitOrAuth) return 'limit';
     return 'error';
 };
+
+/**
+ * What a new recording is queued with before anything is tried: known to be
+ * audio only when "Cloud AI" is off and the phone cannot take it (checked
+ * before "Transcribing…" would be shown), so the note says "Cloud AI is off"
+ * from the start instead of "not ready · Retry" until the flow gets there.
+ */
+export const initialRecordingFailure = ({ cloudOff }: { cloudOff: boolean }): RecordingFailure | undefined =>
+    (cloudOff ? 'consent' : undefined);

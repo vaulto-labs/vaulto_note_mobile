@@ -163,3 +163,45 @@ test('the note sends a waiting recording to the cloud when allowed, else to the 
     assert.equal(cloudWaitRetryRoute({ cloudAllowed: false, localSpeechReady: true }), 'device');
     assert.equal(cloudWaitRetryRoute({ cloudAllowed: false, localSpeechReady: false }), null);
 });
+
+test('the note banner and "Transcribing…" follow only this note\'s own recordings, at once', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '../src/screens/NoteEditScreen.tsx'), 'utf8');
+    const start = source.indexOf('const handleRecordingFinish = async (');
+    const end = source.indexOf('const handleInstructionRecordingFinish', start);
+    const flow = source.slice(start, end);
+    // Cloud AI off: queued as audio only from the first write, not "queued" until the flow marks it.
+    assert.match(flow, /const queuedFailure = initialRecordingFailure\(\{ cloudOff: cloudOffAtStart \}\);/);
+    assert.equal((flow.match(/\.\.\.\(queuedFailure \? \{ failure: queuedFailure \} : \{\}\)/g) || []).length, 2);
+    // The new recording is held for the banner from its id to the end of the flow.
+    assert.match(flow, /const releaseHeldInNote = holdRecordingInNote\(voiceId\);/);
+    assert.match(flow.slice(flow.lastIndexOf('} finally {')), /releaseHeldInNote\(\);/);
+    assert.match(source, /heldRecordingIds,\n\s*\}\)\.get\(localNoteId\)/);
+    // A new note's first text goes in as soon as it arrives, before the row and the note are saved again.
+    const early = flow.indexOf('|| instantList || newNoteTextFirst) {');
+    assert.ok(early > 0);
+    assert.ok(early < flow.indexOf('transcription: rawTranscript,'));
+
+    // A Retry is held from the tap; "Transcribing…" ends when the text is in, not after the bookkeeping.
+    const retry = source.slice(source.indexOf('const handleRetryTranscription = async ('), source.indexOf('const retryTranscriptionNow = async ('));
+    assert.match(retry, /holdRecordingInNote\(recording\.id\)/);
+    assert.match(retry, /finally \{\s*releaseHeldInNote\?\.\(\);/);
+    const now = source.slice(source.indexOf('const retryTranscriptionNow = async ('));
+    const landed = now.indexOf('textLanded = true;\n                setTrackedIsTranscribing(false, transcribingNoteId);');
+    assert.ok(landed > 0);
+    assert.ok(landed < now.indexOf('await saveVoiceRecordingLocal(userId, {'));
+    assert.match(now, /if \(!textLanded\) setTrackedIsTranscribing\(false, transcribingNoteId\);/);
+    // "Transcribing…" belongs to the recording's own note, never the note the screen moved to.
+    assert.match(now, /const transcribingNoteId = targetRecording\.note_id \|\| localNoteIdRef\.current;\n\s*setTrackedIsTranscribing\(true, transcribingNoteId\);/);
+    const tracked = source.slice(source.indexOf('const setTrackedIsTranscribing = useCallback('));
+    assert.ok(tracked.indexOf('noteIdOverride === localNoteIdRef.current') < tracked.indexOf('setIsTranscribingState(value);'));
+    const routeSwitch = source.slice(source.indexOf('localNoteIdRef.current = routeNoteId;'));
+    assert.ok(routeSwitch.indexOf('setTranscribingRecordingId(null);') < routeSwitch.indexOf('if (!routeNoteId) {'));
+    // "Turn on cloud AI" holds the recording before the switch flips.
+    const allow = source.slice(source.indexOf('allowCloud: () => {'));
+    assert.ok(allow.indexOf('holdRecordingInNote(bannerRecording.id)') < allow.indexOf('setCloudAIEnabled(true)'));
+    // Voice recordings → Transcribe closes the sheet: the result is shown in the note.
+    const chip = source.slice(source.indexOf("// shows in the note: under this sheet it looked like nothing happened."));
+    assert.ok(chip.indexOf('closeRecordingsList();') < chip.indexOf('await handleRetryTranscription(rec, {'));
+});

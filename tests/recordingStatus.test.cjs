@@ -94,3 +94,26 @@ test('a transcript kept for the note says the text is ready, online or not', () 
     const ready = noteRecordingStatuses({ pending: [job({ failure: 'awaitingNote' }), job({ recordingId: 'r2' })], ...env() });
     assert.equal(ready.get('n1'), 'awaitingNote');
 });
+
+test('a recording the open note is working on never reads "not ready · Retry"', () => {
+    const { initialRecordingFailure } = require('../.test-build/homeStatus/recordingStatus.js');
+    const held = env({ heldRecordingIds: new Set(['r1']) });
+    // Saved, being sent, its text going in, or a Retry just tapped: the outcome comes by itself.
+    assert.equal(recordingStatusOf(job(), held), 'transcribing');
+    assert.equal(recordingStatusOf(job({ failure: 'network' }), held), 'transcribing');
+    assert.equal(recordingStatusOf(job({ failure: 'error' }), held), 'transcribing');
+    // Cloud AI off is known already: said at once, also while the flow still runs.
+    assert.equal(recordingStatusOf(job({ failure: 'consent' }), { ...held, cloudAIEnabled: false }), 'audioOnly');
+    // "Turn on cloud AI" tapped: held from the tap, so no "not ready" before its retry starts.
+    assert.equal(recordingStatusOf(job({ failure: 'consent' }), { ...held, cloudAIEnabled: true }), 'transcribing');
+    // Another recording of the note is not affected.
+    assert.equal(recordingStatusOf(job({ recordingId: 'r2' }), held), 'queued');
+    const statuses = noteRecordingStatuses({ ...held, pending: [job(), job({ noteId: 'n2', recordingId: 'r2', failure: 'error' })] });
+    assert.equal(statuses.get('n1'), 'transcribing');
+    assert.equal(statuses.get('n2'), 'failed');
+
+    // Queued with cloud AI off (and no model): audio only from the first write.
+    assert.equal(initialRecordingFailure({ cloudOff: true }), 'consent');
+    assert.equal(initialRecordingFailure({ cloudOff: false }), undefined);
+    assert.equal(recordingStatusOf(job({ failure: initialRecordingFailure({ cloudOff: true }) }), env({ cloudAIEnabled: false })), 'audioOnly');
+});
