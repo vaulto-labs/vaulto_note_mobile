@@ -16,7 +16,10 @@
       "audioOnly": "Nur Audio behalten",
       "audioOnlyToast": "Gespeichert · nur Audio",
       "download": "Auf diesem Telefon transkribieren · {{size}} laden"
-    }
+    },
+    "resetConfirmTitle": "Cloud-KI-Erlaubnis zurücksetzen?",
+    "resetConfirmMessage": "Es wird nichts gelöscht. Wenn eine Aufnahme oder Notiz das nächste Mal Cloud-KI braucht, fragt Vaulto erneut um Erlaubnis, bevor etwas gesendet wird.",
+    "resetConfirmAction": "Zurücksetzen"
   },
   "common": {
     "settings": "Einstellungen",
@@ -312,7 +315,10 @@
       "requestedGoogle": "Auf diesem Gerät gespeichert. Eine Kopie wurde in deiner Google-Sicherung angefordert; Vaulto kann nicht prüfen, ob die Sicherung aktiv und abgeschlossen ist.",
       "onDeviceOnly": "Nur auf diesem Gerät gespeichert.",
       "explainRequested": "Damit du deine Notizen sicher auf einem neuen Telefon öffnen kannst, speichere diesen Schlüssel auch selbst, z. B. in einem Passwortmanager. Niemand, auch nicht Vaulto, kann ihn wiederherstellen.",
-      "backupTip": "Aktiviere eine Displaysperre und die Google-Sicherung, damit auch dort eine Kopie dieses Schlüssels liegen kann"
+      "backupTip": "Aktiviere eine Displaysperre und die Google-Sicherung, damit auch dort eine Kopie dieses Schlüssels liegen kann",
+      "confirmTitle": "Wiederherstellungsschlüssel anzeigen?",
+      "confirmNoLock": "Dieser Schlüssel gibt vollen Zugriff auf deine Notizen. Dieses Telefon hat keine Displaysperre, daher kann jeder, der es in der Hand hat, den Schlüssel sehen. Achte darauf, dass niemand zuschaut.",
+      "confirmShow": "Schlüssel anzeigen"
     },
     "resetRecovery": {
       "title": "Verschlüsselter Tresor wurde zurückgesetzt",
@@ -1132,6 +1138,14 @@
     "perMonth": "{{price}} pro Monat",
     "guestMinutesUsedTitle": "Freiminuten aufgebraucht",
     "guestMinutesUsedDesc": "Melde dich an für weitere Freiminuten und Synchronisierung. Oder wandle Sprache direkt auf dem Gerät in Text um – kostenlos und offline.",
+    "recordingOverTitle": "Länger als die verbleibenden Minuten",
+    "recordingOverDesc": "Diese Aufnahme dauert {{length}} Min., dir bleiben {{left}} Min. Cloud-Transkription. Es wurde nichts verbraucht, die Aufnahme bleibt in der Notiz.",
+    "recordingOverDescNoLength": "Diese Aufnahme ist länger als deine verbleibenden {{left}} Min. Cloud-Transkription. Es wurde nichts verbraucht, die Aufnahme bleibt in der Notiz.",
+    "recordingOverNextGuest": "Transkribiere sie ohne Limit auf diesem Gerät oder melde dich an für mehr Freiminuten.",
+    "recordingOverNextGuestNoDevice": "Melde dich an für mehr Freiminuten.",
+    "recordingOverNextFree": "Transkribiere sie ohne Limit auf diesem Gerät oder hol dir Pro für mehr Minuten.",
+    "recordingOverNextFreeNoDevice": "Hol dir Pro für mehr Minuten.",
+    "recordingOverNextPro": "Transkribiere sie ohne Limit auf diesem Gerät.",
     "perYear": "{{price}} pro Jahr",
     "markdownSource": "Als Markdown bearbeiten",
     "markdownSourceDesc": "Formatierung erscheint als einfache Zeichen, etwa **fett**.",
@@ -1328,8 +1342,19 @@
     "tooLong": "Das ist zu lang für eine Anfrage. Versuche einen kürzeren Teil.",
     "tooManyRequests": "Gerade zu viele Anfragen. Versuche es in einer Minute erneut.",
     "requestFailed": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
+    "forbidden": "Das ist für dein Konto nicht verfügbar. Prüfe, ob du angemeldet bist, oder versuche es später erneut.",
     "signInForAI": "Melde dich an, um Vaulto AI zu nutzen.",
-    "aiEmpty": "Die KI hat nichts zurückgegeben. Bitte versuche es erneut."
+    "aiEmpty": "Die KI hat nichts zurückgegeben. Bitte versuche es erneut.",
+    "encryptionChecking": "Dein Verschlüsselungsschlüssel wird noch geprüft. Die Synchronisierung startet gleich von selbst.",
+    "syncInProgress": "Die Synchronisierung läuft bereits. Versuche es gleich noch einmal.",
+    "syncTimeout": "Die Synchronisierung dauert länger als sonst. Deine Notizen auf diesem Telefon sind sicher; versuche es in einer Minute erneut.",
+    "syncSignIn": "Melde dich an, um deine Notizen zu synchronisieren.",
+    "syncDisabled": "Die Synchronisierung ist ausgeschaltet. Schalte sie in den Einstellungen ein und versuche es erneut.",
+    "encryptionLocked": "Die verschlüsselte Synchronisierung ist auf diesem Telefon gesperrt. Entsperre sie mit deiner Passphrase und versuche es erneut.",
+    "encryptionSettingUp": "Die Verschlüsselung für dein Konto wird noch eingerichtet. Die Synchronisierung startet gleich von selbst.",
+    "encryptionMigrationPending": "Deine Notizen werden noch verschlüsselt. Das läuft von selbst weiter, solange das Telefon online ist; versuche es danach erneut.",
+    "encryptionChanged": "Die Verschlüsselungseinstellungen deines Kontos haben sich während der Synchronisierung geändert, vielleicht auf einem anderen Gerät. Versuche es gleich noch einmal.",
+    "audioNotDownloaded": "Einige Aufnahmen sind noch nicht auf dieses Telefon heruntergeladen. Bleib online und versuche es erneut."
   },
   "alerts": {
     "shareUnavailable": "Teilen ist auf diesem Gerät nicht verfügbar.",
@@ -1367,6 +1392,8 @@
     "emptyConfirmTitle": "Papierkorb leeren?",
     "emptyConfirmText": "Alle Notizen im Papierkorb und ihre Aufnahmen werden entfernt. Das lässt sich nicht rückgängig machen.",
     "deletedOn": "Gelöscht am {{date}}",
+    "daysLeft_one": "noch {{count}} Tag",
+    "daysLeft_other": "noch {{count}} Tage",
     "daysLeft": "noch {{count}} Tage",
     "restored": "Notiz wiederhergestellt",
     "open": "Öffnen",
@@ -1405,9 +1432,16 @@
     "reminderBody": "Erinnerung aus deiner Notiz",
     "protectedReminder": "Erinnerung aus einer geschützten Notiz",
     "askTitle": "Benachrichtigungen erlauben?",
-    "askReminder": "Damit die Erinnerung zur Zeit der Aufgabe kommt. Vaulto benachrichtigt dich nur über Erinnerungen, die du stellst, und über den Wochenrückblick, wenn du ihn einschaltest.",
-    "askDigest": "Damit der Wochenrückblick am Sonntagabend kommt. Vaulto benachrichtigt dich nur darüber und über Erinnerungen, die du stellst.",
-    "askContinue": "Weiter"
+    "askReminder": "Damit die Erinnerung zur Zeit der Aufgabe kommt. Vaulto benachrichtigt dich nur über das, was du einschaltest: Aufgaben-Erinnerungen, die tägliche Erinnerung und Rückblicke.",
+    "askDigest": "Damit der Wochenrückblick am Sonntagabend kommt. Vaulto benachrichtigt dich nur über das, was du einschaltest: Rückblicke, Aufgaben-Erinnerungen und die tägliche Erinnerung.",
+    "askContinue": "Weiter",
+    "exactTitle": "Genau pünktlich erinnern?",
+    "exactText": "Android stellt diese Erinnerung womöglich bis zu einer Stunde nach {{time}} zu. Damit sie pünktlich kommt, erlaube Vaulto unter „Wecker und Erinnerungen“. Später änderbar unter Android-Einstellungen → Apps → Vaulto.",
+    "exactAllow": "Einstellungen öffnen",
+    "dailyChannel": "Tägliche Erinnerung",
+    "recapChannel": "Tagesrückblick",
+    "askDaily": "Damit die tägliche Erinnerung zur gewählten Zeit kommt. Vaulto benachrichtigt dich nur über das, was du einschaltest: diese Erinnerung, Aufgaben-Erinnerungen und Rückblicke.",
+    "askRecap": "Damit der Tagesrückblick an Tagen mit Notizen abends kommt. Vaulto benachrichtigt dich nur über das, was du einschaltest: Rückblicke, Aufgaben-Erinnerungen und die tägliche Erinnerung."
   },
   "digest": {
     "title": "Deine Woche in Notizen",
@@ -1706,6 +1740,7 @@
     "tryOnDevice": "Mit der KI auf diesem Telefon versuchen",
     "sizeGrown": "Vergrößert, damit alles passt.",
     "refusalHint": "Das lässt sich auf einem Widget nicht anzeigen. Beschreibe es anders oder wähle unten eine Vorlage.",
+    "dataServiceMissing": "Live-Daten (Wechselkurse, Krypto, Wetter, Nachrichten) sind in Vaulto noch nicht verfügbar.",
     "generating": "Widget wird erstellt…",
     "changing": "Wird geändert…",
     "changed": "Geändert",
@@ -1768,6 +1803,7 @@
       "eventCount": "Termine",
       "markDone": "Als erledigt markieren",
       "dataUnavailable": "Noch keine Daten · aktualisiert, solange Vaulto offen ist",
+      "dataMissing": "Daten nicht verfügbar",
       "decrease": "Eins weniger: {label}",
       "increase": "Eins mehr: {label}",
       "done": "erledigt",
@@ -1866,5 +1902,29 @@
       "large": "Groß"
     },
     "errorSignIn": "Um ein Widget in Worten mit Vaulto AI zu erstellen, brauchst du ein Konto. Melde dich an, wähle unten eine Vorlage (ohne KI) oder lade die KI auf dem Gerät in den Einstellungen herunter."
+  },
+  "dailyNudge": {
+    "title": "Morgen erinnern?",
+    "body": "Eine kurze Erinnerung, zu sagen, was dich beschäftigt: 30 Sekunden Sprache reichen. An Tagen mit Notizen kommt abends ein Tagesrückblick.",
+    "morning": "Morgens · {{time}}",
+    "evening": "Abends · {{time}}",
+    "sameTime": "Um diese Zeit · {{time}}",
+    "notNow": "Nein, danke",
+    "set": "Erledigt: morgen um {{time}}. Du kannst es in den Einstellungen ändern.",
+    "notify1": "Was beschäftigt dich heute?",
+    "notify2": "Ein Gedanke? Sag ihn – Vaulto schreibt mit.",
+    "notify3": "30 Sekunden: Was ist heute wichtig?",
+    "notifyBody": "Tippe, um eine Sprachnotiz aufzunehmen.",
+    "pausedToast": "Tägliche Erinnerung pausiert: Die letzten 3 blieben ungeöffnet. Du kannst sie in den Einstellungen wieder einschalten.",
+    "settingTitle": "Tägliche Erinnerung",
+    "settingDesc": "Täglich um {{time}} · tippen zum Ändern",
+    "settingPaused": "Pausiert: 3 Erinnerungen in Folge ungeöffnet",
+    "settingOff": "Ein Anstoß, zu sagen, was dich beschäftigt"
+  },
+  "dayRecap": {
+    "title": "Dein Tag in Notizen",
+    "body": "Das Wichtigste und offene Aufgaben von heute.",
+    "settingTitle": "Tagesrückblick",
+    "settingDesc": "Abends, nur an Tagen mit Notizen"
   }
 }

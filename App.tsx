@@ -21,6 +21,7 @@ import { hasMasterKey } from './src/crypto/e2ee';
 import NetInfo from '@react-native-community/netinfo';
 import { setNetworkStateSource } from './src/utils/errorMessage';
 import { installSessionExpiredPrompt } from './src/navigation/sessionExpiredPrompt';
+import { BOOT_HARD_TIMEOUT_MS, BOOT_TIMEOUT_MS, isBootReady } from './src/utils/bootGate';
 
 // The last network state Android reported, so an error message never says "no
 // internet" while there is a network (a request can break on the way anyway).
@@ -39,14 +40,13 @@ SplashScreen.preventAutoHideAsync().catch((error) => {
     console.warn('[App] Failed to prevent auto hide of splash screen', error);
 });
 
-const BOOT_TIMEOUT_MS = 6000;
-
 const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     const { isLoading, userId } = useAuth();
     const { status } = useEncryption();
     const { notes, lockedCount, isHydrated, isInitialSyncComplete } = useNotesContext();
     const [splashHidden, setSplashHidden] = useState(false);
     const [bootTimedOut, setBootTimedOut] = useState(false);
+    const [bootHardTimedOut, setBootHardTimedOut] = useState(false);
     // Notes already on the device are shown at once and the first sync carries on
     // in the background; an empty device waits for it so it does not flash empty,
     // but not past the boot timeout (offline the sync only fails, slowly).
@@ -54,19 +54,26 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     // Read before the key was restored, the list is all locked; the key's arrival
     // re-reads it (useNotes), so wait for that instead of showing an empty list.
     const listAwaitsKey = notes.length === 0 && lockedCount > 0 && hasMasterKey();
-    const appReady =
-        !isLoading &&
-        status !== 'loading' &&
-        isHydrated &&
-        (isInitialSyncComplete || hasLocalNotes || bootTimedOut) &&
-        (!listAwaitsKey || bootTimedOut) &&
-        (!!userId || bootTimedOut);
+    // Never held by the network for good (dead Wi-Fi): see bootGate.
+    const appReady = isBootReady({
+        authLoading: isLoading,
+        encryptionLoading: status === 'loading',
+        isHydrated,
+        isInitialSyncComplete,
+        hasLocalNotes,
+        listAwaitsKey,
+        hasUserId: !!userId,
+        bootTimedOut,
+        bootHardTimedOut,
+    });
 
     useEffect(() => {
-        const timeout = setTimeout(() => {
-            setBootTimedOut(true);
-        }, BOOT_TIMEOUT_MS);
-        return () => clearTimeout(timeout);
+        const soft = setTimeout(() => setBootTimedOut(true), BOOT_TIMEOUT_MS);
+        const hard = setTimeout(() => setBootHardTimedOut(true), BOOT_HARD_TIMEOUT_MS);
+        return () => {
+            clearTimeout(soft);
+            clearTimeout(hard);
+        };
     }, []);
 
     // An offline-model download the app was closed during carries on (on Android

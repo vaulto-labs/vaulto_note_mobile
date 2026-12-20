@@ -64,6 +64,10 @@ export const describeServerStatus = (status: number): string => {
     if (status === 408 || status === 504) {
         return translate('errors.timeout', 'The request took too long. Check your connection and try again.');
     }
+    if (status === 403) {
+        // Usage limits never get here: the limit sheet answers them (utils/usageLimitError).
+        return translate('errors.forbidden', "This isn't available for your account. Check that you're signed in, or try again later.");
+    }
     if (status === 413) {
         return translate('errors.tooLong', 'This is too long to send at once. Try a shorter part.');
     }
@@ -75,6 +79,70 @@ export const describeServerStatus = (status: number): string => {
     }
     return translate('errors.requestFailed', 'Something went wrong. Please try again.');
 };
+
+/** The coded errors SyncService throws when a screen waits for a sync (see syncError there). */
+const SYNC_FAILURES: { code: string; name: string; key: string; fallback: string }[] = [
+    {
+        code: 'encryption_check_in_progress',
+        name: 'EncryptionCheckInProgressError',
+        key: 'errors.encryptionChecking',
+        fallback: 'Your encryption key is still being checked. Sync will start by itself in a moment.',
+    },
+    {
+        code: 'sync_in_progress',
+        name: 'SyncInProgressError',
+        key: 'errors.syncInProgress',
+        fallback: 'Sync is already running. Try again in a moment.',
+    },
+    {
+        code: 'sync_timeout',
+        name: 'SyncTimeoutError',
+        key: 'errors.syncTimeout',
+        fallback: 'Sync is taking longer than usual. Your notes are safe on this phone; try again in a minute.',
+    },
+    {
+        code: 'sync_sign_in_required',
+        name: 'SyncSignInRequiredError',
+        key: 'errors.syncSignIn',
+        fallback: 'Sign in to sync your notes.',
+    },
+    {
+        code: 'sync_disabled',
+        name: 'SyncDisabledError',
+        key: 'errors.syncDisabled',
+        fallback: 'Sync is turned off. Turn it on in Settings and try again.',
+    },
+    {
+        code: 'encryption_locked',
+        name: 'EncryptionLockedError',
+        key: 'errors.encryptionLocked',
+        fallback: 'Encrypted sync is locked on this phone. Unlock it with your passphrase and try again.',
+    },
+    {
+        code: 'encryption_setup_in_progress',
+        name: 'EncryptionSetupInProgressError',
+        key: 'errors.encryptionSettingUp',
+        fallback: 'Encryption is still being set up for your account. Sync will start by itself shortly.',
+    },
+    {
+        code: 'encryption_migration_pending',
+        name: 'EncryptionMigrationPendingError',
+        key: 'errors.encryptionMigrationPending',
+        fallback: 'Your notes are still being encrypted. This continues by itself while the phone is online; try again when it is done.',
+    },
+    {
+        code: 'encryption_changed',
+        name: 'EncryptionChangedError',
+        key: 'errors.encryptionChanged',
+        fallback: 'Encryption settings for your account changed during sync, perhaps on another device. Try again in a moment.',
+    },
+    {
+        code: 'audio_not_downloaded',
+        name: 'AudioNotDownloadedError',
+        key: 'errors.audioNotDownloaded',
+        fallback: 'Some recordings have not downloaded to this phone yet. Stay online and try again.',
+    },
+];
 
 /** Errors the app itself raises around a request, in plain words; null for others. */
 const describeKnownFailure = (error: unknown): string | null => {
@@ -93,6 +161,9 @@ const describeKnownFailure = (error: unknown): string | null => {
     if (name === 'AccountRequiredError' || message === 'account_required' || message === 'Sign in required to use Vaulto AI.') {
         return translate('errors.signInForAI', 'Sign in to use Vaulto AI.');
     }
+    // A sync a screen waits for (manual sync, encryption changes) that could not run (SyncService).
+    const syncFailure = SYNC_FAILURES.find((entry) => entry.name === name || entry.code === message);
+    if (syncFailure) return translate(syncFailure.key, syncFailure.fallback);
     if (message === 'LLM returned empty response') {
         return translate('errors.aiEmpty', 'The AI sent back nothing. Please try again.');
     }

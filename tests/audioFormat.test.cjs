@@ -58,8 +58,6 @@ function audioStore() {
     '../crypto/encryption': {
       encrypt: async value => `sealed:${value}`,
       decrypt: async value => { assert.ok(value.startsWith('sealed:')); return value.slice(7); },
-      encryptLarge: async value => `sealed:${value}`,
-      decryptLarge: async value => { assert.ok(value.startsWith('sealed:')); return value.slice(7); },
     },
     'expo-file-system/legacy': {
       documentDirectory: 'file:///private/', cacheDirectory: 'file:///cache/',

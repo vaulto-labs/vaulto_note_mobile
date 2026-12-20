@@ -10,7 +10,7 @@ import {
 } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
 import { NativeModules, Platform } from 'react-native';
-import { encryptLarge, decryptLarge } from '../crypto/encryption';
+import { encrypt, decrypt } from '../crypto/encryption';
 import { audioExtension } from '../utils/audioFormat';
 import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
 import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
@@ -132,14 +132,12 @@ class AudioServiceClass {
         }
     }
 
-    // A recording is megabytes: the cipher runs natively and JS stays free
-    // meanwhile (crypto/largeCipher), the stored format is unchanged.
     private async encryptAudioPayload(payloadBase64: string): Promise<string> {
-        return await encryptLarge(payloadBase64);
+        return await encrypt(payloadBase64);
     }
 
     private async decryptAudioPayload(payload: string): Promise<string> {
-        return await decryptLarge(payload);
+        return await decrypt(payload);
     }
 
     private async getAudioDir(): Promise<string> {
@@ -518,7 +516,6 @@ class AudioServiceClass {
                 await FileSystem.makeDirectoryAsync(audioDir, { intermediates: true });
             }
 
-            const startedAt = Date.now();
             // Read the audio file
             const audioData = await FileSystem.readAsStringAsync(tempUri, {
                 encoding: 'base64',
@@ -532,7 +529,6 @@ class AudioServiceClass {
             await FileSystem.writeAsStringAsync(targetUri, encryptedData, {
                 encoding: 'utf8',
             });
-            console.log(`[AudioService] Recording stored (${Math.round(audioData.length * 0.75 / 1024)} KB) in ${Date.now() - startedAt} ms`);
 
             // Stored in a note: not an interrupted recording to offer back.
             await noteRecordingHandled([tempUri]);
