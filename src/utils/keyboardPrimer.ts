@@ -14,9 +14,13 @@
  *
  * Now the primer is a visible field laid over the editor in the same font, so
  * what is typed shows at once; its text is reported to the screen as the note
- * content (saved, one note). Empty, it hands over as soon as the page is
- * ready; with text, only at a pause (1.2 s) at the end of a word, and text that
- * still reaches it during the handover is forwarded.
+ * content (saved, one note). It hands over only at a pause (1.2 s) at the end
+ * of a word, and text that still reaches it during the handover is forwarded.
+ * Empty and focused, it keeps the keyboard until something is typed (or the
+ * page, the title or a toolbar button is used): an empty primer that handed
+ * over as soon as the page was ready moved focus exactly when the user began
+ * typing, and the keys in flight were lost (redroid check of 6a974b4: "Amber
+ * rive" of "Amber river stone light moon").
  */
 
 export const PRIMER_QUIET_MS = 1200;
@@ -27,6 +31,8 @@ export interface PrimerHandoffTiming {
     text: string;
     /** Last change of the primer's text, or null when nothing was typed. */
     lastTypedAt: number | null;
+    /** Whether the primer holds the keyboard focus (default true). */
+    primerFocused?: boolean;
     quietMs?: number;
 }
 
@@ -43,9 +49,11 @@ export const primerTextAtWordBoundary = (text: string): boolean => (
 
 /**
  * Milliseconds to wait before handing over (the editor page is ready); 0 means
- * now, null means not until more is typed. An empty primer hands over at once.
- * With text, the handover waits for a pause in the typing and for the end of a
- * word. There is no upper bound: the primer shows and saves what is typed, so
+ * now, null means not until more is typed. An empty primer that has the focus
+ * waits for typing: the keyboard is up on it, and the user may be starting to
+ * type right now. Empty and without focus (focus went nowhere) it hands over
+ * at once. With text, the handover waits for a pause in the typing and for the
+ * end of a word. There is no upper bound: the primer shows and saves what is typed, so
  * a user who never pauses loses nothing by staying in it, while moving focus
  * mid-burst dropped keys and moving it mid-word doubled the word's start.
  */
@@ -53,9 +61,13 @@ export const primerHandoffWait = ({
     now,
     text,
     lastTypedAt,
+    primerFocused = true,
     quietMs = PRIMER_QUIET_MS,
 }: PrimerHandoffTiming): number | null => {
-    if (text === '' || lastTypedAt === null) {
+    if (text === '') {
+        return primerFocused ? null : 0;
+    }
+    if (lastTypedAt === null) {
         return 0;
     }
     if (!primerTextAtWordBoundary(text)) {
@@ -87,6 +99,31 @@ export const primerSettleWait = ({
     const minLeft = PRIMER_SETTLE_MIN_MS - elapsed;
     const quietLeft = lastTypedAt === null ? 0 : PRIMER_SETTLE_QUIET_MS - (now - lastTypedAt);
     return Math.min(Math.max(0, minLeft, quietLeft), PRIMER_SETTLE_MAX_MS - elapsed);
+};
+
+/**
+ * How long a save waits for the editor's text before it uses the last text the
+ * editor reported. Normally a WebView round trip (900 ms). While the primer
+ * still holds the text, the save first lets it settle (up to
+ * PRIMER_SETTLE_MAX_MS, no WebView involved): with the plain 900 ms the save
+ * gave up first and wrote an older text ("Plu", redroid check of 6a974b4).
+ */
+export const EDITOR_FLUSH_TIMEOUT_MS = 900;
+export const editorFlushTimeoutMs = (primerHoldsText: boolean): number => (
+    EDITOR_FLUSH_TIMEOUT_MS + (primerHoldsText ? PRIMER_SETTLE_MAX_MS : 0)
+);
+
+/**
+ * Whether the page's answer to the handover (buildPrimerHandoverJs) says it now
+ * holds the primer's text. From then on every report of the editor is newer
+ * than the primer's text, so it is the note: words typed into the editor after
+ * the handover were dropped as "older than the primer" when a report did not
+ * look like the primer's text, and the note was saved without them (redroid
+ * check of 6a974b4: "Ibis igloo5 jelly" of "Ibis igloo5 jelly koala lemur moose").
+ */
+export const primerHandoverLanded = (payload: unknown): boolean => {
+    const action = (payload as { action?: unknown } | null)?.action;
+    return action === 'replace' || action === 'prepend' || action === 'none';
 };
 
 /**

@@ -52,6 +52,7 @@ import { tiptapDocumentToMarkdown } from '../utils/tiptapMarkdownAdapter';
 import {
     editorTextCoversPrimer,
     primerHandoffWait,
+    primerHandoverLanded,
     primerSettleWait,
     primerTextToForward,
     primerTextToHtml,
@@ -107,6 +108,11 @@ export interface RichTextEditorHandle {
     /** Inserts a new drawing, replaces the one with this id, or removes it (src null). */
     applyDrawing: (command: { id: string; src: string | null; pos?: number; atCaret?: boolean }) => void;
     flushPendingChanges: () => Promise<string>;
+    /**
+     * Whether the new-note primer still holds the note's text (not handed to
+     * the page yet): flushPendingChanges then waits for it to settle first.
+     */
+    holdsPrimerText?: () => boolean;
     /**
      * The last document the editor reported, at once, without asking the page.
      * In the background Android pauses the WebView and the timers, so anything
@@ -989,7 +995,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             // Before the handover the editor holds nothing the user typed.
             return true;
         }
-        if (editorTextCoversPrimer(richContentToPlainText(html), owned)) {
+        // Both sides as the same plain text (Markdown-like characters, entities).
+        if (editorTextCoversPrimer(richContentToPlainText(html), richContentToPlainText(primerTextToHtml(owned)))) {
             primerOwnsContentRef.current = null;
             return false;
         }
@@ -1002,6 +1009,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const [editorPageReady, setEditorPageReady] = useState(false);
     const onEditorPageReadyRef = useRef<(() => void) | null>(null);
     onEditorPageReadyRef.current = () => setEditorPageReady(true);
+    // The page answered the handover: once it holds the primer's text, every
+    // later report of it is the note (keyboardPrimer.ts primerHandoverLanded).
+    const onPrimerHandoverLandedRef = useRef<((payload: unknown) => void) | null>(null);
     // Dark-mode drawing pictures (see darkDrawingCssRule), cached per drawing src.
     const darkDrawingRulesRef = useRef(new Map<string, string | null>());
     const lastDarkDrawingCssRef = useRef('');
@@ -1016,6 +1026,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 }
                 if (message.type === PRIMER_HANDOVER_MESSAGE_TYPE) {
                     console.log('[RichTextEditor] Primer text in the editor', message.payload);
+                    onPrimerHandoverLandedRef.current?.(message.payload);
                     return true;
                 }
                 if (message.type === EDITOR_SNAPSHOT_MESSAGE_TYPE) {
@@ -1387,7 +1398,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     }, []);
     primerMirrorFlushRef.current = flushPrimerMirror;
 
-    const handOverPrimer = useCallback((reason: 'pause' | 'blur' | 'lost') => {
+    const handOverPrimer = useCallback((reason: 'pause' | 'blur' | 'lost' | 'command') => {
         if (primerForwardedRef.current !== null || !autoFocusPendingRef.current) {
             return;
         }
@@ -1400,7 +1411,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         const primerFocused = !!keyboardPrimerRef.current?.isFocused();
         // The title (or another field) was tapped meanwhile: leave it there.
         const focusedInput = TextInput.State.currentlyFocusedInput();
-        const focusEditor = reason === 'lost' || (reason === 'pause' && (primerFocused || !focusedInput));
+        const focusEditor = reason === 'lost'
+            || ((reason === 'pause' || reason === 'command') && (primerFocused || !focusedInput));
 
         primerForwardedRef.current = typed;
         flushPrimerMirror();
@@ -1457,9 +1469,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 now: Date.now(),
                 text: primerTextRef.current,
                 lastTypedAt: primerLastTypedAtRef.current,
+                primerFocused: !!keyboardPrimerRef.current?.isFocused(),
             });
             if (wait === null) {
-                // Mid-word: the next key schedules it again.
+                // Nothing typed yet, or mid-word: the next key schedules it
+                // again (a blur or a command hands it over otherwise).
                 return;
             }
             if (wait > 0) {
@@ -1470,6 +1484,36 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         };
         check();
     }, [handOverPrimer]);
+
+    onPrimerHandoverLandedRef.current = (payload: unknown) => {
+        if (primerForwardedRef.current === null || !primerHandoverLanded(payload)) {
+            return;
+        }
+        primerOwnsContentRef.current = null;
+        if (primerReleaseTimerRef.current) {
+            clearTimeout(primerReleaseTimerRef.current);
+            primerReleaseTimerRef.current = null;
+        }
+    };
+
+    /**
+     * A toolbar button or an insert from the screen acts on the editor: the
+     * primer hands over first (its text goes in, the caret follows), so the
+     * command applies to the note rather than to the page behind the primer.
+     * `onlyEmpty`: a primer with text keeps it (a full content load from the
+     * screen already holds that text).
+     */
+    const takeOverFromPrimer = (onlyEmpty = false) => {
+        if (
+            !autoFocusPendingRef.current
+            || primerForwardedRef.current !== null
+            || primerReadyAtRef.current === null
+            || (onlyEmpty && primerTextRef.current !== '')
+        ) {
+            return;
+        }
+        handOverPrimer('command');
+    };
 
     const handlePrimerText = useCallback((text: string) => {
         primerTextRef.current = text;
@@ -1748,6 +1792,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     }, [editorState.isFocused, onBlur, onFocus]);
 
     const applyFormat = (type: MarkdownFormatType) => {
+        takeOverFromPrimer();
         if (type === 'bold') {
             editor.toggleBold();
             return;
@@ -1850,6 +1895,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     useImperativeHandle(ref, () => ({
         handleFormat: applyFormat,
         focusBlockAt: (_lineIndex: number, ratio: number = 1) => {
+            takeOverFromPrimer();
             // The caret is placed by the script, never on an audio/drawing block.
             editorApi.injectJS?.(buildTextCaretJs({ place: ratio <= 0 ? 'start' : 'end' }));
             // Native focus right away: tentap's focus() asks for it only 100 ms
@@ -1863,12 +1909,15 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             if (!text) {
                 return;
             }
+            takeOverFromPrimer();
             editorApi.injectJS?.(buildTextCaretJs({ place: 'keep', text }));
         },
         setContent: (content: string) => {
+            takeOverFromPrimer(true);
             applyProgrammaticContent(content);
         },
         insertAudioEmbed: (payload: InsertAudioEmbedPayload) => {
+            takeOverFromPrimer();
             const previewSrc = buildAudioEmbedPreviewSrc({
                 path: payload.path,
                 duration: payload.duration,
@@ -1914,9 +1963,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             `);
         },
         applyDrawing: (command: { id: string; src: string | null; pos?: number; atCaret?: boolean }) => {
+            takeOverFromPrimer();
             editorApi.injectJS?.(buildDrawingCommandJs(command));
         },
         flushPendingChanges: () => flushPendingContent(),
+        holdsPrimerText: () => primerOwnsContentRef.current !== null && primerForwardedRef.current === null,
         latestReportedContent: () => snapshotHtmlRef.current ?? latestHtmlRef.current,
         getMarkdown: async () => tiptapDocumentToMarkdown(await editor.getJSON()),
         blur: () => {

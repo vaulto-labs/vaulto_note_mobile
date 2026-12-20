@@ -67,3 +67,26 @@ export const createThenCatchUp = async <S>(
 
     return { id, saved, rounds };
 };
+
+/**
+ * Waits while `busy()` holds, at most `maxMs`; resolves to whether it ended.
+ * Leaving a new note while its creation is still running (it reloads the list,
+ * seconds on a busy phone) used to leave at once: the note was in the list with
+ * its first letters ("Plu") and the rest followed seconds later, lost if the
+ * app was closed meanwhile. Leaving now waits for the creation, which writes
+ * the latest text, within a bound so a stuck write cannot trap the user.
+ */
+export const waitWhile = async (
+    busy: () => boolean,
+    maxMs: number,
+    stepMs = 50,
+): Promise<boolean> => {
+    const deadline = Date.now() + maxMs;
+    while (busy()) {
+        if (Date.now() >= deadline) {
+            return false;
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, stepMs));
+    }
+    return true;
+};

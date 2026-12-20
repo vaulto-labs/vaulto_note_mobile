@@ -220,7 +220,8 @@ import { instantVoicePass } from '../utils/instantVoice';
 import { cleanDictation, type DictatedList } from '../utils/dictationCleanup';
 import { shouldAutoCleanEmptyNote } from '../utils/emptyNote';
 import { saveThenProceed } from '../utils/saveThenProceed';
-import { createThenCatchUp } from '../utils/createThenCatchUp';
+import { createThenCatchUp, waitWhile } from '../utils/createThenCatchUp';
+import { editorFlushTimeoutMs } from '../utils/keyboardPrimer';
 import { sanitizeDisplayLabel, stripStoredTitleMarkdown } from '../utils/markdownUtils';
 import { MarkdownPreview } from '../components/MarkdownPreview';
 import { createStyles } from '../theme/createStyles';
@@ -249,6 +250,8 @@ type NoteEditScreenRouteProp = RouteProp<RootStackParamList, 'NoteEdit'>;
 type NoteEditScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'NoteEdit'>;
 const CUSTOM_AI_UNIVERSAL_ERROR = 'Unable to connect to your Custom AI provider. Check provider API key and provider settings.';
 const NEW_NOTE_AUTO_SCALE_DRAFT_ID = '__new_note_auto_scale_draft__';
+// Leaving a note whose creation is still running waits for it this long at most.
+const LEAVE_CREATE_WAIT_MS = 2500;
 /** Meeting parts uploaded at once: an hour (14 parts) in ~5 rounds instead of 14. */
 const MEETING_CLOUD_CONCURRENCY = 3;
 const FLOATING_MIC_BASE_BOTTOM_OFFSET = spacing.xxl + 20;
@@ -2204,10 +2207,13 @@ export const NoteEditScreen = () => {
         let latestContent: string | undefined;
 
         try {
+            // A new note's primer text first settles (no WebView involved):
+            // the wait allows for that (keyboardPrimer.ts editorFlushTimeoutMs).
+            const timeoutMs = editorFlushTimeoutMs(!!editorRef.current?.holdsPrimerText?.());
             latestContent = await Promise.race([
                 Promise.resolve(editorRef.current?.flushPendingChanges?.()),
                 new Promise<string | undefined>((resolve) => {
-                    setTimeout(() => resolve(undefined), 900);
+                    setTimeout(() => resolve(undefined), timeoutMs);
                 }),
             ]);
         } catch (error) {
@@ -2216,7 +2222,15 @@ export const NoteEditScreen = () => {
         }
 
         if (typeof latestContent !== 'string') {
-            return currentContentRef.current;
+            // The page did not answer in time (a busy phone): the text it last
+            // pushed (after every change) is newer than what the screen last
+            // got from the debounced report, which could still be the text
+            // from before the last words (redroid check of 6a974b4).
+            latestContent = editorRef.current?.latestReportedContent?.();
+            if (typeof latestContent !== 'string') {
+                return currentContentRef.current;
+            }
+            console.warn('[NoteEditScreen] The editor did not answer in time; saving the text it last reported');
         }
 
         const sanitizedLatestContent = stripAudioEmbedsFromRichContent(latestContent);
@@ -3919,6 +3933,12 @@ export const NoteEditScreen = () => {
          * timers, so that request would only finish once the app is back.
          */
         skipEditorFlush?: boolean;
+        /**
+         * Leaving the note: when its creation is still running, wait for it
+         * (a bounded time) instead of returning at once; it writes the latest
+         * text before the screen goes (createThenCatchUp.ts waitWhile).
+         */
+        waitForCreate?: boolean;
     }) => {
         if (!options?.skipEditorFlush) {
             await flushVisualEditorContent();
@@ -3930,7 +3950,6 @@ export const NoteEditScreen = () => {
             return;
         }
 
-        const noteId = localNoteIdRef.current;
         const currentTitle = currentTitleRef.current;
         const currentContent = stripAudioEmbedsFromRichContent(currentContentRef.current);
         currentContentRef.current = currentContent;
@@ -3944,8 +3963,18 @@ export const NoteEditScreen = () => {
         if (isCreatingNote.current) {
             console.log('[NoteEditScreen] Save skipped: Creation already in progress. Marking pending update.');
             pendingSaveAfterCreate.current = true;
-            return;
+            if (!options?.waitForCreate) {
+                return;
+            }
+            // The creation writes the latest text (above) into the note.
+            const done = await waitWhile(() => isCreatingNote.current, LEAVE_CREATE_WAIT_MS);
+            console.log('[NoteEditScreen] Leaving: waited for the note creation', { done });
+            if (!done) {
+                return;
+            }
+            // Anything it did not write yet is saved below, into the created note.
         }
+        const noteId = localNoteIdRef.current;
 
         // Correct source of truth for audio presence is the current list of recordings,
         // and the database while that list is still loading (a note just opened, or
@@ -4852,7 +4881,7 @@ export const NoteEditScreen = () => {
                 }
 
                 await saveThenProceed(
-                    () => saveNote({ skipEditorFlush: tagged }),
+                    () => saveNote({ skipEditorFlush: tagged, waitForCreate: true }),
                     finishNavigation,
                     (error) => showSaveFailedAlert(
                         error,
@@ -4990,7 +5019,7 @@ export const NoteEditScreen = () => {
                 navigateBackToList();
             };
             await saveThenProceed(
-                () => saveNote({ skipEditorFlush: tagged }),
+                () => saveNote({ skipEditorFlush: tagged, waitForCreate: true }),
                 leave,
                 (error) => showSaveFailedAlert(error, () => { void handleBack(); }, leave),
             );

@@ -9,7 +9,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { createThenCatchUp } = require('../.test-build/newNoteSave/createThenCatchUp');
+const { createThenCatchUp, waitWhile } = require('../.test-build/newNoteSave/createThenCatchUp');
 const {
     primerHandoffWait,
     primerTextAtWordBoundary,
@@ -21,6 +21,9 @@ const {
     PRIMER_QUIET_MS,
     primerTextToHtml,
     editorTextCoversPrimer,
+    editorFlushTimeoutMs,
+    EDITOR_FLUSH_TIMEOUT_MS,
+    primerHandoverLanded,
 } = require('../.test-build/newNoteSave/keyboardPrimer');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -206,10 +209,26 @@ test('a writer that never settles stops after maxRounds', async () => {
 
 // ---- Keyboard primer handover ----------------------------------------------
 
-test('nothing typed: the primer hands over as soon as the page is ready', () => {
-    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: null }), 0);
-    // Typed, then deleted: nothing to carry over either.
-    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: 990 }), 0);
+test('nothing typed, primer focused: it keeps the keyboard until something is typed (A1)', () => {
+    // Redroid check of 6a974b4: the empty primer handed over when the page got
+    // ready, just as typing began, and "r stone light moon" was lost.
+    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: null }), null);
+    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: null, primerFocused: true }), null);
+    // Typed, then deleted: still the keyboard's field, still waiting.
+    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: 990 }), null);
+    // Ten seconds later, still nothing typed: still waiting (no timer moves focus).
+    assert.equal(primerHandoffWait({ now: 11000, text: '', lastTypedAt: null }), null);
+});
+
+test('nothing typed, focus went nowhere: the empty primer hands over at once', () => {
+    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: null, primerFocused: false }), 0);
+});
+
+test('the first keys typed as the page gets ready stay in the primer until a pause (A1)', () => {
+    // Page ready at 1000, first key at 1000: the handover waits for the pause.
+    assert.equal(primerHandoffWait({ now: 1000, text: 'A', lastTypedAt: 1000 }), null);
+    assert.equal(primerHandoffWait({ now: 1500, text: 'Amber river ', lastTypedAt: 1500 }), PRIMER_QUIET_MS);
+    assert.equal(primerHandoffWait({ now: 2700, text: 'Amber river ', lastTypedAt: 1500 }), 0);
 });
 
 test('typing in progress: the handover waits for a 1.2 s pause', () => {
@@ -300,4 +319,60 @@ test('a save waits for the primer text to settle, within bounds', () => {
     // Keys that keep coming: never past the maximum.
     assert.equal(primerSettleWait({ now: startedAt + PRIMER_SETTLE_MAX_MS - 20, startedAt, lastTypedAt: startedAt + PRIMER_SETTLE_MAX_MS - 21 }), 20);
     assert.equal(primerSettleWait({ now: startedAt + PRIMER_SETTLE_MAX_MS, startedAt, lastTypedAt: startedAt + PRIMER_SETTLE_MAX_MS }), 0);
+});
+
+// ---- After the handover / leaving ------------------------------------------
+
+test('the page answering the handover makes its later reports the note (L6)', () => {
+    // Redroid check of 6a974b4: words typed into the editor after the handover
+    // were not saved. Once the page says it holds the primer text, the primer
+    // owns nothing any more.
+    assert.equal(primerHandoverLanded({ action: 'replace', before: 0, typed: 18, after: 18 }), true);
+    assert.equal(primerHandoverLanded({ action: 'prepend' }), true);
+    assert.equal(primerHandoverLanded({ action: 'none' }), true);
+    // No editor yet, or a script error: the text is not in the page.
+    assert.equal(primerHandoverLanded({ action: 'no-editor' }), false);
+    assert.equal(primerHandoverLanded({ action: 'error', message: 'x' }), false);
+    assert.equal(primerHandoverLanded(null), false);
+    assert.equal(primerHandoverLanded('replace'), false);
+});
+
+test('a save waits longer while the primer settles than the plain WebView timeout (L2)', () => {
+    assert.equal(editorFlushTimeoutMs(false), EDITOR_FLUSH_TIMEOUT_MS);
+    // The settle wait (at most PRIMER_SETTLE_MAX_MS) fits inside the timeout,
+    // with the plain WebView allowance on top.
+    assert.ok(editorFlushTimeoutMs(true) >= PRIMER_SETTLE_MAX_MS + EDITOR_FLUSH_TIMEOUT_MS);
+});
+
+test('leaving waits for a running creation, within a bound', async () => {
+    let busy = true;
+    setTimeout(() => { busy = false; }, 30);
+    const started = Date.now();
+    assert.equal(await waitWhile(() => busy, 1000, 5), true);
+    assert.ok(Date.now() - started < 1000);
+    // A creation that never ends: gives up after the bound.
+    const t0 = Date.now();
+    assert.equal(await waitWhile(() => true, 60, 5), false);
+    assert.ok(Date.now() - t0 >= 60);
+    // Not busy: no wait.
+    assert.equal(await waitWhile(() => false, 1000), true);
+});
+
+test('leaving during the creation: the note holds the full text when the screen goes (L2)', async () => {
+    const screen = makeScreen();
+    // The debounced save of "Plu" creates the note (slow under load)...
+    const creating = screen.type('Plu');
+    await tick();
+    // ...the rest arrives and Back is pressed while it runs.
+    screen.text = 'Plum pear quince';
+    const leaving = (async () => {
+        await screen.save();
+        const done = await waitWhile(() => screen.creating, 1000, 1);
+        return done;
+    })();
+    await screen.releaseAll();
+    assert.equal(await leaving, true);
+    await creating;
+    assert.equal(screen.store.size, 1);
+    assert.equal([...screen.store.values()][0], 'Plum pear quince');
 });
