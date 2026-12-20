@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next';
 import React, { useState, useMemo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Modal, FlatList, SafeAreaView, StatusBar, Platform } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import { colors } from '../theme/colors';
+import { colors, isDarkScheme } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { typography } from '../theme/typography';
 import { TextInput } from './TextInput';
@@ -178,6 +178,10 @@ export const SearchableLanguageSelector: React.FC<SearchableLanguageSelectorProp
                 animationType="slide"
                 presentationStyle="pageSheet"
                 onRequestClose={() => setModalVisible(false)}
+                // The modal is its own window on Android and its status bar icons
+                // do not follow the app's theme (white on the light sheet): set them
+                // once the window exists, as DrawingEditor does.
+                onShow={() => StatusBar.setBarStyle(isDarkScheme() ? 'light-content' : 'dark-content')}
             >
                 <SafeAreaView style={styles.modalContainer}>
                     {/* Same header as the app's sheets: title on the start side, round close button. */}
@@ -214,6 +218,8 @@ export const SearchableLanguageSelector: React.FC<SearchableLanguageSelectorProp
                         data={filteredLanguages}
                         keyExtractor={(item) => item.key}
                         contentContainerStyle={styles.listContent}
+                        // The first tap on a language must pick it, not just hide the keyboard.
+                        keyboardShouldPersistTaps="handled"
                         renderItem={({ item }) => {
                             const isSelected = item.key === value;
                             return (

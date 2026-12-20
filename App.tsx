@@ -3,7 +3,8 @@ import { startupMark } from './src/utils/startupTrace';
 import 'react-native-gesture-handler';
 import 'react-native-reanimated';
 import { i18nReady } from './src/i18n';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { View } from 'react-native';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { ThemeProvider, themePreferenceLoaded } from './src/theme/ThemeContext';
@@ -54,6 +55,12 @@ const iconFontsLoaded: Promise<void> = Promise.all([MaterialIcons.loadFont(), Ma
 
 /** How long the first screen may take to lay out under the splash before it is shown anyway. */
 const FIRST_LAYOUT_WAIT_MS = 2500;
+/**
+ * Once the tree under the splash has laid out, how long the splash waits for
+ * the home list to report its own layout. Another first screen (sign-in, the
+ * recovery key) never reports and is shown after this.
+ */
+const OTHER_SCREEN_LAYOUT_GRACE_MS = 300;
 
 const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     const { isLoading, userId } = useAuth();
@@ -122,6 +129,12 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
         void import('./src/services/offlineMode').then((m) => m.resumeOfflineDownload());
     }, [appReady]);
 
+    // The app is drawn behind the splash and the splash goes once the first
+    // screen has laid out. Drawn only after the splash had gone, the notes
+    // took seconds to mount on a slow device (8-15 s on the test board) and an
+    // empty background showed in between (APK check 2026-12-20).
+    const [contentLaidOut, setContentLaidOut] = useState(false);
+    const hideRequestedRef = useRef(false);
     useEffect(() => {
         if (appReady && !mounted) setMounted(true);
     }, [appReady, mounted]);
@@ -130,10 +143,9 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
         if (!mounted || splashHidden) {
             return undefined;
         }
-        let done = false;
         const hide = () => {
-            if (done) return;
-            done = true;
+            if (hideRequestedRef.current) return;
+            hideRequestedRef.current = true;
             void (async () => {
                 try {
                     startupMark('splash_hide');
@@ -148,20 +160,28 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
                 }
             })();
         };
+        // The home list reports its layout (firstScreen) and the splash goes at once.
         const unsubscribe = onFirstScreenLaidOut(hide);
-        // Another first screen, or one that never reports: shown anyway.
+        // Any other first screen: shortly after the tree has laid out.
+        const grace = contentLaidOut ? setTimeout(hide, OTHER_SCREEN_LAYOUT_GRACE_MS) : null;
+        // Never kept for good if no layout comes.
         const fallback = setTimeout(hide, FIRST_LAYOUT_WAIT_MS);
         return () => {
             unsubscribe();
+            if (grace) clearTimeout(grace);
             clearTimeout(fallback);
         };
-    }, [mounted, splashHidden]);
+    }, [mounted, splashHidden, contentLaidOut]);
 
     if (!mounted) {
         return null;
     }
 
-    return <>{children}</>;
+    return (
+        <View style={{ flex: 1 }} onLayout={() => setContentLaidOut(true)}>
+            {children}
+        </View>
+    );
 };
 
 export default function App() {

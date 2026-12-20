@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Switch, Linking, Modal, Pressable, Platform, Image, StyleSheet, useWindowDimensions, KeyboardAvoidingView } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTranslation } from 'react-i18next';
 import i18next from 'i18next';
@@ -315,6 +316,8 @@ const SubscriptionRows: React.FC<SubscriptionRowsProps> = ({
 let lastSettingsScroll: ScrollMemory | null = null;
 
 export const SettingsScreen = () => {
+    // Edge-to-edge: the last rows must scroll clear of the navigation bar.
+    const insets = useSafeAreaInsets();
     const navigation = useNavigation<any>();
     const route = useRoute<any>();
     // The "Words to recognize" editor is the one field in the list: the window does not
@@ -1363,7 +1366,12 @@ export const SettingsScreen = () => {
             <KeyboardAvoidingView behavior={form.keyboardBehavior} style={styles.keyboardArea}>
             <ScrollView
                 ref={scrollRef}
-                contentContainerStyle={styles.scrollContent}
+                // Modals opened from these rows (language search, disable encryption)
+                // are still children of this ScrollView for the touch responder: with
+                // the default "never" it captured the first tap in their lists to
+                // hide the keyboard, so picking a language took two taps.
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={[styles.scrollContent, { paddingBottom: spacing.xxl + insets.bottom }]}
                 showsVerticalScrollIndicator={false}
                 scrollEventThrottle={32}
                 onContentSizeChange={() => {

@@ -298,6 +298,17 @@ test('native ink layer config is retried until the view takes it', async () => {
     assert.ok(logs.some((m) => m.includes('gave up after 2 attempts')));
 });
 
+test('language search: the first tap on a result picks it with the keyboard open', () => {
+    // The modal is a child of the Settings ScrollView for the JS responder: every
+    // ScrollView between the row and the root must let handled taps through.
+    const settings = fs.readFileSync(path.join(__dirname, '../src/screens/SettingsScreen.tsx'), 'utf8');
+    const selector = fs.readFileSync(path.join(__dirname, '../src/components/SearchableLanguageSelector.tsx'), 'utf8');
+    const settingsScroll = settings.slice(settings.indexOf('<ScrollView'), settings.indexOf('contentContainerStyle={[styles.scrollContent'));
+    assert.match(settingsScroll, /keyboardShouldPersistTaps="handled"/);
+    assert.ok(settings.indexOf('<ScrollView') < settings.indexOf('<SearchableLanguageSelector'));
+    assert.match(selector, /<FlatList[\s\S]*keyboardShouldPersistTaps="handled"/);
+});
+
 test('the paywall minutes line means speech to text in every language, not "with Vaulto AI"', () => {
     for (const lang of LOCALES) {
         const line = get(locales[lang], 'aux.minsMonthTranscription');
