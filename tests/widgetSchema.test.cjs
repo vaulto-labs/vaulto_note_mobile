@@ -791,3 +791,68 @@ test('templates offered without AI need no server data (nothing to hide while th
         assert.equal(data.usesServerData(built.schema), false, template.id);
     }
 });
+
+test('data service missing: a widget grown for its weather is fitted again once the weather is gone', () => {
+    const reason = 'Live data is not available in Vaulto yet.';
+    // "Clock and weather in Berlin": asked as 4×2, grown to 4×4 for the header, clock and weather.
+    const built = ok({
+        title: 'Berlin', size: 'medium',
+        blocks: [
+            { type: 'header', id: 'h', text: 'Clock & Berlin weather' },
+            { type: 'clock', id: 'c', show: 'time_date' },
+            { type: 'data', id: 'wx', source: 'weather', lat: 52.5, lon: 13.4, place: 'Berlin' },
+        ],
+    });
+    assert.equal(built.schema.size, 'large');
+    const grown = built.warnings.find(w => w.code === 'size_grown');
+    assert.equal(grown.asked, 'medium');
+
+    const stripped = data.withoutNewServerData(built.schema, undefined, reason, grown.asked);
+    assert.equal(stripped.ok, true);
+    assert.deepEqual(stripped.schema.blocks.map(b => b.type), ['clock']);
+    assert.equal(stripped.schema.size, 'medium');
+    assert.equal(stripped.warnings.some(w => w.code === 'size_grown'), false);
+
+    // Asked as 2×2: the clock alone fits it.
+    const small = ok({ size: 'small', blocks: [
+        { type: 'clock', id: 'c', show: 'time_date' },
+        { type: 'data', id: 'wx', source: 'weather', lat: 52.5, lon: 13.4, place: 'Berlin' },
+    ] });
+    assert.equal(small.schema.size, 'medium');
+    assert.equal(data.withoutNewServerData(small.schema, undefined, reason, 'small').schema.size, 'small');
+
+    // What stays still too big for the size asked: grown again, and said so.
+    const busy = ok({ size: 'small', blocks: [
+        { type: 'clock', id: 'c', show: 'time_date' },
+        { type: 'checklist', id: 'k', items: ['a', 'b', 'c'] },
+        { type: 'data', id: 'wx', source: 'weather', lat: 52.5, lon: 13.4, place: 'Berlin' },
+    ] });
+    const busyStripped = data.withoutNewServerData(busy.schema, undefined, reason, 'small');
+    assert.equal(busyStripped.schema.size, 'large');
+    const again = busyStripped.warnings.find(w => w.code === 'size_grown');
+    assert.equal(again.asked, 'small');
+
+    // Without the asked size it keeps the size it has (old callers).
+    assert.equal(data.withoutNewServerData(built.schema, undefined, reason).schema.size, 'large');
+});
+
+test('a clock on 2x2 and tall: AM/PM split off to be drawn smaller, one line, same in AiWidgetRenderer', () => {
+    assert.deepEqual(layout.splitDayPeriod('12:45 PM'), { before: '', time: '12:45', after: ' PM' });
+    assert.deepEqual(layout.splitDayPeriod('12:45\u202fp.m.'), { before: '', time: '12:45', after: '\u202fp.m.' });
+    assert.deepEqual(layout.splitDayPeriod('오후 12:45'), { before: '오후 ', time: '12:45', after: '' });
+    assert.deepEqual(layout.splitDayPeriod('下午12:45'), { before: '下午', time: '12:45', after: '' });
+    assert.deepEqual(layout.splitDayPeriod('12:45'), { before: '', time: '12:45', after: '' });
+    assert.deepEqual(layout.splitDayPeriod('09.05'), { before: '', time: '09.05', after: '' });
+
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const android = path.join(__dirname, '..', 'android', 'app', 'src', 'main');
+    const renderer = fs.readFileSync(path.join(android, 'java', 'com', 'vaultonotemobile', 'AiWidgetRenderer.kt'), 'utf8');
+    assert.match(renderer, new RegExp(`NARROW_CLOCK_SP = ${layout.NARROW_CLOCK_SP}f`));
+    assert.match(renderer, new RegExp(`DAY_PERIOD_RATIO = ${layout.DAY_PERIOD_RATIO}f`));
+    assert.match(renderer, /"setFormat12Hour", smallDayPeriod\(/);
+    // The time never wraps to "12:45 P / M".
+    const xml = fs.readFileSync(path.join(android, 'res', 'layout', 'ai_widget_clock.xml'), 'utf8');
+    const time = xml.slice(xml.indexOf('aiw_clock_time'), xml.indexOf('/>', xml.indexOf('aiw_clock_time')));
+    assert.match(time, /android:maxLines="1"/);
+});

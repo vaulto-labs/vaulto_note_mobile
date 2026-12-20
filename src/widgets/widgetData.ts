@@ -5,7 +5,7 @@
  * while the app is open; the widget keeps the last values with their time.
  * Pure, so the contract is unit-tested with mocked answers.
  */
-import { LIMITS, validateWidgetSchema, type DataBlock, type ValidationResult, type WidgetBlock, type WidgetSchema } from './widgetSchema';
+import { LIMITS, validateWidgetSchema, type DataBlock, type ValidationResult, type WidgetBlock, type WidgetSchema, type WidgetSize } from './widgetSchema';
 
 export const MIN_REFRESH_S = 15 * 60;
 export const DEFAULT_REFRESH_S = 30 * 60;
@@ -142,8 +142,12 @@ export const missingServiceView = (now: number): DataView => ({ unavailable: tru
  * A title or header that names what was refused ("Vacation & Rome Weather":
  * the place or the label of a removed block) would still promise it: the
  * header goes and the title is made from the labels of the blocks that stay.
+ *
+ * The size is fitted again from `asked` (the size the reply asked for, before
+ * it was grown for the removed blocks): clock and weather grown to 4×4 is a
+ * clock that fits the size asked once the weather is gone.
  */
-export const withoutNewServerData = (schema: WidgetSchema, current: WidgetSchema | undefined, reason: string): ValidationResult | null => {
+export const withoutNewServerData = (schema: WidgetSchema, current: WidgetSchema | undefined, reason: string, asked: WidgetSize = schema.size): ValidationResult | null => {
     const had = new Set((current?.blocks ?? []).filter(block => block.type === 'data').map(block => block.id));
     const added = schema.blocks.filter((block): block is DataBlock => block.type === 'data' && !had.has(block.id));
     if (!added.length) return null;
@@ -169,6 +173,7 @@ export const withoutNewServerData = (schema: WidgetSchema, current: WidgetSchema
     return validateWidgetSchema({
         ...schema,
         title,
+        size: asked,
         blocks: left ? blocks : [{ type: 'text', text: reason }],
         compact: schema.compact?.filter(id => blocks.some(block => block.id === id)),
         unsupported,

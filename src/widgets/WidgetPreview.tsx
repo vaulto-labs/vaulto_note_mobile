@@ -12,7 +12,7 @@ import { countdownCaption, countdownDays, periodKey, quoteIndex } from './widget
 import type { WidgetSnapshot } from './widgetSnapshot';
 import type { DataView } from './widgetData';
 import type { PreviewEvent } from './widgetBridge';
-import { isLone, isNarrow, isSparse, planBlocks, type LayoutSize } from './widgetLayout';
+import { DAY_PERIOD_RATIO, isLone, isNarrow, isSparse, NARROW_CLOCK_SP, planBlocks, splitDayPeriod, type LayoutSize } from './widgetLayout';
 
 const SIZES: Record<LayoutSize, { width: number; height: number }> = {
     tiny: { width: 160, height: 96 },
@@ -149,14 +149,33 @@ export const WidgetPreview: React.FC<Props> = ({ schema, state = {}, snapshot, d
                         ? <Text key={block.id} style={{ color: palette.secondary, fontSize: 17 }} numberOfLines={1}>{dateText}</Text>
                         : (
                             <View key={block.id}>
-                                {block.show !== 'date' && <Text style={{ color: palette.text, fontSize: 30, fontWeight: '300' }}>{timeText}</Text>}
+                                {block.show !== 'date' && <Text style={{ color: palette.text, fontSize: 30, fontWeight: '300' }} numberOfLines={1} adjustsFontSizeToFit>{timeText}</Text>}
                                 {block.show !== 'time' && <Text style={{ color: palette.secondary, fontSize: block.show === 'date' ? 20 : 14 }} numberOfLines={1}>{dateText}</Text>}
                             </View>
                         );
                 }
+                // 2x2 and tall: a smaller time with a half-size AM/PM, always one line (as AiWidgetRenderer).
+                const narrow = isNarrow(layoutSize);
+                const clockSize = narrow ? NARROW_CLOCK_SP : styles.clock.fontSize;
+                const parts = narrow ? splitDayPeriod(timeText) : null;
+                const period = { fontSize: Math.round(clockSize * DAY_PERIOD_RATIO) };
                 return (
                     <View key={block.id} style={styles.blockGap}>
-                        {block.show !== 'date' && <Text style={[styles.clock, { color: palette.text }]}>{timeText}</Text>}
+                        {block.show !== 'date' && (
+                            <Text
+                                style={[styles.clock, narrow ? { fontSize: clockSize, lineHeight: Math.round(clockSize * 1.15) } : null, { color: palette.text }]}
+                                numberOfLines={1}
+                                adjustsFontSizeToFit
+                            >
+                                {parts ? (
+                                    <>
+                                        {!!parts.before && <Text style={period}>{parts.before}</Text>}
+                                        {parts.time}
+                                        {!!parts.after && <Text style={period}>{parts.after}</Text>}
+                                    </>
+                                ) : timeText}
+                            </Text>
+                        )}
                         {block.show !== 'time' && <Text style={{ color: palette.secondary, fontSize: block.show === 'date' ? 22 : 14 }} numberOfLines={1}>{dateText}</Text>}
                     </View>
                 );
