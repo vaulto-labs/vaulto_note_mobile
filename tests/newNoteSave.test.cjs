@@ -13,6 +13,10 @@ const { createThenCatchUp } = require('../.test-build/newNoteSave/createThenCatc
 const {
     primerHandoffWait,
     primerTextAtWordBoundary,
+    primerSettleWait,
+    PRIMER_SETTLE_MIN_MS,
+    PRIMER_SETTLE_QUIET_MS,
+    PRIMER_SETTLE_MAX_MS,
     primerTextToForward,
     PRIMER_QUIET_MS,
     primerTextToHtml,
@@ -283,4 +287,17 @@ test('an autocorrected word is not typed twice', () => {
     const step = primerTextToForward('teh', 'the');
     assert.deepEqual(step, { insert: '', forwarded: 'the' });
     assert.equal(primerTextToForward(step.forwarded, 'the cat').insert, ' cat');
+});
+
+test('a save waits for the primer text to settle, within bounds', () => {
+    const startedAt = 10000;
+    // Nothing typed lately: the minimum wait.
+    assert.equal(primerSettleWait({ now: startedAt, startedAt, lastTypedAt: null }), PRIMER_SETTLE_MIN_MS);
+    assert.equal(primerSettleWait({ now: startedAt + PRIMER_SETTLE_MIN_MS, startedAt, lastTypedAt: 1000 }), 0);
+    // A key arrived 50 ms ago, past the minimum: wait for the quiet time.
+    const now = startedAt + 400;
+    assert.equal(primerSettleWait({ now, startedAt, lastTypedAt: now - 50 }), PRIMER_SETTLE_QUIET_MS - 50);
+    // Keys that keep coming: never past the maximum.
+    assert.equal(primerSettleWait({ now: startedAt + PRIMER_SETTLE_MAX_MS - 20, startedAt, lastTypedAt: startedAt + PRIMER_SETTLE_MAX_MS - 21 }), 20);
+    assert.equal(primerSettleWait({ now: startedAt + PRIMER_SETTLE_MAX_MS, startedAt, lastTypedAt: startedAt + PRIMER_SETTLE_MAX_MS }), 0);
 });

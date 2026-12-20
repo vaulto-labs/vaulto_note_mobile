@@ -52,6 +52,7 @@ import { tiptapDocumentToMarkdown } from '../utils/tiptapMarkdownAdapter';
 import {
     editorTextCoversPrimer,
     primerHandoffWait,
+    primerSettleWait,
     primerTextToForward,
     primerTextToHtml,
 } from '../utils/keyboardPrimer';
@@ -974,6 +975,10 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const primerForwardedRef = useRef<string | null>(null);
     // Reports the primer's latest text to the screen now (it is debounced).
     const primerMirrorFlushRef = useRef<(() => void) | null>(null);
+    // A save is waiting for the primer's text to settle (flushPendingContent);
+    // meanwhile a blur (the screen dismissing the keyboard to leave) does not
+    // hand the text over and move focus to the editor.
+    const primerSettlingRef = useRef(0);
     /** Whether an editor report (HTML) is stale next to the primer's text. */
     const editorReportIsStale = (html: string): boolean => {
         const owned = primerOwnsContentRef.current;
@@ -1239,6 +1244,27 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
     const flushPendingContent = async (): Promise<string> => {
         if (primerOwnsContentRef.current !== null) {
+            if (primerForwardedRef.current === null) {
+                // Keys typed just before a back press can reach the primer
+                // after it: let its text settle first.
+                primerSettlingRef.current += 1;
+                try {
+                    const startedAt = Date.now();
+                    for (;;) {
+                        const wait = primerSettleWait({
+                            now: Date.now(),
+                            startedAt,
+                            lastTypedAt: primerLastTypedAtRef.current,
+                        });
+                        if (wait <= 0) {
+                            break;
+                        }
+                        await new Promise<void>((resolve) => setTimeout(resolve, wait));
+                    }
+                } finally {
+                    primerSettlingRef.current -= 1;
+                }
+            }
             // The primer's text is the note: report it now, not the editor's
             // (still empty) page.
             primerMirrorFlushRef.current?.();
@@ -1503,6 +1529,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         // Where focus went is known only once the other field reports it.
         setTimeout(() => {
             if (primerForwardedRef.current !== null || !autoFocusPendingRef.current) {
+                return;
+            }
+            if (primerSettlingRef.current > 0) {
+                // A save is reading the primer (the screen is leaving): the
+                // text stays the primer's, focus does not move.
                 return;
             }
             if (keyboardPrimerRef.current?.isFocused()) {

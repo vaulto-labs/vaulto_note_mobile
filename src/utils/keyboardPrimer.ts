@@ -64,6 +64,31 @@ export const primerHandoffWait = ({
     return Math.max(0, lastTypedAt + quietMs - now);
 };
 
+export const PRIMER_SETTLE_MIN_MS = 250;
+export const PRIMER_SETTLE_QUIET_MS = 150;
+export const PRIMER_SETTLE_MAX_MS = 1000;
+
+/**
+ * Milliseconds to wait before the primer's text is read for a save; 0 means
+ * read it now. Keys typed just before a back press reach the primer after the
+ * back press when the app is busy (redroid check of 4665fcd: "Nca bravo" saved
+ * of "Nca bravo charlie delta"), so a save waits a little for the text to stop
+ * changing, and never longer than PRIMER_SETTLE_MAX_MS.
+ */
+export const primerSettleWait = ({
+    now,
+    startedAt,
+    lastTypedAt,
+}: { now: number; startedAt: number; lastTypedAt: number | null }): number => {
+    const elapsed = now - startedAt;
+    if (elapsed >= PRIMER_SETTLE_MAX_MS) {
+        return 0;
+    }
+    const minLeft = PRIMER_SETTLE_MIN_MS - elapsed;
+    const quietLeft = lastTypedAt === null ? 0 : PRIMER_SETTLE_QUIET_MS - (now - lastTypedAt);
+    return Math.min(Math.max(0, minLeft, quietLeft), PRIMER_SETTLE_MAX_MS - elapsed);
+};
+
 /**
  * What to type into the note for the primer's `current` text, given the text
  * already typed into it (`forwarded`). Only an extension is forwarded: when
