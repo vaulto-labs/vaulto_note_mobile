@@ -188,9 +188,21 @@ test('the note banner and "Transcribing…" follow only this note\'s own recordi
     assert.match(retry, /holdRecordingInNote\(recording\.id\)/);
     assert.match(retry, /finally \{\s*releaseHeldInNote\?\.\(\);/);
     const now = source.slice(source.indexOf('const retryTranscriptionNow = async ('));
-    const landed = now.indexOf('textLanded = true;\n                setTrackedIsTranscribing(false, transcribingNoteId);');
+    const ender = now.slice(now.indexOf('const endTranscribingHere = () => {'), now.indexOf('try {', now.indexOf('const endTranscribingHere = () => {')));
+    assert.match(ender, /textLanded = true;\s*setTrackedIsTranscribing\(false, transcribingNoteId\);\s*setTranscribingRecordingId\(\(current\) => \(current === targetRecording\.id \? null : current\)\);/);
+    const landed = now.indexOf('if (insertedEarly) endTranscribingHere();');
     assert.ok(landed > 0);
     assert.ok(landed < now.indexOf('await saveVoiceRecordingLocal(userId, {'));
+    // ...and not after the note's own save either: as soon as the text is in the editor.
+    assert.match(now, /await applyPlainTextToVariant\(targetVariantId, noteText, endTranscribingHere\)/);
+    const write = source.slice(source.indexOf('const setVariantContentWithOptions = useCallback('), source.indexOf('const resolvePendingInsertionContext = useCallback('));
+    const shownCalls = [];
+    for (let at = write.indexOf('options?.onShown?.();'); at >= 0; at = write.indexOf('options?.onShown?.();', at + 1)) shownCalls.push(at);
+    assert.equal(shownCalls.length, 2);
+    assert.ok(shownCalls[0] < write.indexOf('await updateNote(localNoteIdRef.current, { content: sanitizedText });'));
+    assert.ok(shownCalls[1] < write.indexOf('await updateImprovement(localNoteIdRef.current, variantId, { content: sanitizedText });'));
+    const plain = source.slice(source.indexOf('const applyPlainTextToVariant = useCallback('));
+    assert.match(plain.slice(0, plain.indexOf('}, [')), /updateHistory: true,\s*onShown,/);
     assert.match(now, /if \(!textLanded\) setTrackedIsTranscribing\(false, transcribingNoteId\);/);
     // "Transcribing…" belongs to the recording's own note, never the note the screen moved to.
     assert.match(now, /const transcribingNoteId = targetRecording\.note_id \|\| localNoteIdRef\.current;\n\s*setTrackedIsTranscribing\(true, transcribingNoteId\);/);

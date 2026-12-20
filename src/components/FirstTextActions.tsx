@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Keyboard, Platform, Text, TouchableOpacity, View } from 'react-native';
+import { Keyboard, Platform, Text, TouchableOpacity, View, type LayoutChangeEvent } from 'react-native';
 import Animated from 'react-native-reanimated';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -13,6 +13,8 @@ import { transcriptionSuccesses } from '../services/returnPrompts';
 import {
     finishFirstTextActions,
     firstTextActionsDecision,
+    firstTextChipsLayout,
+    longestUnbreakableWord,
     hasReadyText,
     initialFirstTextActionsState,
     parseFirstTextActionsState,
@@ -68,6 +70,13 @@ const useKeyboardUp = (): boolean => {
     return up;
 };
 
+// A chip around its label: padding on both sides, the ✨ icon and its gap.
+const CHIP_PADDING = spacing.s + 2;
+const CHIP_ICON = 16;
+const CHIP_CHROME = CHIP_PADDING * 2 + CHIP_ICON + spacing.xs;
+const CLOSE_SIZE = 40;
+const ROW_GAP = spacing.s;
+
 const saveState = (state: FirstTextActionsState) => {
     cached = state;
     void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)).catch(() => undefined);
@@ -118,6 +127,35 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, reserveEnd, onF
     const findTasks = useCallback(() => { finish(); onFindTasks(); }, [finish, onFindTasks]);
     const improve = useCallback(() => { finish(); onImprove(); }, [finish, onImprove]);
 
+    // A label may go to two lines, but only between words: Android cuts a word
+    // that does not fit its chip ("Text verbe / ssern"). Each chip is kept at
+    // least as wide as its longest word, measured in the chip's own font (and
+    // the person's font size); if even that does not fit, one chip per line.
+    const labels = [t('edit.firstActions.findTasks', 'Find tasks'), t('edit.firstActions.improve', 'Improve text')];
+    const words = labels.map(longestUnbreakableWord);
+    const [wordWidths, setWordWidths] = useState<Record<string, number>>({});
+    const [rowWidth, setRowWidth] = useState<number | null>(null);
+    const onRowLayout = useCallback((event: LayoutChangeEvent) => {
+        const width = event.nativeEvent.layout.width;
+        setRowWidth((current) => (current !== null && Math.abs(current - width) < 0.5 ? current : width));
+    }, []);
+    const measureWord = useCallback((word: string) => (event: LayoutChangeEvent) => {
+        const width = event.nativeEvent.layout.width;
+        setWordWidths((current) => (current[word] !== undefined && Math.abs(current[word] - width) < 0.5 ? current : { ...current, [word]: width }));
+    }, []);
+    const chipsLayout = firstTextChipsLayout({
+        areaWidth: rowWidth === null ? null : rowWidth - CLOSE_SIZE - ROW_GAP,
+        wordWidths: words.map((word) => (word ? wordWidths[word] : 0)),
+        chrome: CHIP_CHROME,
+        gap: ROW_GAP,
+    });
+    const stacked = !!chipsLayout?.stacked;
+    const chipStyle = (index: number) => [
+        styles.chip,
+        chipsLayout && chipsLayout.chipMinWidths[index] > 0 ? { minWidth: chipsLayout.chipMinWidths[index] } : null,
+        stacked ? styles.chipStacked : null,
+    ];
+
     if (!decision?.show) return null;
     return (
         <Animated.View
@@ -125,15 +163,30 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, reserveEnd, onF
             exiting={STATUS_PILL_EXITING}
             style={[styles.strip, { paddingBottom: insets.bottom + spacing.s, paddingEnd: reserveEnd }]}
         >
-            <View style={styles.row}>
-                <TouchableOpacity onPress={findTasks} style={styles.chip} accessibilityRole="button">
-                    <MaterialIcons name="auto-awesome" size={16} color={colors.primary} />
-                    <Text style={styles.chipText} numberOfLines={2}>{t('edit.firstActions.findTasks', 'Find tasks')}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={improve} style={styles.chip} accessibilityRole="button">
-                    <MaterialIcons name="auto-awesome" size={16} color={colors.primary} />
-                    <Text style={styles.chipText} numberOfLines={2}>{t('edit.firstActions.improve', 'Improve text')}</Text>
-                </TouchableOpacity>
+            <View style={styles.row} onLayout={onRowLayout}>
+                {/* The longest word of each label on one line, unseen: the narrowest its chip may get. */}
+                {words.map((word, index) => (word ? (
+                    <Text
+                        key={`measure-${index}`}
+                        style={[styles.chipText, styles.measure]}
+                        numberOfLines={1}
+                        onLayout={measureWord(word)}
+                        accessibilityElementsHidden
+                        importantForAccessibility="no-hide-descendants"
+                    >
+                        {word}
+                    </Text>
+                ) : null))}
+                <View style={[styles.chips, stacked ? styles.chipsStacked : null]}>
+                    <TouchableOpacity onPress={findTasks} style={chipStyle(0)} accessibilityRole="button">
+                        <MaterialIcons name="auto-awesome" size={CHIP_ICON} color={colors.primary} />
+                        <Text style={styles.chipText} numberOfLines={2} android_hyphenationFrequency="none">{labels[0]}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={improve} style={chipStyle(1)} accessibilityRole="button">
+                        <MaterialIcons name="auto-awesome" size={CHIP_ICON} color={colors.primary} />
+                        <Text style={styles.chipText} numberOfLines={2} android_hyphenationFrequency="none">{labels[1]}</Text>
+                    </TouchableOpacity>
+                </View>
                 <TouchableOpacity
                     onPress={finish}
                     hitSlop={8}
@@ -158,17 +211,38 @@ const styles = createStyles(() => ({
     },
     // One row, never wrapped: × wrapped alone under the chips on a 411 dp
     // phone (1080 px at 2.625). The chips shrink instead, and a long label
-    // (de, fr, ru) breaks inside its chip; × keeps its size.
+    // (de, fr, ru) goes to two lines inside its chip, between words only
+    // (see chipsLayout); × keeps its size.
     row: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: spacing.s,
+        gap: ROW_GAP,
+    },
+    chips: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: ROW_GAP,
+        flexShrink: 1,
+    },
+    // The longest words do not fit side by side: one chip per line, × beside them.
+    chipsStacked: {
+        flexDirection: 'column',
+        alignItems: 'flex-start',
+    },
+    chipStacked: {
+        maxWidth: '100%',
+    },
+    measure: {
+        position: 'absolute',
+        opacity: 0,
+        start: 0,
+        top: 0,
     },
     chip: {
         flexDirection: 'row',
         alignItems: 'center',
         minHeight: 40,
-        paddingHorizontal: spacing.s + 2,
+        paddingHorizontal: CHIP_PADDING,
         paddingVertical: 6,
         borderRadius: 20,
         backgroundColor: colors.primaryLight,
@@ -183,8 +257,8 @@ const styles = createStyles(() => ({
     },
     close: {
         flexShrink: 0,
-        width: 40,
-        height: 40,
+        width: CLOSE_SIZE,
+        height: CLOSE_SIZE,
         alignItems: 'center',
         justifyContent: 'center',
     },
