@@ -120,3 +120,42 @@ export const startUploadThenSave = <T, S>(options: {
     saved.catch(() => undefined);
     return { transcription, saved, settled };
 };
+
+/**
+ * A new note's first recording, uploaded first: its text goes into the editor
+ * the moment the server answers. It no longer waits for the encrypted copy,
+ * the note, the recording's row and its queue entry. On a busy phone (a sync
+ * holding the database, a hundred encrypted notes reloaded after every write)
+ * those took one to two minutes after the answer ("Share -> Vaulto" with
+ * audio, report 2026-12-20 wave5, scenario 5). They still run, after it and in
+ * the same order. A note not created yet takes the words when it is created
+ * (from the editor's text). The queue and the journal still learn about the
+ * answer only after the queue entry exists, so the minutes are never charged
+ * twice. If the process dies in between, the retry sends the same
+ * Idempotency-Key and the note does not take the same words a second time
+ * (pendingTranscriptionRetry, bodyHasTranscript).
+ *
+ * Only on the upload-first route (utils above: cloud, online, not protected,
+ * not a meeting) and only into the original of a note this recording creates.
+ * Everything else keeps the old order.
+ */
+export const showsTextAtAnswer = (facts: {
+    uploadedFirst: boolean;
+    /** The note did not exist when the recording finished. */
+    newNote: boolean;
+    variantId: string;
+    meeting: boolean;
+}): boolean => facts.uploadedFirst && facts.newNote && facts.variantId === 'original' && !facts.meeting;
+
+/**
+ * Runs `show` with the answer as soon as it arrives, beside whatever the caller
+ * awaits meanwhile. Never rejects: a failed `show` becomes null, and the caller
+ * then puts the text in the old way.
+ */
+export const whenAnswered = <T, R>(
+    transcription: Promise<T>,
+    show: (answer: T) => Promise<R | null>,
+): Promise<R | null> => transcription.then(show).catch((error) => {
+    console.warn('[Transcription] The text could not be shown at the answer; it goes in after saving', error);
+    return null;
+});

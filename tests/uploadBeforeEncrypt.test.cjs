@@ -4,6 +4,8 @@ const {
     decideUploadBeforeEncrypt,
     startUploadThenSave,
     SAVE_WAIT_FOR_UPLOAD_MS,
+    showsTextAtAnswer,
+    whenAnswered,
 } = require('../.test-build/pendingRetry/uploadBeforeEncrypt.js');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -182,5 +184,58 @@ test('a failed copy is no unhandled rejection while nobody awaits it yet', async
         await assert.rejects(run.saved, /nope/);
     } finally {
         process.off('unhandledRejection', onUnhandled);
+    }
+});
+
+test('a new note\'s first recording shows its text at the answer, only on the upload-first route', () => {
+    const base = { uploadedFirst: true, newNote: true, variantId: 'original', meeting: false };
+    assert.equal(showsTextAtAnswer(base), true);
+    assert.equal(showsTextAtAnswer({ ...base, uploadedFirst: false }), false, 'stored first: the old order');
+    assert.equal(showsTextAtAnswer({ ...base, newNote: false }), false, 'an existing note keeps its order');
+    assert.equal(showsTextAtAnswer({ ...base, variantId: 'imp-1' }), false, 'an improved version keeps its order');
+    assert.equal(showsTextAtAnswer({ ...base, meeting: true }), false);
+});
+
+test('the text goes in at the answer, while the encrypted copy, the note and the queue are still being written', async () => {
+    const upload = deferred();
+    const copy = deferred();
+    const timer = manualTimer();
+    const events = [];
+    const flow = startUploadThenSave({
+        transcribe: (onSent) => { onSent(); return upload.promise; },
+        save: () => copy.promise,
+        onTranscriptionError: () => ({ success: false, text: '' }),
+        timer,
+    });
+    const shown = whenAnswered(flow.transcription, async (answer) => {
+        events.push(`shown:${answer.text}`);
+        return { inserted: true };
+    });
+    // The bookkeeping that used to come first: copy, then note, row, queue.
+    const bookkeeping = (async () => {
+        await flow.saved;
+        events.push('saved');
+        events.push('queued');
+        return flow.transcription;
+    })();
+    upload.resolve({ success: true, text: 'And so my fellow Americans' });
+    await tick();
+    assert.deepEqual(events, ['shown:And so my fellow Americans'], 'shown before the copy is done');
+    assert.deepEqual(await shown, { inserted: true });
+    copy.resolve('/enc/rec.m4a');
+    const answer = await bookkeeping;
+    assert.deepEqual(events, ['shown:And so my fellow Americans', 'saved', 'queued']);
+    // The flow below still gets the same answer once the queue has it.
+    assert.equal(answer.text, 'And so my fellow Americans');
+});
+
+test('a failed show is no rejection: the flow puts the text in the old way', async () => {
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+        assert.equal(await whenAnswered(Promise.resolve({ text: 'x' }), async () => { throw new Error('editor gone'); }), null);
+        assert.equal(await whenAnswered(Promise.reject(new Error('never')), async () => 'shown'), null);
+    } finally {
+        console.warn = warn;
     }
 });

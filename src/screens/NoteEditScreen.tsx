@@ -233,7 +233,7 @@ import { getOfflineStatus } from '../services/offlineMode';
 import { cloudOffBeforeTranscribing, cloudWaitRetryRoute, isCloudOff } from '../utils/cloudRefusal';
 import { getCloudAIEnabled, setCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIConsent';
 import { isDeviceOffline } from '../utils/connectivity';
-import { decideUploadBeforeEncrypt, startUploadThenSave } from '../utils/uploadBeforeEncrypt';
+import { decideUploadBeforeEncrypt, showsTextAtAnswer, startUploadThenSave, whenAnswered } from '../utils/uploadBeforeEncrypt';
 import { isTranscriptionTransportFailure } from '../utils/transportFailure';
 import { contentDateOf } from '../utils/contentDate';
 import { takeSlowTranscriptionHint } from '../services/localSpeechSpeed';
@@ -925,13 +925,28 @@ export const NoteEditScreen = () => {
         return true;
     }, [navigation, route.key]);
 
+    // The journalled recording (its source file) whose note is still to be
+    // created: whichever save creates it (the recording's own flow, or the
+    // editor's after the text shown at the server's answer) writes the note's
+    // id into the journal, so a killed app finishes it into that note instead
+    // of creating a second one (services/recordingIntake).
+    const intakeAwaitingNoteRef = useRef<string | null>(null);
     const bindCreatedDraftToRoute = useCallback((noteId: string) => {
         createdDraftNoteIdRef.current = noteId;
         updateRouteParamsIfCurrent({ noteId });
+        const intake = intakeAwaitingNoteRef.current;
+        if (intake) {
+            intakeAwaitingNoteRef.current = null;
+            void recordIntake({ sourceUri: intake, noteId });
+        }
     }, [updateRouteParamsIfCurrent]);
 
     // Voice Recordings
     const [voiceRecordings, setVoiceRecordings] = useState<VoiceRecording[]>([]);
+    // A recording on its way into a note that has none yet (a shared file):
+    // its length shows beside the date at once, before the encrypted copy and
+    // its row are written (minutes on a busy phone). Null otherwise.
+    const [incomingRecordingDuration, setIncomingRecordingDuration] = useState<number | null>(null);
     const voiceRecordingsRef = useRef<VoiceRecording[]>([]);
 
     useEffect(() => {
@@ -6263,6 +6278,9 @@ export const NoteEditScreen = () => {
         setShowVoiceRecorder(false);
         recordingFlowsInFlightRef.current++;
         setIsRecordingFlowActive(true);
+        // Its length beside the date now, not once its row is written (a shared
+        // file opens a note that otherwise shows nothing of it for minutes).
+        if (!recording.meeting && recording.duration > 0) setIncomingRecordingDuration(recording.duration);
         // "Cloud AI" is off in Settings and the phone's model cannot take it: it is
         // only saved, and the note says so now, not after "Transcribing…" for as
         // long as the encrypted copy takes (up to a minute or more for a long
@@ -6323,6 +6341,7 @@ export const NoteEditScreen = () => {
             if (intakeKey && intakeDetails && isIntakeInFlight(intakeKey)) {
                 await recordIntake({ sourceUri: intakeKey, ...intakeDetails });
             }
+            if (intakeKey && wasNewNoteCreation) intakeAwaitingNoteRef.current = intakeKey;
             // Wait for any pending creation to finish
             while (isCreatingNote.current) {
                 await new Promise(r => setTimeout(r, 100));
@@ -6366,6 +6385,39 @@ export const NoteEditScreen = () => {
                     return { success: false, text: '', error: 'Unexpected transcription error' };
                 },
             }) : null;
+            // A new note's first recording: its words go into the editor the moment
+            // the server answers, beside the encrypted copy, the note, the row and
+            // the queue entry written below, which took minutes on a busy phone
+            // (utils/uploadBeforeEncrypt: showsTextAtAnswer). A note not created yet
+            // takes them from the editor when it is. The queue still hears of the
+            // answer only after its entry exists (below).
+            let textShownAtAnswer = false;
+            const textAtAnswer = early && showsTextAtAnswer({
+                uploadedFirst: true,
+                newNote: wasNewNoteCreation,
+                variantId: targetVariantId,
+                meeting: !!recording.meeting,
+            }) ? whenAnswered(early.transcription, async (answer) => {
+                if (!answer.success || !answer.text.trim()) return null;
+                const contentBefore = resolveVariantContent(targetVariantId);
+                const instant = instantVoicePass(answer.text, contentBefore, {
+                    cleanup: getDictationCleanupEnabledCached(),
+                    structure: micMode !== 'force_text',
+                });
+                // A tick changes what is there: left to the flow below.
+                if (instant.kind === 'tick') return { instant, contentBefore, inserted: false };
+                const noteText = instant.list && isTodoImprovementVariant(targetVariantId, contentBefore)
+                    ? instant.list.items.join('\n')
+                    : instant.noteText;
+                const inserted = await applyPlainTextToVariant(targetVariantId, noteText);
+                if (inserted) {
+                    registerTranscribedInsertion(noteText);
+                    textShownAtAnswer = true;
+                    // "Transcribing…" ends with the text, not after the bookkeeping.
+                    setTrackedIsTranscribing(false);
+                }
+                return { instant, contentBefore, inserted };
+            }) : null;
 
             // Persist before network/model work. A force-stop must not lose the recording.
             const savedPath = early ? await early.saved : await AudioService.saveAudioFile(
@@ -6395,9 +6447,11 @@ export const NoteEditScreen = () => {
                 isCreatingNote.current = true;
                 try {
                     const titleToUse = currentTitleRef.current.trim();
+                    // The text shown at the server's answer may already be in it.
+                    const contentForCreate = currentContentRef.current;
                     const newNote = await createNote({
                         title: titleToUse,
-                        content: currentContentRef.current,
+                        content: contentForCreate,
                         audio: {
                             filePath: savedPath,
                             duration: recording.duration,
@@ -6413,7 +6467,9 @@ export const NoteEditScreen = () => {
                     currentNoteId = newNote.id;
                     if (intakeKey) await recordIntake({ sourceUri: intakeKey, noteId: newNote.id });
                     lastSavedTitle.current = currentTitleRef.current;
-                    lastSavedContent.current = stripAudioEmbedsFromRichContent(currentContentRef.current);
+                    // What was written, not what the editor holds now: words that came
+                    // meanwhile are saved by the note's update below.
+                    lastSavedContent.current = stripAudioEmbedsFromRichContent(contentForCreate);
                     await handleCreatedNoteAutoScale(newNote.id, currentContentRef.current);
                 } catch (e) {
                     console.error('Failed to create note for voice:', e);
@@ -6463,6 +6519,7 @@ export const NoteEditScreen = () => {
             // Reload from DB to ensure consistency and correct order
             const updatedRecs = userId ? await getVoiceRecordingsLocal(userId, currentNoteId) : [];
             setVoiceRecordings(updatedRecs);
+            setIncomingRecordingDuration(null);
 
             // ALWAYS update the parent note to indicate it has audio
             // This ensures the microphone icon appears in the list view
@@ -6552,9 +6609,12 @@ export const NoteEditScreen = () => {
                         ? { success: false, text: '', error: t('cloudAI.offError', 'Cloud AI is off in Settings.'), errorKind: 'cloudOff' }
                         : { success: false, text: '', error: 'Transcription disabled' };
                 } else {
-                    setTrackedIsTranscribing(true);
-                    // The notes list shows "Transcribing…" on this note meanwhile.
-                    endActiveTranscription = beginTranscription(voiceId);
+                    // Its text is in since the answer: no "Transcribing…" again.
+                    if (!textShownAtAnswer) {
+                        setTrackedIsTranscribing(true);
+                        // The notes list shows "Transcribing…" on this note meanwhile.
+                        endActiveTranscription = beginTranscription(voiceId);
+                    }
                     transcription = recording.meeting && meetingParts && meetingParts.length > 1
                         ? await transcribeMeetingSegments(meetingParts, protectedNote, voiceId, meetingPartsEncrypted)
                         : early ? await early.transcription : await transcribeRecording(protectedNote);
@@ -6573,6 +6633,8 @@ export const NoteEditScreen = () => {
                 endActiveTranscription?.();
                 endKeepAlive();
             }
+            // Never rejects; settled by now, unless its write to the note still runs.
+            const atAnswer = textAtAnswer ? await textAtAnswer : null;
 
             // The note may have moved from a provisional id to the guest while the
             // transcription waited for the session (first launch): finish there.
@@ -6596,7 +6658,8 @@ export const NoteEditScreen = () => {
             let instantList: DictatedList | null = null;
             let instantTick = false;
             if (isTranscriptionSuccess && !recording.meeting) {
-                const instant = instantVoicePass(transcribedText, resolveVariantContent(targetVariantId), {
+                // Worked out at the answer already (against the text before it went in).
+                const instant = atAnswer?.instant ?? instantVoicePass(transcribedText, resolveVariantContent(targetVariantId), {
                     cleanup: getDictationCleanupEnabledCached(),
                     structure: micMode !== 'force_text',
                 });
@@ -6656,10 +6719,16 @@ export const NoteEditScreen = () => {
             const newNoteTextFirst = wasNewNoteCreation && targetVariantId === 'original';
             if (isTranscriptionSuccess && !instantTick) {
                 if (shouldBypassAgentForThisRecording || !shouldUseAgentModeForThisRecording || instantList || newNoteTextFirst) {
-                    if (instantList) contentBeforeInstantList = resolveVariantContent(targetVariantId);
-                    insertedPlainTextEarly = await applyPlainTextToVariant(targetVariantId, noteText);
-                    if (insertedPlainTextEarly) {
-                        registerTranscribedInsertion(noteText);
+                    if (atAnswer?.inserted) {
+                        // In since the server answered (above).
+                        if (instantList) contentBeforeInstantList = atAnswer.contentBefore;
+                        insertedPlainTextEarly = true;
+                    } else {
+                        if (instantList) contentBeforeInstantList = resolveVariantContent(targetVariantId);
+                        insertedPlainTextEarly = await applyPlainTextToVariant(targetVariantId, noteText);
+                        if (insertedPlainTextEarly) {
+                            registerTranscribedInsertion(noteText);
+                        }
                     }
                 }
             }
@@ -6976,6 +7045,8 @@ export const NoteEditScreen = () => {
             setErrorModalVisible(true);
         } finally {
             if (earlyTranscribingShown) setTrackedIsTranscribing(false);
+            setIncomingRecordingDuration(null);
+            if (intakeAwaitingNoteRef.current === intakeKey) intakeAwaitingNoteRef.current = null;
             // Not finished here (an error midway): the next start finishes it from the journal.
             if (intakeKey) releaseIntake(intakeKey);
             releaseRecordingLock?.();
@@ -8564,10 +8635,16 @@ export const NoteEditScreen = () => {
             void openListenSheet(undefined);
             return;
         }
-        if (!latestRecording) return;
+        if (!latestRecording) {
+            // Still being saved (encrypted): it plays once stored.
+            if (incomingRecordingDuration != null) showToast(t('voice.bgSaving', 'Saving recording…'), 2500);
+            return;
+        }
         void clearInlineEditorAudio();
         setTopPlayer({ uri: latestRecording.file_path, duration: latestRecording.duration });
-    }, [clearInlineEditorAudio, latestRecording, listenWithText, openListenSheet, topPlayer]);
+    // showToast only sets state: a stale copy does the same.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [clearInlineEditorAudio, incomingRecordingDuration, latestRecording, listenWithText, openListenSheet, t, topPlayer]);
 
     // Improve starts from the version being read, never silently from the original.
     const openImprove = () => {
@@ -8731,7 +8808,9 @@ export const NoteEditScreen = () => {
 
             <HeaderMeta
                 dateStr={dateStr}
-                recordingDuration={recordingPillShown && latestRecording ? latestRecording.duration : null}
+                recordingDuration={recordingPillShown && latestRecording
+                    ? latestRecording.duration
+                    : (!latestRecording ? incomingRecordingDuration : null)}
                 playerOpen={!!topPlayer}
                 onPlayRecording={toggleTopPlayer}
                 withText={listenWithText}
