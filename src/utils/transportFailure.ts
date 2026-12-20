@@ -40,4 +40,4 @@ export const isTransportFailure = (error: unknown): boolean => {
  * error itself says so. Such a recording is kept and tried again.
  */
 export const isTranscriptionTransportFailure = (result: { error?: unknown; errorKind?: string }): boolean =>
-    result.errorKind === 'network' || (result.errorKind !== 'cloudConsent' && isTransportFailure(result.error));
+    result.errorKind === 'network' || (result.errorKind !== 'cloudOff' && isTransportFailure(result.error));

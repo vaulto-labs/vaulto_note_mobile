@@ -25,7 +25,7 @@ interface Props {
     /**
      * Start the download as soon as the model is known, without the "Download?"
      * step: the person already chose a button that named the download and its
-     * size (utils/cloudRefusal modelDownloadStart). Cancel then closes the dialog.
+     * size. Cancel then closes the dialog.
      */
     autoStart?: boolean;
 }

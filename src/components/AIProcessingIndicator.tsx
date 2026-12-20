@@ -7,7 +7,6 @@ import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { createStyles } from '../theme/createStyles';
 import { announceNotice } from '../utils/screenReader';
-import { isCloudAIConsentPromptOpen, subscribeCloudAIConsentPrompt } from '../services/cloudAIConsent';
 import {
     STATUS_LOADER_ENTERING,
     STATUS_PILL_EXITING,
@@ -53,18 +52,14 @@ export const AIProcessingIndicator: React.FC<AIProcessingIndicatorProps> = ({
     const transcriptionActive = transcribing || tasks.some((task) => task.isTranscribing);
     const active = visible && (workTasks.length > 0 || transcriptionActive);
     const shown = useSettledVisibility(active);
-    // Nothing is sent while "Allow cloud AI?" waits for an answer: the pill
-    // steps aside and its clock starts once the person has answered.
-    const [consentPromptOpen, setConsentPromptOpen] = useState(isCloudAIConsentPromptOpen);
-    useEffect(() => subscribeCloudAIConsentPrompt(setConsentPromptOpen), []);
 
     useEffect(() => {
         setElapsed(0);
-        if (!transcriptionActive || consentPromptOpen) return;
+        if (!transcriptionActive) return;
         const started = Date.now();
         const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
         return () => clearInterval(timer);
-    }, [transcriptionActive, consentPromptOpen]);
+    }, [transcriptionActive]);
 
     // Title, and for a voice command the request itself, quoted underneath.
     let title: string;
@@ -105,7 +100,7 @@ export const AIProcessingIndicator: React.FC<AIProcessingIndicatorProps> = ({
         if (!shown) announcedRef.current = false;
     }, [shown]);
 
-    if (!shown || suppressed || consentPromptOpen) return null;
+    if (!shown || suppressed) return null;
 
     return (
         <Animated.View entering={STATUS_LOADER_ENTERING} exiting={STATUS_PILL_EXITING} style={styles.card}>

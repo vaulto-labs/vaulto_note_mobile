@@ -2,6 +2,7 @@ import { getAIProvider, getLocalModelsEnabled, getOnDeviceTranscription, storage
 import { isDeviceOffline } from '../utils/connectivity';
 import { LOCAL_MODELS_ENABLED } from '../utils/featureFlags';
 import { getLocalLLMModelStatus, isLocalLLMRuntimeAvailable } from './LocalLLMService';
+import { getCloudAIEnabled } from './cloudAIConsent';
 
 type Provider = Awaited<ReturnType<typeof getAIProvider>>;
 
@@ -21,7 +22,8 @@ export const isLocalLLMReady = async (): Promise<boolean> => {
 /**
  * The provider that will actually answer right now. A cloud choice falls back
  * to the on-device model when there is no internet and the model is on the
- * phone, so editing, the notes chat and tasks keep working offline.
+ * phone, so editing, the notes chat and tasks keep working offline, and so
+ * does a person who switched "Cloud AI" off in Settings.
  */
 export const getEffectiveAIProvider = async (): Promise<Provider> => {
     const provider = await getAIProvider();
@@ -29,7 +31,7 @@ export const getEffectiveAIProvider = async (): Promise<Provider> => {
     if (provider === 'local_whisper') return provider;
     // A phone-only choice stays local when AI becomes available again, including
     // after restored model files, even if the saved provider has not caught up.
-    if (((await getOnDeviceTranscription()) || (await isDeviceOffline())) && (await isLocalLLMReady())) {
+    if (((await getOnDeviceTranscription()) || !(await getCloudAIEnabled()) || (await isDeviceOffline())) && (await isLocalLLMReady())) {
         return 'local' as Provider;
     }
     // Cloud AI needs an account. A guest who downloaded the model uses it without

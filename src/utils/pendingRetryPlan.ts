@@ -6,8 +6,8 @@
  * Only recordings that waited for the network (or were never tried / were
  * interrupted) go automatically. Used-up minutes and a missing speech model
  * need the person to do something, a server error gets a Retry button: those
- * stay for the note, and so does one without the cloud AI permission
- * ('consent', until it is given or the model is ready). Meetings (many parts, each its own upload or Whisper run,
+ * stay for the note, and so does one kept while "Cloud AI" was off in Settings
+ * ('consent', until it is on again or the model is ready). Meetings (many parts, each its own upload or Whisper run,
  * partial results and the minutes made from them) are left to the note, and
  * so are recordings whose text was already got and waits for the note
  * ('awaitingNote': a request for the note's AI, a note busy at the time, or a
@@ -102,27 +102,28 @@ export const backgroundTranscriptionRoute = (state: {
 /**
  * What the background does with a recording headed for the cloud, decided on
  * the phone before anything is asked of the server (GET /ai/provider): with
- * the cloud AI permission stored it goes; without it, the phone's speech model
- * takes it when ready (as the note falls back to it); otherwise it waits as
- * audio only ('needsConsent': marked 'consent', no network call, no poll)
- * until the permission is given or the model is ready. Other routes pass.
+ * cloud AI on (the default) it goes; with it switched off in Settings, the
+ * phone's speech model takes it when ready (as the note falls back to it);
+ * otherwise it waits as audio only ('cloudOff': marked 'consent', no network
+ * call, no poll) until cloud AI is on again or the model is ready. Other
+ * routes pass.
  */
-export const backgroundRouteWithConsent = (state: {
+export const backgroundRouteWithCloud = (state: {
     route: BackgroundRoute | null;
-    /** A cloud AI permission is stored for this recipient (services/cloudAIConsent). */
-    cloudConsent: boolean;
+    /** Cloud AI may be used for this recipient (services/cloudAIConsent). */
+    cloudAllowed: boolean;
     localSpeechReady: boolean;
-}): BackgroundRoute | 'needsConsent' | null => {
-    if (state.route !== 'cloud' || state.cloudConsent) return state.route;
-    return state.localSpeechReady ? 'device' : 'needsConsent';
+}): BackgroundRoute | 'cloudOff' | null => {
+    if (state.route !== 'cloud' || state.cloudAllowed) return state.route;
+    return state.localSpeechReady ? 'device' : 'cloudOff';
 };
 
 /**
- * Recordings that wait for the permission ('consent') may go again: it was
- * given, or the speech model is ready on the phone.
+ * Recordings that wait for cloud AI ('consent', or a legacy 'declined') may
+ * go again: it is on, or the speech model is ready on the phone.
  */
-export const consentWaitEnded = (state: { cloudConsent: boolean; localSpeechReady: boolean }): boolean =>
-    state.cloudConsent || state.localSpeechReady;
+export const cloudWaitEnded = (state: { cloudAllowed: boolean; localSpeechReady: boolean }): boolean =>
+    state.cloudAllowed || state.localSpeechReady;
 
 /**
  * Background runs on the phone that ended with the app while it was on screen
@@ -306,15 +307,15 @@ export type AttemptOutcome =
     | { kind: 'later'; failure: RecordingFailure; stopPass: boolean }
     /**
      * Left for the person (Retry in the note); with `stopPass` nothing else is
-     * tried now either. 'consent': no permission to send audio to the cloud
-     * (a stored one was for another provider): it waits as audio only.
+     * tried now either. 'consent': cloud AI was switched off in Settings
+     * meanwhile: it waits as audio only.
      */
     | { kind: 'failed'; failure: RecordingFailure; stopPass: boolean };
 
 /** What one background attempt means for the queue and for the rest of the pass. */
 export const classifyAttempt = (result: {
     success: boolean;
-    cloudConsentMissing?: boolean;
+    cloudOff?: boolean;
     networkError: boolean;
     offline: boolean;
     limitOrAuth: boolean;
@@ -323,7 +324,7 @@ export const classifyAttempt = (result: {
 }): AttemptOutcome => {
     if (result.success) return { kind: 'done' };
     // The same for every recording headed for the cloud: the pass ends.
-    if (result.cloudConsentMissing) return { kind: 'failed', failure: 'consent', stopPass: true };
+    if (result.cloudOff) return { kind: 'failed', failure: 'consent', stopPass: true };
     // Minutes used up, a guest out of trial, an expired session: the same for
     // every recording, so the pass ends here.
     if (result.limitOrAuth) return { kind: 'failed', failure: 'limit', stopPass: true };
@@ -356,20 +357,19 @@ type WritableNote = {
  * before the write. Never a deleted, locked or hidden note, nor one this phone
  * cannot decrypt ("[Encrypted]" in its text: writing would replace the real,
  * still recoverable ciphertext with the placeholder for good). For the cloud
- * also never a protected note, nor a private one without "allow AI" (asked
- * only for those); on the phone they are fine (as in the note).
+ * also never a protected note; on the phone it is fine (as in the note).
+ * Private ("only on this device") notes go like any other: cloud AI is on by
+ * default and nothing is asked (services/cloudAIConsent).
  */
 export const backgroundMayWriteNote = async (
     note: WritableNote | null | undefined,
-    privateAIAllowed: () => Promise<boolean>,
-    /** 'device': nothing leaves the phone, so protected and private notes are fine too. */
+    /** 'device': nothing leaves the phone, so protected notes are fine too. */
     route: BackgroundRoute = 'cloud',
 ): Promise<boolean> => {
     if (!note || note.deleted || note.locked || note.privacy === 'hidden') return false;
     if (isUnreadableNote(note)) return false;
     if (route === 'device') return true;
-    if (note.is_protected) return false;
-    return note.storage_scope !== 'local_only' || await privateAIAllowed();
+    return !note.is_protected;
 };
 
 export const pendingEntryAction = (entry: { recordingHasText: boolean; transcriptKept: boolean }): PendingEntryAction => {

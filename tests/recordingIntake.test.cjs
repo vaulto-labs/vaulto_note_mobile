@@ -161,23 +161,23 @@ test('order in the recording flow: written down, stored, saved, queued, and only
     before(flow, 'AudioService.saveAudioFile(', "kind: 'recording', receivedAt: Date.now(), ...intakeDetails, savedPath", 'a recording is journalled with its encrypted copy');
     before(flow, 'saveVoiceRecordingLocal(userId, voiceRecording)', 'enqueuePendingTranscription(', 'queued once its row exists');
     const queued = flow.indexOf('enqueuePendingTranscription(');
-    // Asking (consent with its dialogs) and the slow steps come after the queue.
-    for (const later of ['await updateNote(currentNoteId', 'requestPrivateAIConsent()', 'await isDeviceOffline()', 'await transcribeRecording(protectedNote)', 'persistMeetingParts(']) {
+    // The slow steps come after the queue. Nothing in the flow asks about the cloud.
+    assert.doesNotMatch(flow, /requestPrivateAIConsent|askCloudConsent|shouldAskCloudConsentEarly/);
+    for (const later of ['await updateNote(currentNoteId', 'await isDeviceOffline()', 'await transcribeRecording(protectedNote)', 'persistMeetingParts(']) {
         const at = flow.indexOf(later);
         assert.ok(at > queued, `queued before ${later}`);
     }
-    // The one exception (utils/uploadBeforeEncrypt): cloud text that asks nothing
-    // goes out before the encrypted copy, decided without any dialog.
+    // The one exception (utils/uploadBeforeEncrypt): plain cloud text goes out
+    // before the encrypted copy, decided from the Cloud AI switch alone.
     const decide = bodyOf(flow, 'await decideUploadBeforeEncrypt(', 'const early =');
-    assert.match(decide, /requestPrivateAIConsent\(false\)/, 'the early check never shows the consent dialog');
-    assert.doesNotMatch(decide, /requestPrivateAIConsent\(\)/);
+    assert.match(decide, /cloudAllowed: \(\) => isCloudTranscriptionAllowed\(\)/);
     before(flow, 'await decideUploadBeforeEncrypt(', 'startUploadThenSave<', 'started only once decided');
     assert.match(flow, /const early = uploadFirst \? startUploadThenSave/);
     assert.match(flow, /early \? await early\.saved : await AudioService\.saveAudioFile\(/);
     // Its answer is used only after the note, the row and the queue entry exist.
     before(flow, 'enqueuePendingTranscription(', 'await early.transcription', 'the early answer waits for the stored recording');
-    // Already sent: not asked again, not dropped as offline.
-    assert.match(flow, /shouldTranscribe && !early && !onDeviceTranscription && !protectedNote\) \{\s*const consentGranted/);
+    // Already sent: not dropped as offline.
+    assert.match(flow, /shouldTranscribe && !early && !onDeviceTranscription && !protectedNote\) \{\s*if \(await isDeviceOffline\(\)\)/);
     // Uploaded first: journalled with its id before the request goes out, so a kill
     // before the encrypted copy is finished from the journal under the same
     // Idempotency-Key (not offered back as a new recording, charged again).
@@ -194,7 +194,7 @@ test('order in the recording flow: written down, stored, saved, queued, and only
     // The journal's recovery reuses the entry's id, so the queue retries with that key.
     const intake = read('src/services/recordingIntake.ts');
     assert.match(intake, /const recordingId = entry\.recordingId \|\|/);
-    assert.match(read('src/services/pendingTranscriptionRetry.ts'), /cloudOnly: true, allowConsentPrompt: false, idempotencyKey: recording\.id/);
+    assert.match(read('src/services/pendingTranscriptionRetry.ts'), /cloudOnly: true, idempotencyKey: recording\.id/);
     // The plain file goes only once both the upload and the encrypted copy are over.
     assert.match(flow, /await early\?\.settled;\s*await FileSystem\.deleteAsync\(recording\.uri/);
     before(flow, 'enqueuePendingTranscription(', 'finishIntake(intakeKey)', 'the journal entry goes only once the queue has it');

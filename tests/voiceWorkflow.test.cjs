@@ -108,7 +108,7 @@ test('failed persistence rejects instead of promising a durable retry', async ()
 function transcription(options = {}) {
   const state = { downloaded: false, offline: false, privateMode: false, localEnabled: true, converted: false, limited: false, networkFailure: false, status: 200, provider: 'vaulto_ai', ...options };
   const calls = { cloud: 0, local: 0, limit: 0, keys: [], timings: [], uploads: [], keepAlive: [], progress: [], events: [] };
-  class CloudAIConsentRequired extends Error {}
+  class CloudAIDisabled extends Error {}
   class CloudAIProviderUnavailable extends Error {}
   const imports = {
     axios: { isAxiosError: () => false },
@@ -137,14 +137,18 @@ function transcription(options = {}) {
     '../utils/limitEvents': { onLimitReached: { emit: () => { calls.limit++; } } },
     '../utils/aiLimitState': { clearAiLimit: () => {}, isLlmLimitReason: () => false, markAiLimitReached: () => {} },
     './cloudAIConsent': {
-      CloudAIConsentRequired,
+      CloudAIDisabled,
       CloudAIProviderUnavailable,
       authorizeVaultoAIRequest: async () => {
+        if (state.cloudOff) throw new CloudAIDisabled('Cloud AI is off in Settings.');
         if (state.providerUnavailable) throw new CloudAIProviderUnavailable('Could not verify the cloud AI provider.');
-        if (state.denyCloudConsent) throw new CloudAIConsentRequired('Cloud AI permission required.');
         return () => ({ 'X-Vaulto-AI-Provider': 'vaulto_local' });
       },
-      requireCloudAIConsent: async () => () => {},
+      requireCloudAI: async () => {
+        if (state.cloudOff) throw new CloudAIDisabled('Cloud AI is off in Settings.');
+        return () => {};
+      },
+      isCloudAIAllowed: async () => !state.cloudOff,
       forgetCloudAIProvider: () => {},
     },
     './heardLanguages': { noteHeardSpeech: async () => {}, getHeardLanguages: async () => [], phoneLocaleTags: () => ['ru-RU'] },
@@ -208,25 +212,31 @@ test('"request sent" comes once the upload is with the native request, once per 
   await plainUpload.service.transcribeAudio('file:///cache/a.m4a');
   assert.deepEqual(plainUpload.calls.events, ['read', 'native request started'], 'without a listener nothing changes');
 });
-test('the consent asked before a recording is prepared: an answer, or "unknown" to let the request ask', async () => {
-  assert.equal(await transcription().service.askCloudConsentForTranscription(), 'granted');
-  assert.equal(await transcription({ denyCloudConsent: true }).service.askCloudConsentForTranscription(), 'refused');
-  assert.equal(await transcription({ providerUnavailable: true }).service.askCloudConsentForTranscription(), 'unknown');
-  assert.equal(await transcription({ provider: 'local_whisper' }).service.askCloudConsentForTranscription(), 'unknown');
-  assert.equal(await transcription({ provider: 'openai' }).service.askCloudConsentForTranscription(), 'granted');
-  // Nothing is sent while asking.
-  const asked = transcription();
-  await asked.service.askCloudConsentForTranscription();
-  assert.equal(asked.calls.cloud, 0);
-  // Refused early, model on the phone: the request asks nothing and the phone transcribes.
-  const refused = transcription({ denyCloudConsent: true, downloaded: true });
-  const result = await refused.service.transcribeAudio('file:///cache/a.m4a', undefined, { allowConsentPrompt: false });
-  assert.equal(refused.calls.cloud, 0);
-  assert.equal(refused.calls.local, 1);
+test('cloud AI is used without asking; switched off, the phone transcribes or nothing is sent', async () => {
+  assert.equal(await transcription().service.isCloudTranscriptionAllowed(), true);
+  assert.equal(await transcription({ provider: 'openai' }).service.isCloudTranscriptionAllowed(), true);
+  assert.equal(await transcription({ cloudOff: true }).service.isCloudTranscriptionAllowed(), false);
+  // On by default: straight to the cloud.
+  const cloud = transcription();
+  const sent = await cloud.service.transcribeAudio('file:///cache/a.m4a');
+  assert.equal(sent.success, true);
+  assert.equal(cloud.calls.cloud, 1);
+  // Off, model on the phone: the phone transcribes, nothing is sent.
+  const off = transcription({ cloudOff: true, downloaded: true });
+  const result = await off.service.transcribeAudio('file:///cache/a.m4a');
+  assert.equal(off.calls.cloud, 0);
+  assert.equal(off.calls.local, 1);
   assert.equal(result.success, true);
-  // No model: a refusal, which offers its choices.
-  const noModel = await transcription({ denyCloudConsent: true }).service.transcribeAudio('file:///cache/a.m4a', undefined, { allowConsentPrompt: false });
-  assert.equal(noModel.errorKind, 'cloudConsent');
+  // Off, no model: kept as audio ('cloudOff'), nothing is sent.
+  const noModel = transcription({ cloudOff: true });
+  const kept = await noModel.service.transcribeAudio('file:///cache/a.m4a');
+  assert.equal(kept.errorKind, 'cloudOff');
+  assert.equal(noModel.calls.cloud, 0);
+  // The same for a custom server.
+  const custom = transcription({ cloudOff: true, provider: 'openai' });
+  const customKept = await custom.service.transcribeAudio('file:///cache/a.m4a');
+  assert.equal(customKept.errorKind, 'cloudOff');
+  assert.equal(custom.calls.cloud, 0);
 });
 test('phrase timestamps: requested opt-in, read when the server sends them, absent otherwise', async () => {
   const old = transcription();
@@ -350,7 +360,7 @@ test('protected audio never falls back to the cloud, including when no model is 
 test('the background retry on the phone: the note\'s Whisper path, marked as background, never an upload', async () => {
   for (const patch of [{ privateMode: true }, { provider: 'local' }, { offline: true }, {}]) {
     const { service, calls } = transcription({ downloaded: true, ...patch });
-    const result = await service.transcribeAudio('file://fictional.m4a', undefined, { onDeviceOnly: true, background: true, allowConsentPrompt: false, idempotencyKey: 'rec-1' });
+    const result = await service.transcribeAudio('file://fictional.m4a', undefined, { onDeviceOnly: true, background: true, idempotencyKey: 'rec-1' });
     assert.equal(result.success, true, JSON.stringify(patch));
     assert.equal(calls.cloud, 0);
     assert.deepEqual(calls.background, [true]);
@@ -464,8 +474,9 @@ test('missing offline models and rejected HTTP requests are not disguised as suc
 });
 
 test('text improvements return to the chosen cloud after reconnecting and respect an explicit local choice', async () => {
-  const state = { provider: 'vaulto_ai', offline: false, downloaded: true, privateMode: false, localEnabled: true, guest: false };
+  const state = { provider: 'vaulto_ai', offline: false, downloaded: true, privateMode: false, localEnabled: true, guest: false, cloudOff: false };
   const { getEffectiveAIProvider } = load('src/services/effectiveProvider.ts', {
+    './cloudAIConsent': { getCloudAIEnabled: async () => !state.cloudOff },
     '../utils/storage': {
       getAIProvider: async () => state.provider,
       getOnDeviceTranscription: async () => state.privateMode,
@@ -482,6 +493,10 @@ test('text improvements return to the chosen cloud after reconnecting and respec
   }
   state.provider = 'local';
   assert.equal(await getEffectiveAIProvider(), 'local');
+  // "Cloud AI" off in Settings: the downloaded model answers, online too.
+  state.provider = 'vaulto_ai'; state.cloudOff = true;
+  assert.equal(await getEffectiveAIProvider(), 'local');
+  state.cloudOff = false;
   state.provider = 'vaulto_ai'; state.privateMode = true;
   assert.equal(await getEffectiveAIProvider(), 'local');
   state.privateMode = false;
@@ -772,16 +787,18 @@ test('inline player dispatches distinct waveform, track, speed and transport act
   }
 });
 
-function cloudConsentHarness(platform = 'ios', currentProvider = 'vaulto_local') {
-  const dialogs = [];
+function cloudAIHarness(platform = 'ios', currentProvider = 'vaulto_local', initial = null) {
   const lookups = { count: 0 };
-  let stored = null;
-  const consent = load('src/services/cloudAIConsent.ts', {
-    '@react-native-async-storage/async-storage': { getItem: async () => stored, setItem: async (_key, value) => { stored = value; }, removeItem: async () => { stored = null; } },
-    i18next: { t: (key, fallback) => !fallback ? key.replace('openai', 'OpenAI') : typeof fallback === 'string' ? fallback : fallback.defaultValue.replace('{{provider}}', fallback.provider) },
+  const store = new Map(initial ? Object.entries(initial) : []);
+  const cloud = load('src/services/cloudAIConsent.ts', {
+    '@react-native-async-storage/async-storage': {
+      getItem: async (key) => (store.has(key) ? store.get(key) : null),
+      setItem: async (key, value) => { store.set(key, value); },
+      removeItem: async (key) => { store.delete(key); },
+    },
+    i18next: { t: (key, fallback) => (typeof fallback === 'string' ? fallback : key) },
     'react-native': { Platform: { OS: platform } },
     '../utils/env': { API_URL: 'https://qa.invalid' },
-    '../components/AppAlert': { appAlert: (...args) => dialogs.push(args) },
     '../utils/cachedLookup': load('src/utils/cachedLookup.ts'),
   }, {
     URL,
@@ -792,93 +809,69 @@ function cloudConsentHarness(platform = 'ios', currentProvider = 'vaulto_local')
       return { ok: true, json: async () => ({ provider: currentProvider }) };
     },
   });
-  return { consent, dialogs, lookups };
+  return { cloud, lookups, store };
 }
 
-const flushDialogs = () => new Promise(resolve => setImmediate(resolve));
-
-test('parallel cloud operations wait for the same explicit decision and cancellation leaves no grant', async () => {
-  const { consent, dialogs } = cloudConsentHarness();
-  const first = consent.requireCloudAIConsent(undefined, true, 'openai');
-  const second = consent.requireCloudAIConsent(undefined, true, 'openai');
-  const results = Promise.allSettled([first, second]);
-  await flushDialogs();
-  assert.equal(dialogs.length, 1);
-  assert.match(dialogs[0][1], /OpenAI/);
-  dialogs[0][2][0].onPress();
-  assert.ok((await results).every(result => result.status === 'rejected' && result.reason.name === 'CloudAIConsentRequired'));
-  await assert.rejects(consent.requireCloudAIConsent(undefined, false), { name: 'CloudAIConsentRequired' });
-  assert.equal(dialogs.length, 1, 'a background retry never presents the permission dialog');
+test('cloud AI is on by default for everyone and never shows a dialog', async () => {
+  const { cloud } = cloudAIHarness('android');
+  assert.equal(await cloud.getCloudAIEnabled(), true);
+  assert.equal(await cloud.isCloudAIAllowed(), true);
+  const check = await cloud.requireCloudAI();
+  assert.doesNotThrow(check);
+  const headers = await cloud.authorizeVaultoAIRequest();
+  assert.equal(headers()['X-Vaulto-AI-Provider'], 'vaulto_local');
+  // The module does not even import the dialog any more.
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src/services/cloudAIConsent.ts'), 'utf8');
+  assert.equal(source.includes('appAlert'), false);
+  assert.equal(source.includes('window.confirm'), false);
 });
 
-test('the "Transcribing…" pill is told while the permission question is on screen', async () => {
-  const { consent, dialogs } = cloudConsentHarness('android');
-  const seen = [];
-  const unsubscribe = consent.subscribeCloudAIConsentPrompt(open => seen.push(open));
-  assert.equal(consent.isCloudAIConsentPromptOpen(), false);
-  const asked = consent.requireCloudAIConsent();
-  await flushDialogs();
-  assert.equal(consent.isCloudAIConsentPromptOpen(), true);
-  dialogs[0][2][1].onPress();
-  await asked;
-  assert.equal(consent.isCloudAIConsentPromptOpen(), false);
-  // A dismissal after the answer changes nothing.
-  dialogs[0][3].onDismiss();
-  assert.deepEqual(seen, [true, false]);
+test('an old "Allow cloud AI?" answer or reset changes nothing: still on', async () => {
+  // Someone who pressed Cancel or reset the permission before has no stored grant.
+  const { cloud } = cloudAIHarness('android', 'vaulto_local', { vaulto_cloud_ai_consent_v2: '[]' });
+  assert.equal(await cloud.isCloudAIAllowed(), true);
+  await cloud.requireCloudAI();
+});
+
+test('switched off in Settings: refused without asking the server, also for checks already passed', async () => {
+  const { cloud, lookups, store } = cloudAIHarness('android');
+  const passed = await cloud.requireCloudAI();
+  await cloud.setCloudAIEnabled(false);
+  assert.equal(store.get('vaulto_cloud_ai_disabled_v1'), 'true');
+  assert.throws(passed, { name: 'CloudAIDisabled' });
+  assert.equal(await cloud.isCloudAIAllowed(), false);
+  await assert.rejects(cloud.requireCloudAI(), { name: 'CloudAIDisabled' });
+  await assert.rejects(cloud.authorizeVaultoAIRequest(), { name: 'CloudAIDisabled' });
+  assert.equal(lookups.count, 0, 'nothing is asked of the server while off');
+  // Read back after a restart.
+  const restarted = cloudAIHarness('android', 'vaulto_local', Object.fromEntries(store));
+  assert.equal(await restarted.cloud.getCloudAIEnabled(), false);
+});
+
+test('switching it back on announces it, so waiting recordings go at once', async () => {
+  const { cloud, store } = cloudAIHarness('android', 'vaulto_local', { vaulto_cloud_ai_disabled_v1: 'true' });
+  const heard = [];
+  const unsubscribe = cloud.subscribeCloudAIEnabled(() => heard.push(1));
+  await cloud.setCloudAIEnabled(false);
+  assert.equal(heard.length, 0, 'turning it off announces nothing');
+  await cloud.setCloudAIEnabled(true);
+  assert.equal(heard.length, 1);
+  assert.equal(store.has('vaulto_cloud_ai_disabled_v1'), false);
+  assert.equal(await cloud.isCloudAIAllowed(), true);
   unsubscribe();
 });
 
-test('custom destinations get their own grants and reset invalidates existing permission checks', async () => {
-  const { consent, dialogs } = cloudConsentHarness('android');
-  const host = consent.requireCloudAIConsent();
-  await flushDialogs();
-  dialogs[0][2][1].onPress();
-  const checkHost = await host;
-  assert.doesNotThrow(checkHost);
-
-  const custom = consent.requireCloudAIConsent('https://example.test/api');
-  await flushDialogs();
-  assert.match(dialogs[1][1], /https:\/\/example\.test/);
-  dialogs[1][2][1].onPress();
-  await custom;
-  await consent.requireCloudAIConsent(undefined, false);
-  await assert.rejects(consent.requireCloudAIConsent('https://other.test/api', false), { name: 'CloudAIConsentRequired' });
-
-  const reset = consent.resetCloudAIConsent();
-  assert.throws(checkHost, { name: 'CloudAIConsentRequired' });
-  await reset;
-  await assert.rejects(consent.requireCloudAIConsent('https://example.test/api', false), { name: 'CloudAIConsentRequired' });
-});
-
-test('the stored permission is read on the phone only, and a new grant is announced', async () => {
-  const { consent, dialogs } = cloudConsentHarness('android', 'openai');
-  const granted = [];
-  const unsubscribe = consent.subscribeCloudAIConsentGranted(() => granted.push(1));
-  // Nothing stored: no dialog, no request (the harness fetch is never called by this check).
-  assert.equal(await consent.hasStoredCloudAIConsent(), false);
-  assert.equal(dialogs.length, 0);
-  // A background check that is refused announces nothing.
-  await assert.rejects(consent.requireCloudAIConsent(undefined, false, 'openai'), { name: 'CloudAIConsentRequired' });
-  assert.equal(granted.length, 0);
-
-  const asked = consent.authorizeVaultoAIRequest();
-  await flushDialogs();
-  dialogs[0][2][1].onPress();
-  await asked;
-  assert.equal(granted.length, 1, 'wherever it was given, the waiting recordings hear of it');
-  assert.equal(await consent.hasStoredCloudAIConsent(), true);
-  // A custom server needs its own grant.
-  assert.equal(await consent.hasStoredCloudAIConsent('https://example.test/api'), false);
-  const custom = consent.requireCloudAIConsent('https://example.test/api');
-  await flushDialogs();
-  dialogs[1][2][1].onPress();
-  await custom;
-  assert.equal(await consent.hasStoredCloudAIConsent('https://example.test/v2'), true);
-  assert.equal(granted.length, 2);
-
-  await consent.resetCloudAIConsent();
-  assert.equal(await consent.hasStoredCloudAIConsent(), false);
-  unsubscribe();
+test('custom servers: any usable address on Android, never on iOS, no dialog either way', async () => {
+  const android = cloudAIHarness('android').cloud;
+  assert.equal(await android.isCloudAIAllowed('https://example.test/api'), true);
+  await android.requireCloudAI('https://example.test/api');
+  assert.equal(await android.isCloudAIAllowed('https://user:pw@example.test/api'), false);
+  assert.equal(await android.isCloudAIAllowed('ftp://example.test'), false);
+  await assert.rejects(android.requireCloudAI('not a url'), { name: 'CloudAIDisabled' });
+  const ios = cloudAIHarness('ios', 'openai').cloud;
+  await assert.rejects(ios.requireCloudAI('https://other.test'), { name: 'CloudAIDisabled' });
+  // Vaulto's own server names its provider on iOS too, without asking.
+  assert.equal((await ios.authorizeVaultoAIRequest())()['X-Vaulto-AI-Provider'], 'openai');
 });
 
 test('an unreachable provider check falls back to the downloaded speech model', async () => {
@@ -894,63 +887,39 @@ test('an unreachable provider check falls back to the downloaded speech model', 
   assert.equal(local.calls.cloud, 0);
 });
 
-test('denied consent blocks audio uploads and preserves available local transcription', async () => {
-  const denied = transcription({ denyCloudConsent: true });
+test('cloud AI off blocks audio uploads and preserves available local transcription', async () => {
+  const denied = transcription({ cloudOff: true });
   const rejected = await denied.service.transcribeAudio('file://recording.m4a');
-  assert.equal(rejected.errorKind, 'cloudConsent');
+  assert.equal(rejected.errorKind, 'cloudOff');
   assert.equal(denied.calls.cloud, 0);
 
-  const local = transcription({ denyCloudConsent: true, downloaded: true });
+  const local = transcription({ cloudOff: true, downloaded: true });
   const transcript = await local.service.transcribeAudio('file://recording.m4a');
   assert.equal(transcript.text, 'Local transcript');
   assert.equal(local.calls.cloud, 0);
 });
 
-test('iOS asks before sending to OpenAI and ties requests to that answer', async () => {
-  const external = cloudConsentHarness('ios', 'openai');
-  const asked = external.consent.authorizeVaultoAIRequest();
-  await flushDialogs();
-  assert.equal(external.dialogs.length, 1);
-  assert.match(external.dialogs[0][1], /OpenAI/);
-  external.dialogs[0][2][1].onPress();
-  assert.equal((await asked)()['X-Vaulto-AI-Provider'], 'openai');
-  // A custom server is still never allowed on iOS.
-  await assert.rejects(external.consent.requireCloudAIConsent('https://other.test'));
-
-  const refused = cloudConsentHarness('ios', 'openai');
-  const declined = refused.consent.authorizeVaultoAIRequest();
-  await flushDialogs();
-  refused.dialogs[0][2][0].onPress();
-  await assert.rejects(declined, { name: 'CloudAIConsentRequired' });
-});
-
 test('the provider is asked ahead once and reused; a 412 makes the next request ask again', async () => {
-  const run = cloudConsentHarness('android', 'vaulto_local');
-  run.consent.prefetchCloudAIProvider();
-  const first = run.consent.authorizeVaultoAIRequest(false).catch((error) => error);
-  const second = run.consent.authorizeVaultoAIRequest(false).catch((error) => error);
+  const run = cloudAIHarness('android', 'vaulto_local');
+  run.cloud.prefetchCloudAIProvider();
+  const first = run.cloud.authorizeVaultoAIRequest().catch((error) => error);
+  const second = run.cloud.authorizeVaultoAIRequest().catch((error) => error);
   await Promise.all([first, second]);
   assert.equal(run.lookups.count, 1, 'the prefetch is joined, not repeated');
-  await run.consent.authorizeVaultoAIRequest(false).catch(() => undefined);
+  await run.cloud.authorizeVaultoAIRequest().catch(() => undefined);
   assert.equal(run.lookups.count, 1, 'reused while fresh');
-  run.consent.forgetCloudAIProvider();
-  await run.consent.authorizeVaultoAIRequest(false).catch(() => undefined);
+  run.cloud.forgetCloudAIProvider();
+  await run.cloud.authorizeVaultoAIRequest().catch(() => undefined);
   assert.equal(run.lookups.count, 2);
 });
 
-test('an unknown provider sends nothing and asks nothing', async () => {
-  const unknown = cloudConsentHarness('ios', 'something_else');
-  await assert.rejects(unknown.consent.authorizeVaultoAIRequest(), { name: 'CloudAIProviderUnavailable' });
-  assert.equal(unknown.dialogs.length, 0);
+test('an unknown provider sends nothing', async () => {
+  const unknown = cloudAIHarness('ios', 'something_else');
+  await assert.rejects(unknown.cloud.authorizeVaultoAIRequest(), { name: 'CloudAIProviderUnavailable' });
 });
 
 test('iOS sends content when discovery confirms the Vaulto server provider', async () => {
-
-  const own = cloudConsentHarness();
-  const request = own.consent.authorizeVaultoAIRequest();
-  await flushDialogs();
-  assert.match(own.dialogs[0][1], /vaulto/);
-  own.dialogs[0][2][1].onPress();
-  const headers = await request;
+  const own = cloudAIHarness();
+  const headers = await own.cloud.authorizeVaultoAIRequest();
   assert.equal(headers()['X-Vaulto-AI-Provider'], 'vaulto_local');
 });

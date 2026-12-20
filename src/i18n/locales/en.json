@@ -1,25 +1,13 @@
 {
-  "cloudAIConsent": {
-    "title": "Allow cloud AI?",
-    "allow": "Allow cloud AI",
-    "cancel": "Cancel",
-    "declined": "Cloud AI permission required.",
-    "vaulto": "Vaulto sends the audio or text needed for this feature to Vaulto servers for transcription or text processing. Vaulto runs the AI models on its own servers. You can reset this permission in Settings.",
-    "openai": "Vaulto AI cloud transcription: the app sends the needed recordings, transcripts, note text and requests to Vaulto servers to transcribe audio or process text. You can reset this permission in Settings.",
-    "custom": "Vaulto sends recordings or note text and prompts to {{provider}} when you use its cloud AI features. This lets the provider transcribe audio or process text. You can reset this permission in Settings.",
-    "reset": "Reset cloud AI permission",
-    "resetDone": "Cloud AI permission reset",
-    "resetFailed": "Could not reset cloud AI permission",
-    "refused": {
-      "title": "Recording saved",
-      "message": "Nothing was sent to the cloud. The recording is saved on this phone; you can get its text later from the note.",
-      "audioOnly": "Keep audio only",
-      "audioOnlyToast": "Saved · audio only",
-      "download": "Transcribe on this phone · download {{size}}"
-    },
-    "resetConfirmTitle": "Reset cloud AI permission?",
-    "resetConfirmMessage": "Nothing is deleted. The next time a recording or note needs cloud AI, Vaulto will ask for your permission again before sending anything.",
-    "resetConfirmAction": "Reset"
+  "cloudAI": {
+    "toggle": "Cloud AI",
+    "onDesc": "Recordings and note text are processed on Vaulto servers",
+    "offDesc": "Off · nothing is sent to the cloud for transcription or AI",
+    "offError": "Cloud AI is off in Settings.",
+    "offSaved": "Saved as audio · cloud AI is off in Settings",
+    "customUnusable": "This server address cannot be used for cloud AI.",
+    "turnOn": "Turn on cloud AI",
+    "unavailable": "Could not verify the cloud AI provider. Try again later."
   },
   "common": {
     "settings": "Settings",
@@ -582,10 +570,6 @@
     "improvement": "Improvement",
     "textCopied": "Text copied to clipboard",
     "markdownCopied": "Markdown copied to clipboard",
-    "privateProtectionTitle": "Private note protection",
-    "privateProtectionDesc": "AI processing can send note text to an external service. Allow for this private note?",
-    "allowOnce": "Allow once",
-    "alwaysAllowPrivate": "Always allow for private notes",
     "localOnlyWarningTitle": "Local-only note",
     "localOnlyWarningDesc": "This note will not sync, and it cannot be recovered after app reinstall or device loss.",
     "doNotShowAgain": "Do not show again",
@@ -1719,7 +1703,7 @@
       "needsModel": "The recording is saved. This note is transcribed only on this phone: download the speech model to get its text.",
       "queued": "The recording is saved. Its text isn’t ready yet.",
       "awaitingNote": "The text of the recording is ready but hasn’t been added yet. Tap Retry to add it.",
-      "audioOnly": "The recording is saved on this phone without text: nothing was sent to the cloud. You can transcribe it here on the phone or allow cloud AI."
+      "cloudOff": "Cloud AI is off in Settings. The recording is saved on this phone without text."
     },
     "retry": "Retry",
     "onDevice": "Transcribe on this phone"
@@ -1754,7 +1738,7 @@
     "voiceUnavailableTitle": "Voice input is not available",
     "voiceUnavailableText": "Use the microphone on your keyboard to dictate the description.",
     "errorInvalid": "The AI could not turn this into a widget. Try other words or pick a template.",
-    "errorConsent": "Creating a widget in words needs cloud AI permission. You can still use a template.",
+    "errorCloudOff": "Cloud AI is off in Settings. You can still use a template.",
     "errorFailed": "Could not create the widget.",
     "tryOnDevice": "Try with the AI on this phone",
     "sizeGrown": "Made bigger so everything fits.",

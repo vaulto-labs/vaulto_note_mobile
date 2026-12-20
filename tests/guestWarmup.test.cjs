@@ -94,16 +94,16 @@ function firstRecording({ session = { ms: 200, ok: true }, profile = null, token
         '../utils/limitEvents': { onLimitReached: { emit: () => {} } },
         '../utils/aiLimitState': { clearAiLimit: () => {}, isLlmLimitReason: () => false, markAiLimitReached: () => {} },
         './cloudAIConsent': {
-            CloudAIConsentRequired: class extends Error {},
+            CloudAIDisabled: class extends Error {},
             CloudAIProviderUnavailable: class extends Error {},
-            requireCloudAIConsent: async () => () => {},
+            requireCloudAI: async () => () => {},
             authorizeVaultoAIRequest: async () => {
                 counts.authorize += 1;
-                events.push('consent:asked');
+                events.push('provider:asked');
                 return () => ({ 'X-Vaulto-AI-Provider': counts.forget ? 'vaulto_local' : 'openai' });
             },
             forgetCloudAIProvider: () => { counts.forget += 1; },
-            hasStoredCloudAIConsent: async () => true,
+            isCloudAIAllowed: async () => true,
         },
         './heardLanguages': { noteHeardSpeech: async () => {}, getHeardLanguages: async () => [], phoneLocaleTags: () => [] },
         '../utils/speechLanguage': { knownLanguages: () => [], misheardLanguage: () => '', retryLanguage: () => '' },
@@ -139,14 +139,14 @@ test('a recording finished before the guest session joins the attempt on its way
     assert.equal(run.counts.starts, 1, 'one attempt, joined, not a second one');
     assert.ok(elapsed < 1500, `waited ${elapsed} ms (the old loop polled every 500 ms)`);
     assert.equal(await launch, true);
-    assert.deepEqual(run.events, ['session:start', 'consent:asked', 'session:ready', 'upload:guest-token:openai']);
+    assert.deepEqual(run.events, ['session:start', 'provider:asked', 'session:ready', 'upload:guest-token:openai']);
 });
 
-test('the cloud consent question does not wait for the guest session', async () => {
+test('the provider lookup does not wait for the guest session', async () => {
     const run = firstRecording({ session: { ms: 400, ok: true } });
     const pending = run.service.transcribeAudio('file:///cache/first.m4a');
     await sleep(50);
-    assert.ok(run.events.includes('consent:asked'), 'asked while the session is still on its way');
+    assert.ok(run.events.includes('provider:asked'), 'asked while the session is still on its way');
     assert.ok(!run.events.includes('session:ready'));
     assert.equal((await pending).success, true);
 });

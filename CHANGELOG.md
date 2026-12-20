@@ -22,7 +22,7 @@
 - Turning on "Work without internet" also offers transcription alone (about 190 MB) next to the full download.
 
 ### Changed
-- Cancel on "Allow cloud AI?" is a choice, not an error: transcribe on this phone (downloading the speech model at once if needed), allow cloud AI, or keep audio only. Such a recording is never sent to the cloud without asking again; one that only waits for the permission says so and goes as soon as it is given.
+- No more "Allow cloud AI?" questions: recordings and AI features use the Vaulto cloud right away, for guests, free and Pro alike. Settings → Voice & AI → "Cloud AI" turns it off (it replaces "Reset cloud AI permission"); then the phone's models are used if downloaded, otherwise the recording is saved as audio and goes once cloud AI is back on. Recordings that waited for the old question are transcribed on their own. Protected notes still never leave the phone.
 - Android: a long transcription on the phone, or a long upload, keeps going when you leave the app, with a "Transcribing note… N%" notification; work Android stopped resumes in the background when you come back.
 - Recording always starts at once: an on-device transcription pauses for it and finishes afterwards; a nearly finished one keeps its text.
 - The first recording asks only for the microphone. Notifications are asked when you set a task reminder or turn on the weekly summary, with a short reason first.

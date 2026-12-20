@@ -33,12 +33,12 @@ const no = async () => false;
 
 test('uploads first only for cloud text that asks nothing on the way', async () => {
     const base = { transcribe: true, meeting: false, protectedNote: false };
-    const checks = { onDevice: no, consentWithoutPrompt: yes, offline: no };
+    const checks = { onDevice: no, cloudAllowed: yes, offline: no };
     assert.equal(await decideUploadBeforeEncrypt(base, checks), true);
     assert.equal(await decideUploadBeforeEncrypt({ ...base, transcribe: false }, checks), false);
     assert.equal(await decideUploadBeforeEncrypt({ ...base, meeting: true }, checks), false);
     assert.equal(await decideUploadBeforeEncrypt(base, { ...checks, onDevice: yes }), false);
-    assert.equal(await decideUploadBeforeEncrypt(base, { ...checks, consentWithoutPrompt: no }), false);
+    assert.equal(await decideUploadBeforeEncrypt(base, { ...checks, cloudAllowed: no }), false);
     assert.equal(await decideUploadBeforeEncrypt(base, { ...checks, offline: yes }), false);
     // A check that fails keeps the old, safe order.
     assert.equal(await decideUploadBeforeEncrypt(base, { ...checks, offline: async () => { throw new Error('probe'); } }), false);
@@ -48,7 +48,7 @@ test('a protected note is never asked about the cloud (its refusal would show)',
     const asked = [];
     const checks = {
         onDevice: async () => { asked.push('onDevice'); return false; },
-        consentWithoutPrompt: async () => { asked.push('consent'); return true; },
+        cloudAllowed: async () => { asked.push('consent'); return true; },
         offline: async () => { asked.push('offline'); return false; },
     };
     assert.equal(await decideUploadBeforeEncrypt({ transcribe: true, meeting: false, protectedNote: true }, checks), false);

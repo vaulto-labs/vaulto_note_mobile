@@ -332,12 +332,21 @@ test('recovery key warning exists in every language', () => {
     assertInEveryLocale(['settings.recovery.confirmTitle', 'settings.recovery.confirmNoLock', 'settings.recovery.confirmShow']);
 });
 
-test('cloud AI permission reset is explained before it happens, in every language', () => {
-    assertInEveryLocale(['cloudAIConsent.resetConfirmTitle', 'cloudAIConsent.resetConfirmMessage', 'cloudAIConsent.resetConfirmAction']);
-    const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/screens/SettingsScreen.tsx'), 'utf8');
-    const confirm = src.indexOf("'cloudAIConsent.resetConfirmTitle'");
-    const reset = src.indexOf('resetCloudAIConsent()');
-    assert.ok(confirm > 0 && reset > confirm, 'the reset runs only from the confirmation');
+test('the Cloud AI switch replaces the permission reset, in every language', () => {
+    assertInEveryLocale(['cloudAI.toggle', 'cloudAI.onDesc', 'cloudAI.offDesc', 'cloudAI.offError', 'cloudAI.offSaved', 'cloudAI.turnOn', 'recordingStatus.note.cloudOff', 'widgets.errorCloudOff']);
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const settings = fs.readFileSync(path.join(__dirname, '../src/screens/SettingsScreen.tsx'), 'utf8');
+    assert.ok(settings.includes("t('cloudAI.toggle', 'Cloud AI')"));
+    assert.ok(!settings.includes('resetCloudAIConsent'), 'no "Reset cloud AI permission" row');
+    // No question about the cloud is left anywhere in the app's texts.
+    for (const file of fs.readdirSync(path.join(__dirname, '../src/i18n/locales'))) {
+        const locale = JSON.parse(fs.readFileSync(path.join(__dirname, '../src/i18n/locales', file), 'utf8'));
+        assert.equal(locale.cloudAIConsent, undefined, file);
+        for (const key of ['privateProtectionTitle', 'privateProtectionDesc', 'allowOnce', 'alwaysAllowPrivate']) {
+            assert.equal(locale.edit[key], undefined, `${file}: edit.${key}`);
+        }
+    }
 });
 
 test('voice card length comes from stored metadata, the recording row filling in', () => {

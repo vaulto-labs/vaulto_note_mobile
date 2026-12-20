@@ -387,8 +387,8 @@ test('the next wake is the earliest pause of a recording that may still go', () 
 test('an attempt: done, later (network), or left for the person', () => {
     const base = { success: false, networkError: false, offline: false, limitOrAuth: false };
     assert.deepEqual(classifyAttempt({ ...base, success: true }), { kind: 'done' });
-    // No permission (one stored for another provider): it waits as audio only, and the pass ends.
-    assert.deepEqual(classifyAttempt({ ...base, cloudConsentMissing: true }), { kind: 'failed', failure: 'consent', stopPass: true });
+    // Cloud AI switched off meanwhile: it waits as audio only, and the pass ends.
+    assert.deepEqual(classifyAttempt({ ...base, cloudOff: true }), { kind: 'failed', failure: 'consent', stopPass: true });
     assert.deepEqual(classifyAttempt({ ...base, limitOrAuth: true }), { kind: 'failed', failure: 'limit', stopPass: true });
     assert.deepEqual(classifyAttempt({ ...base, networkError: true, offline: true }), { kind: 'later', failure: 'offline', stopPass: true });
     assert.deepEqual(classifyAttempt({ ...base, networkError: true }), { kind: 'later', failure: 'network', stopPass: true });
@@ -677,36 +677,27 @@ test('writes to one note wait for each other, other notes do not, a failure does
 });
 
 test('the background never sends audio for, nor writes into, a note this phone cannot read', async () => {
-    const allowed = async () => true;
     const readable = { title: 'Shopping', content: 'milk', storage_scope: 'sync', privacy: 'normal' };
-    assert.equal(await backgroundMayWriteNote(readable, allowed), true);
+    assert.equal(await backgroundMayWriteNote(readable), true);
     // Decrypted with the wrong key: the placeholder, while the real ciphertext is still in the database.
-    assert.equal(await backgroundMayWriteNote({ ...readable, title: '[Encrypted]', content: '[Encrypted]' }, allowed), false);
-    assert.equal(await backgroundMayWriteNote({ ...readable, content: '[Encrypted]' }, allowed), false);
-    assert.equal(await backgroundMayWriteNote({ ...readable, title: '[Encrypted]' }, allowed), false);
+    assert.equal(await backgroundMayWriteNote({ ...readable, title: '[Encrypted]', content: '[Encrypted]' }), false);
+    assert.equal(await backgroundMayWriteNote({ ...readable, content: '[Encrypted]' }), false);
+    assert.equal(await backgroundMayWriteNote({ ...readable, title: '[Encrypted]' }), false);
     // The other checks stay.
     for (const patch of [{ deleted: true }, { locked: true }, { is_protected: true }, { privacy: 'hidden' }]) {
-        assert.equal(await backgroundMayWriteNote({ ...readable, ...patch }, allowed), false, JSON.stringify(patch));
+        assert.equal(await backgroundMayWriteNote({ ...readable, ...patch }), false, JSON.stringify(patch));
     }
-    // On the phone: protected and private notes are fine (nothing leaves it, no "allow AI" asked)…
-    let askedOnDevice = 0;
-    const deniedOnDevice = async () => { askedOnDevice += 1; return false; };
-    assert.equal(await backgroundMayWriteNote({ ...readable, is_protected: true }, deniedOnDevice, 'device'), true);
-    assert.equal(await backgroundMayWriteNote({ ...readable, storage_scope: 'local_only' }, deniedOnDevice, 'device'), true);
-    assert.equal(askedOnDevice, 0);
+    // On the phone: protected and private notes are fine (nothing leaves it)…
+    assert.equal(await backgroundMayWriteNote({ ...readable, is_protected: true }, 'device'), true);
+    assert.equal(await backgroundMayWriteNote({ ...readable, storage_scope: 'local_only' }, 'device'), true);
     // …never deleted, locked, hidden or unreadable ones.
     for (const patch of [{ deleted: true }, { locked: true }, { privacy: 'hidden' }, { content: '[Encrypted]' }]) {
-        assert.equal(await backgroundMayWriteNote({ ...readable, ...patch }, allowed, 'device'), false, JSON.stringify(patch));
+        assert.equal(await backgroundMayWriteNote({ ...readable, ...patch }, 'device'), false, JSON.stringify(patch));
     }
-    assert.equal(await backgroundMayWriteNote(null, allowed, 'device'), false);
-    assert.equal(await backgroundMayWriteNote(null, allowed), false);
-    let asked = 0;
-    const denied = async () => { asked += 1; return false; };
-    assert.equal(await backgroundMayWriteNote({ ...readable, storage_scope: 'local_only' }, denied), false);
-    assert.equal(await backgroundMayWriteNote({ ...readable, storage_scope: 'local_only' }, allowed), true);
-    // "Allow AI" is asked only for private notes.
-    assert.equal(await backgroundMayWriteNote(readable, denied), true);
-    assert.equal(asked, 1);
+    assert.equal(await backgroundMayWriteNote(null, 'device'), false);
+    assert.equal(await backgroundMayWriteNote(null), false);
+    // A private ("only on this device") note goes to the cloud like any other: nothing is asked.
+    assert.equal(await backgroundMayWriteNote({ ...readable, storage_scope: 'local_only' }), true);
 });
 
 test('a write queued for a note from inside its own running write is refused, not stuck forever', async () => {
@@ -872,5 +863,5 @@ test('a transcription that failed on the network is queued so the timer retries 
     const serverError = { success: false, text: '', error: 'Transcription request failed (500)', httpStatus: 500 };
     assert.equal(failureOf(serverError), 'error');
     assert.equal(isBackgroundRetryable(job(failureOf(serverError))), false);
-    assert.equal(failureOf({ success: false, text: '', error: 'Cloud AI permission required.', errorKind: 'cloudConsent' }), 'error');
+    assert.equal(failureOf({ success: false, text: '', error: 'Cloud AI is off in Settings.', errorKind: 'cloudOff' }), 'error');
 });

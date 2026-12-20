@@ -1,25 +1,13 @@
 {
-  "cloudAIConsent": {
-    "title": "Cloud-KI erlauben?",
-    "allow": "Cloud-KI erlauben",
-    "cancel": "Abbrechen",
-    "declined": "Für Cloud-KI ist deine Zustimmung erforderlich.",
-    "vaulto": "Vaulto sendet die für diese Funktion benötigten Audioaufnahmen oder Texte zur Verarbeitung an seine eigenen Server. Dort betreibt Vaulto die KI-Modelle. Du kannst die Erlaubnis in den Einstellungen zurücksetzen.",
-    "openai": "Cloud-Transkription von Vaulto AI: Die App sendet die benötigten Aufnahmen, Transkripte, Notiztexte und Anfragen an die Server von Vaulto, um Audio zu transkribieren oder Text zu verarbeiten. Du kannst die Erlaubnis in den Einstellungen zurücksetzen.",
-    "custom": "Die Cloud-KI sendet Aufnahmen oder Notiztexte und Anfragen an {{provider}}, um Audio zu transkribieren oder Text zu verarbeiten. Du kannst die Erlaubnis in den Einstellungen zurücksetzen.",
-    "reset": "Erlaubnis für Cloud-KI zurücksetzen",
-    "resetDone": "Erlaubnis für Cloud-KI zurückgesetzt",
-    "resetFailed": "Erlaubnis für Cloud-KI konnte nicht zurückgesetzt werden",
-    "refused": {
-      "title": "Aufnahme gespeichert",
-      "message": "Es wurde nichts in die Cloud gesendet. Die Aufnahme ist auf diesem Telefon gespeichert; den Text kannst du später in der Notiz erhalten.",
-      "audioOnly": "Nur Audio behalten",
-      "audioOnlyToast": "Gespeichert · nur Audio",
-      "download": "Auf diesem Telefon transkribieren · {{size}} laden"
-    },
-    "resetConfirmTitle": "Cloud-KI-Erlaubnis zurücksetzen?",
-    "resetConfirmMessage": "Es wird nichts gelöscht. Wenn eine Aufnahme oder Notiz das nächste Mal Cloud-KI braucht, fragt Vaulto erneut um Erlaubnis, bevor etwas gesendet wird.",
-    "resetConfirmAction": "Zurücksetzen"
+  "cloudAI": {
+    "toggle": "Cloud-KI",
+    "onDesc": "Aufnahmen und Notiztext werden auf Vaulto-Servern verarbeitet",
+    "offDesc": "Aus · nichts wird für Transkription oder KI in die Cloud gesendet",
+    "offError": "Cloud-KI ist in den Einstellungen ausgeschaltet.",
+    "offSaved": "Als Audio gespeichert · Cloud-KI ist in den Einstellungen aus",
+    "customUnusable": "Diese Serveradresse kann nicht für Cloud-KI verwendet werden.",
+    "turnOn": "Cloud-KI einschalten",
+    "unavailable": "Der Cloud-KI-Anbieter konnte nicht geprüft werden. Versuche es später erneut."
   },
   "common": {
     "settings": "Einstellungen",
@@ -582,10 +570,6 @@
     "improvement": "Verbesserung",
     "textCopied": "Text in die Zwischenablage kopiert",
     "markdownCopied": "Markdown in die Zwischenablage kopiert",
-    "privateProtectionTitle": "Schutz privater Notizen",
-    "privateProtectionDesc": "Die KI-Verarbeitung kann den Notiztext an einen externen Dienst senden. Für diese private Notiz erlauben?",
-    "allowOnce": "Einmal erlauben",
-    "alwaysAllowPrivate": "Für private Notizen immer erlauben",
     "localOnlyWarningTitle": "Nur lokale Notiz",
     "localOnlyWarningDesc": "Diese Notiz wird nicht synchronisiert und kann nach einer Neuinstallation der App oder Verlust des Geräts nicht wiederhergestellt werden.",
     "doNotShowAgain": "Nicht mehr anzeigen",
@@ -1716,7 +1700,7 @@
       "needsModel": "Die Aufnahme ist gespeichert. Diese Notiz wird nur auf diesem Telefon transkribiert: Lade das Sprachmodell, um den Text zu erhalten.",
       "queued": "Die Aufnahme ist gespeichert. Der Text ist noch nicht fertig.",
       "awaitingNote": "Der Text der Aufnahme ist fertig, aber noch nicht eingefügt. Tippe auf „Erneut versuchen“, um ihn einzufügen.",
-      "audioOnly": "Die Aufnahme ist ohne Text auf diesem Telefon gespeichert: Es wurde nichts in die Cloud gesendet. Du kannst sie hier auf dem Telefon transkribieren oder Cloud-KI erlauben."
+      "cloudOff": "Cloud-KI ist in den Einstellungen ausgeschaltet. Die Aufnahme ist ohne Text auf diesem Telefon gespeichert."
     },
     "retry": "Erneut versuchen",
     "onDevice": "Auf diesem Telefon transkribieren"
@@ -1751,7 +1735,7 @@
     "voiceUnavailableTitle": "Spracheingabe nicht verfügbar",
     "voiceUnavailableText": "Nutze das Mikrofon deiner Tastatur, um die Beschreibung zu diktieren.",
     "errorInvalid": "Die KI konnte daraus kein Widget machen. Versuche andere Worte oder wähle eine Vorlage.",
-    "errorConsent": "Ein Widget in Worten zu erstellen braucht die Erlaubnis für Cloud-KI. Vorlagen gehen auch ohne.",
+    "errorCloudOff": "Cloud-KI ist in den Einstellungen ausgeschaltet. Du kannst trotzdem eine Vorlage verwenden.",
     "errorFailed": "Widget konnte nicht erstellt werden.",
     "tryOnDevice": "Mit der KI auf diesem Telefon versuchen",
     "sizeGrown": "Vergrößert, damit alles passt.",

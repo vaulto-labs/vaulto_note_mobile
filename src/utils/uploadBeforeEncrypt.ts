@@ -12,9 +12,9 @@
  * the request has been handed to the network layer, the native side does the
  * upload and the encryption runs in parallel.
  *
- * Only for a request that asks nothing on the way: cloud consent already
- * given, online, not a protected note, not the phone's model, not a meeting.
- * Everything else keeps the old order (stored, queued, then asked).
+ * Only for a plain cloud request: cloud AI on in Settings, online, not a
+ * protected note, not the phone's model, not a meeting. Everything else keeps
+ * the old order (stored, queued, then transcribed).
  *
  * The plain file may go only once both are over, and only if the encrypted
  * copy was written. Otherwise it is all that is left of the recording.
@@ -33,9 +33,8 @@
 
 /**
  * Whether the upload can start before the recording is stored. The checks run
- * one by one and stop at the first "no": the consent check runs only for a
- * note that may go to the cloud at all (for a protected one it would show its
- * refusal). A check that fails means "no": the old order is always safe.
+ * one by one and stop at the first "no". A check that fails means "no": the
+ * old order is always safe.
  */
 export const decideUploadBeforeEncrypt = async (
     facts: {
@@ -49,15 +48,15 @@ export const decideUploadBeforeEncrypt = async (
     checks: {
         /** The phone's model transcribes (chosen, or offline with the model ready). */
         onDevice: () => Promise<boolean>;
-        /** Cloud consent already given, and no "private note" question to ask. */
-        consentWithoutPrompt: () => Promise<boolean>;
+        /** "Cloud AI" is on in Settings (services/cloudAIConsent). */
+        cloudAllowed: () => Promise<boolean>;
         offline: () => Promise<boolean>;
     },
 ): Promise<boolean> => {
     if (!facts.transcribe || facts.meeting || facts.protectedNote) return false;
     try {
         if (await checks.onDevice()) return false;
-        if (!(await checks.consentWithoutPrompt())) return false;
+        if (!(await checks.cloudAllowed())) return false;
         return !(await checks.offline());
     } catch {
         return false;

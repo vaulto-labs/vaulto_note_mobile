@@ -24,7 +24,7 @@ import {
     questionLanguage,
 } from '../utils/localAsk';
 import { getEffectiveAIProvider } from './effectiveProvider';
-import { authorizeVaultoAIRequest, forgetCloudAIProvider, requireCloudAIConsent } from './cloudAIConsent';
+import { authorizeVaultoAIRequest, forgetCloudAIProvider, requireCloudAI } from './cloudAIConsent';
 
 const BACKEND_IMPROVE_URL = `${API_URL}/ai/improve`;
 const AI_PROMPTS_STORAGE_KEY = 'vaulto_ai_prompts_v1';
@@ -311,8 +311,8 @@ async function requestImprovement(text: string, option: AIImprovementOption): Pr
             requestBody.response_format = { type: 'json_object' };
         }
 
-        const assertConsent = await requireCloudAIConsent(baseUrl || DEFAULT_OPENAI_BASE_URL);
-        assertConsent();
+        const assertCloud = await requireCloudAI(baseUrl || DEFAULT_OPENAI_BASE_URL);
+        assertCloud();
         const response = await fetch(chatUrl, {
             method: 'POST',
             headers: {
@@ -506,8 +506,8 @@ async function runInstruction(
         ],
     };
     if (modelSupportsTemperature(model)) body.temperature = 0.2;
-    const assertConsent = await requireCloudAIConsent(baseUrl || DEFAULT_OPENAI_BASE_URL);
-    assertConsent();
+    const assertCloud = await requireCloudAI(baseUrl || DEFAULT_OPENAI_BASE_URL);
+    assertCloud();
     const response = await fetch(buildOpenAICompatibleUrl(baseUrl || DEFAULT_OPENAI_BASE_URL, '/chat/completions'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },

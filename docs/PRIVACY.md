@@ -8,7 +8,7 @@ This describes the mobile implementation at source version 1.0.89. It is not an 
 | --- | --- | --- |
 | On-device transcription | Downloaded Whisper model processes audio on the phone | Model acquisition needs a network connection; transcription itself is local |
 | On-device AI | Downloaded Qwen model processes the selected notes on the phone | Model acquisition needs a network connection; inference itself is local |
-| Cloud transcription / AI | Selected audio or text is sent for server processing | HTTPS protects transport; the processing service needs readable content |
+| Cloud transcription / AI | On by default: recordings are transcribed in the Vaulto cloud and AI features send the selected text there. It can be turned off in Settings → Voice & AI → Cloud AI; the app does not ask before each use | HTTPS protects transport; the processing service needs readable content. Protected notes are never sent |
 | Local note storage | Titles, contents, and transcriptions are encrypted before database storage | App-managed encryption; this is not a claim that every filesystem byte or recording cache is encrypted |
 | End-to-end encrypted sync | The client encrypts note payloads with its sync key | Ciphertext is uploaded while the account is in E2EE mode; account/sync metadata still exists |
 | Guest session / billing / login | Services provision guest quotas, accounts, or purchases | These can contact services even when the chosen inference model is local |
@@ -18,6 +18,7 @@ This describes the mobile implementation at source version 1.0.89. It is not an 
 - [LocalWhisperService](../src/services/LocalWhisperService.ts) and [LocalLLMService](../src/services/LocalLLMService.ts): model downloads and local inference.
 - [offlineMode](../src/services/offlineMode.ts) and [DeviceCapabilities](../src/services/DeviceCapabilities.ts): model selection and memory checks.
 - [TranscriptionService](../src/services/TranscriptionService.ts) and [AIService](../src/services/AIService.ts): local versus cloud routing.
+- [cloudAIConsent](../src/services/cloudAIConsent.ts): the Cloud AI switch, checked before every cloud request.
 - [DatabaseService](../src/services/DatabaseService.ts) and [encryption](../src/crypto/encryption.ts): encrypted note fields and device/sync encryption modes.
 - [e2ee](../src/crypto/e2ee.ts) and [SyncService](../src/services/SyncService.ts): recovery key, payload encryption, and synchronization.
 - [keyBackup](../src/services/keyBackup.ts) and [Android key backup module](../android/app/src/main/java/com/vaultonotemobile/KeyBackupModule.kt): platform-assisted recovery.

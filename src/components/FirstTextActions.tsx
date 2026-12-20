@@ -22,7 +22,7 @@ import {
 /**
  * "✨ Find tasks · ✨ Improve text" under the first notes with real text
  * (retention playbook 2026-12-19, item 3): the AI actions people never found
- * in the ⋮ menu. The buttons call the editor's own actions, so cloud consent,
+ * in the ⋮ menu. The buttons call the editor's own actions, so the Cloud AI switch,
  * sign-in and guest limits work exactly as from the menu. When to show it:
  * utils/firstTextActions.ts. The state stays on the phone.
  */

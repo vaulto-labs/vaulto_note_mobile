@@ -143,6 +143,8 @@ export type ProcessingSummaryInputs = {
      * phone's vault is locked: nothing new syncs until it is unlocked.
      */
     vaultLocked?: boolean;
+    /** "Cloud AI" is off in Settings: nothing goes to Vaulto's or a custom cloud. */
+    cloudOff?: boolean;
 };
 
 /**
@@ -186,7 +188,7 @@ export const summarizeProcessing = (i: ProcessingSummaryInputs): ProcessingSumma
     const localSpeech = i.speechSupported && i.localModelsEnabled && i.speechDownloaded;
 
     let speech: SpeechSummary;
-    if (i.privateMode) speech = i.speechSupported && i.speechDownloaded ? 'device_always' : 'device_model_missing';
+    if (i.privateMode || (i.cloudOff && !LOCAL_PROVIDERS.has(i.provider))) speech = i.speechSupported && i.speechDownloaded ? 'device_always' : 'device_model_missing';
     else if (i.provider === 'vaulto_ai') speech = localSpeech ? 'cloud_device_offline' : 'cloud';
     else if (LOCAL_PROVIDERS.has(i.provider)) speech = 'device';
     else speech = 'custom';
@@ -197,6 +199,7 @@ export const summarizeProcessing = (i: ProcessingSummaryInputs): ProcessingSumma
     if (i.provider === 'local' || i.provider === 'local_llm') ai = i.aiDownloaded ? 'device' : 'device_needs_model';
     else if (i.provider === 'local_whisper') ai = 'none';
     else if (i.privateMode && i.aiDownloaded) ai = 'device';
+    else if (i.cloudOff) ai = i.aiDownloaded ? 'device' : 'none';
     else if (i.provider === 'openai') ai = 'custom';
     // Cloud AI needs an account; a guest's downloaded model answers instead
     // (effectiveProvider), so the card says so right after the download.
