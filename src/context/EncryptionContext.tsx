@@ -91,6 +91,16 @@ const EncryptionContext = createContext<EncryptionContextType | undefined>(undef
  */
 const LAUNCH_REQUEST_TIMEOUT_MS = 5000;
 /**
+ * An error a screen shows (enable, unlock, change passphrase, disable, reset):
+ * a code, not an English sentence; getErrorMessage turns it into localised copy
+ * (errors.*). Details that used to be in the text go to the log.
+ */
+const encryptionError = (code: string, name: string): Error => {
+    const error = new Error(code);
+    error.name = name;
+    return error;
+};
+/**
  * When a deferred key check (the server answered the state, not the bundle) asks
  * again on its own; after that, on coming back to the app or to the network.
  */
@@ -198,7 +208,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             return existingToken;
         }
         if (existingToken && existingKind && existingKind !== kind) {
-            throw new Error('Another encryption transition is still pending on this device.');
+            console.warn('[Encryption] Another encryption transition is still pending on this device:', existingKind);
+            throw encryptionError('encryption_busy', 'EncryptionBusyError');
         }
         const token = existingToken ?? await generateUUID();
         await storage.setEncryptionTransitionToken(currentUserId, token);
@@ -297,7 +308,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             e2eeApi.fetchKeyBundle(),
         ]);
         if (!serverState || serverState.enc_mode !== 'e2ee' || !serverBundle || !isKeyBundle(serverBundle)) {
-            throw new Error('Concurrent encryption setup was detected, but the active server key is unavailable.');
+            console.warn('[Encryption] Concurrent encryption setup was detected, but the active server key is unavailable.');
+            throw new E2EEEnableConflictError();
         }
 
         await storage.setKeyBundle(currentUserId, serverBundle);
@@ -1569,24 +1581,26 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         presetMasterKey?: Uint8Array,
     ) => {
         if (!isAuthenticated || isGuest) {
-            throw new Error('Sign in required to enable sync');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
         if (!userId) {
-            throw new Error('User not available');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
 
         const existingMigration = await storage.getEncryptionMigrationState(userId);
         if (existingMigration) {
             const resumed = await completeEncryptionMigration(userId, onProgress);
             if (!resumed) {
-                throw new Error('Encryption setup is already pending. Connect to the internet and retry.');
+                // Without the key the pending setup cannot go on by itself.
+                if (!hasMasterKey()) throw encryptionError('encryption_locked', 'EncryptionLockedError');
+                throw encryptionError('encryption_migration_pending', 'EncryptionMigrationPendingError');
             }
             return;
         }
 
         const existingServerState = await e2eeApi.fetchState();
         if (existingServerState?.enc_mode === 'e2ee') {
-            throw new Error('Encryption is already enabled for this account. Unlock it instead.');
+            throw encryptionError('encryption_already_on', 'EncryptionAlreadyOnError');
         }
 
         const validationError = getSecretValidationError(secret, mode);
@@ -1632,7 +1646,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
             const completed = await completeEncryptionMigration(userId, reportProgress);
             if (!completed) {
-                throw new Error('Encryption migration is pending. Connect to the internet and retry.');
+                throw encryptionError('encryption_migration_pending', 'EncryptionMigrationPendingError');
             }
 
             scheduleDatabaseInit(userId);
@@ -1646,8 +1660,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     // bundle is wrapped with that same key, so typing it (or scanning its QR) on a
     // new phone unlocks the notes through either unlock path.
     const enableE2EEWithRecoveryKey = useCallback(async (onProgress?: EncryptionProgressCallback) => {
-        if (!userId) throw new Error('User not available');
-        if (enableInFlightRef.current) throw new Error('Encryption setup is already running.');
+        if (!userId) throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
+        if (enableInFlightRef.current) throw encryptionError('encryption_busy', 'EncryptionBusyError');
         enableInFlightRef.current = true;
         try {
             const masterKey = await ExpoCrypto.getRandomBytesAsync(32);
@@ -1669,13 +1683,19 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
     const setupWithRecoveryCode = useCallback(async (code: string) => {
         if (!isAuthenticated || isGuest || !userId) {
-            throw new Error('Authentication required');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
 
         const normalized = normalizeSecretInput(code, 'recovery_code');
-        const mk = masterKeyFromRecoveryCode(normalized);
+        let mk: Uint8Array;
+        try {
+            mk = masterKeyFromRecoveryCode(normalized);
+        } catch (error) {
+            console.warn('[Encryption] Recovery key could not be read:', error);
+            throw encryptionError('wrong_recovery_key', 'WrongRecoveryKeyError');
+        }
         if (bundle?.key_id && keyIdFromMasterKey(mk) !== bundle.key_id) {
-            throw new Error('Recovery code does not match this encrypted account.');
+            throw encryptionError('wrong_recovery_key', 'WrongRecoveryKeyError');
         }
         await storage.setRecoveryKeySaved(userId, true);
 
@@ -1726,7 +1746,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             throw new Error('Access key is required.');
         }
         if (!bundle) {
-            throw new Error('Key bundle missing');
+            console.warn('[Encryption] Unlock asked without a key bundle.');
+            throw encryptionError('unlock_failed', 'UnlockFailedError');
         }
         const reportProgress = createProgressReporter(onProgress);
 
@@ -1742,7 +1763,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         } catch (error: any) {
             const message = String(error?.message || '').toLowerCase();
             if (message.includes('invalid access key') || message.includes('invalid tag')) {
-                throw new Error('Incorrect passphrase.');
+                throw encryptionError('wrong_passphrase', 'WrongPassphraseError');
             }
             throw error;
         }
@@ -1834,7 +1855,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         setStatus('ready');
 
         if (!hasMasterKey()) {
-            throw new Error('Failed to unlock');
+            throw encryptionError('unlock_failed', 'UnlockFailedError');
         }
 
         if (userId) {
@@ -1871,13 +1892,13 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
     const changePin = useCallback(async (secret: string, onProgress?: EncryptionProgressCallback) => {
         if (!isAuthenticated || isGuest) {
-            throw new Error('Sign in required to change access key');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
         if (!userId) {
-            throw new Error('User not available');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
         if (!hasMasterKey()) {
-            throw new Error('Sync key is locked');
+            throw encryptionError('encryption_locked', 'EncryptionLockedError');
         }
 
         const validationError = getSecretValidationError(secret, 'passphrase');
@@ -1887,7 +1908,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
         const currentMasterKey = getMasterKey();
         if (!currentMasterKey) {
-            throw new Error('Master key missing');
+            throw encryptionError('encryption_locked', 'EncryptionLockedError');
         }
         const reportProgress = createProgressReporter(onProgress);
 
@@ -1914,16 +1935,16 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
     const setSyncEnabledPreference = useCallback(async (enabled: boolean) => {
         if (!isAuthenticated || isGuest) {
-            throw new Error('Sign in required to change sync');
+            throw encryptionError('sync_sign_in_required', 'SyncSignInRequiredError');
         }
         if (!userId) {
-            throw new Error('User not available');
+            throw encryptionError('sync_sign_in_required', 'SyncSignInRequiredError');
         }
         if (enabled && await storage.getResetRecoveryPending(userId)) {
-            throw new Error('Choose how to recover the local encrypted-vault archive before enabling sync.');
+            throw encryptionError('reset_archive_choice_needed', 'ResetArchiveChoiceNeededError');
         }
         if (enabled && await storage.getRemoteDisableRescuePending(userId)) {
-            throw new Error('Enter the previous encryption passphrase to rescue local notes before enabling sync.');
+            throw encryptionError('previous_key_needed', 'PreviousKeyNeededError');
         }
         await storage.setSyncEnabled(enabled, userId);
         setSyncEnabled(enabled);
@@ -1931,7 +1952,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     }, [isAuthenticated, isGuest, userId]);
 
     const keepResetArchiveLocal = useCallback(async (): Promise<void> => {
-        if (!userId) throw new Error('User not available');
+        if (!userId) throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         await finalizeResetArchiveAsLocal(userId);
         await storage.setResetRecoveryPending(userId, false);
         await storage.setRemoteDisableRescuePending(userId, false);
@@ -1944,10 +1965,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
     const resumeStandardSyncAfterReset = useCallback(async (): Promise<void> => {
         if (!isAuthenticated || isGuest || !userId) {
-            throw new Error('Sign in required to recover sync');
+            throw encryptionError('sync_sign_in_required', 'SyncSignInRequiredError');
         }
         if (mode === 'e2ee' || hasMasterKey()) {
-            throw new Error('Finish unlocking the retained vault before choosing standard sync.');
+            throw encryptionError('encryption_locked', 'EncryptionLockedError');
         }
 
         await promoteResetArchiveToSync(userId);
@@ -1964,10 +1985,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
     const resetSync = useCallback(async (): Promise<{ purged: boolean; syncSucceeded: boolean }> => {
         if (!isAuthenticated || isGuest) {
-            throw new Error('Sign in required to reset sync');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
         if (!userId) {
-            throw new Error('User not available');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
 
         // Disabling encryption must operate over the WHOLE account, not just the
@@ -1979,11 +2000,11 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         //   3. re-encrypt locally with the device key and push plaintext for all
         //   4. only after everything is plaintext on the server, delete the key
         if (!hasMasterKey()) {
-            throw new Error('Unlock encryption on this device before disabling it.');
+            throw encryptionError('encryption_locked', 'EncryptionLockedError');
         }
 
         if (disableTransitionInFlightRef.current) {
-            throw new Error('Encryption disable is already in progress.');
+            throw encryptionError('encryption_busy', 'EncryptionBusyError');
         }
         disableTransitionInFlightRef.current = true;
         let transitionToken: string;
@@ -2001,7 +2022,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         const deleteKeyMaterial = async (): Promise<void> => {
             const deleteResult = await e2eeApi.deleteKeyBundle();
             if (deleteResult !== 'deleted') {
-                throw new Error('Server could not confirm deletion of the encryption key. Try again.');
+                console.warn('[Encryption] Server could not confirm deletion of the encryption key:', deleteResult);
+                throw encryptionError('encryption_server_failed', 'EncryptionServerError');
             }
             await clearEncryptionTransitionToken(userId);
             await storage.removeKeyBundle(userId);
@@ -2016,13 +2038,16 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             await storage.clearEncryptionMigrationState(userId);
             const initialState = await e2eeApi.fetchState(transitionToken);
             if (!initialState) {
-                throw new Error('Server encryption state is unavailable. Try again when online.');
+                console.warn('[Encryption] Server encryption state is unavailable; disable not started.');
+                throw encryptionError('encryption_server_failed', 'EncryptionServerError');
             }
             if (initialState.transition_state && !initialState.transition_owned) {
-                throw new Error('Another device is changing encryption. Wait for it to finish and retry.');
+                console.warn('[Encryption] Another device is changing encryption:', initialState.transition_state);
+                throw encryptionError('encryption_busy_elsewhere', 'EncryptionBusyElsewhereError');
             }
             if (initialState.transition_state === 'enabling_e2ee') {
-                throw new Error('Encryption setup is still being completed. Finish it before disabling encryption.');
+                console.warn('[Encryption] Encryption setup on this device is not finished; disable not started.');
+                throw encryptionError('encryption_busy', 'EncryptionBusyError');
             }
 
             // Crash recovery: server validation may have completed immediately
@@ -2051,7 +2076,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 // If we cannot guarantee we have the whole account locally, abort
                 // rather than risk orphaning encrypted notes on the server.
                 console.warn('[Encryption] Pre-reset pull failed — aborting reset to avoid data loss', err);
-                throw new Error('Could not reach the server to disable encryption. Try again when online.');
+                throw encryptionError('encryption_server_failed', 'EncryptionServerError');
             }
 
             // --- STEP 2: flip account encryption OFF (bumps key epoch). After
@@ -2062,7 +2087,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                     && currentState.transition_state === 'disabling_e2ee'
                     && currentState.transition_owned;
                 if (!currentState || (currentState.enc_mode !== 'e2ee' && !canResumeDisable)) {
-                    throw new Error('Server encryption state changed. Refresh and try again.');
+                    console.warn('[Encryption] Server encryption state changed before disable:', currentState);
+                    throw encryptionError('encryption_changed', 'EncryptionChangedError');
                 }
                 const state = await e2eeApi.disableAtSnapshot(
                     currentState.key_epoch,
@@ -2192,7 +2218,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
     const resetEncryption = useCallback(async (): Promise<{ purged: boolean; syncSucceeded: boolean }> => {
         if (!isAuthenticated || isGuest) {
-            throw new Error('Sign in required to reset encryption');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
         // Home-screen widgets must not keep showing note text from before the reset.
         await clearWidgetSnapshots();
@@ -2214,12 +2240,12 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     // and the user can retry.
     const forceResetEncryption = useCallback(async (): Promise<ResetEncryptionResult> => {
         if (!isAuthenticated || isGuest) {
-            throw new Error('Sign in required to reset encryption');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
         // Home-screen widgets must not keep showing note text from before the reset.
         await clearWidgetSnapshots();
         if (!userId) {
-            throw new Error('User not available');
+            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
         await storage.setAutoEncryptionOptOut(userId, true);
         // The key is being thrown away: its platform backup would only unlock nothing.
@@ -2318,7 +2344,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                         setSyncEnabled(previousSyncEnabled);
                         syncService.setSyncEnabled(previousSyncEnabled);
                     }
-                    throw new Error('Could not reach the server to reset encryption. Try again when online.');
+                    throw encryptionError('encryption_server_failed', 'EncryptionServerError');
                 }
             }
 

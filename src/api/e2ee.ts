@@ -46,7 +46,8 @@ export interface E2EEStateResponse {
 
 export class E2EEEnableConflictError extends Error {
     constructor() {
-        super('Encryption was enabled concurrently on another device.');
+        // A code, not a sentence: getErrorMessage turns it into localised copy.
+        super('encryption_enabled_elsewhere');
         this.name = 'E2EEEnableConflictError';
     }
 }
@@ -269,7 +270,12 @@ export const e2eeApi = {
             validateStatus: (status) => (status >= 200 && status < 300) || status === 409,
         });
         if (response.status === 409) {
-            throw new Error('Server rejected key bundle');
+            // The account key changed meanwhile (another device). A code for
+            // getErrorMessage, like SyncService's; the details stay in the log.
+            console.warn('[e2ee] Server rejected the key bundle:', response.status, response.data?.detail ?? '');
+            const error = new Error('encryption_changed');
+            error.name = 'EncryptionChangedError';
+            throw error;
         }
     },
     deleteKeyBundle: async (): Promise<DeleteKeyBundleResult> => {
