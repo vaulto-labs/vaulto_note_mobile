@@ -985,6 +985,8 @@
     "bgTranscribing": "Transcribing note…",
     "bgTranscribingProgress": "{{percent}}% done",
     "bgTranscribingHint": "Keeps going if you leave the app",
+    "bgSaving": "Saving recording…",
+    "bgSavingHint": "Cloud AI is off: kept as audio, without text",
     "cloudMinutes": {
       "left": "{{minutes}} cloud min left",
       "over": "Longer than the {{minutes}} cloud min left",

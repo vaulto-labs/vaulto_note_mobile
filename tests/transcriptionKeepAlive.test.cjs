@@ -9,6 +9,8 @@ const {
     noteToResume,
     parseResumeMarker,
     TRANSCRIPTION_RESUME_MAX_AGE_MS,
+    keepAliveCopy,
+    createKeepAliveCopyState,
 } = require('../.test-build/keepAlive/transcriptionKeepAlive.js');
 
 const fakeNative = (options = {}) => {
@@ -211,4 +213,59 @@ test('the interrupted note is reopened only when its work really died', () => {
     assert.equal(noteToResume(marker, { ...base, note: { privacy: 'hidden' } }), null);
     assert.equal(noteToResume(marker, { ...base, openNoteId: 'n' }), null, 'already on screen');
     assert.equal(noteToResume({ ...marker, at: now - TRANSCRIPTION_RESUME_MAX_AGE_MS - 1 }, base), null, 'too old');
+});
+
+test('notification copy: "Saving recording…" when cloud AI is off and nothing transcribes', () => {
+    assert.deepEqual(keepAliveCopy('saving', null).title, { key: 'voice.bgSaving', defaultValue: 'Saving recording…' });
+    assert.equal(keepAliveCopy('saving', 40).text.key, 'voice.bgSavingHint');
+    assert.equal(keepAliveCopy('transcribing', null).title.key, 'voice.bgTranscribing');
+    assert.equal(keepAliveCopy('transcribing', null).text.key, 'voice.bgTranscribingHint');
+    assert.deepEqual(keepAliveCopy('transcribing', 40).text, { key: 'voice.bgTranscribingProgress', defaultValue: '{{percent}}% done', percent: 40 });
+});
+
+test('copy state: cloud off says saving; real work, progress or a failing check say transcribing', async () => {
+    const off = createKeepAliveCopyState(async () => true);
+    assert.equal(await off.atStart(), 'saving');
+    assert.equal(off.atUpdate(null), 'saving');
+    assert.equal(off.atUpdate(12), 'transcribing', 'a percentage comes only from Whisper');
+
+    const local = createKeepAliveCopyState(async () => true);
+    await local.atStart();
+    assert.equal(local.beginTranscribing(), true, 'the shown text must change');
+    assert.equal(local.current(), 'transcribing');
+    assert.equal(local.atUpdate(null), 'transcribing');
+    local.endTranscribing();
+
+    const already = createKeepAliveCopyState(async () => true);
+    assert.equal(already.beginTranscribing(), false);
+    assert.equal(await already.atStart(), 'transcribing', 'work already running: no check needed');
+
+    const on = createKeepAliveCopyState(async () => false);
+    assert.equal(await on.atStart(), 'transcribing');
+
+    const broken = createKeepAliveCopyState(async () => { throw Error('storage'); });
+    assert.equal(await broken.atStart(), 'transcribing', 'a failing check keeps the old text');
+
+    let resolveCheck;
+    const racing = createKeepAliveCopyState(() => new Promise((resolve) => { resolveCheck = resolve; }));
+    const started = racing.atStart();
+    racing.beginTranscribing();
+    resolveCheck(true);
+    assert.equal(await started, 'transcribing', 'work that began during the check wins');
+});
+
+test('refresh re-sends the current progress only while the service runs', async () => {
+    const { native, log } = fakeNative();
+    const keepAlive = createTranscriptionKeepAlive(() => native);
+    await keepAlive.refresh();
+    assert.deepEqual(log, []);
+    const hold = keepAlive.acquire();
+    await keepAlive.settled();
+    hold.progress(30);
+    await keepAlive.refresh();
+    assert.deepEqual(log, [['start', null], ['update', 30], ['update', 30]]);
+    hold.release();
+    await keepAlive.settled();
+    await keepAlive.refresh();
+    assert.deepEqual(log.at(-1), ['stop']);
 });

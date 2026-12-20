@@ -997,6 +997,8 @@
     "bgTranscribing": "جارٍ تفريغ الملاحظة…",
     "bgTranscribingProgress": "اكتمل {{percent}}٪",
     "bgTranscribingHint": "يستمر حتى لو غادرت التطبيق",
+    "bgSaving": "جارٍ حفظ التسجيل…",
+    "bgSavingHint": "الذكاء الاصطناعي السحابي متوقف: يُحفظ كصوت بدون نص",
     "cloudMinutes": {
       "left": "تبقّى {{minutes}} دقيقة في السحابة",
       "over": "أطول من {{minutes}} دقيقة متبقية في السحابة",

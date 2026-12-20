@@ -1,10 +1,20 @@
 import i18n from 'i18next';
 import { AppState, NativeModules, Platform } from 'react-native';
-import { createTranscriptionKeepAlive, KeepAliveHold, KeepAliveNative, shouldKeepAliveForSharedAudio } from '../utils/transcriptionKeepAlive';
+import { cloudOffBeforeTranscribing } from '../utils/cloudRefusal';
+import {
+    createKeepAliveCopyState,
+    createTranscriptionKeepAlive,
+    KeepAliveHold,
+    KeepAliveNative,
+    KeepAliveWork,
+    keepAliveCopy,
+    shouldKeepAliveForSharedAudio,
+} from '../utils/transcriptionKeepAlive';
 
 /**
  * Android: a foreground service (type dataSync) with a "Transcribing note… N%"
- * notification and a partial wake lock while a recording becomes text on the
+ * notification ("Saving recording…" while cloud AI is off and nothing is
+ * transcribed) and a partial wake lock while a recording becomes text on the
  * phone or a long one is uploaded. Without it the system kills or freezes the
  * backgrounded app and the transcription is lost
  * (android/.../TranscriptionForegroundService.kt).
@@ -27,23 +37,47 @@ const resolveModule = (): NativeTranscriptionForeground | null => {
     return module && typeof module.start === 'function' ? module : null;
 };
 
-const copy = (progress: number | null) => ({
-    title: i18n.t('voice.bgTranscribing', 'Transcribing note…'),
-    text: progress === null
-        ? i18n.t('voice.bgTranscribingHint', 'Keeps going if you leave the app')
-        : i18n.t('voice.bgTranscribingProgress', { percent: progress, defaultValue: '{{percent}}% done' }),
-});
+/**
+ * "Cloud AI" is off in Settings and the phone's model will not take the
+ * recording: it is only saved (as audio, without text), so the notification
+ * must not say "Transcribing". Same check as the note screen's
+ * (utils/cloudRefusal); loaded lazily, TranscriptionService imports this file.
+ */
+const savesOnly = async (): Promise<boolean> => {
+    const { getOnDeviceTranscription } = await import('../utils/storage');
+    const { isCloudTranscriptionAllowed, isLocalSpeechReady, isOnDeviceTranscriptionActive } = await import('./TranscriptionService');
+    return cloudOffBeforeTranscribing(
+        { transcribe: true, protectedNote: false },
+        {
+            onDevice: async () => await getOnDeviceTranscription() || await isOnDeviceTranscriptionActive(),
+            cloudAllowed: () => isCloudTranscriptionAllowed(),
+            localSpeechReady: () => isLocalSpeechReady(),
+        },
+    );
+};
+
+const copyState = createKeepAliveCopyState(savesOnly);
+
+const copy = (work: KeepAliveWork, progress: number | null) => {
+    const { title, text } = keepAliveCopy(work, progress);
+    return {
+        title: i18n.t(title.key, { defaultValue: title.defaultValue }),
+        text: text.percent === undefined
+            ? i18n.t(text.key, { defaultValue: text.defaultValue })
+            : i18n.t(text.key, { percent: text.percent, defaultValue: text.defaultValue }),
+    };
+};
 
 const nativeAdapter = (): KeepAliveNative | null => {
     const module = resolveModule();
     if (!module) return null;
     return {
-        start: (progress) => {
-            const { title, text } = copy(progress);
+        start: async (progress) => {
+            const { title, text } = copy(await copyState.atStart(), progress);
             return module.start(title, text, progress ?? -1);
         },
         update: (progress) => {
-            const { title, text } = copy(progress);
+            const { title, text } = copy(copyState.atUpdate(progress), progress);
             return module.update(title, text, progress ?? -1);
         },
         stop: () => module.stop(),
@@ -52,8 +86,20 @@ const nativeAdapter = (): KeepAliveNative | null => {
 
 const keepAlive = createTranscriptionKeepAlive(nativeAdapter);
 
-/** Keeps the app alive for the length of `task`; `progress` takes Whisper's 0-100. */
-export const withTranscriptionKeepAlive = keepAlive.run;
+/**
+ * Keeps the app alive for the length of `task` (Whisper on the phone, a long
+ * upload): real transcription, so a notification that said "Saving
+ * recording…" now says "Transcribing note…". `progress` takes Whisper's 0-100.
+ */
+export const withTranscriptionKeepAlive = <T>(task: (progress: KeepAliveHold['progress']) => Promise<T>): Promise<T> =>
+    keepAlive.run(async (progress) => {
+        if (copyState.beginTranscribing()) void keepAlive.refresh();
+        try {
+            return await task(progress);
+        } finally {
+            copyState.endTranscribing();
+        }
+    });
 
 /**
  * Holds the service from now until `release()`: taken as soon as a recording or
