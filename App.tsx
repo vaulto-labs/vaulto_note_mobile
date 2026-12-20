@@ -1,10 +1,11 @@
 import 'react-native-gesture-handler';
 import 'react-native-reanimated';
 import './src/i18n';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { View } from 'react-native';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { ThemeProvider } from './src/theme/ThemeContext';
+import { ThemeProvider, themePreferenceLoaded } from './src/theme/ThemeContext';
 import { AuthProvider } from './src/context/AuthContext';
 import { SubscriptionProvider } from './src/context/SubscriptionContext';
 import { EncryptionProvider } from './src/context/EncryptionContext';
@@ -40,6 +41,9 @@ SplashScreen.preventAutoHideAsync().catch((error) => {
     console.warn('[App] Failed to prevent auto hide of splash screen', error);
 });
 
+/** Longest the splash waits for the first screen to lay out once the app is ready. */
+const SPLASH_LAYOUT_WAIT_MS = 3000;
+
 const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     const { isLoading, userId } = useAuth();
     const { status } = useEncryption();
@@ -47,6 +51,15 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     const [splashHidden, setSplashHidden] = useState(false);
     const [bootTimedOut, setBootTimedOut] = useState(false);
     const [bootHardTimedOut, setBootHardTimedOut] = useState(false);
+    // The theme provider draws nothing until the stored theme is known: keep the
+    // splash up until then (it is read at start, see themePreferenceLoaded), so
+    // the splash never gives way to an empty background.
+    const [themeReady, setThemeReady] = useState(false);
+    useEffect(() => {
+        let active = true;
+        void themePreferenceLoaded.finally(() => { if (active) setThemeReady(true); });
+        return () => { active = false; };
+    }, []);
     // Notes already on the device are shown at once and the first sync carries on
     // in the background; an empty device waits for it so it does not flash empty,
     // but not past the boot timeout (offline the sync only fails, slowly).
@@ -55,7 +68,7 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     // re-reads it (useNotes), so wait for that instead of showing an empty list.
     const listAwaitsKey = notes.length === 0 && lockedCount > 0 && hasMasterKey();
     // Never held by the network for good (dead Wi-Fi): see bootGate.
-    const appReady = isBootReady({
+    const appReady = (themeReady || bootHardTimedOut) && isBootReady({
         authLoading: isLoading,
         encryptionLoading: status === 'loading',
         isHydrated,
@@ -83,11 +96,21 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
         void import('./src/services/offlineMode').then((m) => m.resumeOfflineDownload());
     }, [appReady]);
 
+    // The app is drawn behind the splash and the splash goes once the first
+    // screen has laid out. Drawn only after the splash had gone, the notes
+    // took seconds to mount on a slow device (8-15 s on the test board) and an
+    // empty background showed in between (APK check 2026-12-20).
+    const [contentLaidOut, setContentLaidOut] = useState(false);
+    const hideRequestedRef = useRef(false);
     useEffect(() => {
-        if (!appReady || splashHidden) {
-            return;
+        if (!appReady || splashHidden || hideRequestedRef.current) return;
+        // The first layout normally ends the wait; never keep the splash for
+        // good if it does not come.
+        if (!contentLaidOut && !bootHardTimedOut) {
+            const fallback = setTimeout(() => setContentLaidOut(true), SPLASH_LAYOUT_WAIT_MS);
+            return () => clearTimeout(fallback);
         }
-
+        hideRequestedRef.current = true;
         void (async () => {
             try {
                 await SplashScreen.hideAsync();
@@ -97,13 +120,18 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
                 setSplashHidden(true);
             }
         })();
-    }, [appReady, splashHidden]);
+        return undefined;
+    }, [appReady, splashHidden, contentLaidOut, bootHardTimedOut]);
 
-    if (!splashHidden) {
+    if (!appReady && !splashHidden) {
         return null;
     }
 
-    return <>{children}</>;
+    return (
+        <View style={{ flex: 1 }} onLayout={() => setContentLaidOut(true)}>
+            {children}
+        </View>
+    );
 };
 
 export default function App() {
