@@ -10,15 +10,15 @@ target = os.environ["TARGET"]
 expected_version = os.environ["RELEASE_VERSION"]
 rollout = os.environ["ROLLOUT"]
 
-if target not in {"build-only", "internal", "production"}:
-    raise SystemExit("Choose build-only, internal, or production.")
+if target not in {"build-only", "validate", "internal", "production"}:
+    raise SystemExit("Choose build-only, validate, internal, or production.")
 if not re.fullmatch(r"\d{1,3}", rollout):
     raise SystemExit("Rollout must be an integer percentage.")
 percentage = int(rollout)
 if target == "production" and not 1 <= percentage <= 100:
     raise SystemExit("Choose an explicit production rollout from 1 to 100 percent.")
 if target != "production" and percentage != 0:
-    raise SystemExit("Use rollout 0 for build-only and internal testing.")
+    raise SystemExit("Use rollout 0 outside production.")
 
 if target != "build-only":
     for locale, key in (("en-US", "NOTES_EN"), ("ru-RU", "NOTES_RU")):
