@@ -119,6 +119,10 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     const { userId, user, refreshProfile, isAuthenticated, isGuest } = useAuth();
     const isConfigured = useRef(false);
+    // Set once the store is configured, so the account is identified to it then
+    // (it is configured after the launch, when the account is usually known).
+    const [storeConfigured, setStoreConfigured] = useState(false);
+    const identifiedRef = useRef(false);
     // The store is set up after the launch (below): by then the account is known.
     const userIdRef = useRef(userId);
     userIdRef.current = userId;
@@ -294,6 +298,7 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 }
 
                 isConfigured.current = true;
+                setStoreConfigured(true);
 
                 // A customer lookup failure must not hide the store's purchase options.
                 await loadOfferings();
@@ -321,6 +326,7 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
             if (userId) {
                 try {
                     const { customerInfo } = await Purchases.logIn(userId);
+                    identifiedRef.current = true;
                     checkSubscriptionStatus(customerInfo);
 
                     if (user?.email) {
@@ -333,7 +339,9 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
                     console.error('RevenueCat login error:', e);
                 }
             } else {
-                // User logged out
+                // User logged out. Configured with no account (anonymous), there
+                // is nobody to log out.
+                if (!identifiedRef.current) return;
                 try {
                     const customerInfo = await Purchases.logOut();
                     checkSubscriptionStatus(customerInfo);
@@ -344,7 +352,7 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
         };
 
         identifyUser();
-    }, [userId, user?.email, user?.full_name]);
+    }, [storeConfigured, userId, user?.email, user?.full_name]);
 
     const loadOfferings = async () => {
         try {
