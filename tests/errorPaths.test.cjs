@@ -14,6 +14,7 @@ const { getErrorMessage, describeServerStatus, isWrongSecretError } = require(`$
 const { createSessionFetch } = require(`${build}/sessionRetry.js`);
 const { SessionExpiredError, isSessionExpiredError, isServerUnreachableError, isAccountRequiredError, isAccountRequiredAnswer, isAccountRequiredResponse } = require(`${build}/sessionErrors.js`);
 const { accessTokenExpiresAt, expiresWithin, createFreshTokenGetter } = require(`${build}/tokenExpiry.js`);
+const { createGuestRenewal, GUEST_RENEWAL_RETRY_AFTER_MS } = require(`${build}/guestRenewal.js`);
 const limit = require(`${build}/aiLimitState.js`);
 const { isUsageLimitError } = require(`${build}/usageLimitError.js`);
 const { formatAppDate } = require(`${build}/dateFormat.js`);
@@ -337,9 +338,10 @@ test('the gateway refusal of a guest is told from an expired token', () => {
     assert.equal(isAccountRequiredAnswer(401, undefined), false);
 });
 
-const accountHarness = (responses, { guest = false, refresh = { kind: 'success', accessToken: 'new-token' } } = {}) => {
+const accountHarness = (responses, { guest = false, refresh = { kind: 'success', accessToken: 'new-token' }, renewGuest } = {}) => {
     const sent = [];
     const seen = { expired: 0, account: 0, refreshes: 0 };
+    if (renewGuest) seen.guestRenewals = 0;
     const fetchWithSession = createSessionFetch({
         getToken: async () => 'old-token',
         refresh: async () => { seen.refreshes += 1; return refresh; },
@@ -347,6 +349,7 @@ const accountHarness = (responses, { guest = false, refresh = { kind: 'success',
         onExpired: () => { seen.expired += 1; },
         isAccountRequired: isAccountRequiredResponse,
         isGuest: async () => guest,
+        renewGuest: renewGuest && (async () => { seen.guestRenewals += 1; return renewGuest(); }),
         onAccountRequired: () => { seen.account += 1; },
     });
     const call = () => fetchWithSession('https://api.invalid/ai/improve', (token) => ({ headers: { Authorization: `Bearer ${token}` } }));
@@ -409,6 +412,93 @@ test('a background request of an account with an expired token is renewed silent
     assert.deepEqual(h.seen, { expired: 0, account: 0, refreshes: 1 });
 });
 
+// A guest's access token lives 30 minutes and has no refresh token: on 401 the
+// same guest is signed in again (same device key) and the request sent once more.
+test('a guest whose token ran out is renewed quietly and the request repeated (widget data)', async () => {
+    const h = accountHarness([jsonResponse(401, { detail: 'Invalid credentials' }), jsonResponse(200, { items: [] })], { guest: true, renewGuest: async () => 'guest-new' });
+    const response = await h.fetchWithSession('https://api.invalid/widgets/data', (token) => ({ headers: { Authorization: `Bearer ${token}` } }), { background: true });
+    assert.equal(response.status, 200);
+    assert.deepEqual(h.sent, ['Bearer old-token', 'Bearer guest-new']);
+    assert.deepEqual(h.seen, { expired: 0, account: 0, refreshes: 0, guestRenewals: 1 });
+});
+
+test('a guest asking for account-only AI with a dead token: renewed once, then the real account_required answer', async () => {
+    const h = accountHarness([
+        jsonResponse(401, { detail: 'Invalid credentials' }),
+        jsonResponse(401, { detail: 'Authentication required' }),
+    ], { guest: true, renewGuest: async () => 'guest-new' });
+    await assert.rejects(h.call(), (error) => isAccountRequiredError(error) && !isSessionExpiredError(error));
+    assert.deepEqual(h.seen, { expired: 0, account: 1, refreshes: 0, guestRenewals: 1 });
+    assert.equal(h.sent.length, 2, 'asked twice, not in a loop');
+});
+
+test('a real account_required answer renews nothing', async () => {
+    const h = accountHarness([jsonResponse(401, { detail: 'Authentication required' })], { guest: true, renewGuest: async () => 'guest-new' });
+    await assert.rejects(h.call(), (error) => isAccountRequiredError(error));
+    assert.deepEqual(h.seen, { expired: 0, account: 1, refreshes: 0, guestRenewals: 0 });
+});
+
+test('a failed guest renewal, or a renewed token refused again, ends as before: no expiry, no loop', async () => {
+    const failed = accountHarness([jsonResponse(401, { detail: 'Invalid credentials' })], { guest: true, renewGuest: async () => null });
+    await assert.rejects(failed.call(), (error) => isAccountRequiredError(error) && !isSessionExpiredError(error));
+    assert.deepEqual(failed.seen, { expired: 0, account: 1, refreshes: 0, guestRenewals: 1 });
+    assert.equal(failed.sent.length, 1);
+    const refusedAgain = accountHarness([
+        jsonResponse(401, { detail: 'Invalid credentials' }),
+        jsonResponse(401, { detail: 'Invalid credentials' }),
+    ], { guest: true, renewGuest: async () => 'guest-new' });
+    const response = await refusedAgain.fetchWithSession('https://api.invalid/widgets/data', (token) => ({ headers: { Authorization: `Bearer ${token}` } }), { background: true });
+    assert.equal(response.status, 401);
+    assert.deepEqual(refusedAgain.seen, { expired: 0, account: 0, refreshes: 0, guestRenewals: 1 });
+    assert.equal(refusedAgain.sent.length, 2);
+});
+
+const guestRenewalHarness = ({ answers, guest = true, userId = 'guest-1' } = {}) => {
+    const state = { saved: [], signIns: 0, other: 0, now: 1_000_000, guest, userId };
+    const renew = createGuestRenewal({
+        isGuest: async () => state.guest,
+        currentUserId: async () => state.userId,
+        signInAgain: async () => {
+            state.signIns += 1;
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            const answer = answers.shift();
+            if (answer instanceof Error) throw answer;
+            return answer;
+        },
+        saveToken: async (token) => { state.saved.push(token); },
+        onOtherUser: () => { state.other += 1; },
+        now: () => state.now,
+    });
+    return { renew, state };
+};
+
+test('guest renewal: parallel callers share one sign-in, and the token is saved', async () => {
+    const h = guestRenewalHarness({ answers: [{ access_token: 'g2', user_id: 'guest-1' }] });
+    assert.deepEqual(await Promise.all([h.renew(), h.renew(), h.renew()]), ['g2', 'g2', 'g2']);
+    assert.equal(h.state.signIns, 1);
+    assert.deepEqual(h.state.saved, ['g2']);
+});
+
+test('guest renewal: a failure is not asked again at once (no loop), later it is', async () => {
+    const h = guestRenewalHarness({ answers: [new Error('offline'), { access_token: 'g3', user_id: 'guest-1' }] });
+    assert.equal(await h.renew(), null);
+    assert.equal(await h.renew(), null);
+    assert.equal(h.state.signIns, 1);
+    h.state.now += GUEST_RENEWAL_RETRY_AFTER_MS + 1;
+    assert.equal(await h.renew(), 'g3');
+    assert.equal(h.state.signIns, 2);
+});
+
+test('guest renewal: not a guest, or another user answered: nothing is swapped behind the app', async () => {
+    const account = guestRenewalHarness({ answers: [], guest: false });
+    assert.equal(await account.renew(), null);
+    assert.equal(account.state.signIns, 0);
+    const other = guestRenewalHarness({ answers: [{ access_token: 'x', user_id: 'guest-2' }] });
+    assert.equal(await other.renew(), null);
+    assert.deepEqual(other.state.saved, []);
+    assert.equal(other.state.other, 1, 'handed to the full guest-session path');
+});
+
 // --- renewing the access token before it expires --------------------------------------
 
 const b64url = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -425,8 +515,8 @@ test('the expiry is read from the token itself', () => {
     assert.equal(expiresWithin('opaque', 120_000, now), false, 'unknown expiry: leave it to the 401 path');
 });
 
-const freshHarness = ({ token, refreshToken = 'r1', results, now = Date.parse('2026-12-17T10:00:00Z') }) => {
-    const state = { token, refreshToken, refreshes: 0, now };
+const freshHarness = ({ token, refreshToken = 'r1', results, now = Date.parse('2026-12-17T10:00:00Z'), guestTokens }) => {
+    const state = { token, refreshToken, refreshes: 0, guestRenewals: 0, now };
     const getFresh = createFreshTokenGetter({
         getToken: async () => state.token,
         getRefreshToken: async () => state.refreshToken,
@@ -437,6 +527,13 @@ const freshHarness = ({ token, refreshToken = 'r1', results, now = Date.parse('2
             if (result.kind === 'success') state.token = result.accessToken;
             return result;
         },
+        renewGuest: guestTokens && (async () => {
+            state.guestRenewals += 1;
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            const next = guestTokens.shift() ?? null;
+            if (next) state.token = next;
+            return next;
+        }),
         now: () => state.now,
     });
     return { getFresh, state };
@@ -460,6 +557,26 @@ test('a token with time left, a guest without a refresh token and an opaque toke
         assert.equal(await h.getFresh(120_000), token);
         assert.equal(h.state.refreshes, 0);
     }
+});
+
+test('a guest token about to expire is renewed by signing the guest in again, once for the batch', async () => {
+    const now = Date.parse('2026-12-17T10:00:00Z');
+    const renewed = jwtExpiring(now + 30 * 60_000, 'guest-new');
+    const h = freshHarness({ token: jwtExpiring(now - 60_000, 'guest'), refreshToken: null, results: [], now, guestTokens: [renewed] });
+    assert.deepEqual(await Promise.all([h.getFresh(60_000), h.getFresh(60_000)]), [renewed, renewed]);
+    assert.equal(h.state.guestRenewals, 1);
+    assert.equal(h.state.refreshes, 0, 'a guest has no refresh token to spend');
+    assert.equal(await h.getFresh(60_000), renewed);
+    assert.equal(h.state.guestRenewals, 1);
+});
+
+test('a failed guest renewal sends the current token and is not retried on every request', async () => {
+    const now = Date.parse('2026-12-17T10:00:00Z');
+    const old = jwtExpiring(now - 60_000, 'guest');
+    const h = freshHarness({ token: old, refreshToken: null, results: [], now, guestTokens: [] });
+    assert.equal(await h.getFresh(60_000), old);
+    assert.equal(await h.getFresh(60_000), old);
+    assert.equal(h.state.guestRenewals, 1);
 });
 
 test('a failed renewal sends the current token and does not retry on every request', async () => {

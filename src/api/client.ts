@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { freshAccessToken, refreshSessionWithin, REQUEST_REFRESH_MARGIN_MS } from './tokenRefresh';
+import { freshAccessToken, refreshSessionWithin, renewGuestToken, REQUEST_REFRESH_MARGIN_MS } from './tokenRefresh';
 import { API_URL } from '../utils/env';
 import { storage } from '../utils/storage';
 import { onUnauthorized } from '../utils/authEvents';
@@ -32,6 +32,8 @@ const resolveFinalUrl = (request?: { url?: string; baseURL?: string }) => {
 };
 
 let unauthorizedEmitted = false;
+
+const isGuestSignIn = (url?: string): boolean => !!url && url.includes('/auth/anonymous');
 
 
 type RefreshAttemptResult =
@@ -74,7 +76,11 @@ client.interceptors.request.use(
         }
         // A token about to expire is renewed first (coming back to the app after
         // 30 minutes), instead of every request of the batch failing with 401.
-        const token = await freshAccessToken(REQUEST_REFRESH_MARGIN_MS, config.timeout);
+        // Except for the guest sign-in itself: it renews a guest's token, so it
+        // must not wait for that renewal.
+        const token = isGuestSignIn(config.url)
+            ? await storage.getToken()
+            : await freshAccessToken(REQUEST_REFRESH_MARGIN_MS, config.timeout);
         if (token) {
             // A fresh token exists (e.g. after manual sign-in), allow future unauthorized handling again.
             unauthorizedEmitted = false;
@@ -99,6 +105,12 @@ client.interceptors.response.use(
             return Promise.reject(error);
         }
 
+        // The guest sign-in is what renews a guest's token: its own refusal is
+        // handed to its caller, never renewed through itself.
+        if (isGuestSignIn(originalRequest?.url)) {
+            return Promise.reject(error);
+        }
+
         if (error.response && error.response.status === 401 && originalRequest && !originalRequest._retry) {
             console.log('[client] 401 received, attempting refresh...');
             originalRequest._retry = true;
@@ -111,6 +123,15 @@ client.interceptors.response.use(
             }
 
             if (refreshResult.kind === 'invalid_refresh') {
+                // No refresh token: a guest whose token ran out is signed in again as
+                // the same guest and the request repeated, without resetting the session.
+                const guestToken = await renewGuestToken();
+                if (guestToken) {
+                    unauthorizedEmitted = false;
+                    originalRequest.headers = originalRequest.headers ?? {};
+                    originalRequest.headers.Authorization = `Bearer ${guestToken}`;
+                    return client(originalRequest);
+                }
                 console.log('[client] 401 unrecoverable (invalid refresh), emitting unauthorized event');
                 await emitUnauthorizedOnce();
             } else {

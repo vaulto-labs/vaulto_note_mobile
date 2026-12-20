@@ -1,4 +1,4 @@
-import { freshAccessToken, refreshSession, REQUEST_REFRESH_MARGIN_MS } from './tokenRefresh';
+import { freshAccessToken, refreshSession, renewGuestToken, REQUEST_REFRESH_MARGIN_MS } from './tokenRefresh';
 import { storage } from '../utils/storage';
 import { onUnauthorized } from '../utils/authEvents';
 import { createSessionFetch } from '../utils/sessionRetry';
@@ -75,8 +75,9 @@ const fetchWithDefaultTimeout = async (url: string, init: RequestInit): Promise<
 
 /**
  * fetch() to our own API (the AI endpoints) with the session handling of the
- * axios clients: an expired access token is renewed silently and the request
- * sent once more; a session that cannot be renewed throws SessionExpiredError.
+ * axios clients: an expired access token is renewed silently (a guest's by
+ * signing the same guest in again) and the request sent once more; a session
+ * that cannot be renewed throws SessionExpiredError.
  */
 export const fetchWithSession = createSessionFetch<Response>({
     getToken: () => freshAccessToken(REQUEST_REFRESH_MARGIN_MS),
@@ -90,5 +91,6 @@ export const fetchWithSession = createSessionFetch<Response>({
     onExpired: announceSessionExpired,
     isAccountRequired: (response) => isAccountRequiredResponse(response),
     isGuest: isGuestSession,
+    renewGuest: renewGuestToken,
     onAccountRequired: announceAccountRequired,
 });

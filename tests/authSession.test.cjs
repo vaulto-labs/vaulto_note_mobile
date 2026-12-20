@@ -24,12 +24,13 @@ const BUNDLE = { key_id: 'k1', created_at: '2026-12-01T00:00:00Z' };
  * gateway(request) -> { status, data }. `valid` is the set of access tokens the
  * gateway accepts; anything else is "Invalid credentials", as in production.
  */
-function app({ token, refreshToken = 'refresh-1', guest = false, refreshAnswer } = {}) {
+function app({ token, refreshToken = 'refresh-1', guest = false, refreshAnswer, guestRenewal = false } = {}) {
     const store = new Map([['token', token], ['refresh', refreshToken]]);
     const removed = [];
     const calls = [];
     let refreshes = 0;
     let unauthorized = 0;
+    let guestRenewals = 0;
     const valid = new Set([token]);
     const fresh = jwt('fresh', Date.now() + 30 * 60_000);
 
@@ -79,6 +80,17 @@ function app({ token, refreshToken = 'refresh-1', guest = false, refreshAnswer }
         [path.join(root, 'src/utils/env.ts')]: { API_URL: 'https://api.test', AUTH_API_URL: 'https://api.test' },
         [path.join(root, 'src/utils/authEvents.ts')]: { onUnauthorized: events },
         [path.join(root, 'src/crypto/e2ee.ts')]: {},
+        // A guest signed in again with its device key: the same guest, a new token.
+        [path.join(root, 'src/api/guestSession.ts')]: {
+            renewGuestSession: async () => {
+                if (!guestRenewal) return null;
+                guestRenewals += 1;
+                const renewed = jwt('guest-renewed', Date.now() + 30 * 60_000);
+                valid.add(renewed);
+                store.set('token', renewed);
+                return renewed;
+            },
+        },
     };
     const axiosWithAdapter = Object.assign(Object.create(axios), {
         create: (config = {}) => axios.create({ ...config, adapter }),
@@ -121,6 +133,7 @@ function app({ token, refreshToken = 'refresh-1', guest = false, refreshAnswer }
         accept: (accessToken) => { valid.add(accessToken); },
         get refreshes() { return refreshes; },
         get unauthorized() { return unauthorized; },
+        get guestRenewals() { return guestRenewals; },
     };
 }
 
@@ -193,6 +206,33 @@ test('a guest gets "no encryption state" without a refresh and without losing th
     assert.equal(a.refreshes, 0);
     assert.equal(a.unauthorized, 0);
     assert.deepEqual(a.removed, []);
+});
+
+test('a guest whose token the server no longer accepts is signed in again quietly, the session kept', async () => {
+    const a = app({ token: jwt('guest'), refreshToken: null, guestRenewal: true });
+    a.setGateway((config, gateway) => gateway({ ...config, expired: true }));
+    const state = await quiet(() => a.e2ee().fetchState(null, 5000));
+    assert.equal(state?.enc_mode, 'e2ee');
+    assert.equal(a.guestRenewals, 1);
+    assert.equal(a.refreshes, 0, 'no refresh token to spend');
+    assert.equal(a.unauthorized, 0, 'no reset of the session');
+    assert.deepEqual(a.removed, []);
+    assert.deepEqual(a.calls, ['GET /e2ee/state old', 'GET /e2ee/state sig-guest-renewed']);
+});
+
+test('a guest token known to be expiring is renewed before the request goes out', async () => {
+    const a = app({ token: jwt('guest', Date.now() + 20_000), refreshToken: null, guestRenewal: true });
+    const state = await quiet(() => a.e2ee().fetchState(null, 5000));
+    assert.equal(state?.enc_mode, 'e2ee');
+    assert.equal(a.guestRenewals, 1);
+    assert.deepEqual(a.calls, ['GET /e2ee/state sig-guest-renewed']);
+});
+
+test('a guest renewal that fails falls back to the old path (a new guest session), once', async () => {
+    const a = app({ token: jwt('guest'), refreshToken: null, guestRenewal: false });
+    a.setGateway((config, gateway) => gateway({ ...config, expired: true }));
+    await quiet(() => assert.rejects(a.e2ee().fetchState()));
+    assert.equal(a.unauthorized, 1);
 });
 
 test('a future gateway answering 403 account_required is read the same way', async () => {

@@ -105,9 +105,25 @@ export const RESUME_REFRESH_MARGIN_MS = 2 * 60_000;
 export const REQUEST_REFRESH_MARGIN_MS = 60_000;
 
 /**
- * The access token to send, renewed first through the shared refresh when it is
- * about to expire. Guests (no refresh token) and failures get the current token:
- * the 401 path stays in charge of everything else.
+ * A guest's new access token (same device key, same guest), or null when the
+ * session is not a guest's or the renewal failed. One renewal at a time for all
+ * callers (api/guestSession). Never throws.
+ */
+export const renewGuestToken = async (): Promise<string | null> => {
+    try {
+        const { renewGuestSession } = await import('./guestSession');
+        return await renewGuestSession();
+    } catch (error) {
+        console.warn('[tokenRefresh] Guest token renewal failed', error);
+        return null;
+    }
+};
+
+/**
+ * The access token to send, renewed first when it is about to expire: through
+ * the shared refresh for an account, by signing the guest in again for a guest
+ * (whose token lived 30 minutes and has no refresh token). Failures get the
+ * current token: the 401 path stays in charge of everything else.
  */
 export const freshAccessToken = createFreshTokenGetter({
     getToken: () => storage.getToken(),
@@ -116,4 +132,5 @@ export const freshAccessToken = createFreshTokenGetter({
         const result = await refreshSession();
         return result.kind === 'success' ? { kind: 'success', accessToken: result.accessToken } : result;
     },
+    renewGuest: renewGuestToken,
 });

@@ -22,8 +22,13 @@ export type SessionFetchDeps = {
      * not that the token is stale. Optional: without it every 401 is a token.
      */
     isAccountRequired?: (response: { status: number }) => Promise<boolean>;
-    /** The session belongs to a guest: it has nothing to renew and no cloud AI. */
+    /** The session belongs to a guest: it has no refresh token. */
     isGuest?: () => Promise<boolean>;
+    /**
+     * A guest's new access token (signed in again with the same device key:
+     * the same guest), or null when that failed. Shared and single-flight.
+     */
+    renewGuest?: () => Promise<string | null>;
     /** Offer a sign-in for the feature; the session itself is kept. */
     onAccountRequired?: () => Promise<void> | void;
 };
@@ -57,10 +62,19 @@ export const createSessionFetch = <R extends { status: number }>(deps: Omit<Sess
         return refused(first);
     }
     if (first.status !== 401) return first;
-    // A guest has no refresh token, and the endpoints behind this fetch need an
-    // account anyway: say so instead of "your session has expired", and keep the
-    // guest session (its notes and free minutes) as it is.
-    if (await deps.isGuest?.()) return refused(first);
+    if (await deps.isGuest?.()) {
+        // A guest's token ran out (it lives 30 minutes and has no refresh
+        // token): renew it once, quietly, and send again. Only a real
+        // account_required answer, or a renewal that did not work, offers a
+        // sign-in; the guest session (its notes and free minutes) stays.
+        const renewed = await deps.renewGuest?.();
+        if (!renewed) return refused(first);
+        const second = await deps.send(url, buildInit(renewed));
+        if (second.status === 401 || ((second.status === 403) && await deps.isAccountRequired?.(second))) {
+            return refused(second);
+        }
+        return second;
+    }
 
     const refresh = await deps.refresh();
     if (refresh.kind === 'transient_failure') {

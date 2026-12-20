@@ -23,10 +23,9 @@ import { buildOpenAICompatibleUrl, DEFAULT_OPENAI_BASE_URL } from '../utils/open
 import { isRichHtmlContent, richContentToAgentMarkdown } from '../utils/richContent';
 import { generateUUID } from '../utils/uuid';
 import { onUnauthorized } from '../utils/authEvents';
-import { freshAccessToken, refreshSession, REQUEST_REFRESH_MARGIN_MS } from '../api/tokenRefresh';
+import { freshAccessToken, refreshSession, renewGuestToken, REQUEST_REFRESH_MARGIN_MS } from '../api/tokenRefresh';
 import { isAccountRequiredResponse } from '../utils/sessionErrors';
 import { GuestSessionUnavailableError, isGuestSessionUnavailable, waitForGuestSession } from '../utils/guestSession';
-import { getDeviceId, getPlatformName } from '../utils/deviceIdentity';
 import { getLocalWhisperModelStatus, prepareAudioForLocalWhisper, transcribeWithLocalWhisperTimed } from './LocalWhisperService';
 import type { TimedSegment, TimingSource } from '../utils/phraseTiming';
 import { isDeviceOffline } from '../utils/connectivity';
@@ -188,21 +187,9 @@ const emitTranscriptionUnauthorizedOnce = async () => {
 
 // A guest session has no refresh token: its short-lived access token is
 // renewed by signing in anonymously again with the same device id, which
-// returns the same guest (and its remaining free minutes).
-const renewGuestAccessToken = async (): Promise<string | null> => {
-    try {
-        const profile = await storage.getUserProfile();
-        if (profile?.provider !== 'anonymous') return null;
-        const { authApi } = await import('../api/auth');
-        const guest = await authApi.anonymousAuth(await getDeviceId(), getPlatformName());
-        if (!guest?.access_token) return null;
-        await storage.setToken(guest.access_token);
-        return guest.access_token;
-    } catch (error) {
-        console.warn('[Transcription] Guest session renewal failed', error);
-        return null;
-    }
-};
+// returns the same guest (and its remaining free minutes). Shared with the
+// other request paths: one renewal at a time.
+const renewGuestAccessToken = (): Promise<string | null> => renewGuestToken();
 
 /**
  * The access token, waiting briefly while a guest session is being created:
