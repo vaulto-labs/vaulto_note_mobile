@@ -272,6 +272,9 @@ export const SubscriptionProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 } else if (Platform.OS === 'ios') {
                     await Purchases.configure({ apiKey: API_KEYS.apple, appUserID });
                 }
+                // Configured with the account: it is identified already, and a
+                // later sign-out must log it out even if logIn below fails.
+                if (appUserID) identifiedRef.current = true;
 
                 Purchases.setLogHandler((level, message) => {
                     if (shouldIgnoreRevenueCatLog(message)) {
