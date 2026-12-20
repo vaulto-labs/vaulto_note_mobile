@@ -47,6 +47,7 @@ import { offerDailyNudge } from '../services/dailyNudges';
 import { isTabletWindow } from '../utils/tabletWindow';
 import { isShareIntakeActive } from '../services/shareIntake';
 import { useNotesUnlockHold } from '../hooks/useNotesUnlockHold';
+import { getCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIConsent';
 
 import { startupMark, startupMarked } from '../utils/startupTrace';
 import { reportFirstScreenLaidOut, isFirstScreenReady, onFirstScreenReady } from '../utils/firstScreen';
@@ -96,12 +97,25 @@ export const NotesListScreen = () => {
             .catch(() => undefined);
         return () => { active = false; };
     }, [hasPendingTranscriptions, isOffline, isFocused]);
+    // Old recordings left 'declined' follow the Cloud AI switch, as in the editor.
+    const [cloudAIOn, setCloudAIOn] = useState(true);
+    const waitsForCloud = pendingTranscriptions.some((item) => item.failure === 'consent' || item.failure === 'declined');
+    useFocusEffect(
+        useCallback(() => {
+            if (!waitsForCloud) return undefined;
+            let active = true;
+            void getCloudAIEnabled().then((enabled) => { if (active) setCloudAIOn(enabled); }).catch(() => undefined);
+            const unsubscribe = subscribeCloudAIEnabled(() => { if (active) setCloudAIOn(true); });
+            return () => { active = false; unsubscribe(); };
+        }, [waitsForCloud]),
+    );
     const recordingStatuses = useMemo(() => noteRecordingStatuses({
         pending: pendingTranscriptions,
         activeRecordingIds: activeTranscriptions,
         offline: isOffline,
         canTranscribeOnDevice,
-    }), [pendingTranscriptions, activeTranscriptions, isOffline, canTranscribeOnDevice]);
+        cloudAIEnabled: cloudAIOn,
+    }), [pendingTranscriptions, activeTranscriptions, isOffline, canTranscribeOnDevice, cloudAIOn]);
     const avatarInitial = signedIn
         ? ((user?.full_name || user?.email || '').trim().charAt(0).toUpperCase() || null)
         : null;
