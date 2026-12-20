@@ -982,6 +982,8 @@
     "bgTranscribing": "メモを文字起こし中…",
     "bgTranscribingProgress": "{{percent}}% 完了",
     "bgTranscribingHint": "アプリを離れても続きます",
+    "bgSaving": "録音を保存中…",
+    "bgSavingHint": "クラウドAIはオフです：テキストなしの音声として保存します",
     "cloudMinutes": {
       "left": "クラウド残り{{minutes}}分",
       "over": "クラウド残り{{minutes}}分を超えました",

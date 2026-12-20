@@ -985,6 +985,8 @@
     "bgTranscribing": "Notiz wird transkribiert…",
     "bgTranscribingProgress": "{{percent}} % erledigt",
     "bgTranscribingHint": "Läuft weiter, auch wenn du die App verlässt",
+    "bgSaving": "Aufnahme wird gespeichert…",
+    "bgSavingHint": "Cloud-KI ist aus: wird als Audio ohne Text gespeichert",
     "cloudMinutes": {
       "left": "Noch {{minutes}} Cloud-Min.",
       "over": "Länger als die {{minutes}} Cloud-Min.",
