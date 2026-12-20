@@ -150,7 +150,8 @@ export const ACCENT_NAMES: Record<string, string> = {
 };
 export const DEFAULT_ACCENT = '#3D8BFF';
 
-export type ValidationIssue = { path: string; code: string };
+/** `asked`: on size_grown, the size the reply asked for (fitted again when blocks are taken out). */
+export type ValidationIssue = { path: string; code: string; asked?: WidgetSize };
 export type ValidationResult =
     | { ok: true; schema: WidgetSchema; warnings: ValidationIssue[] }
     | { ok: false; errors: ValidationIssue[] };
@@ -623,7 +624,7 @@ export const validateWidgetSchema = (input: unknown): ValidationResult => {
 
     const asked = oneOf(root.size, WIDGET_SIZES, 'medium');
     const size = fitSize(blocks, asked);
-    if (size !== asked) warnings.push({ path: 'size', code: 'size_grown' });
+    if (size !== asked) warnings.push({ path: 'size', code: 'size_grown', asked });
 
     const header = blocks.find((block): block is HeaderBlock => block.type === 'header');
     const title = cleanText(root.title ?? root.name, LIMITS.title) || header?.text || '';

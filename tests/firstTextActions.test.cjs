@@ -1,0 +1,90 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+    EMPTY_FIRST_TEXT_ACTIONS_STATE: EMPTY,
+    FIRST_TEXT_ACTIONS_NOTES,
+    firstTextActionsDecision: decide,
+    finishFirstTextActions,
+    hasReadyText,
+    initialFirstTextActionsState,
+    parseFirstTextActionsState,
+} = require('../.test-build/firstTextActions/firstTextActions.js');
+
+const ready = (noteId, busy = false) => ({ noteId, ready: true, busy });
+
+test('a microphone check or a title is not text to act on', () => {
+    assert.equal(hasReadyText(''), false);
+    assert.equal(hasReadyText(null), false);
+    assert.equal(hasReadyText('one two three'), false);
+    assert.equal(hasReadyText('   \n\n  short  \n '), false);
+    assert.equal(hasReadyText('Call the dentist on Thursday and buy tomatoes for dinner.'), true);
+});
+
+test('shows under the first notes with text and remembers them', () => {
+    const first = decide(EMPTY, ready('a'));
+    assert.equal(first.show, true);
+    assert.deepEqual(first.next.noteIds, ['a']);
+    // Reopening the same note: still shown, nothing to store.
+    const again = decide(first.next, ready('a'));
+    assert.equal(again.show, true);
+    assert.equal(again.next, first.next);
+});
+
+test('nothing is stored while there is no text yet, or the note is busy', () => {
+    for (const context of [
+        { noteId: 'a', ready: false, busy: false },
+        { noteId: null, ready: true, busy: false },
+        ready('a', true),
+    ]) {
+        const result = decide(EMPTY, context);
+        assert.equal(result.show, false);
+        assert.equal(result.next, EMPTY);
+    }
+});
+
+test('a note already counted hides while busy and comes back after', () => {
+    const state = decide(EMPTY, ready('a')).next;
+    assert.equal(decide(state, ready('a', true)).show, false);
+    assert.equal(decide(state, ready('a')).show, true);
+});
+
+test('after three notes the offer ends for good, old notes included', () => {
+    let state = EMPTY;
+    for (const id of ['a', 'b', 'c']) {
+        const result = decide(state, ready(id));
+        assert.equal(result.show, true, id);
+        state = result.next;
+    }
+    assert.equal(state.noteIds.length, FIRST_TEXT_ACTIONS_NOTES);
+    const fourth = decide(state, ready('d'));
+    assert.equal(fourth.show, false);
+    assert.equal(fourth.next.done, true);
+    assert.equal(decide(fourth.next, ready('a')).show, false);
+});
+
+test('using an action or closing the strip ends it everywhere', () => {
+    const state = finishFirstTextActions(decide(EMPTY, ready('a')).next);
+    assert.equal(state.done, true);
+    assert.equal(decide(state, ready('a')).show, false);
+    assert.equal(decide(state, ready('b')).show, false);
+    assert.equal(finishFirstTextActions(state), state);
+});
+
+test('someone with many earlier notes never sees it; a newcomer does', () => {
+    assert.equal(initialFirstTextActionsState(null, 10).done, true);
+    assert.equal(initialFirstTextActionsState(null, 0), EMPTY);
+    assert.equal(initialFirstTextActionsState(null, FIRST_TEXT_ACTIONS_NOTES), EMPTY);
+    const stored = { noteIds: ['a'], done: false };
+    assert.equal(initialFirstTextActionsState(stored, 10), stored);
+});
+
+test('stored state from anywhere parses without throwing', () => {
+    assert.equal(parseFirstTextActionsState(null), null);
+    assert.equal(parseFirstTextActionsState('not json'), null);
+    assert.equal(parseFirstTextActionsState('42'), null);
+    assert.deepEqual(parseFirstTextActionsState('{"noteIds":["a",3,"",null,"b","c","d"],"done":"yes"}'), {
+        noteIds: ['a', 'b', 'c'],
+        done: false,
+    });
+    assert.deepEqual(parseFirstTextActionsState('{"done":true}'), { noteIds: [], done: true });
+});

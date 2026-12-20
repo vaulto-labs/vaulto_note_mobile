@@ -1,0 +1,91 @@
+/**
+ * When to show the "Find tasks · Improve text" strip under a note's text.
+ * New people never found the AI actions in the ⋮ menu (retention playbook
+ * 2026-12-19, item 3), so the first few notes with real text offer them once.
+ * Pure, so the rules are tested without a phone: tests/firstTextActions.test.cjs.
+ *
+ * - Only for the first FIRST_TEXT_ACTIONS_NOTES notes with real text; a later
+ *   note ends the offer for good (reopening one of the first ones included).
+ * - Using either action, or closing the strip, ends it for good too: the
+ *   person now knows where the actions are, or does not want them.
+ * - Someone who already made more than that many notes before this version
+ *   never sees it.
+ */
+
+export type FirstTextActionsState = {
+    /** Notes the strip was shown under, oldest first. */
+    noteIds: string[];
+    /** The offer is over: used, closed or past its notes. */
+    done: boolean;
+};
+
+export const EMPTY_FIRST_TEXT_ACTIONS_STATE: FirstTextActionsState = { noteIds: [], done: false };
+
+/** The strip is offered under this many notes, then never again. */
+export const FIRST_TEXT_ACTIONS_NOTES = 3;
+/** Less text than this is a microphone check or a title, nothing to find tasks in. */
+export const FIRST_TEXT_MIN_CHARS = 40;
+
+/** Stored JSON from any version, or nothing: never throws. */
+export const parseFirstTextActionsState = (raw: string | null | undefined): FirstTextActionsState | null => {
+    if (!raw) return null;
+    try {
+        const value = JSON.parse(raw);
+        if (!value || typeof value !== 'object') return null;
+        const noteIds = Array.isArray(value.noteIds)
+            ? value.noteIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+                .slice(0, FIRST_TEXT_ACTIONS_NOTES)
+            : [];
+        return { noteIds, done: value.done === true };
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * The state to start from: the stored one, or for a first run a fresh one,
+ * already over if the person had more real notes than the offer covers.
+ */
+export const initialFirstTextActionsState = (
+    stored: FirstTextActionsState | null,
+    earlierTranscriptions: number,
+): FirstTextActionsState => {
+    if (stored) return stored;
+    return earlierTranscriptions > FIRST_TEXT_ACTIONS_NOTES
+        ? { noteIds: [], done: true }
+        : EMPTY_FIRST_TEXT_ACTIONS_STATE;
+};
+
+/** Enough words to act on, with formatting and blank lines ignored. */
+export const hasReadyText = (plainText: string | null | undefined): boolean =>
+    (plainText ?? '').replace(/\s+/g, ' ').trim().length >= FIRST_TEXT_MIN_CHARS;
+
+export type FirstTextActionsContext = {
+    noteId: string | null | undefined;
+    /** The note holds real text (hasReadyText). */
+    ready: boolean;
+    /** Something else owns the moment: transcribing, typing, AI at work, a protected note. */
+    busy: boolean;
+};
+
+/**
+ * Whether the strip shows now, and the state to store (the same object when
+ * nothing changed, so the caller writes only on a change).
+ */
+export const firstTextActionsDecision = (
+    state: FirstTextActionsState,
+    context: FirstTextActionsContext,
+): { show: boolean; next: FirstTextActionsState } => {
+    if (state.done || !context.noteId || !context.ready) return { show: false, next: state };
+    if (state.noteIds.includes(context.noteId)) return { show: !context.busy, next: state };
+    // Only a note it would really appear under counts as one of the first.
+    if (context.busy) return { show: false, next: state };
+    if (state.noteIds.length >= FIRST_TEXT_ACTIONS_NOTES) {
+        return { show: false, next: { ...state, done: true } };
+    }
+    return { show: true, next: { ...state, noteIds: [...state.noteIds, context.noteId] } };
+};
+
+/** An action was used or the strip was closed: never offered again. */
+export const finishFirstTextActions = (state: FirstTextActionsState): FirstTextActionsState =>
+    state.done ? state : { ...state, done: true };
