@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { freshAccessToken, refreshSessionWithin, REQUEST_REFRESH_MARGIN_MS } from './tokenRefresh';
+import { freshAccessToken, refreshSessionWithin, renewGuestToken, REQUEST_REFRESH_MARGIN_MS } from './tokenRefresh';
 import { AUTH_API_URL } from '../utils/env';
 import { storage } from '../utils/storage';
 import { onUnauthorized } from '../utils/authEvents';
@@ -94,6 +94,15 @@ authClient.interceptors.response.use(
                 }
 
                 if (refreshResult.kind === 'invalid_refresh') {
+                    // No refresh token: a guest whose token ran out is signed in again as
+                    // the same guest and the request repeated, without resetting the session.
+                    const guestToken = await renewGuestToken();
+                    if (guestToken) {
+                        unauthorizedEmitted = false;
+                        originalRequest.headers = originalRequest.headers ?? {};
+                        originalRequest.headers.Authorization = `Bearer ${guestToken}`;
+                        return authClient(originalRequest);
+                    }
                     console.log('[authClient] 401 unrecoverable (invalid refresh), emitting unauthorized event');
                     await emitUnauthorizedOnce();
                 } else {

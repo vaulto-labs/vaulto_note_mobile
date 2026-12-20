@@ -57,6 +57,11 @@ export type FreshTokenDeps = {
     getRefreshToken: () => Promise<string | null>;
     /** The shared single-flight refresh (refresh tokens are single-use). */
     refresh: () => Promise<AheadRefreshOutcome>;
+    /**
+     * Without a refresh token: a guest's new token (signed in again with the
+     * same device key), or null when it is not a guest or that failed.
+     */
+    renewGuest?: () => Promise<string | null>;
     now?: () => number;
 };
 
@@ -73,12 +78,18 @@ export const createFreshTokenGetter = (deps: FreshTokenDeps) => {
     let clockUntrusted = false;
     let pending: Promise<string | null> | null = null;
     let lastFailedAt = -Infinity;
+    const guestOutcome = async (): Promise<AheadRefreshOutcome> => {
+        const accessToken = await deps.renewGuest?.();
+        return accessToken ? { kind: 'success', accessToken } : { kind: 'transient_failure' };
+    };
     // After a refused or failed renewal, requests go out as before for a while
     // instead of asking the sign-in service again on every one of them.
     const RETRY_AFTER_MS = 30_000;
 
-    const renew = async (token: string, marginMs: number): Promise<string | null> => {
-        const result = await deps.refresh();
+    const renew = async (token: string, marginMs: number, guest: boolean): Promise<string | null> => {
+        const result: AheadRefreshOutcome = guest
+            ? await guestOutcome()
+            : await deps.refresh();
         if (result.kind !== 'success') {
             lastFailedAt = now();
             return token;
@@ -114,8 +125,9 @@ export const createFreshTokenGetter = (deps: FreshTokenDeps) => {
         if (clockUntrusted && !expiring) clockUntrusted = false;
         if (clockUntrusted || !expiring) return token;
         if (now() - lastFailedAt < RETRY_AFTER_MS) return token;
-        if (!(await deps.getRefreshToken())) return token;
-        if (!pending) pending = renew(token, marginMs).finally(() => { pending = null; });
+        const guest = !(await deps.getRefreshToken());
+        if (guest && !deps.renewGuest) return token;
+        if (!pending) pending = renew(token, marginMs, guest).finally(() => { pending = null; });
         return bounded(pending, token, maxWaitMs);
     };
 };

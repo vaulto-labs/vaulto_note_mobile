@@ -695,6 +695,17 @@ test('data service: 404/405/501 mean missing; offline and 5xx say nothing; other
     for (const status of [200, 207, 400, 401, 403, 422, 429]) assert.equal(data.classifyServiceStatus(status), 'present', String(status));
 });
 
+test('data service: a refused session (401) is a failed request, retried in 15 minutes, never "missing"', () => {
+    const refused = data.parseDataResponse(401, { detail: 'Invalid credentials' });
+    assert.deepEqual(refused, { items: [], unavailable: true });
+    assert.equal(data.classifyServiceStatus(401), 'present');
+    assert.equal(data.serviceKnownMissing(data.nextServiceState(null, 'present', NOW), NOW), false);
+    // Not asked again on every 15-minute tick or return to the app before the retry time.
+    const meta = { 'w1:wx': { triedAt: NOW, nextAt: data.nextRefreshAt(null, NOW) } };
+    assert.equal(data.dueDataItems([dataWidget()], meta, NOW + 60_000).filter(i => i.key === 'w1:wx').length, 0);
+    assert.equal(data.dueDataItems([dataWidget()], meta, NOW + 15 * 60_000).filter(i => i.key === 'w1:wx').length, 1);
+});
+
 test('data service: "missing" is remembered for hours, then asked again; offline keeps what was known', () => {
     const missing = data.nextServiceState(null, 'missing', NOW);
     assert.deepEqual(missing, { missing: true, checkedAt: NOW });
