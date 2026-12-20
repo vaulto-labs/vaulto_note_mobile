@@ -11,6 +11,11 @@
  * requests meanwhile, data blocks say "Data not available", the builder does
  * not add live data to new widgets. Then it is asked again, so a deployed
  * gateway works without an app update. Offline is not "missing".
+ *
+ * The refresh runs on its own, so a refusal never opens a dialog: a guest whose
+ * token is no longer accepted (401) gets no "Sign in to use AI" — the server
+ * serves guests too — the blocks keep their last values and it is tried again
+ * later. An account's expired token is renewed as for any other request.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import i18n from 'i18next';
@@ -76,7 +81,7 @@ const requestItems = async (items: DataRequestItem[]): Promise<{ byKey: Map<stri
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
             body: JSON.stringify({ items }),
             signal: abort.signal,
-        }));
+        }), { background: true });
         status = response.status;
         body = await response.json().catch(() => null);
     } catch {

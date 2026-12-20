@@ -350,7 +350,7 @@ const accountHarness = (responses, { guest = false, refresh = { kind: 'success',
         onAccountRequired: () => { seen.account += 1; },
     });
     const call = () => fetchWithSession('https://api.invalid/ai/improve', (token) => ({ headers: { Authorization: `Bearer ${token}` } }));
-    return { call, sent, seen };
+    return { call, sent, seen, fetchWithSession };
 };
 
 test('a guest refused cloud AI is offered a sign-in, and the guest session is kept', async () => {
@@ -387,6 +387,26 @@ test('an account whose token expired is still renewed silently, and a limit 403 
     const limited = accountHarness([jsonResponse(403, { detail: { meta: { reason: 'llm_tokens_exhausted' } } })]);
     assert.equal((await limited.call()).status, 403);
     assert.equal(limited.seen.account, 0);
+});
+
+test('a background request (widget data) of a guest with a refused token opens no dialog and keeps the session', async () => {
+    const h = accountHarness([jsonResponse(401, { detail: 'Invalid credentials' })], { guest: true, refresh: { kind: 'invalid_refresh' } });
+    const response = await h.fetchWithSession('https://api.invalid/widgets/data', (token) => ({ headers: { Authorization: `Bearer ${token}` } }), { background: true });
+    assert.equal(response.status, 401);
+    assert.deepEqual(h.seen, { expired: 0, account: 0, refreshes: 0 });
+    assert.equal(h.sent.length, 1, 'asked once, not in a loop');
+    const asked = accountHarness([jsonResponse(403, { detail: { reason: 'account_required' } })]);
+    const answer = await asked.fetchWithSession('https://api.invalid/widgets/data', (token) => ({ headers: { Authorization: `Bearer ${token}` } }), { background: true });
+    assert.equal(answer.status, 403);
+    assert.equal(asked.seen.account, 0);
+});
+
+test('a background request of an account with an expired token is renewed silently as usual', async () => {
+    const h = accountHarness([jsonResponse(401, { detail: 'Invalid credentials' }), jsonResponse(200, { items: [] })]);
+    const response = await h.fetchWithSession('https://api.invalid/widgets/data', (token) => ({ headers: { Authorization: `Bearer ${token}` } }), { background: true });
+    assert.equal(response.status, 200);
+    assert.deepEqual(h.sent, ['Bearer old-token', 'Bearer new-token']);
+    assert.deepEqual(h.seen, { expired: 0, account: 0, refreshes: 1 });
 });
 
 // --- renewing the access token before it expires --------------------------------------
