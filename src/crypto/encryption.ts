@@ -227,6 +227,163 @@ export async function decrypt(ciphertext: string): Promise<string> {
 }
 
 // ---------------------------------------------------------------------------
+// Batch decryption of note texts (reading the notes list).
+//
+// Reading the notes decrypted every title, text and version one by one with
+// AES-GCM in JS: about 2 s on the JS thread of a slow phone at every launch,
+// before the list could appear. On Android a native module (nativeTextGcm.ts,
+// TextGcm.java) decrypts the whole list in one call off the JS thread. It is
+// only a shortcut: what it does not answer (another format, a locked key, a
+// damaged text, anything unusual) goes through decrypt() as before, with the
+// same result and the same errors. Checked against the JS implementation once
+// per launch and on one text of every batch; any disagreement turns it off.
+// ---------------------------------------------------------------------------
+
+/** Plaintexts (null: not answered) of `texts`, all under one 32-byte key. */
+export type NativeTextDecrypt = (key: Uint8Array, texts: string[]) => Promise<(string | null)[]>;
+
+let nativeTextDecrypt: NativeTextDecrypt | null = null;
+let nativeTextVerified: Promise<boolean> | null = null;
+
+/** Installed by nativeTextGcm.ts at startup (Android); null turns the shortcut off. */
+export const setNativeTextDecrypt = (fn: NativeTextDecrypt | null) => {
+    nativeTextDecrypt = fn;
+    nativeTextVerified = null;
+};
+
+/** Texts above this go through decrypt() (large ones already use native AES-GCM there). */
+const NATIVE_TEXT_MAX_CHARS = 1024 * 1024;
+/** Characters sent per native call: bounds the copies held at once. */
+const NATIVE_TEXT_CHUNK_CHARS = 512 * 1024;
+
+const NATIVE_TEXT_SAMPLES = [
+    'Hello, world',
+    'Привет, мир — заметка №1',
+    'emoji 🎙️👩🏽‍💻 and 中文, עברית',
+    'line\nbreaks\tand tabs',
+    '<p>rich <b>text</b> &amp; "quotes"</p>',
+    'x'.repeat(600),
+];
+
+const disableNativeText = (reason: unknown) => {
+    console.warn('[encryption] Native text decryption off, using JS:', reason);
+    nativeTextDecrypt = null;
+};
+
+/** Once per launch: the native module must give exactly what decrypt() gives. */
+const verifyNativeText = (native: NativeTextDecrypt): Promise<boolean> => {
+    if (!nativeTextVerified) {
+        nativeTextVerified = (async () => {
+            try {
+                const key = await Crypto.getRandomBytesAsync(32);
+                const texts = await Promise.all(NATIVE_TEXT_SAMPLES.map((sample) => encryptWithKey(sample, key, V3_MASTER_PREFIX)));
+                // A damaged text must be left to JS, never answered.
+                const last = texts[0].length - 1;
+                const damaged = texts[0].slice(0, last) + (texts[0][last] === '0' ? '1' : '0');
+                // So must a text with NUL (not every bridge carries it).
+                const withNul = await encryptWithKey('a\u0000b', key, V3_MASTER_PREFIX);
+                const result = await native(key, [...texts, damaged, withNul]);
+                const ok = Array.isArray(result) && result.length === texts.length + 2
+                    && NATIVE_TEXT_SAMPLES.every((sample, i) => result[i] === sample)
+                    && result[texts.length] === null && result[texts.length + 1] === null;
+                if (!ok) disableNativeText('self-check mismatch');
+                return ok;
+            } catch (error) {
+                disableNativeText(error);
+                return false;
+            }
+        })();
+    }
+    return nativeTextVerified;
+};
+
+const decryptGroupNatively = async (
+    native: NativeTextDecrypt,
+    key: Uint8Array,
+    prefixOf: (text: string) => string,
+    texts: string[],
+    into: Map<string, string>,
+): Promise<void> => {
+    const chunks: string[][] = [];
+    let chunk: string[] = [];
+    let chars = 0;
+    for (const text of texts) {
+        if (chunk.length > 0 && chars + text.length > NATIVE_TEXT_CHUNK_CHARS) {
+            chunks.push(chunk);
+            chunk = [];
+            chars = 0;
+        }
+        chunk.push(text);
+        chars += text.length;
+    }
+    if (chunk.length > 0) chunks.push(chunk);
+    const results = await Promise.all(chunks.map((part) => native(key, part)));
+    const found = new Map<string, string>();
+    results.forEach((plain, c) => {
+        const part = chunks[c];
+        if (!Array.isArray(plain) || plain.length !== part.length) throw new Error('native batch: unexpected result');
+        plain.forEach((value, i) => {
+            if (typeof value === 'string') found.set(part[i], value);
+        });
+    });
+    // The shortest text of the batch checked the JS way (cheap): a
+    // disagreement drops the batch and turns the native path off.
+    let probe: string | null = null;
+    for (const text of found.keys()) {
+        if (probe === null || text.length < probe.length) probe = text;
+    }
+    if (probe !== null) {
+        const expected = await decryptWithKey(probe, key, prefixOf(probe));
+        if (expected !== found.get(probe)) throw new Error('native batch: spot check mismatch');
+    }
+    found.forEach((value, text) => into.set(text, value));
+};
+
+/**
+ * Plaintexts, by ciphertext, of the texts the native batch could decrypt.
+ * A text missing from the map is for decrypt() to answer (or reject): the
+ * map is a cache in front of it, never a different answer. Empty on iOS,
+ * without the module or when it failed its check.
+ */
+export async function decryptBatch(ciphertexts: Iterable<string>): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const native = nativeTextDecrypt;
+    if (!native) return out;
+    const masterKey = getMasterKey();
+    const master = new Set<string>();
+    const device = new Set<string>();
+    for (const text of ciphertexts) {
+        if (!text || text.length > NATIVE_TEXT_MAX_CHARS) continue;
+        if (text.startsWith(V3_MASTER_PREFIX) || text.startsWith(V3_COMPAT_PREFIX)) {
+            if (masterKey) master.add(text);
+        } else if (text.startsWith(V3_DEVICE_PREFIX)) {
+            device.add(text);
+        }
+    }
+    if (master.size === 0 && device.size === 0) return out;
+    if (!(await verifyNativeText(native))) return out;
+    try {
+        if (master.size > 0 && masterKey) {
+            await decryptGroupNatively(native, masterKey, (text) => (
+                text.startsWith(V3_MASTER_PREFIX) ? V3_MASTER_PREFIX : V3_COMPAT_PREFIX
+            ), [...master], out);
+        }
+        if (device.size > 0) {
+            await decryptGroupNatively(native, await getOrCreateDeviceKey(), () => V3_DEVICE_PREFIX, [...device], out);
+        }
+    } catch (error) {
+        disableNativeText(error);
+        out.clear();
+    }
+    return out;
+}
+
+/** For tests: forget the native self-check result. */
+export const resetNativeTextForTests = () => {
+    nativeTextVerified = null;
+};
+
+// ---------------------------------------------------------------------------
 // Binary audio encryption for sync (E2EE accounts).
 //
 // Text notes travel as hex-encoded `v3m.` strings; audio blobs are too large

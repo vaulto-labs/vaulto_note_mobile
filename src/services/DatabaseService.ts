@@ -2,7 +2,9 @@ import { Platform } from 'react-native';
 import { currentLocalOwner, localOwnerAliases } from '../utils/localOwner';
 import * as SQLite from 'expo-sqlite';
 import { Note, NoteImprovement, VoiceRecording } from '../api/notes';
-import { decrypt, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext } from '../crypto/encryption';
+import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext } from '../crypto/encryption';
+// Bare: installs the native batch decryption before the first read (Android).
+import '../crypto/nativeTextGcm';
 import { hasMasterKey } from '../crypto/e2ee';
 
 import { AudioService } from './AudioService';
@@ -69,6 +71,40 @@ const decryptByPrivacy = async (ciphertext: string): Promise<string> => {
     if (!ciphertext) return '';
     return await decrypt(ciphertext);
 };
+
+type TextDecryptor = (ciphertext: string) => Promise<string>;
+
+/**
+ * decryptByPrivacy for a whole read: the texts are first decrypted in one
+ * native batch (decryptBatch), and whatever it did not answer goes through
+ * decrypt() one by one, as before (same results, same errors).
+ */
+const batchDecryptor = async (ciphertexts: Iterable<string>): Promise<{ decryptText: TextDecryptor; native: number }> => {
+    let plain: Map<string, string>;
+    try {
+        plain = await decryptBatch(ciphertexts);
+    } catch {
+        plain = new Map();
+    }
+    const decryptText: TextDecryptor = async (ciphertext) => {
+        if (!ciphertext) return '';
+        const hit = plain.get(ciphertext);
+        return hit !== undefined ? hit : await decrypt(ciphertext);
+    };
+    return { decryptText, native: plain.size };
+};
+
+function* noteTexts(rawNotes: any[], rawImprovements: any[]): Generator<string> {
+    for (const n of rawNotes) {
+        if (n.encrypted_title) yield n.encrypted_title;
+        if (n.encrypted_content) yield n.encrypted_content;
+        if (n.encrypted_transcription) yield n.encrypted_transcription;
+    }
+    for (const imp of rawImprovements) {
+        if (imp.encrypted_content) yield imp.encrypted_content;
+        if (imp.encrypted_title) yield imp.encrypted_title;
+    }
+}
 
 const getStorageKey = (userId: string): string => {
     return `${STORAGE_KEY_PREFIX}${userId}`;
@@ -985,14 +1021,15 @@ const readNotesNative = async (userId: string, stats?: ReadStats): Promise<Note[
         return { rawNotes: notes, rawImprovements: imps, allVoice: voice };
     });
 
-    const improvementsMap = await processImprovements(rawImprovements, false, stats);
+    const { decryptText, native } = await batchDecryptor(noteTexts(rawNotes, rawImprovements));
+    const improvementsMap = await processImprovements(rawImprovements, false, stats, decryptText);
     const voiceMap = new Map<string, VoiceRecording[]>();
     (await decodeRecordings(allVoice)).forEach(v => { const list = voiceMap.get(v.note_id) ?? []; list.push(v); voiceMap.set(v.note_id, list); });
-    const { notes, hasStuckE2EE } = await processNotes(rawNotes, improvementsMap, voiceMap, stats);
+    const { notes, hasStuckE2EE } = await processNotes(rawNotes, improvementsMap, voiceMap, stats, decryptText);
     if (!startupMarked('notes_read_first')) {
-        startupMark('notes_read_first', `rows=${rawNotes.length} versions=${rawImprovements.length} voice=${allVoice.length} ms=${Date.now() - readStartedAt}`);
+        startupMark('notes_read_first', `rows=${rawNotes.length} versions=${rawImprovements.length} voice=${allVoice.length} native=${native} ms=${Date.now() - readStartedAt}`);
     } else if (!startupMarked('notes_read_second')) {
-        startupMark('notes_read_second', `rows=${rawNotes.length} ms=${Date.now() - readStartedAt}`);
+        startupMark('notes_read_second', `rows=${rawNotes.length} native=${native} ms=${Date.now() - readStartedAt}`);
     }
 
     // If stuck E2EE notes were found in local mode, trigger an immediate
@@ -1038,12 +1075,17 @@ export const getAllImprovementsLocal = async (userId: string): Promise<NoteImpro
     }
 };
 
-const processImprovements = async (rawImprovements: any[], includeDeleted: boolean = false, stats?: ReadStats): Promise<Map<string, NoteImprovement[]>> => {
+const processImprovements = async (
+    rawImprovements: any[],
+    includeDeleted: boolean = false,
+    stats?: ReadStats,
+    decryptText: TextDecryptor = decryptByPrivacy,
+): Promise<Map<string, NoteImprovement[]>> => {
     const grouped = new Map<string, NoteImprovement[]>();
     for (const imp of rawImprovements) {
         try {
-            const content = await decryptByPrivacy(imp.encrypted_content);
-            const title = imp.encrypted_title ? await decryptByPrivacy(imp.encrypted_title) : '';
+            const content = await decryptText(imp.encrypted_content);
+            const title = imp.encrypted_title ? await decryptText(imp.encrypted_title) : '';
             const improvement: NoteImprovement = {
                 ...imp, title, content,
                 deleted: !!imp.deleted, dirty: !!imp.dirty, synced: imp.synced ?? 1,
@@ -1069,6 +1111,7 @@ const processNotes = async (
     improvements: Map<string, NoteImprovement[]>,
     voiceRecordings: Map<string, VoiceRecording[]>,
     stats?: ReadStats,
+    decryptText: TextDecryptor = decryptByPrivacy,
 ): Promise<{ notes: Note[]; hasStuckE2EE: boolean }> => {
     let hasStuckE2EE = false;
     const notes = await Promise.all(rawNotes.map(async (n): Promise<Note | null> => {
@@ -1091,9 +1134,9 @@ const processNotes = async (
 
         try {
             const [title, content, transcription] = await Promise.all([
-                n.encrypted_title ? decryptByPrivacy(n.encrypted_title) : Promise.resolve(''),
-                decryptByPrivacy(n.encrypted_content),
-                n.encrypted_transcription ? decryptByPrivacy(n.encrypted_transcription) : Promise.resolve(undefined)
+                n.encrypted_title ? decryptText(n.encrypted_title) : Promise.resolve(''),
+                decryptText(n.encrypted_content),
+                n.encrypted_transcription ? decryptText(n.encrypted_transcription) : Promise.resolve(undefined)
             ]);
             return { ...baseNote, title, content, transcription };
         } catch (e: any) {
