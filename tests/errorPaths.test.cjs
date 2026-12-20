@@ -15,6 +15,7 @@ const { createSessionFetch } = require(`${build}/sessionRetry.js`);
 const { SessionExpiredError, isSessionExpiredError, isServerUnreachableError, isAccountRequiredError, isAccountRequiredAnswer, isAccountRequiredResponse } = require(`${build}/sessionErrors.js`);
 const { accessTokenExpiresAt, expiresWithin, createFreshTokenGetter } = require(`${build}/tokenExpiry.js`);
 const limit = require(`${build}/aiLimitState.js`);
+const { isUsageLimitError } = require(`${build}/usageLimitError.js`);
 const { formatAppDate } = require(`${build}/dateFormat.js`);
 const { isUnreadableNote, summarizeUnlock } = require(`${build}/unreadableNote.js`);
 const { estimateSecondsLeft, roundTimeLeft } = require(`${build}/progressEstimate.js`);
@@ -54,6 +55,77 @@ test('the session errors are recognised by name and by message', () => {
     assert.match(getErrorMessage({ name: 'ServerUnreachableError', message: 'server_unreachable' }), /Could not reach the server/);
     // The limit errors keep their message: screens recognise it.
     assert.equal(getErrorMessage(new limit.UsageLimitError('llm_tokens_exhausted')), 'Usage limit reached');
+});
+
+test('a manual sync during the key check reads as a plain sentence, not the internal code', () => {
+    const error = new Error('encryption_check_in_progress');
+    error.name = 'EncryptionCheckInProgressError';
+    assert.match(getErrorMessage(error), /encryption key is still being checked/);
+    assert.match(getErrorMessage({ message: 'encryption_check_in_progress' }), /Sync will start by itself/);
+    assert.doesNotMatch(getErrorMessage(error), /encryption_check_in_progress/);
+});
+
+// Every coded error SyncService throws for a screen that waits for a sync (syncError there).
+const SYNC_ERRORS = {
+    encryption_check_in_progress: ['EncryptionCheckInProgressError', 'encryptionChecking', /encryption key is still being checked/],
+    sync_in_progress: ['SyncInProgressError', 'syncInProgress', /already running\. Try again in a moment/],
+    sync_timeout: ['SyncTimeoutError', 'syncTimeout', /longer than usual\. Your notes are safe/],
+    sync_sign_in_required: ['SyncSignInRequiredError', 'syncSignIn', /Sign in to sync/],
+    sync_disabled: ['SyncDisabledError', 'syncDisabled', /turned off\. Turn it on in Settings/],
+    encryption_locked: ['EncryptionLockedError', 'encryptionLocked', /locked on this phone\. Unlock it/],
+    encryption_setup_in_progress: ['EncryptionSetupInProgressError', 'encryptionSettingUp', /being set up.*start by itself/],
+    encryption_migration_pending: ['EncryptionMigrationPendingError', 'encryptionMigrationPending', /still being encrypted.*by itself/],
+    encryption_changed: ['EncryptionChangedError', 'encryptionChanged', /changed during sync/],
+    audio_not_downloaded: ['AudioNotDownloadedError', 'audioNotDownloaded', /not downloaded to this phone yet/],
+};
+
+test('sync failures a screen shows read as plain sentences, by name and by code', () => {
+    for (const [code, [name, , copy]] of Object.entries(SYNC_ERRORS)) {
+        const error = new Error(code);
+        error.name = name;
+        assert.match(getErrorMessage(error), copy, code);
+        assert.match(getErrorMessage({ message: code }), copy, code);
+        assert.doesNotMatch(getErrorMessage(error), new RegExp(code), code);
+    }
+    // "sync_timeout" must not fall through to the generic request timeout.
+    assert.doesNotMatch(getErrorMessage({ message: 'sync_timeout' }), /request took too long/);
+});
+
+test('every error SyncService throws for a screen has plain copy, none is an English sentence', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '../src/services/SyncService.ts'), 'utf8');
+    const thrown = [...source.matchAll(/syncError\('([a-z_]+)', '([A-Za-z]+)'\)/g)];
+    assert.ok(thrown.length >= 10);
+    for (const [, code, name] of thrown) {
+        assert.deepEqual(SYNC_ERRORS[code]?.[0], name, `${code} is not covered here`);
+    }
+    // The sync gate and the waits only throw coded errors.
+    const gate = source.slice(source.indexOf('public async syncNowAndWait('), source.indexOf('// 1. Gather local changes'));
+    assert.doesNotMatch(gate, /throw new Error\(/);
+});
+
+test('every locale has the sync error copy next to the other error strings', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const dir = path.join(__dirname, '../src/i18n/locales');
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
+    assert.equal(files.length, 10);
+    const en = JSON.parse(fs.readFileSync(path.join(dir, 'en.json'), 'utf8')).errors;
+    for (const file of files) {
+        const errors = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).errors ?? {};
+        for (const [code, [, key]] of Object.entries(SYNC_ERRORS)) {
+            const copy = errors[key];
+            assert.ok(typeof copy === 'string' && copy.trim().length > 0, `${file} lacks errors.${key}`);
+            assert.doesNotMatch(copy, new RegExp(code), `${file} errors.${key} shows the code`);
+            if (file === 'ar.json') assert.match(copy, /^[\u0600-\u06FF]/, `Arabic errors.${key} starts with an Arabic word`);
+            if (file !== 'en.json') assert.notEqual(copy, en[key], `${file} errors.${key} is not translated`);
+        }
+    }
+    // The English file and the built-in fallback say the same thing.
+    for (const [code, [, key]] of Object.entries(SYNC_ERRORS)) {
+        assert.equal(getErrorMessage({ message: code }), en[key], `errors.${key} differs from its fallback`);
+    }
 });
 
 // --- 401: renew silently, retry once ------------------------------------------------
@@ -368,4 +440,71 @@ test('"Could not verify the cloud AI provider" offline follows errorKind into th
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Cloud AI permission required.', errorKind: 'cloudConsent' }), false);
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Transcription disabled' }), false);
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'insufficient_quota' }), false);
+});
+
+// --- "longer than the minutes left" is not "minutes used up" (2026-12-19) ---------
+
+const { limitDetailOfBody, recordingOverBalance } = require(`${build}/transcriptionLimit.js`);
+
+test('a recording longer than the balance is told apart from a used-up balance', () => {
+    // The gateway's body for 2 of 3 free minutes left and a 4-minute recording.
+    const longer = limitDetailOfBody({
+        detail: 'Not enough transcription minutes left. Remaining: 120 seconds.',
+        code: 'transcription_exhausted',
+        meta: { reason: 'transcription_exhausted', remaining_seconds: 120, requested_seconds: 230, plan: 'free' },
+    });
+    assert.deepEqual(longer, { reason: 'transcription_exhausted', remainingSeconds: 120, requestedSeconds: 230 });
+    assert.deepEqual(recordingOverBalance(longer), { left: '2', length: 4 });
+
+    // Nothing left: the old "used up" copy stays.
+    const usedUp = limitDetailOfBody({ code: 'transcription_exhausted', meta: { reason: 'transcription_exhausted', remaining_seconds: 0, plan: 'free' } });
+    assert.equal(recordingOverBalance(usedUp), null);
+    // Under a minute left is not "0 min".
+    assert.deepEqual(recordingOverBalance({ reason: 'transcription_exhausted', remainingSeconds: 40, requestedSeconds: 95 }), { left: '<1', length: 2 });
+    // The shown length is never at or under what is left.
+    assert.deepEqual(recordingOverBalance({ reason: 'transcription_exhausted', remainingSeconds: 179, requestedSeconds: 181 }), { left: '2', length: 4 });
+});
+
+test('without figures in the refusal, the known balance decides and the length is left out', () => {
+    const bare = limitDetailOfBody({ detail: 'Not enough transcription minutes left.', code: 'transcription_exhausted' });
+    assert.deepEqual(recordingOverBalance(bare, 150), { left: '2', length: null });
+    assert.equal(recordingOverBalance(bare, 0), null);
+    assert.equal(recordingOverBalance(bare, undefined), null);
+    // Other refusals are not about the recording's length.
+    assert.equal(recordingOverBalance({ reason: 'guest_budget_exhausted', remainingSeconds: 120 }), null);
+    assert.equal(recordingOverBalance({ reason: 'llm_tokens_exhausted', remainingSeconds: 120 }), null);
+    // Not longer after all (another device spent in between): no figures to show.
+    assert.equal(recordingOverBalance({ reason: 'transcription_exhausted', remainingSeconds: 120, requestedSeconds: 100 }), null);
+    assert.deepEqual(limitDetailOfBody(null), { reason: undefined, remainingSeconds: undefined, requestedSeconds: undefined });
+});
+
+// --- a usage limit vs. any other 403 ------------------------------------------------
+
+test('only the gateway\'s limit refusals count as a usage limit, not every "403"', () => {
+    // Answered by the limit sheet: no error dialog of the screen's own.
+    assert.equal(isUsageLimitError(new limit.UsageLimitError('llm_tokens_exhausted')), true);
+    assert.equal(isUsageLimitError(new limit.UsageLimitError()), true, 'an old server sends no reason');
+    assert.equal(isUsageLimitError('Usage limit reached'), true, 'TranscriptionService on a 403');
+    for (const reason of ['transcription_exhausted', 'llm_tokens_exhausted', 'guest_budget_exhausted', 'guest_unverified']) {
+        assert.equal(isUsageLimitError({ message: 'refused', reason }), true, reason);
+        assert.equal(isUsageLimitError(`Transcription request failed (403): ${reason}`), true, `${reason} in the text`);
+    }
+    assert.equal(isUsageLimitError('Not enough transcription minutes left. Remaining: 12 seconds.'), true);
+    assert.equal(isUsageLimitError('You have reached the trial prompt usage limit.'), true);
+    assert.equal(isUsageLimitError('Free transcription without an account is paused for today. Sign in to keep transcribing.'), true);
+
+    // Ordinary errors with their own words.
+    assert.equal(isUsageLimitError('API Error: 403 - {"error":{"message":"Invalid API key"}}'), false, 'a custom AI key');
+    assert.equal(isUsageLimitError(new Error('LLM API error: 403')), false);
+    assert.equal(isUsageLimitError({ message: 'refused', reason: 'account_required' }), false);
+    assert.equal(isUsageLimitError('Cloud AI permission required.'), false, 'consent');
+    assert.equal(isUsageLimitError('Request failed with status code 403'), false);
+    assert.equal(isUsageLimitError('insufficient_quota'), false);
+    assert.equal(isUsageLimitError(undefined), false);
+    assert.equal(isUsageLimitError(''), false);
+});
+
+test('a 403 that is not a limit reads as plain words, not "Something went wrong"', () => {
+    assert.match(getErrorMessage(new Error('LLM API error: 403')), /available for your account/);
+    assert.match(describeServerStatus(403), /signed in/);
 });

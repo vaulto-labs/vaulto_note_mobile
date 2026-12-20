@@ -71,6 +71,7 @@ import { CUSTOM_AI_ENABLED, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED, isLocal
 import { getLocalWhisperModelStatus } from '../services/LocalWhisperService';
 import { SearchableLanguageSelector } from '../components/SearchableLanguageSelector';
 import { RecoveryCodeModal } from '../components/RecoveryCodeModal';
+import { afterDeviceUnlock, recoveryKeyGate } from '../utils/recoveryKeyGate';
 import { createStyles } from '../theme/createStyles';
 import { useTheme } from '../theme/ThemeContext';
 import { offsetToRestore, rememberScroll, restoreReached, ScrollMemory } from '../theme/remountScroll';
@@ -80,6 +81,8 @@ import { haptics } from '../utils/haptics';
 import { rtlFlip } from '../i18n/direction';
 import { useNotesContext } from '../contexts/NotesContext';
 import { isWeeklyDigestEnabled, setWeeklyDigestEnabled } from '../services/notifications';
+import { disableDailyNudge, enableDailyNudge, formatClockTime, getDailyNudgeSettings, pickDailyNudgeTime, setDayRecapEnabled, type DailyNudgeSettings } from '../services/dailyNudges';
+import { NUDGE_EVENING, type ClockTime } from '../utils/dailyNudges';
 import { exportNotesAsZip, pickNotesToImport, planNotesAudio, planNotesExport } from '../services/notesTransfer';
 import { exportChoice, formatApproxSize } from '../utils/noteTransferFormat';
 import { appAlert } from '../components/AppAlert';
@@ -360,9 +363,38 @@ export const SettingsScreen = () => {
     const { getAllNotes, createNote } = useNotesContext();
     const [digestEnabled, setDigestEnabled] = useState(false);
     const [transferBusy, setTransferBusy] = useState<'export' | 'import' | null>(null);
+    const [daily, setDaily] = useState<DailyNudgeSettings | null>(null);
     useEffect(() => {
         void isWeeklyDigestEnabled().then(setDigestEnabled).catch(() => undefined);
+        void getDailyNudgeSettings().then(setDaily).catch(() => undefined);
     }, []);
+
+    const notificationsOff = () => {
+        appAlert(t('dailyNudge.settingTitle', 'Daily reminder'), t('digest.permissionDenied', 'Allow notifications in Settings'), [
+            { text: t('common.cancel', 'Cancel'), style: 'cancel' },
+            { text: t('edit.tasks.openSettings', 'Open settings'), onPress: () => { void Linking.openSettings(); } },
+        ]);
+    };
+    const reloadDaily = () => getDailyNudgeSettings().then(setDaily).catch(() => undefined);
+    const turnDailyNudgeOn = async (time: ClockTime) => {
+        const permission = await enableDailyNudge(time).catch(() => 'declined' as const);
+        if (permission === 'denied') notificationsOff();
+        await reloadDaily();
+    };
+    // On (or resumed after a pause): the time chosen before, otherwise 20:00. A tap on the row changes the time.
+    const toggleDailyNudge = async (value: boolean) => {
+        if (value) await turnDailyNudgeOn(daily?.time ?? NUDGE_EVENING);
+        else {
+            await disableDailyNudge().catch(() => undefined);
+            await reloadDaily();
+        }
+    };
+    const toggleDayRecap = async (value: boolean) => {
+        const permission = await setDayRecapEnabled(value).catch(() => 'declined' as const);
+        if (permission === 'denied') notificationsOff();
+        await reloadDaily();
+    };
+    const dailyActive = !!daily?.nudgeEnabled && !daily.nudgePaused;
 
     const toggleDigest = async (value: boolean) => {
         setDigestEnabled(value);
@@ -524,16 +556,37 @@ export const SettingsScreen = () => {
     } = useEncryption();
 
     // The key is the notes: show it only after the phone's own unlock (fingerprint,
-    // face or PIN) when one is set.
+    // face or PIN) when one is set; without a screen lock, after a plain warning.
     const openRecoveryKey = useCallback(async () => {
-        const { BiometricService } = await import('../services/BiometricService');
-        const LocalAuthentication = await import('expo-local-authentication');
-        const level = await LocalAuthentication.getEnrolledLevelAsync().catch(() => 0);
-        if (level > 0) {
-            const ok = await BiometricService.authenticate(t('settings.recovery.authReason', 'Show your recovery key'));
-            if (!ok) return;
+        const show = () => setShowRecoveryCodeModal(true);
+        const confirmWithoutLock = () => appAlert(
+            t('settings.recovery.confirmTitle', 'Show recovery key?'),
+            t('settings.recovery.confirmNoLock', 'This key gives full access to your notes. This phone has no screen lock, so anyone holding it can see the key. Make sure nobody is looking.'),
+            [
+                { text: t('common.cancel'), style: 'cancel' },
+                { text: t('settings.recovery.confirmShow', 'Show key'), onPress: show },
+            ],
+        );
+        let level: number | null = null;
+        let LocalAuthentication: typeof import('expo-local-authentication') | null = null;
+        try {
+            LocalAuthentication = await import('expo-local-authentication');
+            level = await LocalAuthentication.getEnrolledLevelAsync();
+        } catch {
+            level = null;
         }
-        setShowRecoveryCodeModal(true);
+        if (!LocalAuthentication || recoveryKeyGate(level) === 'confirm') {
+            confirmWithoutLock();
+            return;
+        }
+        const result = await LocalAuthentication.authenticateAsync({
+            promptMessage: t('settings.recovery.authReason', 'Show your recovery key'),
+            cancelLabel: t('common.cancel'),
+            disableDeviceFallback: false,
+        }).catch(() => null);
+        const next = afterDeviceUnlock(result);
+        if (next === 'show') show();
+        else if (next === 'confirm') confirmWithoutLock();
     }, [t]);
     const [overlayKind, setOverlayKind] = useState<'unlock' | 'encrypt'>('unlock');
 
@@ -758,7 +811,7 @@ export const SettingsScreen = () => {
                     void syncService.syncNow('manual');
                 }, 0);
             } catch (error: any) {
-                appAlert(t("common.failed"), error?.message || t("aux.unableEnableSync"));
+                appAlert(t("common.failed"), getErrorMessage(error, t("aux.unableEnableSync")));
             }
             return;
         }
@@ -776,7 +829,7 @@ export const SettingsScreen = () => {
                     text: t('settings.resetRecovery.keepLocal', 'Keep local'),
                     onPress: () => {
                         void keepResetArchiveLocal().catch((error: any) => {
-                            appAlert(t('common.failed', 'Failed'), error?.message || t('aux.somethingWentWrong', 'Something went wrong'));
+                            appAlert(t('common.failed', 'Failed'), getErrorMessage(error, t('aux.somethingWentWrong', 'Something went wrong')));
                         });
                     },
                 },
@@ -795,7 +848,7 @@ export const SettingsScreen = () => {
                     style: 'destructive',
                     onPress: () => {
                         void resumeStandardSyncAfterReset().catch((error: any) => {
-                            appAlert(t('common.failed', 'Failed'), error?.message || t('aux.somethingWentWrong', 'Something went wrong'));
+                            appAlert(t('common.failed', 'Failed'), getErrorMessage(error, t('aux.somethingWentWrong', 'Something went wrong')));
                         });
                     },
                 },
@@ -1705,9 +1758,23 @@ export const SettingsScreen = () => {
                     <Row
                         title={t('cloudAIConsent.reset', 'Reset cloud AI permission')}
                         onPress={() => {
-                            void resetCloudAIConsent().then(
-                                () => appAlert(t('cloudAIConsent.resetDone', 'Cloud AI permission reset')),
-                                () => appAlert(t('cloudAIConsent.resetFailed', 'Could not reset cloud AI permission')),
+                            // Says what changes before it does: nothing is deleted, the
+                            // next cloud action simply asks again.
+                            appAlert(
+                                t('cloudAIConsent.resetConfirmTitle', 'Reset cloud AI permission?'),
+                                t('cloudAIConsent.resetConfirmMessage', 'Nothing is deleted. The next time a recording or note needs cloud AI, Vaulto will ask for your permission again before sending anything.'),
+                                [
+                                    { text: t('common.cancel'), style: 'cancel' },
+                                    {
+                                        text: t('cloudAIConsent.resetConfirmAction', 'Reset'),
+                                        onPress: () => {
+                                            void resetCloudAIConsent().then(
+                                                () => appAlert(t('cloudAIConsent.resetDone', 'Cloud AI permission reset')),
+                                                () => appAlert(t('cloudAIConsent.resetFailed', 'Could not reset cloud AI permission')),
+                                            );
+                                        },
+                                    },
+                                ],
                             );
                         }}
                     />
@@ -1868,7 +1935,7 @@ export const SettingsScreen = () => {
                     </View>
                 )}
 
-                {/* Your notes: digest, trash, export, import */}
+                {/* Your notes: digest, daily reminder, summary of the day, trash, export, import */}
                 <Section label={t('data.title', 'Notes')}>
                     <Row
                         title={t('digest.settingTitle', 'Weekly summary')}
@@ -1879,6 +1946,39 @@ export const SettingsScreen = () => {
                                 value={digestEnabled}
                                 onChange={(value) => { void toggleDigest(value); }}
                                 label={t('digest.settingTitle', 'Weekly summary')}
+                            />
+                        )}
+                    />
+                    <Divider />
+                    <Row
+                        title={t('dailyNudge.settingTitle', 'Daily reminder')}
+                        detail={daily?.nudgePaused
+                            ? t('dailyNudge.settingPaused', 'Paused: 3 reminders in a row went unopened')
+                            : dailyActive && daily?.time
+                                ? t('dailyNudge.settingDesc', 'Every day at {{time}} · tap to change', { time: formatClockTime(daily.time) })
+                                : t('dailyNudge.settingOff', 'A nudge to say what’s on your mind')}
+                        onPress={() => {
+                            if (dailyActive) pickDailyNudgeTime((time) => { void turnDailyNudgeOn(time); });
+                            else void toggleDailyNudge(true);
+                        }}
+                        accessory={(
+                            <Toggle
+                                value={dailyActive}
+                                onChange={(value) => { void toggleDailyNudge(value); }}
+                                label={t('dailyNudge.settingTitle', 'Daily reminder')}
+                            />
+                        )}
+                    />
+                    <Divider />
+                    <Row
+                        title={t('dayRecap.settingTitle', 'Summary of the day')}
+                        detail={t('dayRecap.settingDesc', 'In the evening, only on days with notes')}
+                        onPress={() => { void toggleDayRecap(!daily?.recapEnabled); }}
+                        accessory={(
+                            <Toggle
+                                value={!!daily?.recapEnabled}
+                                onChange={(value) => { void toggleDayRecap(value); }}
+                                label={t('dayRecap.settingTitle', 'Summary of the day')}
                             />
                         )}
                     />
@@ -2201,7 +2301,7 @@ export const SettingsScreen = () => {
                     try {
                         await setSyncEnabledPreference(false);
                     } catch (error: any) {
-                        appAlert(t("settings.ui.failed", "Failed"), error?.message || t("settings.ui.unableDisableSync", "Unable to disable sync."));
+                        appAlert(t("settings.ui.failed", "Failed"), getErrorMessage(error, t("settings.ui.unableDisableSync", "Unable to disable sync.")));
                     }
                 }}
             />

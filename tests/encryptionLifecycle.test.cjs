@@ -373,10 +373,10 @@ test('a recovery key restores server ciphertext and audio on a clean installatio
         await assert.rejects(fresh.encryptForSync('local edit'), /E2EE locked/);
         e2ee.setMasterKey(await e2ee.unwrapMasterKeyAsync(bundle, code.toUpperCase().replace(/ /g, '\n')));
         assert.equal(await fresh.decryptFromSync(ciphertext), content);
-        assert.equal(fresh.decryptAudioBase64FromSync(audioCiphertext), audio);
+        assert.equal(await fresh.decryptAudioBase64FromSync(audioCiphertext), audio);
         e2ee.setMasterKey(new Uint8Array(randomBytes(32)));
         await assert.rejects(fresh.decryptFromSync(ciphertext));
-        assert.throws(() => fresh.decryptAudioBase64FromSync(audioCiphertext));
+        await assert.rejects(fresh.decryptAudioBase64FromSync(audioCiphertext));
     } finally { a.database.close(); }
 });
 

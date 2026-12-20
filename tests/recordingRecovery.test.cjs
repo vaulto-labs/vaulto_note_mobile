@@ -15,6 +15,7 @@ const {
     withJoin,
     withSessionFile,
     withSessionMode,
+    withoutJournaledGroups,
 } = require('../.test-build/recorderAudio/recordingRecovery.js');
 
 const MIN = 60 * 1000;
@@ -217,4 +218,17 @@ test('joins survive a round trip and are pruned with their parts', () => {
     assert.deepEqual(pruneRecoveryState(state, new Set(), NOW).joins, {});
     assert.deepEqual(Object.keys(pruneRecoveryState(state, new Set(['recording-p2.m4a']), NOW).joins), ['meeting_1.m4a']);
     assert.deepEqual(pruneRecoveryState(state, new Set(['recording-p2.m4a']), NOW + 30 * DAY).joins, {});
+});
+
+test('a recording the intake journal names is left to it: never offered as a second note', () => {
+    const one = [twoParts[0]];
+    const state = withSessionFile(emptyRecoveryState(), noteSession, 'recording-p1.m4a');
+    const groups = findRecoveryGroups(one, state, NOW);
+    assert.equal(groups.length, 1);
+    // Killed after the upload, before the encrypted copy: the journal has it under its id.
+    assert.deepEqual(withoutJournaledGroups(groups, ['file:///data/cache/Audio/recording-p1.m4a']), []);
+    // Same name elsewhere (a shared file in incoming/) is not this recording.
+    assert.deepEqual(withoutJournaledGroups(groups, ['file:///data/files/incoming/recording-p1.m4a']), groups);
+    assert.deepEqual(withoutJournaledGroups(groups, []), groups);
+    assert.deepEqual(withoutJournaledGroups(groups, new Set(['file:///data/cache/Audio/other.m4a'])), groups);
 });

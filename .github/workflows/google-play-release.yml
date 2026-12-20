@@ -5,16 +5,16 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Build only, upload to internal testing, or submit to production
+        description: Build only, validate with Google Play, upload to internal testing, or submit to production
         type: choice
-        options: [build-only, internal, production]
+        options: [build-only, validate, internal, production]
         default: build-only
       version:
         description: Expected versionName from the release commit (for example, 1.0.126)
         type: string
         required: true
       rollout:
-        description: Production rollout percentage (1–100). Use 0 for build-only or internal.
+        description: Production rollout percentage (1–100). Use 0 for other targets.
         type: number
         default: 0
       notes_en:
@@ -108,11 +108,11 @@ jobs:
 
   submit:
     name: Submit Vaulto ${{ inputs.version }} to ${{ inputs.target }} · rollout ${{ inputs.rollout }}%
-    if: inputs.target == 'production' || inputs.target == 'internal'
+    if: inputs.target == 'production' || inputs.target == 'internal' || inputs.target == 'validate'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: google-play-${{ inputs.target }}
+    environment: ${{ inputs.target == 'production' && 'google-play-production' || 'google-play-internal' }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -134,12 +134,13 @@ jobs:
           SUPPLY_SKIP_UPLOAD_IMAGES: 'true'
           SUPPLY_SKIP_UPLOAD_SCREENSHOTS: 'true'
           SUPPLY_RESCUE_CHANGES_NOT_SENT_FOR_REVIEW: 'false'
+          SUPPLY_VALIDATE_ONLY: ${{ inputs.target == 'validate' && 'true' || 'false' }}
           SUPPLY_JSON_KEY_DATA: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
           NOTES_EN: ${{ inputs.notes_en }}
           NOTES_RU: ${{ inputs.notes_ru }}
           RELEASE_VERSION: ${{ inputs.version }}
           VERSION_CODE: ${{ needs.build.outputs.version_code }}
-          TARGET: ${{ inputs.target }}
+          TARGET: ${{ inputs.target == 'production' && 'production' || 'internal' }}
           RELEASE_STATUS: ${{ needs.build.outputs.release_status }}
           ROLLOUT_FRACTION: ${{ needs.build.outputs.rollout_fraction }}
         run: |

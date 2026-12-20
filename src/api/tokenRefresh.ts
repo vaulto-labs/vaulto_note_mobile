@@ -2,6 +2,7 @@ import axios from 'axios';
 import { AUTH_API_URL } from '../utils/env';
 import { storage } from '../utils/storage';
 import { createFreshTokenGetter } from '../utils/tokenExpiry';
+import { installRequestDeadline } from '../utils/requestDeadline';
 
 /**
  * The one place that rotates the refresh token. Refresh tokens are single-use, so
@@ -16,6 +17,8 @@ export type RefreshResult =
 
 let inFlight: Promise<RefreshResult> | null = null;
 const REFRESH_TIMEOUT_MS = 15000;
+// Its own instance: the timeout must also hold while the call waits in the native queue.
+const refreshHttp = installRequestDeadline(axios.create());
 
 const isInvalidRefreshStatus = (status?: number): boolean =>
     status === 400 || status === 401 || status === 403;
@@ -42,7 +45,7 @@ const attempt = async (): Promise<RefreshResult> => {
     try {
         // Bounded: launch checks and requests wait on it, and a stalled network
         // must end in a transient failure, not a hang.
-        const response = await axios.post(`${AUTH_API_URL}/auth/refresh`, { refresh_token: sentToken }, { timeout: REFRESH_TIMEOUT_MS });
+        const response = await refreshHttp.post(`${AUTH_API_URL}/auth/refresh`, { refresh_token: sentToken }, { timeout: REFRESH_TIMEOUT_MS });
         const { access_token, refresh_token } = response.data ?? {};
         if (!access_token || !refresh_token) {
             return { kind: 'transient_failure' };

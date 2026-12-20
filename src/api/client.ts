@@ -4,6 +4,7 @@ import { API_URL } from '../utils/env';
 import { storage } from '../utils/storage';
 import { onUnauthorized } from '../utils/authEvents';
 import { isAccountRequiredAnswer } from '../utils/sessionErrors';
+import { installRequestDeadline } from '../utils/requestDeadline';
 
 const client = axios.create({
     baseURL: API_URL,
@@ -12,6 +13,8 @@ const client = axios.create({
         'Content-Type': 'application/json',
     },
 });
+// The timeout holds even when the call is stuck in the native queue (dead network).
+installRequestDeadline(client);
 
 const resolveFinalUrl = (request?: { url?: string; baseURL?: string }) => {
     if (!request?.url) {

@@ -16,7 +16,10 @@
       "audioOnly": "只保留音频",
       "audioOnlyToast": "已保存 · 仅音频",
       "download": "在本机转写 · 下载 {{size}}"
-    }
+    },
+    "resetConfirmTitle": "重置云端 AI 许可？",
+    "resetConfirmMessage": "不会删除任何内容。下次录音或笔记需要使用云端 AI 时，Vaulto 会在发送任何内容之前再次征求你的许可。",
+    "resetConfirmAction": "重置"
   },
   "common": {
     "settings": "设置",
@@ -312,7 +315,10 @@
       "requestedGoogle": "已保存在此设备上。已请求在你的 Google 备份中保存副本；Vaulto 无法确认备份已开启并完成。",
       "onDeviceOnly": "仅保存在此设备上。",
       "explainRequested": "为确保在新手机上也能打开笔记，请你自己也保存这个密钥，例如保存在密码管理器中。任何人（包括 Vaulto）都无法恢复它。",
-      "backupTip": "开启屏幕锁定和 Google 备份，这样此密钥的副本也可以保存在那里"
+      "backupTip": "开启屏幕锁定和 Google 备份，这样此密钥的副本也可以保存在那里",
+      "confirmTitle": "显示恢复密钥？",
+      "confirmNoLock": "此密钥可完全访问你的笔记。这部手机没有设置锁屏，任何拿到手机的人都能看到密钥。请确保旁边没有人在看。",
+      "confirmShow": "显示密钥"
     },
     "resetRecovery": {
       "title": "加密保险库已重置",
@@ -1086,7 +1092,7 @@
     "unableDownloadWhisper": "无法下载 Whisper 模型。",
     "purchaseProRequired": "请创建账户以购买 Pro。",
     "unlimitedCloudSync": "无限云同步",
-    "minsMonthTranscription": "Vaulto AI 每月提供 {{minutes}} 分钟转录时长",
+    "minsMonthTranscription": "每月 {{minutes}} 分钟语音转文字",
     "customApiKeyServer": "自定义 API 密钥和服务器",
     "signInRestorePurchases": "请登录以恢复购买记录。",
     "yearlyPlan": "年度套餐",
@@ -1130,6 +1136,14 @@
     "perMonth": "每月 {{price}}",
     "guestMinutesUsedTitle": "免费分钟已用完",
     "guestMinutesUsedDesc": "登录可获得更多免费分钟并同步笔记。也可以直接在设备上把语音转成文字——免费且离线。",
+    "recordingOverTitle": "录音比剩余分钟更长",
+    "recordingOverDesc": "这段录音时长 {{length}} 分钟，云端转写还剩 {{left}} 分钟。未扣除任何时长，录音已保存在笔记中。",
+    "recordingOverDescNoLength": "这段录音比剩余的 {{left}} 分钟云端转写更长。未扣除任何时长，录音已保存在笔记中。",
+    "recordingOverNextGuest": "可在此设备上不限时转写，或登录获取更多免费分钟。",
+    "recordingOverNextGuestNoDevice": "登录获取更多免费分钟。",
+    "recordingOverNextFree": "可在此设备上不限时转写，或开通 Pro 获得更多分钟。",
+    "recordingOverNextFreeNoDevice": "开通 Pro 获得更多分钟。",
+    "recordingOverNextPro": "可在此设备上不限时转写。",
     "perYear": "每年 {{price}}",
     "markdownSource": "以 Markdown 编辑",
     "markdownSourceDesc": "格式显示为普通字符，例如 **粗体**。",
@@ -1324,8 +1338,19 @@
     "tooLong": "内容太长，无法一次发送。请尝试较短的部分。",
     "tooManyRequests": "当前请求过多。请一分钟后再试。",
     "requestFailed": "出了点问题。请重试。",
+    "forbidden": "你的账户无法使用此功能。请确认已登录，或稍后再试。",
     "signInForAI": "登录后即可使用 Vaulto AI。",
-    "aiEmpty": "AI 没有返回任何内容。请重试。"
+    "aiEmpty": "AI 没有返回任何内容。请重试。",
+    "encryptionChecking": "正在检查你的加密密钥，同步稍后会自动开始。",
+    "syncInProgress": "同步已在进行中。请稍后再试。",
+    "syncTimeout": "同步比平时慢。此手机上的笔记是安全的，请一分钟后再试。",
+    "syncSignIn": "登录后即可同步你的笔记。",
+    "syncDisabled": "同步已关闭。请在设置中开启后再试。",
+    "encryptionLocked": "此手机上的加密同步已锁定。请用你的密码短语解锁后再试。",
+    "encryptionSettingUp": "正在为你的账户设置加密，同步稍后会自动开始。",
+    "encryptionMigrationPending": "你的笔记仍在加密中。只要手机联网，加密会自动继续；完成后再试。",
+    "encryptionChanged": "同步期间你账户的加密设置发生了变化，可能是在另一台设备上更改的。请稍后再试。",
+    "audioNotDownloaded": "部分录音尚未下载到此手机。请保持联网后再试。"
   },
   "alerts": {
     "shareUnavailable": "此设备无法分享。",
@@ -1363,6 +1388,7 @@
     "emptyConfirmTitle": "清空回收站？",
     "emptyConfirmText": "回收站中的所有笔记及录音将被删除，且无法撤销。",
     "deletedOn": "删除于 {{date}}",
+    "daysLeft_other": "还剩 {{count}} 天",
     "daysLeft": "还剩 {{count}} 天",
     "erasedToday": "今天删除",
     "restored": "笔记已恢复",
@@ -1402,9 +1428,16 @@
     "reminderBody": "来自笔记的提醒",
     "protectedReminder": "来自受保护笔记的提醒",
     "askTitle": "允许通知？",
-    "askReminder": "这样提醒才能在任务时间响起。Vaulto 只会通知你设置的提醒，以及你开启后的每周总结。",
-    "askDigest": "这样每周总结才能在周日晚上送达。Vaulto 只会通知每周总结和你设置的提醒。",
-    "askContinue": "继续"
+    "askReminder": "这样提醒才能在任务时间响起。Vaulto 只通知你开启的内容：任务提醒、每日提醒和总结。",
+    "askDigest": "这样每周总结才能在周日晚上送达。Vaulto 只通知你开启的内容：总结、任务提醒和每日提醒。",
+    "askContinue": "继续",
+    "exactTitle": "准时提醒？",
+    "exactText": "Android 可能会在 {{time}} 之后最多一小时才送达此提醒。若要准时响起，请在“闹钟和提醒”中允许 Vaulto。之后可在 Android 设置 → 应用 → Vaulto 中更改。",
+    "exactAllow": "打开设置",
+    "dailyChannel": "每日提醒",
+    "recapChannel": "今日总结",
+    "askDaily": "这样每日提醒才能在你选的时间送达。Vaulto 只通知你开启的内容：这个提醒、任务提醒和总结。",
+    "askRecap": "这样在有笔记的日子，今日总结会在晚上送达。Vaulto 只通知你开启的内容：总结、任务提醒和每日提醒。"
   },
   "digest": {
     "title": "你这一周的笔记",
@@ -1699,6 +1732,7 @@
     "tryOnDevice": "尝试使用本机 AI",
     "sizeGrown": "已放大以容纳全部内容。",
     "refusalHint": "这无法显示在小组件上。请换一种描述，或在下方选择模板。",
+    "dataServiceMissing": "实时数据(汇率、加密货币、天气、新闻)在 Vaulto 中暂不可用。",
     "generating": "正在创建小组件…",
     "changing": "正在修改…",
     "changed": "已修改",
@@ -1759,6 +1793,7 @@
       "eventCount": "会议",
       "markDone": "标记为完成",
       "dataUnavailable": "暂无数据 · 打开 Vaulto 时更新",
+      "dataMissing": "数据不可用",
       "decrease": "减一：{label}",
       "increase": "加一：{label}",
       "done": "已完成",
@@ -1857,5 +1892,29 @@
       "large": "大"
     },
     "errorSignIn": "使用 Vaulto AI 通过文字创建小组件需要账户。请登录、选择下方的模板（无需 AI），或在设置中下载手机端 AI。"
+  },
+  "dailyNudge": {
+    "title": "明天提醒你？",
+    "body": "一个简短的提醒，说说你在想什么：语音 30 秒就够。有笔记的日子，晚上会收到今日总结。",
+    "morning": "早上 · {{time}}",
+    "evening": "晚上 · {{time}}",
+    "sameTime": "这个时间 · {{time}}",
+    "notNow": "不用了",
+    "set": "好了：明天 {{time}}。可在设置中更改。",
+    "notify1": "今天在想什么？",
+    "notify2": "有想法？说出来，Vaulto 帮你记下。",
+    "notify3": "30 秒：今天最重要的是什么？",
+    "notifyBody": "点按录制语音笔记。",
+    "pausedToast": "每日提醒已暂停：最近 3 条都没有打开。可在设置中重新开启。",
+    "settingTitle": "每日提醒",
+    "settingDesc": "每天 {{time}} · 点按更改",
+    "settingPaused": "已暂停：连续 3 条提醒未打开",
+    "settingOff": "提醒你说说在想什么"
+  },
+  "dayRecap": {
+    "title": "你今天的笔记",
+    "body": "今天的要点和未完成的任务。",
+    "settingTitle": "今日总结",
+    "settingDesc": "晚上，仅在有笔记的日子"
   }
 }

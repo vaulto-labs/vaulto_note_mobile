@@ -233,6 +233,24 @@ export const findRecoveryGroups = (
 };
 
 /**
+ * Groups the intake journal still names are left to it (services/recordingIntake
+ * finishes them at start-up under the recording's own id, the one the cloud
+ * request already went out with): offering them here as well would make a
+ * second note and a second paid request. `journaled`: the journal's sources
+ * (URIs); only those in a recorder folder (`.../Audio/`) can be one of these.
+ */
+export const withoutJournaledGroups = (groups: RecoveryGroup[], journaled: Iterable<string>): RecoveryGroup[] => {
+    const names = new Set<string>();
+    for (const uri of journaled) {
+        const clean = uri.split('?')[0];
+        const dir = clean.slice(0, clean.lastIndexOf('/') + 1);
+        if (dir.endsWith('/Audio/')) names.add(fileNameOf(clean));
+    }
+    if (!names.size) return groups;
+    return groups.filter((group) => !group.files.some((name) => names.has(name)));
+};
+
+/**
  * What can be saved from a group: the parts that play (a part cut off by the
  * kill has no index and reports no length), and their total length.
  */

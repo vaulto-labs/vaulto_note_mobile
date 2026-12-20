@@ -14,7 +14,7 @@ function load(file, imports = {}) {
   vm.runInNewContext(code, { exports, require: (name) => { if (!(name in imports)) throw Error(`Unexpected dependency ${name}`); return imports[name]; }, console, setTimeout }, { filename: file });
   return exports;
 }
-const mp = load('src/utils/meetingPartial.ts');
+const mp = load('src/utils/meetingPartial.ts', { './usageLimitError': load('src/utils/usageLimitError.ts') });
 const { transcribeMeetingParts } = load('src/services/meetingTranscription.ts');
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
@@ -39,7 +39,11 @@ test('clock and part spans: measured lengths where known, the nominal cut otherw
 
 test('the reason follows the failure: minutes, connection, phone model, other', () => {
   assert.equal(mp.meetingGapReason('Usage limit reached', undefined), 'limit');
-  assert.equal(mp.meetingGapReason('Transcription request failed (403)', undefined), 'limit');
+  assert.equal(mp.meetingGapReason('Not enough transcription minutes', undefined), 'limit');
+  assert.equal(mp.meetingGapReason('transcription_exhausted', undefined), 'limit');
+  // A bare 403 is not a limit: a guest needing an account, a missing consent, a custom server's wrong key.
+  assert.equal(mp.meetingGapReason('Transcription request failed (403)', undefined), 'error');
+  assert.equal(mp.meetingGapReason('Forbidden (403): invalid API key', undefined), 'error');
   assert.equal(mp.meetingGapReason('fetch failed', 'network'), 'network');
   assert.equal(mp.meetingGapReason('Transcription request timed out. Please try again.', undefined), 'network');
   assert.equal(mp.meetingGapReason('MODEL', undefined, 'MODEL'), 'model');

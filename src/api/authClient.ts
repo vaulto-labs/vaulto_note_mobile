@@ -4,6 +4,7 @@ import { AUTH_API_URL } from '../utils/env';
 import { storage } from '../utils/storage';
 import { onUnauthorized } from '../utils/authEvents';
 import { isAccountRequiredAnswer } from '../utils/sessionErrors';
+import { installRequestDeadline } from '../utils/requestDeadline';
 
 const authClient = axios.create({
     baseURL: AUTH_API_URL,
@@ -12,6 +13,7 @@ const authClient = axios.create({
         'Content-Type': 'application/json',
     },
 });
+installRequestDeadline(authClient);
 
 let unauthorizedEmitted = false;
 

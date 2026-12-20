@@ -16,7 +16,10 @@
       "audioOnly": "音声のみ残す",
       "audioOnlyToast": "保存済み · 音声のみ",
       "download": "この端末で文字起こし · {{size}}をダウンロード"
-    }
+    },
+    "resetConfirmTitle": "クラウドAIの許可をリセットしますか？",
+    "resetConfirmMessage": "何も削除されません。次に録音やメモでクラウドAIが必要になったとき、Vaultoは送信する前にもう一度許可を求めます。",
+    "resetConfirmAction": "リセット"
   },
   "common": {
     "settings": "設定",
@@ -312,7 +315,10 @@
       "requestedGoogle": "この端末に保存しました。Google バックアップへのコピーを依頼しましたが、バックアップがオンで完了しているかどうかは Vaulto から確認できません。",
       "onDeviceOnly": "この端末にのみ保存されています。",
       "explainRequested": "新しいスマートフォンで確実にノートを開けるよう、このキーはパスワードマネージャーなどにご自身でも保存してください。Vaulto を含め、誰も復元できません。",
-      "backupTip": "画面ロックと Google バックアップをオンにすると、このキーのコピーをそこにも保存できます"
+      "backupTip": "画面ロックと Google バックアップをオンにすると、このキーのコピーをそこにも保存できます",
+      "confirmTitle": "復元キーを表示しますか？",
+      "confirmNoLock": "このキーがあれば、すべてのメモにアクセスできます。この端末には画面ロックがないため、端末を手にした人なら誰でもキーを見られます。周りに人がいないことを確認してください。",
+      "confirmShow": "キーを表示"
     },
     "resetRecovery": {
       "title": "暗号化ボールトがリセットされました",
@@ -1086,7 +1092,7 @@
     "unableDownloadWhisper": "Whisperモデルをダウンロードできませんでした。",
     "purchaseProRequired": "Proを購入するにはアカウントを作成してください。",
     "unlimitedCloudSync": "無制限のクラウド同期",
-    "minsMonthTranscription": "Vaulto AIで月間{{minutes}}分の文字起こし",
+    "minsMonthTranscription": "毎月{{minutes}}分の音声文字起こし",
     "customApiKeyServer": "カスタムAPIキーとサーバー",
     "signInRestorePurchases": "購入内容を復元するにはログインしてください。",
     "yearlyPlan": "年額プラン",
@@ -1130,6 +1136,14 @@
     "perMonth": "月額 {{price}}",
     "guestMinutesUsedTitle": "無料の分数を使い切りました",
     "guestMinutesUsedDesc": "サインインすると無料の分数が追加され、メモも同期できます。またはこの端末で直接文字起こし — 無料・オフラインで。",
+    "recordingOverTitle": "残り時間より長い録音です",
+    "recordingOverDesc": "この録音は {{length}} 分で、クラウド文字起こしの残りは {{left}} 分です。何も消費されておらず、録音はメモに保存されています。",
+    "recordingOverDescNoLength": "この録音はクラウド文字起こしの残り {{left}} 分より長いです。何も消費されておらず、録音はメモに保存されています。",
+    "recordingOverNextGuest": "この端末で無制限に文字起こしするか、サインインして無料の分数を増やしましょう。",
+    "recordingOverNextGuestNoDevice": "サインインして無料の分数を増やしましょう。",
+    "recordingOverNextFree": "この端末で無制限に文字起こしするか、Pro で分数を増やしましょう。",
+    "recordingOverNextFreeNoDevice": "Pro で分数を増やしましょう。",
+    "recordingOverNextPro": "この端末で無制限に文字起こしできます。",
     "perYear": "年額 {{price}}",
     "markdownSource": "Markdown で編集",
     "markdownSourceDesc": "書式が **太字** のような記号で表示されます。",
@@ -1324,8 +1338,19 @@
     "tooLong": "一度に送るには長すぎます。短い部分で試してください。",
     "tooManyRequests": "現在リクエストが集中しています。1分後にもう一度お試しください。",
     "requestFailed": "問題が発生しました。もう一度お試しください。",
+    "forbidden": "このアカウントでは利用できません。サインインしているか確認するか、後でもう一度お試しください。",
     "signInForAI": "Vaulto AI を使うにはサインインしてください。",
-    "aiEmpty": "AI から何も返ってきませんでした。もう一度お試しください。"
+    "aiEmpty": "AI から何も返ってきませんでした。もう一度お試しください。",
+    "encryptionChecking": "暗号化キーを確認しています。まもなく同期が自動で始まります。",
+    "syncInProgress": "同期はすでに実行中です。少し待ってからもう一度お試しください。",
+    "syncTimeout": "同期にいつもより時間がかかっています。この端末のメモは安全です。1分後にもう一度お試しください。",
+    "syncSignIn": "メモを同期するにはサインインしてください。",
+    "syncDisabled": "同期がオフになっています。設定でオンにしてから、もう一度お試しください。",
+    "encryptionLocked": "この端末では暗号化同期がロックされています。パスフレーズでロックを解除してから、もう一度お試しください。",
+    "encryptionSettingUp": "アカウントの暗号化を設定しています。まもなく同期が自動で始まります。",
+    "encryptionMigrationPending": "メモをまだ暗号化しています。端末がオンラインの間、自動で続きます。完了してからもう一度お試しください。",
+    "encryptionChanged": "同期中にアカウントの暗号化設定が変更されました（別の端末で変更された可能性があります）。少し待ってからもう一度お試しください。",
+    "audioNotDownloaded": "一部の録音がまだこの端末にダウンロードされていません。オンラインのまま、もう一度お試しください。"
   },
   "alerts": {
     "shareUnavailable": "この端末では共有できません。",
@@ -1363,6 +1388,7 @@
     "emptyConfirmTitle": "ゴミ箱を空にしますか？",
     "emptyConfirmText": "ゴミ箱内のすべてのノートと録音が消去されます。元に戻せません。",
     "deletedOn": "{{date}} に削除",
+    "daysLeft_other": "残り {{count}} 日",
     "daysLeft": "残り {{count}} 日",
     "erasedToday": "今日削除されます",
     "restored": "ノートを元に戻しました",
@@ -1402,9 +1428,16 @@
     "reminderBody": "ノートからのリマインダー",
     "protectedReminder": "保護されたノートからのリマインダー",
     "askTitle": "通知を許可しますか？",
-    "askReminder": "タスクの時刻にリマインダーを鳴らすためです。Vaulto が通知するのは、設定したリマインダーと、オンにした場合の週間まとめだけです。",
-    "askDigest": "週間まとめを日曜の夜に届けるためです。Vaulto が通知するのは、週間まとめと設定したリマインダーだけです。",
-    "askContinue": "続ける"
+    "askReminder": "タスクの時刻にリマインダーを鳴らすためです。Vaulto が通知するのは、オンにしたものだけです：タスクのリマインダー、毎日のリマインダー、まとめ。",
+    "askDigest": "週のまとめを日曜の夜に届けるためです。Vaulto が通知するのは、オンにしたものだけです：まとめ、タスクのリマインダー、毎日のリマインダー。",
+    "askContinue": "続ける",
+    "exactTitle": "時間ちょうどに通知しますか？",
+    "exactText": "Android はこのリマインダーを {{time}} から最大 1 時間遅れて届けることがあります。時間どおりに鳴らすには「アラームとリマインダー」で Vaulto を許可してください。後から Android の設定 → アプリ → Vaulto で変更できます。",
+    "exactAllow": "設定を開く",
+    "dailyChannel": "毎日のリマインダー",
+    "recapChannel": "今日のまとめ",
+    "askDaily": "選んだ時刻に毎日のリマインダーを届けるためです。Vaulto が通知するのは、オンにしたものだけです：このリマインダー、タスクのリマインダー、まとめ。",
+    "askRecap": "ノートがある日の夜に今日のまとめを届けるためです。Vaulto が通知するのは、オンにしたものだけです：まとめ、タスクのリマインダー、毎日のリマインダー。"
   },
   "digest": {
     "title": "今週のノート",
@@ -1699,6 +1732,7 @@
     "tryOnDevice": "この端末の AI で試す",
     "sizeGrown": "すべて収まるようにサイズを大きくしました。",
     "refusalHint": "これはウィジェットに表示できません。別の言い方で説明するか、下のテンプレートを選んでください。",
+    "dataServiceMissing": "ライブデータ(為替レート、暗号資産、天気、ニュース)は Vaulto ではまだ利用できません。",
     "generating": "ウィジェットを作成中…",
     "changing": "変更中…",
     "changed": "変更しました",
@@ -1759,6 +1793,7 @@
       "eventCount": "会議",
       "markDone": "完了にする",
       "dataUnavailable": "まだデータがありません · Vaulto を開くと更新",
+      "dataMissing": "データを利用できません",
       "decrease": "1つ減らす: {label}",
       "increase": "1つ増やす: {label}",
       "done": "完了",
@@ -1857,5 +1892,29 @@
       "large": "大"
     },
     "errorSignIn": "Vaulto AI で言葉からウィジェットを作るにはアカウントが必要です。ログインするか、下のテンプレートを選ぶか（AI 不要）、設定で端末内 AI をダウンロードしてください。"
+  },
+  "dailyNudge": {
+    "title": "明日リマインドしますか？",
+    "body": "気になっていることを話すための短いリマインダーです。声で30秒あれば十分。ノートがある日は、夜に今日のまとめが届きます。",
+    "morning": "朝 · {{time}}",
+    "evening": "夜 · {{time}}",
+    "sameTime": "この時刻 · {{time}}",
+    "notNow": "いいえ",
+    "set": "設定しました：明日 {{time}}。設定画面で変更できます。",
+    "notify1": "今日は何が気になっていますか？",
+    "notify2": "思いついたことは？話せば Vaulto が書き留めます。",
+    "notify3": "30秒で：今日いちばん大事なことは？",
+    "notifyBody": "タップして音声メモを録音。",
+    "pausedToast": "毎日のリマインダーを一時停止しました：直近の3件が開かれませんでした。設定画面で再びオンにできます。",
+    "settingTitle": "毎日のリマインダー",
+    "settingDesc": "毎日 {{time}} · タップで変更",
+    "settingPaused": "一時停止中：3件続けて開かれませんでした",
+    "settingOff": "気になっていることを話すきっかけ"
+  },
+  "dayRecap": {
+    "title": "今日のノート",
+    "body": "今日の要点と未完了のタスク。",
+    "settingTitle": "今日のまとめ",
+    "settingDesc": "夜に、ノートがある日だけ"
   }
 }

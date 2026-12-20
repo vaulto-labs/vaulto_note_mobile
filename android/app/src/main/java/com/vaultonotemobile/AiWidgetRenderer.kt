@@ -793,7 +793,10 @@ object AiWidgetRenderer {
                         v.textColor(R.id.aiw_value, theme.secondary)
                         // Asked and unavailable (offline, server without data yet) or not asked yet.
                         val tried = view?.optLong("triedAt", 0L) ?: 0L
-                        val status = if (view?.optBoolean("unavailable") == true) {
+                        val status = if (view?.optBoolean("missing") == true) {
+                            // The server has no data service (old gateway): no time, no promise.
+                            listOf(strings.get("dataMissing", "Data not available"))
+                        } else if (view?.optBoolean("unavailable") == true) {
                             listOf(strings.get("dataUnavailable", "Data not available yet"), if (tried > 0L) timeText(context, now, tried) else "")
                         } else {
                             listOf(strings.get("loading", "Loading…"))

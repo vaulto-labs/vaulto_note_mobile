@@ -42,7 +42,8 @@ import { noteRecordingStatuses } from '../utils/recordingStatus';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSubscription } from '../context/SubscriptionContext';
 import { appAlert } from '../components/AppAlert';
-import { addRecordTile, askForReview, dueReturnPrompt, pinRecordWidget, returnPromptShown } from '../services/returnPrompts';
+import { addRecordTile, askForReview, dailyNudgeAnswered, dueReturnPrompt, notesListLeft, pinRecordWidget, returnPromptShown } from '../services/returnPrompts';
+import { offerDailyNudge } from '../services/dailyNudges';
 import { isTabletWindow } from '../utils/tabletWindow';
 import { isShareIntakeActive } from '../services/shareIntake';
 import { useNotesUnlockHold } from '../hooks/useNotesUnlockHold';
@@ -326,7 +327,9 @@ export const NotesListScreen = () => {
         setIsVoiceRecorderVisible(true);
     };
 
-    // Back on the list after a real note: offer the one-tap record button once,
+    // Back on the list after the first real note: offer a daily reminder (closed
+    // without an answer, it comes back on a later day, three times at most);
+    // after a transcription, on a later visit, the one-tap record button once;
     // and on a later day ask Google Play for its rating card. Never over the recorder,
     // and never while "Share -> Vaulto" is opening a note: the alert is a global
     // window and would cover the shared note.
@@ -343,6 +346,10 @@ export const NotesListScreen = () => {
                     await askForReview();
                     return;
                 }
+                if (due.prompt === 'dailyNudge') {
+                    offerDailyNudge(() => { void dailyNudgeAnswered(); });
+                    return;
+                }
                 appAlert(
                     t('quickAccess.title', 'Record in one tap'),
                     t('quickAccess.body', 'Add the record button, so the next thought takes one tap without opening the app.'),
@@ -357,6 +364,7 @@ export const NotesListScreen = () => {
             return () => {
                 cancelled = true;
                 clearTimeout(timer);
+                notesListLeft();
             };
         }, [isVoiceRecorderVisible, navigation, t])
     );

@@ -14,6 +14,7 @@ import { useNoteShortcutLabels } from '../services/noteShortcuts';
 import { useHomeWidgets } from '../widgets/useHomeWidgets';
 import { useAuth } from '../hooks/useAuth';
 import { useNotificationRouting } from '../services/notifications';
+import { useDailyNudgeUpkeep } from '../services/dailyNudges';
 import { requestPendingTranscriptionRetry, usePendingTranscriptionRetry } from '../services/pendingTranscriptionRetry';
 import { useRecordingIntakeRecovery } from '../services/recordingIntake';
 // Recording takes the CPU from transcriptions nobody is waiting for.
@@ -91,6 +92,8 @@ export const RootNavigator = () => {
     // A recording cut off by the app being killed is offered back, not swept away unseen.
     useRecordingRecovery(isHydrated);
     useNotificationRouting();
+    // The daily reminder: set again on each visit, paused after three ignored.
+    useDailyNudgeUpkeep();
     // Recordings still without text are transcribed without opening their note.
     usePendingTranscriptionRetry();
     // Shared files and recordings a killed app left half-saved are finished (and queued).
