@@ -2,6 +2,7 @@
   "cloudAI": {
     "toggle": "云端 AI",
     "onDesc": "录音和笔记文本在 Vaulto 服务器上处理",
+    "onDescCustom": "录音和笔记文本在你自己的服务器上处理",
     "offDesc": "已关闭 · 不会为转写或 AI 向云端发送任何内容",
     "offError": "云端 AI 已在设置中关闭。",
     "offSaved": "已保存为音频 · 云端 AI 已在设置中关闭",

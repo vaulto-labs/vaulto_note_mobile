@@ -229,8 +229,8 @@ import { rtlFlip } from '../i18n/direction';
 import { getEffectiveAIProvider } from '../services/effectiveProvider';
 import { getAIProvider, getDictationCleanupEnabledCached, storage } from '../utils/storage';
 import { getOfflineStatus } from '../services/offlineMode';
-import { cloudWaitRetryRoute, isCloudOff } from '../utils/cloudRefusal';
-import { setCloudAIEnabled } from '../services/cloudAIConsent';
+import { cloudOffBeforeTranscribing, cloudWaitRetryRoute, isCloudOff } from '../utils/cloudRefusal';
+import { getCloudAIEnabled, setCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIConsent';
 import { isDeviceOffline } from '../utils/connectivity';
 import { decideUploadBeforeEncrypt, startUploadThenSave } from '../utils/uploadBeforeEncrypt';
 import { isTranscriptionTransportFailure } from '../utils/transportFailure';
@@ -6209,10 +6209,23 @@ export const NoteEditScreen = () => {
         setShowVoiceRecorder(false);
         recordingFlowsInFlightRef.current++;
         setIsRecordingFlowActive(true);
+        // "Cloud AI" is off in Settings and the phone's model cannot take it: it is
+        // only saved, and the note says so now, not after "Transcribing…" for as
+        // long as the encrypted copy takes (up to a minute or more for a long
+        // shared file). Queued as audio only ('consent'), like an offline recording.
+        const cloudOffAtStart = await cloudOffBeforeTranscribing(
+            { transcribe, protectedNote: isProtectedRef.current },
+            {
+                onDevice: async () => await getOnDeviceTranscription() || await isOnDeviceTranscriptionActive(),
+                cloudAllowed: () => isCloudTranscriptionAllowed(),
+                localSpeechReady: () => isLocalSpeechReady(),
+            },
+        );
+        if (cloudOffAtStart) showToast(t('cloudAI.offSaved', 'Saved as audio · cloud AI is off in Settings'), 4000);
         // Saving and encrypting the audio takes a moment before the request goes
         // out; say "Transcribing" right away instead of showing nothing for ~1.5 s.
         // Cleared below if it turns out nothing is transcribed (offline).
-        const showsTranscribingEarly = transcribe;
+        const showsTranscribingEarly = transcribe && !cloudOffAtStart;
         // Until the transcription step owns the indicator, any early exit clears it.
         let earlyTranscribingShown = showsTranscribingEarly;
         // The recording's id, chosen now: the intake journal and the queue know it
@@ -6420,6 +6433,9 @@ export const NoteEditScreen = () => {
             // request that can only time out (up to 90 s on a weak network) -
             // save the recording right away and say it can be transcribed later.
             let skippedOffline = false;
+            // Cloud AI off and no model (checked before anything was shown): kept as audio only.
+            const skippedCloudOff = shouldTranscribe && cloudOffAtStart;
+            if (skippedCloudOff) shouldTranscribe = false;
             if (shouldTranscribe && !early && !onDeviceTranscription && !protectedNote) {
                 if (await isDeviceOffline()) {
                     shouldTranscribe = false;
@@ -6435,7 +6451,8 @@ export const NoteEditScreen = () => {
 
             let meetingParts = recording.segments;
             let meetingPartsEncrypted = false;
-            if ((shouldTranscribe || skippedOffline) && recording.meeting && meetingParts && meetingParts.length > 1) {
+            const keptForLater = skippedOffline || skippedCloudOff;
+            if ((shouldTranscribe || keptForLater) && recording.meeting && meetingParts && meetingParts.length > 1) {
                 const rawParts = meetingParts;
                 meetingParts = await persistMeetingParts(rawParts,
                     (uri) => AudioService.saveAudioFile(uri, false),
@@ -6443,11 +6460,11 @@ export const NoteEditScreen = () => {
                 meetingPartsEncrypted = true;
                 for (const path of rawParts) await FileSystem.deleteAsync(path, { idempotent: true }).catch(() => undefined);
             }
-            if (userId && !shouldTranscribe && !skippedOffline) {
+            if (userId && !shouldTranscribe && !keptForLater) {
                 // Queued above, but not to be transcribed ("To text" is off).
                 await removePendingTranscription(userId, currentNoteId, voiceId).catch(() => undefined);
             }
-            if (userId && (shouldTranscribe || skippedOffline)) {
+            if (userId && (shouldTranscribe || keptForLater)) {
                 try {
                     await enqueuePendingTranscription(userId, {
                         noteId: currentNoteId, recordingId: voiceId, variantId: targetVariantId, micMode: recording.meeting ? 'force_text' : micMode,
@@ -6467,10 +6484,12 @@ export const NoteEditScreen = () => {
                 if (!shouldTranscribe) {
                     const skipReason = skippedOffline
                         ? 'offline, queued for later'
-                        : 'To text toggle off';
+                        : skippedCloudOff ? 'cloud AI is off, kept as audio only' : 'To text toggle off';
                     console.log(`[NoteEditScreen] Transcription skipped (${skipReason})`);
                     if (showsTranscribingEarly) setTrackedIsTranscribing(false);
-                    transcription = { success: false, text: '', error: 'Transcription disabled' };
+                    transcription = skippedCloudOff
+                        ? { success: false, text: '', error: t('cloudAI.offError', 'Cloud AI is off in Settings.'), errorKind: 'cloudOff' }
+                        : { success: false, text: '', error: 'Transcription disabled' };
                 } else {
                     setTrackedIsTranscribing(true);
                     // The notes list shows "Transcribing…" on this note meanwhile.
@@ -6624,7 +6643,8 @@ export const NoteEditScreen = () => {
                 } else if (cloudOff) {
                     // "Cloud AI" is off in Settings and the phone has no speech model:
                     // not an error, one line. The audio waits and goes once it is on.
-                    showToast(t('cloudAI.offSaved', 'Saved as audio · cloud AI is off in Settings'), 4000);
+                    // Said at the start already when that was known then.
+                    if (!skippedCloudOff) showToast(t('cloudAI.offSaved', 'Saved as audio · cloud AI is off in Settings'), 4000);
                 } else if (deviceOffline) {
                     // Not an error from the user's point of view: the audio is kept,
                     // and transcribed when the network is back.
@@ -7819,6 +7839,24 @@ export const NoteEditScreen = () => {
             : await takeTranscriptForNote(userId ? currentLocalOwner(userId) : null, targetRecording.id);
         // `onDevice`: "Transcribe on this phone" for this one recording.
         const onDeviceOnly = !!options.onDevice || isProtectedRef.current || await getOnDeviceTranscription();
+        // Cloud AI off and no model on the phone: said at once, not after
+        // "Transcribing…" while the audio is decrypted for nothing.
+        if (!handedOff && !onDeviceOnly && await cloudOffBeforeTranscribing(
+            { transcribe: true, protectedNote: false },
+            {
+                onDevice: () => isOnDeviceTranscriptionActive(),
+                cloudAllowed: () => isCloudTranscriptionAllowed(),
+                localSpeechReady: () => isLocalSpeechReady(),
+            },
+        )) {
+            if (userId) {
+                await markPendingTranscriptionFailed(currentLocalOwner(userId), targetRecording.note_id, targetRecording.id, recordingFailureFor({
+                    cloudOff: true, offline: false, networkError: false, limitOrAuth: false, modelRequired: false,
+                })).catch(() => undefined);
+            }
+            if (!options.silent) showToast(t('cloudAI.offSaved', 'Saved as audio · cloud AI is off in Settings'), 3500);
+            return false;
+        }
         setTranscribingOnDevice(onDeviceOnly || await isOnDeviceTranscriptionActive());
         const retryAgentRoute = await resolveAgentRoute();
         const releaseRecordingLock = tryLockRecording(targetRecording.id);
@@ -8506,11 +8544,27 @@ export const NoteEditScreen = () => {
         ]).then(([ready, activeNow]) => { if (active) setSpeechModel({ ready, activeNow }); });
         return () => { active = false; };
     }, [hasPendingHere, editorOffline, showLocalWhisperModal]);
+    // "Cloud AI" in Settings, read again whenever the note is shown (it is
+    // switched in Settings) and when it is turned on from here. Until read it
+    // counts as on (the default): a recording kept by the old "Allow cloud AI?"
+    // question must not say "Cloud AI is off" while it is on.
+    const [cloudAIOn, setCloudAIOn] = useState(true);
+    const waitsForCloudHere = pendingHere.some((item) => item.failure === 'consent' || item.failure === 'declined');
+    useFocusEffect(
+        useCallback(() => {
+            if (!waitsForCloudHere) return undefined;
+            let active = true;
+            void getCloudAIEnabled().then((enabled) => { if (active) setCloudAIOn(enabled); }).catch(() => undefined);
+            const unsubscribe = subscribeCloudAIEnabled(() => { if (active) setCloudAIOn(true); });
+            return () => { active = false; unsubscribe(); };
+        }, [waitsForCloudHere]),
+    );
     const pendingStatus = localNoteId ? noteRecordingStatuses({
         pending: pendingHere,
         activeRecordingIds: transcribingRecordingId ? new Set([transcribingRecordingId]) : new Set<string>(),
         offline: editorOffline,
         canTranscribeOnDevice: speechModel.activeNow,
+        cloudAIEnabled: cloudAIOn,
     }).get(localNoteId) ?? null : null;
     // Opening the note retries on its own: give that a moment before showing anything.
     const pendingBannerShown = useSettledVisibility(

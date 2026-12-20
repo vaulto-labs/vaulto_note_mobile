@@ -1772,7 +1772,10 @@ export const SettingsScreen = () => {
                     <Row
                         title={t('cloudAI.toggle', 'Cloud AI')}
                         detail={cloudAIEnabled
-                            ? t('cloudAI.onDesc', 'Recordings and note text are processed on Vaulto servers')
+                            // Your own OpenAI-compatible server: nothing goes to Vaulto for AI.
+                            ? usingOpenAI
+                                ? t('cloudAI.onDescCustom', 'Recordings and note text are processed on your own server')
+                                : t('cloudAI.onDesc', 'Recordings and note text are processed on Vaulto servers')
                             : t('cloudAI.offDesc', 'Off · nothing is sent to the cloud for transcription or AI')}
                         detailLines={2}
                         onPress={() => { void toggleCloudAI(!cloudAIEnabled); }}

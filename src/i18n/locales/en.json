@@ -2,6 +2,7 @@
   "cloudAI": {
     "toggle": "Cloud AI",
     "onDesc": "Recordings and note text are processed on Vaulto servers",
+    "onDescCustom": "Recordings and note text are processed on your own server",
     "offDesc": "Off · nothing is sent to the cloud for transcription or AI",
     "offError": "Cloud AI is off in Settings.",
     "offSaved": "Saved as audio · cloud AI is off in Settings",

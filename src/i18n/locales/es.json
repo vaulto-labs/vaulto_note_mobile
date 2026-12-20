@@ -2,6 +2,7 @@
   "cloudAI": {
     "toggle": "IA en la nube",
     "onDesc": "Las grabaciones y el texto de las notas se procesan en los servidores de Vaulto",
+    "onDescCustom": "Las grabaciones y el texto de las notas se procesan en tu propio servidor",
     "offDesc": "Desactivada · no se envía nada a la nube para transcribir ni para la IA",
     "offError": "La IA en la nube está desactivada en Ajustes.",
     "offSaved": "Guardado como audio · la IA en la nube está desactivada en Ajustes",

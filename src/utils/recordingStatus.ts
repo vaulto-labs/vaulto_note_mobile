@@ -49,6 +49,13 @@ export type RecordingStatusInput = {
     offline: boolean;
     /** The phone could transcribe without the network (a speech model is ready). */
     canTranscribeOnDevice: boolean;
+    /**
+     * "Cloud AI" in Settings, when the caller knows it. On, a recording that
+     * waited for it ('consent', or a legacy 'declined' from the old question)
+     * is just waiting for its turn, not "cloud AI is off". Left out (not read
+     * yet): shown as audio only, as before.
+     */
+    cloudAIEnabled?: boolean;
 };
 
 export const isRecordingFailure = (value: unknown): value is RecordingFailure =>
@@ -57,14 +64,16 @@ export const isRecordingFailure = (value: unknown): value is RecordingFailure =>
 /** The state of one recording still waiting for text. */
 export const recordingStatusOf = (
     item: PendingRecordingInfo,
-    { activeRecordingIds, offline, canTranscribeOnDevice }: Omit<RecordingStatusInput, 'pending'>,
+    { activeRecordingIds, offline, canTranscribeOnDevice, cloudAIEnabled }: Omit<RecordingStatusInput, 'pending'>,
 ): RecordingStatus => {
     if (activeRecordingIds.has(item.recordingId)) return 'transcribing';
     if (item.failure === 'model') return 'needsModel';
     // Nothing is sent any more, so the network does not matter.
     if (item.failure === 'awaitingNote') return 'awaitingNote';
     // Cloud AI is off in Settings: not something that waits for the network.
-    if (item.failure === 'declined' || item.failure === 'consent') return 'audioOnly';
+    // Switched back on (or never off, for an old 'declined'), it goes on its own:
+    // read like any recording waiting for its turn.
+    if ((item.failure === 'declined' || item.failure === 'consent') && cloudAIEnabled !== true) return 'audioOnly';
     // Offline without a model nothing can happen until the network is back,
     // whatever the last attempt said.
     if (offline && !canTranscribeOnDevice) return 'waitingNetwork';
