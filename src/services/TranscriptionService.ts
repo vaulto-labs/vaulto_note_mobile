@@ -1,4 +1,4 @@
-import { authorizeVaultoAIRequest, CloudAIConsentRequired, CloudAIProviderUnavailable, forgetCloudAIProvider, hasStoredCloudAIConsent, requireCloudAIConsent } from './cloudAIConsent';
+import { authorizeVaultoAIRequest, CloudAIDisabled, CloudAIProviderUnavailable, forgetCloudAIProvider, isCloudAIAllowed, requireCloudAI } from './cloudAIConsent';
 /**
  * Transcription service for sending audio to OpenAI Whisper API.
  */
@@ -56,8 +56,8 @@ export interface TranscriptionResult {
     text: string;
     success: boolean;
     error?: string;
-    /** A transport failure can use a downloaded speech model without changing settings. */
-    errorKind?: 'network' | 'cloudConsent';
+    /** A transport failure can use a downloaded speech model without changing settings. 'cloudOff': "Cloud AI" is off in Settings, nothing was sent. */
+    errorKind?: 'network' | 'cloudOff';
     /** The HTTP status of a refused request to Vaulto AI (a failed attempt only). */
     httpStatus?: number;
     /** The server's machine-readable reason for it (`code`), e.g. idempotency_request_in_progress. */
@@ -240,18 +240,18 @@ const waitForAccessToken = async (): Promise<string | null> => {
 
 /**
  * The access token and the AI provider for one request, asked for together:
- * the "Allow cloud AI?" question (and the provider lookup behind it) no longer
- * waits for a guest session that is still being created.
+ * the provider lookup no longer waits for a guest session that is still being
+ * created.
  */
-async function authorizeBackendCall(allowConsentPrompt?: boolean): Promise<{
+async function authorizeBackendCall(): Promise<{
     accessToken: string;
     providerHeaders: () => Record<string, string>;
 }> {
     const [token, provider] = await Promise.allSettled([
         waitForAccessToken(),
-        authorizeVaultoAIRequest(allowConsentPrompt),
+        authorizeVaultoAIRequest(),
     ]);
-    // Consent and provider first: they say more than a missing session.
+    // Cloud AI off and the provider first: they say more than a missing session.
     if (provider.status === 'rejected') throw provider.reason;
     if (token.status === 'rejected') throw token.reason;
     if (!token.value) {
@@ -395,11 +395,10 @@ async function fetchBackendTranscriptionWithAuth(
     audioUri: string,
     idempotencyKey: string,
     language?: string,
-    allowConsentPrompt?: boolean,
     prompt?: string,
     onSent?: () => void,
 ): Promise<Response> {
-    const authorized = await authorizeBackendCall(allowConsentPrompt);
+    const authorized = await authorizeBackendCall();
     const { accessToken } = authorized;
     let { providerHeaders } = authorized;
     let initialResponse = await performBackendTranscriptionRequest(
@@ -413,10 +412,10 @@ async function fetchBackendTranscriptionWithAuth(
     );
 
     // The server switched AI providers after we asked (412, nothing was
-    // processed): ask again, with consent for the new one, and send once more.
+    // processed): ask again and send once more.
     if (initialResponse.status === 412) {
         forgetCloudAIProvider();
-        providerHeaders = await authorizeVaultoAIRequest(allowConsentPrompt);
+        providerHeaders = await authorizeVaultoAIRequest();
         initialResponse = await performBackendTranscriptionRequest(
             audioUri,
             providerHeaders(),
@@ -530,9 +529,8 @@ async function fetchBackendAgentWithAuth(
     currentContent?: string,
     recentMessages: string[] = [],
     existingTags: string[] = [],
-    allowConsentPrompt?: boolean,
 ): Promise<Response> {
-    const { accessToken, providerHeaders } = await authorizeBackendCall(allowConsentPrompt);
+    const { accessToken, providerHeaders } = await authorizeBackendCall();
     const initialResponse = await performBackendAgentRequest(
         transcript,
         providerHeaders(),
@@ -641,33 +639,14 @@ export async function isLocalSpeechReady(): Promise<boolean> {
 }
 
 /**
- * A cloud AI permission is stored for where recordings go now (Vaulto's server
- * or the custom one), read on the phone only: no dialog, no request. False
- * means a cloud transcription would surely be refused (services/cloudAIConsent).
+ * Cloud transcription may go now ("Cloud AI" on in Settings and, for a custom
+ * server, a usable address), read on the phone only: no dialog, no request.
+ * False means a cloud transcription would surely be refused (services/cloudAIConsent).
  */
-export async function hasCloudConsentForTranscription(): Promise<boolean> {
+export async function isCloudTranscriptionAllowed(): Promise<boolean> {
     const provider = await getAIProvider();
-    if (provider === 'vaulto_ai') return hasStoredCloudAIConsent();
-    return hasStoredCloudAIConsent((await getOpenAIBaseUrl()) || DEFAULT_OPENAI_BASE_URL);
-}
-
-/**
- * Asks "Allow cloud AI?" for where recordings go now, before anything is sent
- * or prepared (utils/earlyCloudConsent). 'granted' / 'refused' is the person's
- * answer (a "yes" is stored, as from the request itself); 'unknown' means it
- * could not be asked (the phone's model is the provider, the server could not
- * say which AI it uses): the request then asks on its own, as before.
- */
-export async function askCloudConsentForTranscription(): Promise<'granted' | 'refused' | 'unknown'> {
-    try {
-        const provider = await getAIProvider();
-        if (provider === 'local_whisper' || provider === 'local_llm' || provider === 'local') return 'unknown';
-        if (provider === 'vaulto_ai') await authorizeVaultoAIRequest(true);
-        else await requireCloudAIConsent((await getOpenAIBaseUrl()) || DEFAULT_OPENAI_BASE_URL, true);
-        return 'granted';
-    } catch (error) {
-        return error instanceof CloudAIConsentRequired ? 'refused' : 'unknown';
-    }
+    if (provider === 'vaulto_ai') return isCloudAIAllowed();
+    return isCloudAIAllowed((await getOpenAIBaseUrl()) || DEFAULT_OPENAI_BASE_URL);
 }
 
 /**
@@ -726,7 +705,6 @@ export async function transcribeAudio(
             console.warn('[Transcription] misheard language, retrying as', retry);
             const again = await transcribeAudioOnce(audioUri, retry, {
                 ...options,
-                allowConsentPrompt: false,
                 idempotencyKey: options.idempotencyKey ? `${options.idempotencyKey}-${retry}` : undefined,
             });
             if (again.success && again.text.trim()) result = { ...again, language: again.language || retry };
@@ -742,7 +720,7 @@ async function transcribeAudioOnce(
     audioUri: string,
     language?: string,
     options: {
-        onDeviceOnly?: boolean; allowConsentPrompt?: boolean; idempotencyKey?: string; onMode?: (mode: 'device' | 'cloud') => void;
+        onDeviceOnly?: boolean; idempotencyKey?: string; onMode?: (mode: 'device' | 'cloud') => void;
         /**
          * Never the speech model on the phone, not even as a fallback (the
          * background retry of queued recordings: a heavy local run is the
@@ -800,8 +778,8 @@ async function transcribeAudioOnce(
         // A downloaded model handles exhausted minutes or a lost connection.
         // Keep the cloud preference for the next request after reconnection.
         const localReady = await localReadyForFallback();
-        const cloud = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, allowConsentPrompt: options.allowConsentPrompt, idempotencyKey: options.idempotencyKey, vocabulary, onSent: options.onSent });
-        if (localReady && (cloud.error === USAGE_LIMIT_REACHED || cloud.errorKind === 'network' || cloud.errorKind === 'cloudConsent')) {
+        const cloud = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, idempotencyKey: options.idempotencyKey, vocabulary, onSent: options.onSent });
+        if (localReady && (cloud.error === USAGE_LIMIT_REACHED || cloud.errorKind === 'network' || cloud.errorKind === 'cloudOff')) {
             return local();
         }
         return cloud;
@@ -865,8 +843,8 @@ async function transcribeAudioOnce(
             const whisperUrl = buildOpenAICompatibleUrl(baseUrl || DEFAULT_OPENAI_BASE_URL, '/audio/transcriptions');
 
             // Send request
-            const assertConsent = await requireCloudAIConsent(baseUrl || DEFAULT_OPENAI_BASE_URL, options.allowConsentPrompt);
-            assertConsent();
+            const assertCloud = await requireCloudAI(baseUrl || DEFAULT_OPENAI_BASE_URL);
+            assertCloud();
             const response = await fetch(whisperUrl, {
                 method: 'POST',
                 headers: {
@@ -886,9 +864,9 @@ async function transcribeAudioOnce(
                 success: true,
             };
         } catch (error) {
-            if (error instanceof CloudAIConsentRequired) {
+            if (error instanceof CloudAIDisabled) {
                 if (await localReadyForFallback()) return local();
-                return { text: '', success: false, error: error.message, errorKind: 'cloudConsent' };
+                return { text: '', success: false, error: error.message, errorKind: 'cloudOff' };
             }
             lastError = error as Error;
             console.error(`Transcription attempt ${attempt + 1} failed:`, error);
@@ -1027,7 +1005,7 @@ const USAGE_LIMIT_REACHED = 'Usage limit reached';
 async function transcribeViaBackend(
     audioUri: string,
     language?: string,
-    options: { announceLimit?: boolean; allowConsentPrompt?: boolean; idempotencyKey?: string; vocabulary?: string[]; onSent?: () => void } = {},
+    options: { announceLimit?: boolean; idempotencyKey?: string; vocabulary?: string[]; onSent?: () => void } = {},
 ): Promise<TranscriptionResult> {
     const vocabulary = options.vocabulary ?? [];
     const idempotencyKey = options.idempotencyKey || await generateUUID();
@@ -1048,7 +1026,7 @@ async function transcribeViaBackend(
 
         // A long recording's upload and the server's work take long enough for a
         // backgrounded app to be killed meanwhile.
-        const request = () => fetchBackendTranscriptionWithAuth(audioUri, idempotencyKey, language, options.allowConsentPrompt, vocabularyPrompt(vocabulary), options.onSent);
+        const request = () => fetchBackendTranscriptionWithAuth(audioUri, idempotencyKey, language, vocabularyPrompt(vocabulary), options.onSent);
         const response = shouldKeepAliveForUpload(sizeBytes)
             ? await withTranscriptionKeepAlive(request)
             : await request();
@@ -1117,8 +1095,8 @@ async function transcribeViaBackend(
             ...(typeof result?.language === 'string' && result.language ? { language: result.language } : {}),
         };
     } catch (error) {
-        if (error instanceof CloudAIConsentRequired) {
-            return { text: '', success: false, error: error.message, errorKind: 'cloudConsent' };
+        if (error instanceof CloudAIDisabled) {
+            return { text: '', success: false, error: error.message, errorKind: 'cloudOff' };
         }
         if (error instanceof CloudAIProviderUnavailable) {
             // Like a lost connection: a downloaded speech model takes over.
@@ -1180,7 +1158,7 @@ export async function processVoiceNote(
     currentContent?: string,
     preTranscribedText?: string,
     recentMessages: string[] = [],
-    options: { onDevice?: boolean; allowConsentPrompt?: boolean; existingTags?: string[] } = {},
+    options: { onDevice?: boolean; existingTags?: string[] } = {},
 ): Promise<VoiceNoteResult> {
     // There is no agent switch: the caller already chose cloud or device
     // (see resolveVoiceAgentRoute); the on-device agent never sends anything.
@@ -1207,7 +1185,7 @@ export async function processVoiceNote(
 
     let transcriptText = preTranscribedText || '';
     if (!transcriptText) {
-        const transResult = await transcribeAudio(audioUri, language, { allowConsentPrompt: options.allowConsentPrompt });
+        const transResult = await transcribeAudio(audioUri, language);
         if (!transResult.success || !transResult.text) {
             return {
                 originalText: '',
@@ -1227,7 +1205,6 @@ export async function processVoiceNote(
                 normalizedCurrentContent,
                 recentMessages,
                 options.existingTags ?? [],
-                options.allowConsentPrompt,
             );
 
             if (await isAccountRequiredResponse(response)) {
@@ -1317,7 +1294,7 @@ export async function processVoiceNote(
                 success: true
             };
         } catch (error) {
-            if (error instanceof CloudAIConsentRequired) {
+            if (error instanceof CloudAIDisabled) {
                 return { originalText: transcriptText, success: false, error: error.message, hasInstruction: false };
             }
             const formattedError = formatAgentRequestError(error);

@@ -73,7 +73,7 @@ export const deliverTranscriptAfterLeaving = async (args: {
             const saved = await args.updateNoteWith(job.noteId, async (latest) => {
                 inBody = false;
                 // Never a deleted, locked or hidden note, nor one this phone cannot read.
-                if (!(await backgroundMayWriteNote(latest, async () => true, 'device'))) return null;
+                if (!(await backgroundMayWriteNote(latest, 'device'))) return null;
                 const delivery = transcriptDeliveryAfterLeaving({
                     variantId: job.variantId,
                     forNoteAI: false,

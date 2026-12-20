@@ -65,23 +65,24 @@ export const markPendingTranscriptionFailed = (userId: string, noteId: string, r
     userId = currentLocalOwner(userId);
     const items = await read(userId);
     // A kept transcript stays the state to show: the note only has to insert it.
-    // The person's "no" is not turned into "permission not asked yet".
-    if (!items.some((item) => item.noteId === noteId && item.recordingId === recordingId && item.failure !== failure && !item.transcript
-        && !(item.failure === 'declined' && failure === 'consent'))) return;
+    if (!items.some((item) => item.noteId === noteId && item.recordingId === recordingId && item.failure !== failure && !item.transcript)) return;
     await write(userId, items.map((item) => (item.noteId === noteId && item.recordingId === recordingId ? { ...item, failure } : item)));
 });
 
+/** Waits only for cloud AI: 'consent', or 'declined' kept from the old "Allow cloud AI?" question. */
+const waitsForCloud = (failure: RecordingFailure | undefined): boolean => failure === 'consent' || failure === 'declined';
+
 /**
- * The cloud AI permission was given or the phone's speech model is ready:
- * recordings that waited only for it ('consent') may go again (their mark
- * goes, the background takes them). Returns how many were waiting.
+ * Cloud AI is on (the default) or the phone's speech model is ready:
+ * recordings that waited only for it may go again (their mark goes, the
+ * background takes them). Returns how many were waiting.
  */
-export const resumeConsentWaiting = (userId: string): Promise<number> => serialized(async () => {
+export const resumeCloudWaiting = (userId: string): Promise<number> => serialized(async () => {
     userId = currentLocalOwner(userId);
     const items = await read(userId);
-    const waiting = items.filter((item) => item.failure === 'consent').length;
+    const waiting = items.filter((item) => waitsForCloud(item.failure)).length;
     if (!waiting) return 0;
-    await write(userId, items.map((item) => (item.failure === 'consent' ? { ...item, failure: undefined } : item)));
+    await write(userId, items.map((item) => (waitsForCloud(item.failure) ? { ...item, failure: undefined } : item)));
     return waiting;
 });
 

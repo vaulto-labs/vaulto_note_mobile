@@ -39,6 +39,7 @@ import {
 import {
     askFragments,
     formatOpenTasksAnswer,
+    mayAskCloudAbout,
     parseLocalAskAnswer,
     planLocalAsk,
     questionLanguage,
@@ -46,7 +47,6 @@ import {
     usesFragmentsOnly,
     sourcesToShow,
 } from '../utils/localAsk';
-import { getPrivateAIAllowed } from '../utils/storage';
 import { useAuth } from '../hooks/useAuth';
 import { getErrorMessage, isNetworkError } from '../utils/errorMessage';
 import { stripStoredTitleMarkdown } from '../utils/markdownUtils';
@@ -101,7 +101,6 @@ export const AskNotesScreen = () => {
     // The on-device model is writing an answer: the send button becomes "Stop".
     const [streaming, setStreaming] = useState(false);
     const stopRef = useRef<AbortController | null>(null);
-    const [privateAllowed, setPrivateAllowed] = useState(false);
     const [onDeviceAI, setOnDeviceAI] = useState(false);
     // Vaulto AI answers signed-in users only (the server rejects guests). A guest
     // without on-device AI learns that before typing, not from an error after.
@@ -116,10 +115,6 @@ export const AskNotesScreen = () => {
     const checkAILocked = useCallback(async (): Promise<boolean> => (
         isGuestUser && (await getEffectiveAIProvider()) === 'vaulto_ai'
     ), [isGuestUser]);
-
-    useEffect(() => {
-        void getPrivateAIAllowed().then(setPrivateAllowed).catch(() => setPrivateAllowed(false));
-    }, []);
 
     // Again on every return: the user may have signed in or set up the model meanwhile.
     useFocusEffect(useCallback(() => {
@@ -153,12 +148,12 @@ export const AskNotesScreen = () => {
             const title = stripStoredTitleMarkdown(note.title || '').trim()
                 || stripStoredTitleMarkdown(active?.title || '').trim()
                 || deriveAutoTitleFromPlainText(richContentToPlainText(content));
-            // Protected notes never reach a cloud AI; legacy local-only ones only with consent.
-            const cloudAllowed = !note.is_protected && (privateAllowed || note.storage_scope !== 'local_only');
+            // Protected notes never reach a cloud AI; every other one may, as on its own screen.
+            const cloudAllowed = mayAskCloudAbout(note);
             // "Recent" means the text changed recently, not that it was pinned.
             return { id: note.id, title, text, updatedAt: contentDateOf(note), cloudAllowed };
         })
-        .filter((note) => note.text.trim().length > 0), [getAllNotes, notes, privateAllowed]);
+        .filter((note) => note.text.trim().length > 0), [getAllNotes, notes]);
     const searchable = useMemo(() => allSearchable.filter((note) => note.cloudAllowed), [allSearchable]);
 
     // Leaving the screen stops the model: otherwise it keeps the phone busy and

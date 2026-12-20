@@ -576,7 +576,7 @@ test('"Could not verify the cloud AI provider" offline follows errorKind into th
     assert.equal(isTranscriptionTransportFailure(providerUnavailable), true);
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Не удалось проверить облачный ИИ.', errorKind: 'network' }), true);
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Network request failed' }), true);
-    assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Cloud AI permission required.', errorKind: 'cloudConsent' }), false);
+    assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Cloud AI permission required.', errorKind: 'cloudOff' }), false);
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Transcription disabled' }), false);
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'insufficient_quota' }), false);
 });

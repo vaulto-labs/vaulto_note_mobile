@@ -1,25 +1,14 @@
 {
-  "cloudAIConsent": {
-    "title": "Autoriser l’IA dans le cloud ?",
-    "allow": "Autoriser l’IA dans le cloud",
-    "cancel": "Annuler",
-    "declined": "L’IA dans le cloud nécessite votre autorisation.",
-    "vaulto": "Vaulto envoie l’audio ou le texte nécessaire à ses propres serveurs pour la transcription ou le traitement. Vaulto exécute les modèles sur ces serveurs. Vous pouvez réinitialiser cette autorisation dans Réglages.",
-    "openai": "Transcription cloud Vaulto AI : l'app envoie les enregistrements, transcriptions, textes de notes et demandes nécessaires aux serveurs de Vaulto pour transcrire l'audio ou traiter le texte. Vous pouvez réinitialiser cette autorisation dans les Réglages.",
-    "custom": "Les fonctions d’IA dans le cloud envoient les enregistrements ou le texte des notes et les requêtes à {{provider}} pour transcrire l’audio ou traiter le texte. Vous pouvez réinitialiser cette autorisation dans Réglages.",
-    "reset": "Réinitialiser l’autorisation de l’IA dans le cloud",
-    "resetDone": "Autorisation de l’IA dans le cloud réinitialisée",
-    "resetFailed": "Impossible de réinitialiser l’autorisation de l’IA dans le cloud",
-    "refused": {
-      "title": "Enregistrement sauvegardé",
-      "message": "Rien n’a été envoyé dans le cloud. L’enregistrement est sauvegardé sur ce téléphone ; vous pourrez obtenir son texte plus tard depuis la note.",
-      "audioOnly": "Garder l’audio seul",
-      "audioOnlyToast": "Sauvegardé · audio seul",
-      "download": "Transcrire sur ce téléphone · télécharger {{size}}"
-    },
-    "resetConfirmTitle": "Réinitialiser l’autorisation de l’IA cloud ?",
-    "resetConfirmMessage": "Rien n’est supprimé. La prochaine fois qu’un enregistrement ou une note aura besoin de l’IA cloud, Vaulto vous redemandera l’autorisation avant d’envoyer quoi que ce soit.",
-    "resetConfirmAction": "Réinitialiser"
+  "cloudAI": {
+    "toggle": "IA dans le cloud",
+    "onDesc": "Les enregistrements et le texte des notes sont traités sur les serveurs Vaulto",
+    "onDescCustom": "Les enregistrements et le texte des notes sont traités sur votre propre serveur",
+    "offDesc": "Désactivée · rien n’est envoyé dans le cloud pour la transcription ou l’IA",
+    "offError": "L’IA dans le cloud est désactivée dans les réglages.",
+    "offSaved": "Enregistré en audio · l’IA dans le cloud est désactivée dans les réglages",
+    "customUnusable": "Cette adresse de serveur ne peut pas être utilisée pour l’IA dans le cloud.",
+    "turnOn": "Activer l’IA dans le cloud",
+    "unavailable": "Impossible de vérifier le fournisseur d’IA dans le cloud. Réessayez plus tard."
   },
   "common": {
     "settings": "Paramètres",
@@ -583,10 +572,6 @@
     "improvement": "Amélioration",
     "textCopied": "Texte copié dans le presse-papiers",
     "markdownCopied": "Markdown copié dans le presse-papiers",
-    "privateProtectionTitle": "Protection des notes privées",
-    "privateProtectionDesc": "Le traitement par IA peut envoyer le texte de la note à un service externe. Autoriser pour cette note privée ?",
-    "allowOnce": "Autoriser une fois",
-    "alwaysAllowPrivate": "Toujours autoriser pour les notes privées",
     "localOnlyWarningTitle": "Note locale uniquement",
     "localOnlyWarningDesc": "Cette note ne sera pas synchronisée et ne pourra pas être récupérée en cas de réinstallation de l'application ou de perte de l'appareil.",
     "doNotShowAgain": "Ne plus afficher",
@@ -1726,7 +1711,7 @@
       "needsModel": "L’enregistrement est sauvegardé. Cette note n’est transcrite que sur ce téléphone : téléchargez le modèle vocal pour obtenir le texte.",
       "queued": "L’enregistrement est sauvegardé. Le texte n’est pas encore prêt.",
       "awaitingNote": "Le texte de l’enregistrement est prêt mais n’a pas encore été ajouté. Touchez Réessayer pour l’ajouter.",
-      "audioOnly": "L’enregistrement est sauvegardé sur ce téléphone sans texte : rien n’a été envoyé dans le cloud. Vous pouvez le transcrire ici sur le téléphone ou autoriser l’IA dans le cloud."
+      "cloudOff": "L’IA dans le cloud est désactivée dans les réglages. L’enregistrement est conservé sur ce téléphone, sans texte."
     },
     "retry": "Réessayer",
     "onDevice": "Transcrire sur ce téléphone"
@@ -1761,7 +1746,7 @@
     "voiceUnavailableTitle": "La saisie vocale n’est pas disponible",
     "voiceUnavailableText": "Utilisez le micro de votre clavier pour dicter la description.",
     "errorInvalid": "L’IA n’a pas pu en faire un widget. Essayez d’autres mots ou choisissez un modèle.",
-    "errorConsent": "Créer un widget avec des mots nécessite l’autorisation de l’IA cloud. Vous pouvez toujours utiliser un modèle.",
+    "errorCloudOff": "L’IA dans le cloud est désactivée dans les réglages. Vous pouvez toujours utiliser un modèle.",
     "errorFailed": "Impossible de créer le widget.",
     "tryOnDevice": "Essayer avec l’IA de ce téléphone",
     "sizeGrown": "Agrandi pour que tout tienne.",

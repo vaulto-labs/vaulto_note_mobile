@@ -262,8 +262,8 @@ export const WidgetBuilderScreen = () => {
                 setFailure({
                     message: result.reason === 'invalid'
                         ? t('widgets.errorInvalid', 'The AI could not turn this into a widget. Try other words or pick a template.')
-                        : result.reason === 'consent'
-                            ? t('widgets.errorConsent', 'Creating a widget in words needs cloud AI permission. You can still use a template.')
+                        : result.reason === 'cloudOff'
+                            ? t('widgets.errorCloudOff', 'Cloud AI is off in Settings. You can still use a template.')
                             : result.reason === 'signin'
                                 ? t('widgets.errorSignIn', 'Creating a widget in words with Vaulto AI needs an account. Sign in, pick a template below (no AI needed), or download the on-device AI in Settings.')
                                 : `${t('widgets.errorFailed', 'Could not create the widget.')} ${result.message}`,

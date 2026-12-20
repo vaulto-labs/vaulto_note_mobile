@@ -15,7 +15,7 @@ import { parseWidgetReply, validateWidgetSchema, type ValidationIssue, type Widg
 
 export type WidgetGeneration =
     | { ok: true; schema: WidgetSchema; warnings: ValidationIssue[]; onDevice: boolean }
-    | { ok: false; reason: 'invalid' | 'consent' | 'signin' | 'failed'; message: string; canTryOnDevice: boolean };
+    | { ok: false; reason: 'invalid' | 'cloudOff' | 'signin' | 'failed'; message: string; canTryOnDevice: boolean };
 
 const isLocal = (provider: unknown) => provider === 'local' || provider === 'local_llm';
 
@@ -47,7 +47,7 @@ export async function generateWidget(
             return {
                 ok: false,
                 // 401: Vaulto AI needs an account (a guest without one); templates and the on-device model do not.
-                reason: name === 'CloudAIConsentRequired' ? 'consent' : status === 401 ? 'signin' : 'failed',
+                reason: name === 'CloudAIDisabled' ? 'cloudOff' : status === 401 ? 'signin' : 'failed',
                 message: getErrorMessage(error),
                 canTryOnDevice,
             };

@@ -270,3 +270,18 @@ test('cross-language: a Russian question finds the English note, a trap question
     // "день" no longer finds "dentist": answered "not found" at once, no 2B run of minutes.
     assert.equal(planLocalAsk(notes, 'Когда день рождения тёщи?').kind, 'not-found');
 });
+
+test('cloud answers use every note but a protected one, as the note screen does', () => {
+    const { mayAskCloudAbout } = require('../.test-build/localAsk/localAsk.js');
+    assert.equal(mayAskCloudAbout({ is_protected: false }), true);
+    assert.equal(mayAskCloudAbout({}), true);
+    // Kept on this phone only, not protected: it takes part (no consent is asked any more).
+    assert.equal(mayAskCloudAbout({ is_protected: false, storage_scope: 'local_only' }), true);
+    assert.equal(mayAskCloudAbout({ is_protected: true }), false);
+    assert.equal(mayAskCloudAbout({ is_protected: true, storage_scope: 'local_only' }), false);
+    const source = fs.readFileSync(path.join(__dirname, '../src/screens/AskNotesScreen.tsx'), 'utf8');
+    assert.doesNotMatch(source, /getPrivateAIAllowed|privateAllowed|only with consent/);
+    assert.match(source, /const cloudAllowed = mayAskCloudAbout\(note\);/);
+    const storage = fs.readFileSync(path.join(__dirname, '../src/utils/storage.ts'), 'utf8');
+    assert.doesNotMatch(storage, /PrivateAIAllowed/);
+});

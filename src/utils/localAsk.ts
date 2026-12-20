@@ -15,6 +15,15 @@ import {
 } from './noteSearch';
 
 /** What the model replies when the excerpts do not answer the question. */
+/**
+ * Whether a note may be in a cloud answer to "Ask your notes", as on the note's
+ * own screen: every note but a protected one (those never reach a cloud AI).
+ * Cloud AI being off in Settings is checked by the request itself
+ * (services/cloudAIConsent), and nothing is asked first. Notes kept on this
+ * phone only ('local_only') are not protected: they take part too.
+ */
+export const mayAskCloudAbout = (note: { is_protected?: boolean | null }): boolean => !note.is_protected;
+
 export const NOT_FOUND_MARKER = 'NOT_FOUND';
 
 /** Answers are a sentence or a short list; a cap also cuts a looping small model early. */

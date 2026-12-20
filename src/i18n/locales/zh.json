@@ -1,25 +1,14 @@
 {
-  "cloudAIConsent": {
-    "title": "允许使用云端 AI？",
-    "allow": "允许使用云端 AI",
-    "cancel": "取消",
-    "declined": "使用云端 AI 需要你的许可。",
-    "vaulto": "Vaulto 会将此功能所需的音频或文本发送到自己的服务器进行转录或处理。AI 模型在 Vaulto 的服务器上运行。你可以在设置中重置许可。",
-    "openai": "Vaulto AI 云端转写：为转写音频或处理文本，应用会将所需的录音、转写内容、笔记文本和请求发送到 Vaulto 的服务器。你可以在设置中重置此权限。",
-    "custom": "使用云端 AI 时，Vaulto 会将录音或笔记内容与指令发送到 {{provider}}，用于音频转录或文本处理。你可以在设置中重置许可。",
-    "reset": "重置云端 AI 许可",
-    "resetDone": "已重置云端 AI 许可",
-    "resetFailed": "无法重置云端 AI 许可",
-    "refused": {
-      "title": "录音已保存",
-      "message": "没有向云端发送任何内容。录音已保存在本机，稍后可以在笔记中获取文字。",
-      "audioOnly": "只保留音频",
-      "audioOnlyToast": "已保存 · 仅音频",
-      "download": "在本机转写 · 下载 {{size}}"
-    },
-    "resetConfirmTitle": "重置云端 AI 许可？",
-    "resetConfirmMessage": "不会删除任何内容。下次录音或笔记需要使用云端 AI 时，Vaulto 会在发送任何内容之前再次征求你的许可。",
-    "resetConfirmAction": "重置"
+  "cloudAI": {
+    "toggle": "云端 AI",
+    "onDesc": "录音和笔记文本在 Vaulto 服务器上处理",
+    "onDescCustom": "录音和笔记文本在你自己的服务器上处理",
+    "offDesc": "已关闭 · 不会为转写或 AI 向云端发送任何内容",
+    "offError": "云端 AI 已在设置中关闭。",
+    "offSaved": "已保存为音频 · 云端 AI 已在设置中关闭",
+    "customUnusable": "此服务器地址不能用于云端 AI。",
+    "turnOn": "开启云端 AI",
+    "unavailable": "无法验证云端 AI 服务提供方，请稍后再试。"
   },
   "common": {
     "settings": "设置",
@@ -582,10 +571,6 @@
     "improvement": "润色",
     "textCopied": "文本已复制到剪贴板",
     "markdownCopied": "Markdown 已复制到剪贴板",
-    "privateProtectionTitle": "私密笔记保护",
-    "privateProtectionDesc": "AI 处理可能会将笔记文本发送到外部服务。是否允许此私密笔记这样做？",
-    "allowOnce": "仅允许一次",
-    "alwaysAllowPrivate": "始终允许用于私密笔记",
     "localOnlyWarningTitle": "仅本地笔记",
     "localOnlyWarningDesc": "此笔记不会同步，重装应用或更换设备后将无法恢复。",
     "doNotShowAgain": "不再显示",
@@ -1708,7 +1693,7 @@
       "needsModel": "录音已保存。此笔记仅在本机转写：下载语音模型即可获取文字。",
       "queued": "录音已保存。文字尚未生成。",
       "awaitingNote": "录音的文字已就绪，但尚未添加。点按“重试”即可添加。",
-      "audioOnly": "录音已保存在本机，没有文字：没有向云端发送任何内容。可以在本机转写，或允许使用云端 AI。"
+      "cloudOff": "云端 AI 已在设置中关闭。录音已保存在此手机上，没有文字。"
     },
     "retry": "重试",
     "onDevice": "在本机转写"
@@ -1743,7 +1728,7 @@
     "voiceUnavailableTitle": "语音输入不可用",
     "voiceUnavailableText": "请使用键盘上的麦克风听写描述。",
     "errorInvalid": "AI 无法将其做成小组件。请换种说法或选择模板。",
-    "errorConsent": "用文字创建小组件需要云端 AI 授权。你仍可使用模板。",
+    "errorCloudOff": "云端 AI 已在设置中关闭。你仍可以使用模板。",
     "errorFailed": "无法创建小组件。",
     "tryOnDevice": "尝试使用本机 AI",
     "sizeGrown": "已放大以容纳全部内容。",

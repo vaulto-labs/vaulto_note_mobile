@@ -7,13 +7,16 @@
 
 /** Why the last attempt left a recording without text (stored with its queue entry). */
 export type RecordingFailure = 'offline' | 'network' | 'limit' | 'model' | 'error'
-    /** Not a failure: the person did not let it go to the cloud (utils/cloudRefusal); kept as audio only. */
+    /**
+     * Legacy: answered "no" to the old "Allow cloud AI?" question, which is
+     * gone. Read like 'consent' (it goes on its own once cloud AI is on); never
+     * written any more.
+     */
     | 'declined'
     /**
-     * Not a failure either: there is no cloud AI permission yet and nobody was
-     * asked (a background or silent retry never asks). Shown like 'declined'
-     * (audio only, the same choices), but unlike a "no" it goes to the cloud on
-     * its own once the permission is given (utils/pendingRetryPlan).
+     * Not a failure: "Cloud AI" is off in Settings and the phone's speech model
+     * is not ready (utils/cloudRefusal). Kept as audio only; it goes to the
+     * cloud on its own once cloud AI is on again (utils/pendingRetryPlan).
      */
     | 'consent'
     /** Not a failure: the text is there (kept encrypted) and the note inserts it when opened. */
@@ -30,7 +33,7 @@ export type RecordingStatus =
     | 'needsModel'
     /** The text is ready and waits for the note to be opened (a request for its AI, or it was busy). */
     | 'awaitingNote'
-    /** Kept as audio only: the person did not allow the cloud; it can be transcribed on the phone or the cloud allowed. */
+    /** Kept as audio only: cloud AI is off in Settings; it can be transcribed on the phone or cloud AI turned on. */
     | 'audioOnly'
     /** Saved, not tried yet or interrupted (the app was closed mid-way): opening the note retries it. */
     | 'queued';
@@ -46,6 +49,13 @@ export type RecordingStatusInput = {
     offline: boolean;
     /** The phone could transcribe without the network (a speech model is ready). */
     canTranscribeOnDevice: boolean;
+    /**
+     * "Cloud AI" in Settings, when the caller knows it. On, a recording that
+     * waited for it ('consent', or a legacy 'declined' from the old question)
+     * is just waiting for its turn, not "cloud AI is off". Left out (not read
+     * yet): shown as audio only, as before.
+     */
+    cloudAIEnabled?: boolean;
 };
 
 export const isRecordingFailure = (value: unknown): value is RecordingFailure =>
@@ -54,15 +64,16 @@ export const isRecordingFailure = (value: unknown): value is RecordingFailure =>
 /** The state of one recording still waiting for text. */
 export const recordingStatusOf = (
     item: PendingRecordingInfo,
-    { activeRecordingIds, offline, canTranscribeOnDevice }: Omit<RecordingStatusInput, 'pending'>,
+    { activeRecordingIds, offline, canTranscribeOnDevice, cloudAIEnabled }: Omit<RecordingStatusInput, 'pending'>,
 ): RecordingStatus => {
     if (activeRecordingIds.has(item.recordingId)) return 'transcribing';
     if (item.failure === 'model') return 'needsModel';
     // Nothing is sent any more, so the network does not matter.
     if (item.failure === 'awaitingNote') return 'awaitingNote';
-    // The person's choice (or a permission nobody was asked for yet), not
-    // something that waits for the network.
-    if (item.failure === 'declined' || item.failure === 'consent') return 'audioOnly';
+    // Cloud AI is off in Settings: not something that waits for the network.
+    // Switched back on (or never off, for an old 'declined'), it goes on its own:
+    // read like any recording waiting for its turn.
+    if ((item.failure === 'declined' || item.failure === 'consent') && cloudAIEnabled !== true) return 'audioOnly';
     // Offline without a model nothing can happen until the network is back,
     // whatever the last attempt said.
     if (offline && !canTranscribeOnDevice) return 'waitingNetwork';
@@ -87,20 +98,15 @@ export const noteRecordingStatuses = (input: RecordingStatusInput): Map<string, 
 };
 
 /** The failure to remember after an attempt that left the recording without text. */
-export const recordingFailureFor = ({ offline, networkError, limitOrAuth, modelRequired, cloudRefused, consentAsked = true }: {
-    /** The cloud AI permission was refused (or not given): kept as audio only. */
-    cloudRefused?: boolean;
-    /**
-     * The person was shown "Allow cloud AI?" in this attempt. Without it (a
-     * silent retry) a missing permission is not their "no": 'consent'.
-     */
-    consentAsked?: boolean;
+export const recordingFailureFor = ({ offline, networkError, limitOrAuth, modelRequired, cloudOff }: {
+    /** "Cloud AI" is off in Settings (and no model on the phone): kept as audio only. */
+    cloudOff?: boolean;
     offline: boolean;
     networkError: boolean;
     limitOrAuth: boolean;
     modelRequired: boolean;
 }): RecordingFailure => {
-    if (cloudRefused) return consentAsked ? 'declined' : 'consent';
+    if (cloudOff) return 'consent';
     if (modelRequired) return 'model';
     if (offline) return 'offline';
     if (networkError) return 'network';

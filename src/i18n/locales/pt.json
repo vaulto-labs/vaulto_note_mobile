@@ -1,25 +1,14 @@
 {
-  "cloudAIConsent": {
-    "title": "Permitir IA na nuvem?",
-    "allow": "Permitir IA na nuvem",
-    "cancel": "Cancelar",
-    "declined": "É necessária permissão para usar a IA na nuvem.",
-    "vaulto": "Vaulto envia o áudio ou texto necessário aos seus próprios servidores para transcrição ou processamento. O Vaulto executa os modelos nesses servidores. Você pode redefinir a permissão em Configurações.",
-    "openai": "Transcrição na nuvem do Vaulto AI: o app envia as gravações, transcrições, textos de notas e pedidos necessários aos servidores da Vaulto para transcrever áudio ou processar texto. Você pode redefinir esta permissão nos Ajustes.",
-    "custom": "Os recursos de IA na nuvem enviam gravações ou textos de anotações e solicitações para {{provider}} para transcrever áudio ou processar texto. Você pode redefinir a permissão em Configurações.",
-    "reset": "Redefinir a permissão de IA na nuvem",
-    "resetDone": "Permissão de IA na nuvem redefinida",
-    "resetFailed": "Não foi possível redefinir a permissão de IA na nuvem",
-    "refused": {
-      "title": "Gravação salva",
-      "message": "Nada foi enviado para a nuvem. A gravação está salva neste telefone; você pode obter o texto depois, pela nota.",
-      "audioOnly": "Manter só o áudio",
-      "audioOnlyToast": "Salvo · só áudio",
-      "download": "Transcrever neste telefone · baixar {{size}}"
-    },
-    "resetConfirmTitle": "Redefinir a permissão de IA na nuvem?",
-    "resetConfirmMessage": "Nada é apagado. Na próxima vez que uma gravação ou nota precisar de IA na nuvem, a Vaulto pedirá sua permissão de novo antes de enviar qualquer coisa.",
-    "resetConfirmAction": "Redefinir"
+  "cloudAI": {
+    "toggle": "IA na nuvem",
+    "onDesc": "Gravações e texto das notas são processados nos servidores da Vaulto",
+    "onDescCustom": "As gravações e o texto das notas são processados no seu próprio servidor",
+    "offDesc": "Desativada · nada é enviado para a nuvem para transcrição ou IA",
+    "offError": "A IA na nuvem está desativada nas Configurações.",
+    "offSaved": "Salvo como áudio · a IA na nuvem está desativada nas Configurações",
+    "customUnusable": "Este endereço de servidor não pode ser usado para IA na nuvem.",
+    "turnOn": "Ativar IA na nuvem",
+    "unavailable": "Não foi possível verificar o provedor de IA na nuvem. Tente novamente mais tarde."
   },
   "common": {
     "settings": "Configurações",
@@ -583,10 +572,6 @@
     "improvement": "Melhoria",
     "textCopied": "Texto copiado para a área de transferência",
     "markdownCopied": "Markdown copiado para a área de transferência",
-    "privateProtectionTitle": "Proteção de notas privadas",
-    "privateProtectionDesc": "O processamento por IA pode enviar o texto da nota para um serviço externo. Permitir para esta nota privada?",
-    "allowOnce": "Permitir uma vez",
-    "alwaysAllowPrivate": "Sempre permitir para notas privadas",
     "localOnlyWarningTitle": "Nota somente local",
     "localOnlyWarningDesc": "Esta nota não será sincronizada e não poderá ser recuperada após reinstalar o app ou perder o dispositivo.",
     "doNotShowAgain": "Não mostrar novamente",
@@ -1726,7 +1711,7 @@
       "needsModel": "A gravação está salva. Esta nota só é transcrita neste telefone: baixe o modelo de voz para obter o texto.",
       "queued": "A gravação está salva. O texto ainda não está pronto.",
       "awaitingNote": "O texto da gravação está pronto, mas ainda não foi adicionado. Toque em Tentar novamente para adicioná-lo.",
-      "audioOnly": "A gravação está salva neste telefone sem texto: nada foi enviado para a nuvem. Você pode transcrevê-la aqui no telefone ou permitir IA na nuvem."
+      "cloudOff": "A IA na nuvem está desativada nas Configurações. A gravação está salva neste telefone, sem texto."
     },
     "retry": "Tentar novamente",
     "onDevice": "Transcrever neste telefone"
@@ -1761,7 +1746,7 @@
     "voiceUnavailableTitle": "Entrada de voz indisponível",
     "voiceUnavailableText": "Use o microfone do teclado para ditar a descrição.",
     "errorInvalid": "A IA não conseguiu transformar isso em widget. Tente outras palavras ou escolha um modelo.",
-    "errorConsent": "Criar um widget com palavras exige permissão para a IA na nuvem. Você ainda pode usar um modelo.",
+    "errorCloudOff": "A IA na nuvem está desativada nas Configurações. Você ainda pode usar um modelo.",
     "errorFailed": "Não foi possível criar o widget.",
     "tryOnDevice": "Tentar com a IA deste telefone",
     "sizeGrown": "Aumentado para caber tudo.",

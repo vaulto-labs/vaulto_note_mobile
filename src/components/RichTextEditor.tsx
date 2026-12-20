@@ -42,12 +42,20 @@ import {
     isEditorRenderingOf,
     normalizeRichHighlightColors,
     richContentToEditorHtml,
+    richContentToPlainText,
 } from '../utils/richContent';
 import {
     buildAudioEmbedPreviewSrc,
     stripTransientAudioEmbedState,
 } from '../utils/audioEmbeds';
 import { tiptapDocumentToMarkdown } from '../utils/tiptapMarkdownAdapter';
+import {
+    editorTextCoversPrimer,
+    primerHandoffWait,
+    primerSettleWait,
+    primerTextToForward,
+    primerTextToHtml,
+} from '../utils/keyboardPrimer';
 import {
     countChecklistItems,
     resolveChecklistScaleFactor,
@@ -878,6 +886,53 @@ export const buildTextCaretJs = (command: { place: 'start' | 'end' | 'keep'; tex
 true;
 `;
 
+/**
+ * The keyboard primer's text into a new note (keyboardPrimer.ts), idempotent:
+ * a page that already holds it (it may have loaded with the text as its
+ * initial content) is left as is, a page holding the start of it (or nothing)
+ * gets the whole text, and anything else (typed straight into the editor) keeps
+ * the primer text in front of it. With `focus`, the caret goes to the end.
+ */
+export const PRIMER_HANDOVER_MESSAGE_TYPE = 'vaulto-primer-handover';
+export const buildPrimerHandoverJs = ({ text, focus }: { text: string; focus: boolean }): string => `
+(() => {
+  const report = (payload) => {
+    try {
+      window.ReactNativeWebView?.postMessage(JSON.stringify({ type: '${PRIMER_HANDOVER_MESSAGE_TYPE}', payload }));
+    } catch (error) {}
+  };
+  try {
+    const editor = document.querySelector('.ProseMirror')?.editor;
+    if (!editor) { report({ action: 'no-editor' }); return; }
+    const view = editor.view;
+    const text = ${JSON.stringify(text)};
+    const doc = view.state.doc;
+    const current = doc.textBetween(0, doc.content.size, '\\n', ' ');
+    let action = 'none';
+    // Exact text, spaces included: a parsed HTML copy drops a trailing space.
+    const paragraphs = () => text.split(/\\r\\n|\\r|\\n/).map((line) => (
+      view.state.schema.nodes.paragraph.create(null, line ? view.state.schema.text(line) : null)
+    ));
+    if (text && !current.startsWith(text)) {
+      const tr = view.state.tr;
+      if (text.startsWith(current)) {
+        tr.replaceWith(0, doc.content.size, paragraphs());
+        action = 'replace';
+      } else {
+        tr.insert(0, paragraphs());
+        action = 'prepend';
+      }
+      view.dispatch(tr);
+    }
+    if (${focus ? 'true' : 'false'}) editor.commands.focus('end', { scrollIntoView: true });
+    report({ action, before: current.length, typed: text.length, after: view.state.doc.textContent.length, focused: view.hasFocus() });
+  } catch (error) {
+    report({ action: 'error', message: String(error && error.message || error) });
+  }
+})();
+true;
+`;
+
 const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorProps>((props, ref) => {
 
     const {
@@ -910,6 +965,43 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const onEditorSnapshotRef = useRef<((html: string) => void) | null>(null);
     /** Newest pushed copy; null until the next edit after a programmatic load. */
     const snapshotHtmlRef = useRef<string | null>(null);
+    // New note (Android): the primer's text is the note until the editor
+    // reports a text that holds it (keyboardPrimer.ts). Meanwhile the editor's
+    // reports (an empty or still loading page) must not replace it. Null when
+    // the primer owns nothing.
+    const primerOwnsContentRef = useRef<string | null>(null);
+    // Text typed into the note at the handover; null until then. Primer text
+    // that still arrives after it is typed into the note too.
+    const primerForwardedRef = useRef<string | null>(null);
+    // Reports the primer's latest text to the screen now (it is debounced).
+    const primerMirrorFlushRef = useRef<(() => void) | null>(null);
+    // A save is waiting for the primer's text to settle (flushPendingContent);
+    // meanwhile a blur (the screen dismissing the keyboard to leave) does not
+    // hand the text over and move focus to the editor.
+    const primerSettlingRef = useRef(0);
+    /** Whether an editor report (HTML) is stale next to the primer's text. */
+    const editorReportIsStale = (html: string): boolean => {
+        const owned = primerOwnsContentRef.current;
+        if (owned === null) {
+            return false;
+        }
+        if (primerForwardedRef.current === null) {
+            // Before the handover the editor holds nothing the user typed.
+            return true;
+        }
+        if (editorTextCoversPrimer(richContentToPlainText(html), owned)) {
+            primerOwnsContentRef.current = null;
+            return false;
+        }
+        return true;
+    };
+    // The bridge's isReady comes with the first state report, which a blank
+    // note only sends after the first edit or tap: the keyboard primer waited
+    // for it until the editor was tapped. The page's own "editor created"
+    // message comes as soon as the editor exists.
+    const [editorPageReady, setEditorPageReady] = useState(false);
+    const onEditorPageReadyRef = useRef<(() => void) | null>(null);
+    onEditorPageReadyRef.current = () => setEditorPageReady(true);
     // Dark-mode drawing pictures (see darkDrawingCssRule), cached per drawing src.
     const darkDrawingRulesRef = useRef(new Map<string, string | null>());
     const lastDarkDrawingCssRef = useRef('');
@@ -917,6 +1009,15 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         new BridgeExtension({
             forceName: 'vaultoTaskItemRefocusBridge',
             onEditorMessage: (message: { type?: string; payload?: unknown }, editorBridge) => {
+                if (message.type === 'editor-ready') {
+                    // tentap's own "editor created" message; tentap handles it too.
+                    onEditorPageReadyRef.current?.();
+                    return false;
+                }
+                if (message.type === PRIMER_HANDOVER_MESSAGE_TYPE) {
+                    console.log('[RichTextEditor] Primer text in the editor', message.payload);
+                    return true;
+                }
                 if (message.type === EDITOR_SNAPSHOT_MESSAGE_TYPE) {
                     if (typeof message.payload === 'string') onEditorSnapshotRef.current?.(message.payload);
                     return true;
@@ -1059,6 +1160,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     onEditorSnapshotRef.current = (html: string) => {
         const nextHtml = normalizeEditorHtml(html);
         if (pendingProgrammaticHtmlRef.current !== null && nextHtml === htmlBeforeProgrammaticRef.current) return;
+        if (editorReportIsStale(nextHtml)) return;
         snapshotHtmlRef.current = nextHtml;
     };
     const currentEditorHtml = useMemo(() => (
@@ -1141,7 +1243,39 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     };
 
     const flushPendingContent = async (): Promise<string> => {
+        if (primerOwnsContentRef.current !== null) {
+            if (primerForwardedRef.current === null) {
+                // Keys typed just before a back press can reach the primer
+                // after it: let its text settle first.
+                primerSettlingRef.current += 1;
+                try {
+                    const startedAt = Date.now();
+                    for (;;) {
+                        const wait = primerSettleWait({
+                            now: Date.now(),
+                            startedAt,
+                            lastTypedAt: primerLastTypedAtRef.current,
+                        });
+                        if (wait <= 0) {
+                            break;
+                        }
+                        await new Promise<void>((resolve) => setTimeout(resolve, wait));
+                    }
+                } finally {
+                    primerSettlingRef.current -= 1;
+                }
+            }
+            // The primer's text is the note: report it now, not the editor's
+            // (still empty) page.
+            primerMirrorFlushRef.current?.();
+            if (primerForwardedRef.current === null) {
+                return lastHtmlRef.current;
+            }
+        }
         const nextHtml = normalizeEditorHtml(await editor.getHTML());
+        if (editorReportIsStale(nextHtml)) {
+            return lastHtmlRef.current;
+        }
         latestHtmlRef.current = nextHtml;
 
         if (pendingFlushTimeoutRef.current) {
@@ -1205,35 +1339,259 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
     // Once per editor: a fresh note opens ready to type. Android does not raise
     // the keyboard for a WebView focused from code, so (as tentap's own autofocus
-    // does) a hidden input takes focus first and the editor then inherits the
-    // open keyboard. The delay lets the screen transition finish.
+    // does) an input takes focus first and the editor then inherits the open
+    // keyboard. The editor page can take seconds to load, so this "primer" is a
+    // visible field over the editor in the same font: what is typed shows at
+    // once and is reported as the note's content. It hands over at a pause in
+    // the typing (keyboardPrimer.ts): moving focus mid-burst dropped keys.
     const [autoFocusPending, setAutoFocusPending] = useState(autoFocus);
+    const autoFocusPendingRef = useRef(autoFocus);
+    autoFocusPendingRef.current = autoFocusPending;
+    const [primerHasText, setPrimerHasText] = useState(false);
     const keyboardPrimerRef = useRef<TextInput | null>(null);
-    // The keyboard is up (on the primer) before the editor page has loaded,
-    // which can take seconds: what is typed meanwhile went into the hidden
-    // primer and was lost. It is kept and typed into the note on focus.
     const primerTextRef = useRef('');
-    useEffect(() => {
-        if (!autoFocusPending || !editorState.isReady) {
+    const primerLastTypedAtRef = useRef<number | null>(null);
+    const primerReadyAtRef = useRef<number | null>(null);
+    const primerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const primerMirrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const primerReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const primerUnmountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // Timers run after renders: they use the latest editor and callbacks.
+    const primerLatestRef = useRef({ editor, editorApi, onChange, onPlainTextChange });
+    primerLatestRef.current = { editor, editorApi, onChange, onPlainTextChange };
+
+    const endPrimer = useCallback(() => {
+        if (primerUnmountTimerRef.current) {
+            clearTimeout(primerUnmountTimerRef.current);
+            primerUnmountTimerRef.current = null;
+        }
+        if (autoFocusPendingRef.current) {
+            autoFocusPendingRef.current = false;
+            setAutoFocusPending(false);
+        }
+    }, []);
+
+    const primerMirrorDirtyRef = useRef(false);
+    const flushPrimerMirror = useCallback(() => {
+        if (primerMirrorTimerRef.current) {
+            clearTimeout(primerMirrorTimerRef.current);
+            primerMirrorTimerRef.current = null;
+        }
+        if (!primerMirrorDirtyRef.current) {
             return;
         }
+        primerMirrorDirtyRef.current = false;
+        const { onChange: report, onPlainTextChange: reportText } = primerLatestRef.current;
+        report(lastHtmlRef.current);
+        reportText?.(primerTextRef.current);
+    }, []);
+    primerMirrorFlushRef.current = flushPrimerMirror;
 
-        const timer = setTimeout(() => {
-            setAutoFocusPending(false);
-            // The title (or another field) was tapped meanwhile: leave it there.
-            const focusedInput = TextInput.State.currentlyFocusedInput();
-            if (Platform.OS === 'android' && focusedInput && !keyboardPrimerRef.current?.isFocused()) {
-                primerTextRef.current = '';
+    const handOverPrimer = useCallback((reason: 'pause' | 'blur' | 'lost') => {
+        if (primerForwardedRef.current !== null || !autoFocusPendingRef.current) {
+            return;
+        }
+        if (primerTimerRef.current) {
+            clearTimeout(primerTimerRef.current);
+            primerTimerRef.current = null;
+        }
+        const { editor: bridge, editorApi: api } = primerLatestRef.current;
+        const typed = primerTextRef.current;
+        const primerFocused = !!keyboardPrimerRef.current?.isFocused();
+        // The title (or another field) was tapped meanwhile: leave it there.
+        const focusedInput = TextInput.State.currentlyFocusedInput();
+        const focusEditor = reason === 'lost' || (reason === 'pause' && (primerFocused || !focusedInput));
+
+        primerForwardedRef.current = typed;
+        flushPrimerMirror();
+        if (typed) {
+            primerOwnsContentRef.current = typed;
+            // Backstop: should the page never report the handed text, put it
+            // in again and let the editor's reports through.
+            primerReleaseTimerRef.current = setTimeout(() => {
+                primerReleaseTimerRef.current = null;
+                if (primerOwnsContentRef.current === null) {
+                    return;
+                }
+                console.warn('[RichTextEditor] The editor did not report the primer text; inserting it again');
+                primerLatestRef.current.editorApi.injectJS?.(buildPrimerHandoverJs({ text: typed, focus: false }));
+                primerOwnsContentRef.current = null;
+            }, 4000);
+        } else {
+            primerOwnsContentRef.current = null;
+        }
+
+        console.log('[RichTextEditor] Primer hands over', {
+            reason,
+            chars: typed.length,
+            focusEditor,
+            afterReadyMs: primerReadyAtRef.current === null ? null : Date.now() - primerReadyAtRef.current,
+        });
+        // The page puts the text in and focuses the caret first; then Android
+        // focus moves to the WebView. Until then keys still reach the primer
+        // and are forwarded (handlePrimerText), so the primer stays mounted
+        // until it loses focus.
+        api.injectJS?.(buildPrimerHandoverJs({ text: typed, focus: focusEditor }));
+        if (focusEditor) {
+            bridge.webviewRef.current?.requestFocus();
+            bridge.focus(false);
+        }
+        if (!focusEditor || !primerFocused) {
+            endPrimer();
+            return;
+        }
+        primerUnmountTimerRef.current = setTimeout(endPrimer, 1500);
+    }, [endPrimer, flushPrimerMirror]);
+
+    const schedulePrimerHandover = useCallback(() => {
+        if (primerTimerRef.current) {
+            clearTimeout(primerTimerRef.current);
+            primerTimerRef.current = null;
+        }
+        if (!autoFocusPendingRef.current || primerForwardedRef.current !== null || primerReadyAtRef.current === null) {
+            return;
+        }
+        const check = () => {
+            primerTimerRef.current = null;
+            const wait = primerHandoffWait({
+                now: Date.now(),
+                text: primerTextRef.current,
+                lastTypedAt: primerLastTypedAtRef.current,
+            });
+            if (wait === null) {
+                // Mid-word: the next key schedules it again.
                 return;
             }
-            const typed = primerTextRef.current;
-            primerTextRef.current = '';
-            editor.focus(false);
-            editorApi.injectJS?.(buildTextCaretJs({ place: 'end', text: typed || undefined }));
-        }, 350);
+            if (wait > 0) {
+                primerTimerRef.current = setTimeout(check, wait);
+                return;
+            }
+            handOverPrimer('pause');
+        };
+        check();
+    }, [handOverPrimer]);
 
-        return () => clearTimeout(timer);
-    }, [autoFocusPending, editor, editorApi, editorState.isReady]);
+    const handlePrimerText = useCallback((text: string) => {
+        primerTextRef.current = text;
+        primerLastTypedAtRef.current = Date.now();
+        setPrimerHasText(text.length > 0);
+        const forwarded = primerForwardedRef.current;
+        if (forwarded !== null) {
+            // Keys that reached the primer while focus moved to the editor.
+            const next = primerTextToForward(forwarded, text);
+            primerForwardedRef.current = next.forwarded;
+            if (next.insert) {
+                primerLatestRef.current.editorApi.injectJS?.(buildTextCaretJs({ place: 'keep', text: next.insert }));
+            }
+            return;
+        }
+        // The primer's text is the note: kept as what the editor last
+        // reported (so a back press or a background save gets it, and the
+        // editor's empty page is not "a change"), and reported to the screen
+        // shortly (it saves the note).
+        primerOwnsContentRef.current = text;
+        const html = richContentToEditorHtml(primerTextToHtml(text));
+        lastHtmlRef.current = html;
+        latestHtmlRef.current = html;
+        snapshotHtmlRef.current = null;
+        if (pendingFlushTimeoutRef.current) {
+            clearTimeout(pendingFlushTimeoutRef.current);
+            pendingFlushTimeoutRef.current = null;
+        }
+        primerMirrorDirtyRef.current = true;
+        if (primerMirrorTimerRef.current) {
+            clearTimeout(primerMirrorTimerRef.current);
+        }
+        primerMirrorTimerRef.current = setTimeout(flushPrimerMirror, 250);
+        schedulePrimerHandover();
+    }, [flushPrimerMirror, schedulePrimerHandover]);
+
+    const primerMountedAtRef = useRef(Date.now());
+    const primerTimingRef = useRef(() => {
+        const now = Date.now();
+        return {
+            sinceMountMs: now - primerMountedAtRef.current,
+            sinceReadyMs: primerReadyAtRef.current === null ? null : now - primerReadyAtRef.current,
+            sinceTypedMs: primerLastTypedAtRef.current === null ? null : now - primerLastTypedAtRef.current,
+            chars: primerTextRef.current.length,
+        };
+    });
+    const handlePrimerFocus = useCallback(() => {
+        console.log('[RichTextEditor] Primer focused', primerTimingRef.current());
+    }, []);
+    const handlePrimerBlur = useCallback(() => {
+        if (primerForwardedRef.current !== null) {
+            // Focus reached the editor (or another field): the handover is done.
+            endPrimer();
+            return;
+        }
+        console.log('[RichTextEditor] Primer blurred before the handover', primerTimingRef.current());
+        // Where focus went is known only once the other field reports it.
+        setTimeout(() => {
+            if (primerForwardedRef.current !== null || !autoFocusPendingRef.current) {
+                return;
+            }
+            if (primerSettlingRef.current > 0) {
+                // A save is reading the primer (the screen is leaving): the
+                // text stays the primer's, focus does not move.
+                return;
+            }
+            if (keyboardPrimerRef.current?.isFocused()) {
+                return;
+            }
+            const otherInput = TextInput.State.currentlyFocusedInput();
+            console.log('[RichTextEditor] Primer lost focus', { toOtherInput: !!otherInput, ready: primerReadyAtRef.current !== null });
+            if (otherInput) {
+                // The title (or another field) took it: the text goes into the
+                // note once the page is ready, and focus stays there.
+                if (primerReadyAtRef.current !== null) {
+                    handOverPrimer('blur');
+                }
+                return;
+            }
+            if (primerReadyAtRef.current !== null) {
+                // Focus went to the editor page itself (or nowhere): the text
+                // goes in and the caret follows it, so typing goes on there.
+                handOverPrimer('lost');
+                return;
+            }
+            // Nothing took it and the page is not ready: keep typing here.
+            keyboardPrimerRef.current?.focus();
+        }, 80);
+    }, [endPrimer, handOverPrimer]);
+
+    const primerPageReady = !!editorState.isReady || editorPageReady;
+    useEffect(() => {
+        if (!autoFocusPending || !primerPageReady) {
+            return;
+        }
+        if (primerReadyAtRef.current === null) {
+            primerReadyAtRef.current = Date.now();
+        }
+        schedulePrimerHandover();
+    }, [autoFocusPending, primerPageReady, schedulePrimerHandover]);
+
+    useEffect(() => {
+        if (!autoFocus) {
+            return undefined;
+        }
+        console.log('[RichTextEditor] New-note editor mounted');
+        return () => console.log('[RichTextEditor] New-note editor unmounted', primerTimingRef.current());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    useEffect(() => {
+        if (primerPageReady && autoFocusPending) {
+            console.log('[RichTextEditor] Editor page ready for the primer', { bridgeReady: !!editorState.isReady, ...primerTimingRef.current() });
+        }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [primerPageReady]);
+
+    useEffect(() => () => {
+        [primerTimerRef, primerMirrorTimerRef, primerReleaseTimerRef, primerUnmountTimerRef].forEach((timerRef) => {
+            if (timerRef.current) clearTimeout(timerRef.current);
+        });
+    }, []);
 
 
     useEffect(() => {
@@ -1267,6 +1625,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
 
         const normalizedEditorHtml = currentEditorHtml;
+        if (editorReportIsStale(normalizedEditorHtml)) {
+            return;
+        }
         latestHtmlRef.current = normalizedEditorHtml;
         if (pendingProgrammaticHtmlRef.current !== null) {
             // Tiptap's rendering of what it was given, not an edit.
@@ -1307,6 +1668,10 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
     useEffect(() => {
         if (!editorState.isReady) {
+            return;
+        }
+        if (primerOwnsContentRef.current !== null) {
+            // The screen echoing the primer's own text back, not a new load.
             return;
         }
 
@@ -1358,6 +1723,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
     useEffect(() => {
         if (typeof editorText !== 'string') {
+            return;
+        }
+        const owned = primerOwnsContentRef.current;
+        if (owned !== null && (primerForwardedRef.current === null || !editorTextCoversPrimer(editorText, owned))) {
+            // The editor's empty page: the primer reports its own text.
             return;
         }
 
@@ -1556,17 +1926,6 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
     return (
         <View style={styles.editorShell}>
-            {autoFocusPending && Platform.OS === 'android' && (
-                <TextInput
-                    ref={keyboardPrimerRef}
-                    autoFocus
-                    style={styles.keyboardPrimer}
-                    importantForAccessibility="no"
-                    onChangeText={(text) => {
-                        primerTextRef.current = text;
-                    }}
-                />
-            )}
             <RichText
                 editor={editor}
                 androidLayerType={Platform.OS === 'android' ? 'software' : undefined}
@@ -1574,6 +1933,38 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 overScrollMode="never"
                 style={styles.webview}
             />
+            {autoFocusPending && Platform.OS === 'android' && (
+                // Over the editor, in its font: empty, it lets taps through and
+                // the page's placeholder show; with text, it covers the page.
+                <View
+                    collapsable={false}
+                    pointerEvents={primerHasText ? 'auto' : 'none'}
+                    style={styles.keyboardPrimerLayer}
+                >
+                <TextInput
+                    ref={keyboardPrimerRef}
+                    autoFocus
+                    multiline
+                    style={[
+                        styles.keyboardPrimer,
+                        {
+                            fontSize: baseFontSize,
+                            lineHeight: Math.round(baseFontSize * 1.55),
+                            paddingBottom: Math.max(0, Math.round(contentBottomPadding)),
+                        },
+                        primerHasText && styles.keyboardPrimerFilled,
+                    ]}
+                    textAlignVertical="top"
+                    underlineColorAndroid="transparent"
+                    selectionColor={colors.primary}
+                    cursorColor={colors.primary}
+                    accessibilityLabel={resolvedPlaceholder}
+                    onChangeText={handlePrimerText}
+                    onFocus={handlePrimerFocus}
+                    onBlur={handlePrimerBlur}
+                />
+                </View>
+            )}
             {showToolbar && (
                 Platform.OS === 'ios' ? (
                     <KeyboardAvoidingView
@@ -1646,11 +2037,24 @@ const styles = createStyles(() => ({
         flex: 1,
         backgroundColor: colors.background,
     },
-    keyboardPrimer: {
+    keyboardPrimerLayer: {
         position: 'absolute',
-        width: 1,
-        height: 1,
-        opacity: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+    },
+    keyboardPrimer: {
+        flex: 1,
+        margin: 0,
+        paddingTop: 0,
+        paddingHorizontal: 0,
+        color: colors.text,
+        backgroundColor: 'transparent',
+        includeFontPadding: false,
+    },
+    keyboardPrimerFilled: {
+        backgroundColor: colors.background,
     },
     toolbarAvoiding: {
         position: 'absolute',

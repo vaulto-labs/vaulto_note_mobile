@@ -62,7 +62,6 @@ const LEGACY_SELF_HOSTED_URL_KEY = 'vaulto_self_hosted_url';
 const OPENAI_MODEL_KEY = 'vaulto_openai_model_v1';
 const LEGACY_SELF_HOSTED_API_KEY = 'vaulto_self_hosted_api_key';
 const LOCAL_ONLY_WARNING_DISMISSED_KEY = 'vaulto_local_only_warning_dismissed_v1';
-const PRIVATE_AI_ALLOWED_KEY = 'vaulto_private_ai_allowed_v1';
 const LOCAL_WHISPER_MODEL_KEY = 'vaulto_local_whisper_model_v1';
 const TRANSCRIPTION_LANGUAGE_KEY = 'vaulto_transcription_language_v1';
 const SPEECH_VOCABULARY_KEY = 'vaulto_speech_vocabulary_v1';
@@ -1118,24 +1117,6 @@ export const setLocalOnlyWarningDismissed = async (dismissed: boolean): Promise<
         await AsyncStorage.setItem(LOCAL_ONLY_WARNING_DISMISSED_KEY, dismissed.toString());
     } catch (e) {
         console.error('Failed to set local-only warning state', e);
-    }
-};
-
-export const getPrivateAIAllowed = async (): Promise<boolean> => {
-    try {
-        const value = await AsyncStorage.getItem(PRIVATE_AI_ALLOWED_KEY);
-        return value === 'true';
-    } catch (e) {
-        console.error('Failed to get private AI setting', e);
-        return false;
-    }
-};
-
-export const setPrivateAIAllowed = async (enabled: boolean): Promise<void> => {
-    try {
-        await AsyncStorage.setItem(PRIVATE_AI_ALLOWED_KEY, enabled.toString());
-    } catch (e) {
-        console.error('Failed to set private AI setting', e);
     }
 };
 

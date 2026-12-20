@@ -5,6 +5,7 @@ import { LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
 import { getLocalWhisperModelStatus } from './LocalWhisperService';
 import { getSelectedLocalLLMModel } from './LocalLLMService';
 import { isLocalLLMReady } from './effectiveProvider';
+import { getCloudAIEnabled } from './cloudAIConsent';
 import { modelUnderstandsRequests } from './voiceAgent';
 import {
     cloudFallsBackToDevice,
@@ -73,6 +74,7 @@ export const readProcessingSummary = async (options: {
     const local = await readLocalState();
     return summarizeProcessing({
         ...local,
+        cloudOff: !(await getCloudAIEnabled()),
         aiDownloaded: local.aiReady,
         deviceAgentCapable: local.deviceAgentReady,
         ...options,

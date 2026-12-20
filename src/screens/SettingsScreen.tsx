@@ -44,7 +44,7 @@ import { attachOfflineDownload, cancelOfflineDownload, downloadOfflineModels, ge
 import { offersSpeechOnly } from '../utils/offlineChoice';
 import { checkVocabulary, formatVocabulary, normalizeVocabulary, VOCABULARY_MAX_CHARS } from '../utils/whisperText';
 import { ModelPickerSheet } from '../components/ModelPickerSheet';
-import { resetCloudAIConsent } from '../services/cloudAIConsent';
+import { getCloudAIEnabled, setCloudAIEnabled } from '../services/cloudAIConsent';
 import { testOpenAIConnection } from '../services/TranscriptionService';
 import { SignInRequiredModal } from '../components/SignInRequiredModal';
 import { DeleteConfirmationDialog } from '../components/DeleteConfirmationDialog';
@@ -641,6 +641,8 @@ export const SettingsScreen = () => {
     const [showSecurityInfoModal, setShowSecurityInfoModal] = useState(false);
     const [currentPeriodUsage, setCurrentPeriodUsage] = useState<CurrentPeriodUsage | null>(null);
     const [onDeviceTranscription, setOnDeviceTranscriptionState] = useState(false);
+    // "Cloud AI": on unless switched off here (services/cloudAIConsent).
+    const [cloudAIEnabled, setCloudAIEnabledState] = useState(true);
     const [offlineStatus, setOfflineStatus] = useState<OfflineStatus | null>(null);
     const [offlinePlan, setOfflinePlan] = useState<OfflinePlan | null>(null);
     // Until the first read, a missing plan does not mean "no free space".
@@ -888,6 +890,16 @@ export const SettingsScreen = () => {
     useEffect(() => {
         loadPreferences();
         void getOnDeviceTranscription().then(setOnDeviceTranscriptionState);
+        void getCloudAIEnabled().then(setCloudAIEnabledState);
+    }, []);
+
+    const toggleCloudAI = useCallback(async (enabled: boolean) => {
+        setCloudAIEnabledState(enabled);
+        try {
+            await setCloudAIEnabled(enabled);
+        } catch {
+            setCloudAIEnabledState(!enabled);
+        }
     }, []);
 
     useFocusEffect(
@@ -1477,6 +1489,7 @@ export const SettingsScreen = () => {
                         refreshKey={[
                             aiProvider,
                             onDeviceTranscription,
+                            cloudAIEnabled,
                             localModelsEnabled,
                             offlineStatus?.speechReady,
                             offlineStatus?.aiReady,
@@ -1756,28 +1769,24 @@ export const SettingsScreen = () => {
                             )}
 
                     <Divider />
+                    {/* On by default for everyone; nothing is ever asked before sending. */}
                     <Row
-                        title={t('cloudAIConsent.reset', 'Reset cloud AI permission')}
-                        onPress={() => {
-                            // Says what changes before it does: nothing is deleted, the
-                            // next cloud action simply asks again.
-                            appAlert(
-                                t('cloudAIConsent.resetConfirmTitle', 'Reset cloud AI permission?'),
-                                t('cloudAIConsent.resetConfirmMessage', 'Nothing is deleted. The next time a recording or note needs cloud AI, Vaulto will ask for your permission again before sending anything.'),
-                                [
-                                    { text: t('common.cancel'), style: 'cancel' },
-                                    {
-                                        text: t('cloudAIConsent.resetConfirmAction', 'Reset'),
-                                        onPress: () => {
-                                            void resetCloudAIConsent().then(
-                                                () => appAlert(t('cloudAIConsent.resetDone', 'Cloud AI permission reset')),
-                                                () => appAlert(t('cloudAIConsent.resetFailed', 'Could not reset cloud AI permission')),
-                                            );
-                                        },
-                                    },
-                                ],
-                            );
-                        }}
+                        title={t('cloudAI.toggle', 'Cloud AI')}
+                        detail={cloudAIEnabled
+                            // Your own OpenAI-compatible server: nothing goes to Vaulto for AI.
+                            ? usingOpenAI
+                                ? t('cloudAI.onDescCustom', 'Recordings and note text are processed on your own server')
+                                : t('cloudAI.onDesc', 'Recordings and note text are processed on Vaulto servers')
+                            : t('cloudAI.offDesc', 'Off · nothing is sent to the cloud for transcription or AI')}
+                        detailLines={2}
+                        onPress={() => { void toggleCloudAI(!cloudAIEnabled); }}
+                        accessory={(
+                            <Toggle
+                                value={cloudAIEnabled}
+                                onChange={(value) => { void toggleCloudAI(value); }}
+                                label={t('cloudAI.toggle', 'Cloud AI')}
+                            />
+                        )}
                     />
                 </Section>
                 </View>
