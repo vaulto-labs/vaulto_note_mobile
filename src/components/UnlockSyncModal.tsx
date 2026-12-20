@@ -24,7 +24,7 @@ import { appAlert } from './AppAlert';
 import { useAuth } from '../hooks/useAuth';
 import { getNotesLocal } from '../services/DatabaseService';
 import { summarizeUnlock, type UnlockSummary } from '../utils/unreadableNote';
-import { getErrorMessage, isNetworkError } from '../utils/errorMessage';
+import { getErrorMessage, isNetworkError, isWrongSecretError } from '../utils/errorMessage';
 
 interface UnlockSyncModalProps {
     visible: boolean;
@@ -61,8 +61,7 @@ const describeUnlockResult = (summary: UnlockSummary | null, t: Translate): stri
 
 /** A failed unlock in plain words, never the raw error. */
 const describeUnlockError = (error: unknown, t: Translate): string => {
-    const message = String((error as any)?.message || '');
-    if (/incorrect passphrase|invalid access key/i.test(message)) {
+    if (isWrongSecretError(error)) {
         return t('aux.passphraseMismatch', 'That passphrase didn’t match. Check it and try again.');
     }
     if (isNetworkError(error)) return getErrorMessage(error);

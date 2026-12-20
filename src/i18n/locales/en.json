@@ -890,6 +890,11 @@
       "audio": "Send recording…",
       "audioMissing": "The recording is not on this device yet. Open it once to download it, then try again.",
       "audioFailed": "Could not prepare the recording."
+    },
+    "firstActions": {
+      "findTasks": "Find tasks",
+      "improve": "Improve text",
+      "hide": "Hide these suggestions"
     }
   },
   "voice": {
@@ -1359,8 +1364,19 @@
     "encryptionLocked": "Encrypted sync is locked on this phone. Unlock it with your passphrase and try again.",
     "encryptionSettingUp": "Encryption is still being set up for your account. Sync will start by itself shortly.",
     "encryptionMigrationPending": "Your notes are still being encrypted. This continues by itself while the phone is online; try again when it is done.",
-    "encryptionChanged": "Encryption settings for your account changed during sync, perhaps on another device. Try again in a moment.",
-    "audioNotDownloaded": "Some recordings have not downloaded to this phone yet. Stay online and try again."
+    "encryptionChanged": "Encryption settings for your account changed, perhaps on another device. Try again in a moment.",
+    "audioNotDownloaded": "Some recordings have not downloaded to this phone yet. Stay online and try again.",
+    "encryptionSignIn": "Sign in to your account to use encrypted sync.",
+    "encryptionAlreadyOn": "Encryption is already turned on for your account. Unlock it on this phone instead.",
+    "encryptionBusy": "Encryption is already being changed on this phone. Wait for it to finish, then try again.",
+    "encryptionBusyElsewhere": "Encryption is being changed on another device. Wait for it to finish there, then try again.",
+    "encryptionEnabledElsewhere": "Encryption was turned on for your account from another device at the same time. Unlock with the passphrase or recovery key set there.",
+    "encryptionServer": "Could not finish the encryption change with the server. Check your connection and try again.",
+    "wrongPassphrase": "That passphrase didn’t match. Check it and try again.",
+    "wrongRecoveryKey": "This recovery key does not match your account. Check it and try again.",
+    "unlockFailed": "Couldn’t unlock right now. Please try again.",
+    "resetArchiveChoice": "First choose in Settings what to do with the notes kept after the encryption reset, then turn on sync.",
+    "previousKeyNeeded": "Some notes on this phone are still locked with your previous passphrase. Unlock them first, then turn on sync."
   },
   "alerts": {
     "shareUnavailable": "Sharing is not available on this device.",

@@ -890,6 +890,11 @@
       "audio": "Aufnahme senden…",
       "audioMissing": "Die Aufnahme ist noch nicht auf diesem Gerät. Öffne sie einmal, um sie herunterzuladen, und versuche es erneut.",
       "audioFailed": "Die Aufnahme konnte nicht vorbereitet werden."
+    },
+    "firstActions": {
+      "findTasks": "Aufgaben finden",
+      "improve": "Text verbessern",
+      "hide": "Diese Vorschläge ausblenden"
     }
   },
   "voice": {
@@ -1354,8 +1359,19 @@
     "encryptionLocked": "Die verschlüsselte Synchronisierung ist auf diesem Telefon gesperrt. Entsperre sie mit deiner Passphrase und versuche es erneut.",
     "encryptionSettingUp": "Die Verschlüsselung für dein Konto wird noch eingerichtet. Die Synchronisierung startet gleich von selbst.",
     "encryptionMigrationPending": "Deine Notizen werden noch verschlüsselt. Das läuft von selbst weiter, solange das Telefon online ist; versuche es danach erneut.",
-    "encryptionChanged": "Die Verschlüsselungseinstellungen deines Kontos haben sich während der Synchronisierung geändert, vielleicht auf einem anderen Gerät. Versuche es gleich noch einmal.",
-    "audioNotDownloaded": "Einige Aufnahmen sind noch nicht auf dieses Telefon heruntergeladen. Bleib online und versuche es erneut."
+    "encryptionChanged": "Die Verschlüsselungseinstellungen deines Kontos haben sich geändert, vielleicht auf einem anderen Gerät. Versuche es gleich noch einmal.",
+    "audioNotDownloaded": "Einige Aufnahmen sind noch nicht auf dieses Telefon heruntergeladen. Bleib online und versuche es erneut.",
+    "encryptionSignIn": "Melde dich bei deinem Konto an, um die verschlüsselte Synchronisierung zu nutzen.",
+    "encryptionAlreadyOn": "Die Verschlüsselung ist für dein Konto bereits eingeschaltet. Entsperre sie stattdessen auf diesem Telefon.",
+    "encryptionBusy": "Die Verschlüsselung wird auf diesem Telefon bereits geändert. Warte, bis das fertig ist, und versuche es dann erneut.",
+    "encryptionBusyElsewhere": "Die Verschlüsselung wird gerade auf einem anderen Gerät geändert. Warte, bis es dort fertig ist, und versuche es dann erneut.",
+    "encryptionEnabledElsewhere": "Die Verschlüsselung wurde gleichzeitig auf einem anderen Gerät für dein Konto eingeschaltet. Entsperre sie mit der Passphrase oder dem Wiederherstellungsschlüssel von dort.",
+    "encryptionServer": "Die Änderung der Verschlüsselung konnte auf dem Server nicht abgeschlossen werden. Prüfe deine Verbindung und versuche es erneut.",
+    "wrongPassphrase": "Diese Passphrase passt nicht. Prüfe sie und versuche es erneut.",
+    "wrongRecoveryKey": "Dieser Wiederherstellungsschlüssel passt nicht zu deinem Konto. Prüfe ihn und versuche es erneut.",
+    "unlockFailed": "Entsperren hat gerade nicht geklappt. Bitte versuche es erneut.",
+    "resetArchiveChoice": "Wähle zuerst in den Einstellungen, was mit den nach dem Zurücksetzen der Verschlüsselung behaltenen Notizen geschehen soll, und schalte dann die Synchronisierung ein.",
+    "previousKeyNeeded": "Einige Notizen auf diesem Telefon sind noch mit deiner früheren Passphrase gesperrt. Entsperre sie zuerst und schalte dann die Synchronisierung ein."
   },
   "alerts": {
     "shareUnavailable": "Teilen ist auf diesem Gerät nicht verfügbar.",

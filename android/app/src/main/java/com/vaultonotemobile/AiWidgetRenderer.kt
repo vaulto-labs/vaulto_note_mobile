@@ -461,6 +461,12 @@ object AiWidgetRenderer {
                             if (show == "date") v.setTextViewTextSize(R.id.aiw_clock_date, TypedValue.COMPLEX_UNIT_SP, 20f)
                         }
                     } else if (show == "date") v.setTextViewTextSize(R.id.aiw_clock_date, TypedValue.COMPLEX_UNIT_SP, 22f)
+                    else if (narrow) {
+                        // 2x2 and tall: "12:45 PM" at 40sp wrapped to "12:45 P / M". A smaller time with
+                        // a half-size AM/PM (as the stock clock widget), one line. Same as WidgetPreview.
+                        v.setTextViewTextSize(R.id.aiw_clock_time, TypedValue.COMPLEX_UNIT_SP, NARROW_CLOCK_SP)
+                        v.setCharSequence(R.id.aiw_clock_time, "setFormat12Hour", smallDayPeriod(DateFormat.getBestDateTimePattern(Locale.getDefault(), "hm")))
+                    }
                     v.textColor(R.id.aiw_clock_time, theme.text)
                     v.textColor(R.id.aiw_clock_date, theme.secondary)
                     root.addView(R.id.aiw_container, v)
@@ -899,6 +905,33 @@ object AiWidgetRenderer {
     private fun clock(context: Context, at: Long): String =
         if (sameLanguageAsPhone()) DateFormat.getTimeFormat(context).format(at)
         else java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, locale).format(at)
+
+    /** Time on a 2x2 or tall widget (widgetLayout.NARROW_CLOCK_SP) and its AM/PM share (DAY_PERIOD_RATIO). */
+    private const val NARROW_CLOCK_SP = 34f
+    private const val DAY_PERIOD_RATIO = 0.5f
+
+    /**
+     * A 12-hour TextClock pattern ("h:mm a", "a h:mm") with the AM/PM mark at
+     * half size. The spans go through RemoteViews and stay when TextClock formats it.
+     */
+    fun smallDayPeriod(pattern: String): CharSequence {
+        val out = android.text.SpannableString(pattern)
+        var quoted = false
+        var i = 0
+        while (i < pattern.length) {
+            val c = pattern[i]
+            if (c == '\'') quoted = !quoted
+            else if (!quoted && c == 'a') {
+                var end = i
+                while (end < pattern.length && pattern[end] == 'a') end++
+                out.setSpan(android.text.style.RelativeSizeSpan(DAY_PERIOD_RATIO), i, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                i = end
+                continue
+            }
+            i++
+        }
+        return out
+    }
 
     /** "Sat, Dec 19" on narrow widgets (2x1, 2x2, tall), "Saturday, December 19" on wide ones. Same skeletons as WidgetPreview. */
     private fun shortDatePattern(narrow: Boolean): String = DateFormat.getBestDateTimePattern(locale, if (narrow) "EEEdMMM" else "EEEEdMMMM")

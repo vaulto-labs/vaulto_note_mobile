@@ -155,3 +155,21 @@ export const isSparse = (planned: PlannedBlock[], size: LayoutSize, drawn?: (blo
 /** So little that a lone number is drawn large. Mirrored by AiWidgetLayout.isLone. */
 export const isLone = (planned: PlannedBlock[], size: LayoutSize): boolean =>
     size !== 'tiny' && planned.length > 0 && usedRows(planned) * 3 <= LAYOUT_CAPACITY[size];
+
+/** Time on a 2x2 or tall widget, in sp: "12:45 PM" at the usual 40 wraps there. Same as AiWidgetRenderer. */
+export const NARROW_CLOCK_SP = 34;
+/** The AM/PM mark next to that time, as a share of its size (AiWidgetRenderer.DAY_PERIOD_RATIO). */
+export const DAY_PERIOD_RATIO = 0.5;
+
+/**
+ * A formatted time split into the digits and the AM/PM mark ("12:45 PM",
+ * "오후 12:45", "下午12:45"), so the mark can be drawn smaller and the time
+ * stays on one line. A 24-hour time has no mark: `before` and `after` are empty.
+ */
+export const splitDayPeriod = (time: string): { before: string; time: string; after: string } => {
+    const suffix = /^(.*\d)(\s*[^\d\s][^\d]*)$/u.exec(time);
+    if (suffix) return { before: '', time: suffix[1], after: suffix[2] };
+    const prefix = /^([^\d]*[^\d\s]\s*)(\d.*)$/u.exec(time);
+    if (prefix) return { before: prefix[1], time: prefix[2], after: '' };
+    return { before: '', time, after: '' };
+};
