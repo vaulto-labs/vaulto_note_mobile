@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.0.127] - 2026-12-21
+
+### Added
+- Daily reminder, if you want one: after your first note the list offers once to remind you tomorrow — in the morning, in the evening or at the same time. It opens the recorder, skips days you have already written something, and pauses itself after three unopened reminders, saying so. Back or a tap outside only puts the offer off; "No, thanks" ends it. Settings → Daily reminder.
+- Summary of the day: on days with notes, one evening notification (20:30; later after evening notes, never after 22:00) opens the day's main points and open tasks. Settings → Summary of the day, next to the weekly summary.
+- Under the first three notes with text, a quiet strip offers "Find tasks" and "Improve text". It goes away once either is used or it is closed, and hides while you type.
+- Widget builder: the widget is saved as soon as it is built or changed, a change in words can be undone, and the preview shows your real calendar, rates and weather.
+
+### Changed
+- The app starts faster: notes are read once before the first screen and decrypted in one go, other screens load when first opened, and the splash no longer waits for the server or the store. The notes are drawn behind the splash, so there is no empty screen between the two.
+- Encrypted notes open at launch even without a connection, using the key kept on this phone; a failed key request at launch no longer locks the phone.
+- A long recording gets its text sooner and no longer freezes the app: it goes to cloud transcription before its encrypted copy is made, and recordings are encrypted, decrypted and synced off the UI thread.
+- Task reminders ring at their exact time on Android 12 and later when "Alarms & reminders" is allowed. Where it is off (Android 14 and later), the app offers the setting after a reminder is set, at most once a month, and reminders set before are set again once it is allowed.
+- With Cloud AI off, a recording says "Cloud AI is off" at once and is kept as audio; the background notification says "Saving recording…" instead of "Transcribing note…". Old recordings, Ask your notes and the note list follow the switch.
+- A recording longer than the cloud minutes left says how long it is and how much is left, that nothing was spent and that the recording stays in the note, instead of "Free minutes used up".
+- Error messages on the encryption and sync screens are plain and translated, instead of raw English server text.
+- The home list says "Unlocking notes…" until your notes can be read, instead of showing a partial list that jumps when the rest arrives.
+- Showing the recovery key on a phone without a screen lock asks you to confirm a warning first.
+
+### Fixed
+- A new note keeps every word: typing right after "New note" shows at once, nothing is lost when the editor takes over or on a quick Back, and typing no longer lands in the list's search box.
+- The note status is right from the start and only about its own recordings: no "text isn't ready · Retry" flash while a recording is being transcribed, no "Transcribing…" in another note, and the first recording's text goes into a new note as soon as it arrives. Voice recordings → Transcribe closes the sheet so the result is visible.
+- With Wi-Fi connected but no internet, the app no longer sits on the splash screen for minutes: it opens within about 12 seconds, and server requests give up instead of waiting forever.
+- Guests: after half an hour in the background, transcription and widgets keep working: the guest session is renewed quietly as the same guest instead of asking to sign in, and a widget refresh never opens a sign-in prompt.
+- A recording whose app was killed right after its upload is retried under the same id, so it is neither charged twice nor turned into a second note.
+- Voice cards of older notes show the recording's length again.
+- Widgets: rates, crypto, weather and news say "Data not available" when the server does not offer them, instead of loading forever, and start working once it does; a widget's title no longer promises data it cannot show; 2×1 shows the whole value; the clock fits one line on 2×2; a change in words keeps what the widget had; the change panel stays above the keyboard; widgets follow the app's language.
+- Meetings and the editor tell a used-up allowance from other refusals: other errors are shown instead of silence or "no minutes".
+- Trash: a drawing note is labelled "Drawing" instead of a blank card, days left are counted in calendar days with proper plural forms, and the last day reads "Erased later today".
+- Language picker: the first tap picks a language even with the keyboard open, and the status bar follows the theme there.
+- The "Find tasks / Improve text" strip keeps its close button on the same row on narrow phones.
+- Arabic: reset warnings translated, lines starting with a Latin word read in the right direction; paywall minutes line corrected in Hindi, Arabic, Japanese and Chinese.
+- Disable encryption: the button looks disabled until DISABLE is typed. Settings: the last rows scroll clear of the navigation bar.
+
 ## [1.0.126] - 2026-12-19
 
 ### Added
