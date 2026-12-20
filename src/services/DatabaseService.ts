@@ -10,6 +10,7 @@ import { sanitizeStepLabel } from '../i18n/variantLabels';
 import { compareByContentDateDesc } from '../utils/contentDate';
 import { clearPendingTranscriptions, movePendingTranscriptions } from './pendingTranscriptions';
 import { clearMeetingPartials } from './meetingPartialStore';
+import { startupMark, startupMarked } from '../utils/startupTrace';
 
 const STORAGE_KEY_PREFIX = 'vaulto_notes_local_store_';
 
@@ -976,6 +977,7 @@ type ReadStats = { locked: number; unreadable: number };
 
 /** The device database read behind getNotesLocal; throws when it cannot be read. */
 const readNotesNative = async (userId: string, stats?: ReadStats): Promise<Note[]> => {
+    const readStartedAt = Date.now();
     const { rawNotes, rawImprovements, allVoice } = await withDbRetry('get notes', async (database) => {
         const notes = await database.getAllAsync<any>('SELECT * FROM notes WHERE user_id = ? ORDER BY updated_at DESC', [userId]);
         const imps = await database.getAllAsync<any>('SELECT * FROM note_improvements WHERE user_id = ?', [userId]);
@@ -987,6 +989,11 @@ const readNotesNative = async (userId: string, stats?: ReadStats): Promise<Note[
     const voiceMap = new Map<string, VoiceRecording[]>();
     (await decodeRecordings(allVoice)).forEach(v => { const list = voiceMap.get(v.note_id) ?? []; list.push(v); voiceMap.set(v.note_id, list); });
     const { notes, hasStuckE2EE } = await processNotes(rawNotes, improvementsMap, voiceMap, stats);
+    if (!startupMarked('notes_read_first')) {
+        startupMark('notes_read_first', `rows=${rawNotes.length} versions=${rawImprovements.length} voice=${allVoice.length} ms=${Date.now() - readStartedAt}`);
+    } else if (!startupMarked('notes_read_second')) {
+        startupMark('notes_read_second', `rows=${rawNotes.length} ms=${Date.now() - readStartedAt}`);
+    }
 
     // If stuck E2EE notes were found in local mode, trigger an immediate
     // re-sync so the server provides the plaintext version without delay.

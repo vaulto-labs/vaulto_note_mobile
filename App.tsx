@@ -1,3 +1,5 @@
+// First: starts the launch clock (startupTrace) before the other modules load.
+import { startupMark } from './src/utils/startupTrace';
 import 'react-native-gesture-handler';
 import 'react-native-reanimated';
 import './src/i18n';
@@ -67,6 +69,13 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
         bootHardTimedOut,
     });
 
+    useEffect(() => { if (!isLoading) startupMark('auth_loaded'); }, [isLoading]);
+    useEffect(() => { startupMark(`encryption_${status}`); }, [status]);
+    useEffect(() => {
+        if (isHydrated) startupMark('notes_hydrated', `notes=${notes.length} locked=${lockedCount}`);
+    }, [isHydrated, notes.length, lockedCount]);
+    useEffect(() => { if (appReady) startupMark('boot_ready'); }, [appReady]);
+
     useEffect(() => {
         const soft = setTimeout(() => setBootTimedOut(true), BOOT_TIMEOUT_MS);
         const hard = setTimeout(() => setBootHardTimedOut(true), BOOT_HARD_TIMEOUT_MS);
@@ -90,6 +99,7 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
 
         void (async () => {
             try {
+                startupMark('splash_hide');
                 await SplashScreen.hideAsync();
             } catch (error) {
                 console.warn('[App] Failed to hide splash screen', error);

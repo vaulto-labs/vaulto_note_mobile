@@ -43,6 +43,7 @@ import * as ExpoCrypto from 'expo-crypto';
 import { backupKey, removeKeyBackup, restoreKey } from '../services/keyBackup';
 import { clearWidgetSnapshots } from '../widgets/widgetBridge';
 import { settleWithin } from '../utils/requestDeadline';
+import { startupMark } from '../utils/startupTrace';
 
 export type EncryptionStatus = 'loading' | 'uninitialized' | 'locked' | 'ready';
 export type ResetEncryptionResult = { purged: boolean; syncSucceeded: boolean };
@@ -709,6 +710,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             if (deviceHeldKey) {
                 holdSyncForKeyCheck();
                 setMasterKey(deviceHeldKey);
+                startupMark('device_key_restored');
             }
         }
 
@@ -770,6 +772,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 // An expired access token is renewed by the client and the request
                 // repeated; only a session that could not be renewed throws here.
                 const serverState = await e2eeApi.fetchState(storedTransitionToken, LAUNCH_REQUEST_TIMEOUT_MS);
+                startupMark('e2ee_state_answered');
                 // null => server doesn't support the state endpoint (older build);
                 // leave serverEncMode unknown and fall back to legacy detection.
                 if (serverState) {

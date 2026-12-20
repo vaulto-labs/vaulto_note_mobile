@@ -47,6 +47,8 @@ import { offerDailyNudge } from '../services/dailyNudges';
 import { isTabletWindow } from '../utils/tabletWindow';
 import { isShareIntakeActive } from '../services/shareIntake';
 
+import { startupMark, startupMarked } from '../utils/startupTrace';
+
 const DOCK_PREF_KEY = 'vaulto_dock_preference';
 
 const SEARCH_BAR_HEIGHT = 60;
@@ -728,6 +730,12 @@ export const NotesListScreen = () => {
         0,
         Math.min(GRID_MAX_WIDTH, windowWidth - insets.left - insets.right - spacing.m * 2),
     );
+    // Launch timing (startupTrace): the first grid with notes laid out, then drawn.
+    const handleFirstGridLayout = useCallback(() => {
+        if (startupMarked('list_layout')) return;
+        startupMark('list_layout', `notes=${orderedNotes.length}`);
+        requestAnimationFrame(() => startupMark('list_frame'));
+    }, [orderedNotes.length]);
     const toColumns = (list: typeof sortedNotes) => {
         const columns: (typeof sortedNotes)[] = Array.from({ length: grid.usedColumns }, () => []);
         list.forEach((note, index) => {
@@ -1032,7 +1040,10 @@ export const NotesListScreen = () => {
                                     {section.title}
                                 </Text>
                             )}
-                            <View style={[styles.masonryContainer, gridWidthStyle]}>
+                            <View
+                                style={[styles.masonryContainer, gridWidthStyle]}
+                                onLayout={sectionIndex === 0 ? handleFirstGridLayout : undefined}
+                            >
                                 {section.columns.map((columnNotes, columnIndex) => (
                                     <View key={columnIndex} style={styles.column}>
                                         {columnNotes.map(note => (
