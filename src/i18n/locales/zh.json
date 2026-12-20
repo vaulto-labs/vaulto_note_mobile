@@ -886,6 +886,11 @@
       "audio": "发送录音…",
       "audioMissing": "此设备上还没有这段录音。请先打开一次以下载，然后重试。",
       "audioFailed": "无法准备录音。"
+    },
+    "firstActions": {
+      "findTasks": "查找任务",
+      "improve": "改进文本",
+      "hide": "隐藏这些建议"
     }
   },
   "voice": {

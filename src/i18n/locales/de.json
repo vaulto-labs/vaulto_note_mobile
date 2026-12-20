@@ -889,6 +889,11 @@
       "audio": "Aufnahme senden…",
       "audioMissing": "Die Aufnahme ist noch nicht auf diesem Gerät. Öffne sie einmal, um sie herunterzuladen, und versuche es erneut.",
       "audioFailed": "Die Aufnahme konnte nicht vorbereitet werden."
+    },
+    "firstActions": {
+      "findTasks": "Aufgaben finden",
+      "improve": "Text verbessern",
+      "hide": "Diese Vorschläge ausblenden"
     }
   },
   "voice": {

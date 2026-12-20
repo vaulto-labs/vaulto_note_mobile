@@ -890,6 +890,11 @@
       "audio": "Enviar gravação…",
       "audioMissing": "A gravação ainda não está neste dispositivo. Abra-a uma vez para baixá-la e tente novamente.",
       "audioFailed": "Não foi possível preparar a gravação."
+    },
+    "firstActions": {
+      "findTasks": "Encontrar tarefas",
+      "improve": "Melhorar texto",
+      "hide": "Ocultar estas sugestões"
     }
   },
   "voice": {
