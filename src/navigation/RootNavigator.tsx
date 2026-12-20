@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, NativeModules, Platform } from 'react-native';
 import { DefaultTheme, DarkTheme, NavigationContainer, NavigationContainerRef, NavigationState } from '@react-navigation/native';
 import { AppNavigator } from './AppNavigator';
@@ -19,6 +19,11 @@ import { requestPendingTranscriptionRetry, usePendingTranscriptionRetry } from '
 import { useRecordingIntakeRecovery } from '../services/recordingIntake';
 // Recording takes the CPU from transcriptions nobody is waiting for.
 import '../services/recordingPriority';
+import { afterFirstScreen, isFirstScreenReady } from '../utils/firstScreen';
+
+// Upkeep that reads every note (widget snapshots, shortcut labels, interrupted
+// transcriptions and recordings) waits this long after the list is on screen.
+const UPKEEP_AFTER_SCREEN_MS = 400;
 
 // The ThemeProvider remounts the tree when the color scheme changes; the last
 // navigation state is kept here so the user stays on the screen they were on.
@@ -34,7 +39,14 @@ const takeLaunchUrl = Platform.OS === 'android'
 
 export const RootNavigator = () => {
     const { scheme } = useTheme();
-    const { createNote, getAllNotes, isHydrated, updateNoteWith, updateImprovement } = useNotesContext();
+    const { createNote, getAllNotes, isHydrated: notesHydrated, updateNoteWith, updateImprovement } = useNotesContext();
+    // Not during the frame that replaces the splash: it runs once the list is up.
+    const [upkeepReady, setUpkeepReady] = useState(isFirstScreenReady);
+    useEffect(() => {
+        if (upkeepReady) return undefined;
+        return afterFirstScreen(() => setUpkeepReady(true), UPKEEP_AFTER_SCREEN_MS);
+    }, [upkeepReady]);
+    const isHydrated = notesHydrated && upkeepReady;
     useNoteShortcutLabels(getAllNotes(), isHydrated);
     const { userId } = useAuth();
     // Widgets built in the app: their words follow the language, note blocks get fresh snapshots.

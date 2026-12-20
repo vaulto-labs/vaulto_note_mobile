@@ -77,6 +77,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { offsetToRestore, rememberScroll, restoreReached, ScrollMemory } from '../theme/remountScroll';
 import { getErrorMessage } from '../utils/errorMessage';
 import { applyLayoutDirection } from '../i18n/direction';
+import { changeAppLanguage as switchAppLanguage } from '../i18n';
 import { haptics } from '../utils/haptics';
 import { rtlFlip } from '../i18n/direction';
 import { useNotesContext } from '../contexts/NotesContext';
@@ -526,7 +527,7 @@ export const SettingsScreen = () => {
     ];
 
     const changeAppLanguage = async (lang: string) => {
-        await i18n.changeLanguage(lang);
+        await switchAppLanguage(lang);
         await AsyncStorage.setItem('user_language', lang);
         setShowAppLanguageModal(false);
         // Arabic flips the whole layout; that takes one quick reload.

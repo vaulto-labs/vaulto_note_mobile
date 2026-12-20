@@ -2,7 +2,7 @@ import { useCallback, useRef, useState, useEffect } from 'react';
 import { AppState } from 'react-native';
 import { Note, NoteImprovement, NotePrivacy, StorageScope } from '../api/notes';
 import { encrypt } from '../crypto/encryption';
-import { subscribeMasterKey } from '../crypto/e2ee';
+import { getMasterKey, subscribeMasterKey } from '../crypto/e2ee';
 import { getCryptoMode } from '../crypto/encryption';
 import {
     initDatabase,
@@ -38,6 +38,13 @@ import { sanitizeStepLabel } from '../i18n/variantLabels';
 import { nextContentUpdatedAt } from '../utils/contentDate';
 import { noteWritten } from '../services/noteActivity';
 import { createKeyedQueue, updateFromLatest } from '../utils/noteWriteQueue';
+import { waitForLaunchKey } from '../utils/launchKeyGate';
+import { afterFirstScreen } from '../utils/firstScreen';
+
+/** Longest the first read of the notes waits for the key kept on this device. */
+const LAUNCH_KEY_WAIT_MS = 2500;
+/** The first sync starts this long after the list is on screen. */
+const FIRST_SYNC_AFTER_SCREEN_MS = 300;
 
 // Writes to one note run one at a time, whoever issues them (an editor, the
 // background transcription): each is a read-modify-write of the whole note.
@@ -101,6 +108,14 @@ export const useNotes = () => {
     const lastBootstrapSyncAtRef = useRef<number | null>(null);
     const suppressSyncRefreshRef = useRef(true);
     const pendingSyncRefreshRef = useRef(false);
+    // The key the latest local read decrypted with (undefined: no read yet), and
+    // whether the account's first read is still to come (bootstrap waits for the
+    // launch key). The key's arrival needs no read of its own when one already
+    // uses it: at launch the key-restored read and the first read ran side by
+    // side, two full decrypt passes on the JS thread, and the list waited for
+    // both (the older one was then dropped).
+    const lastReadKeyRef = useRef<Uint8Array | null | undefined>(undefined);
+    const firstReadPendingRef = useRef(false);
 
     const markHydrated = useCallback(() => {
         if (hydratedRef.current) return;
@@ -370,6 +385,7 @@ export const useNotes = () => {
         }
 
         const refreshSeq = ++refreshSeqRef.current;
+        lastReadKeyRef.current = getMasterKey();
         const localNotes = await getNotesLocal(userId);
         // A reminder ends with its task: deleted note, ticked or removed checkbox.
         void reconcileReminders(userId, reminderNoteStates(localNotes)).catch(() => undefined);
@@ -398,6 +414,11 @@ export const useNotes = () => {
     useEffect(() => {
         const unsubscribe = subscribeMasterKey((available) => {
             if (!available) {
+                return;
+            }
+            // The first read of the account is still to come and will use this
+            // key, or the latest read already does: nothing new to decrypt.
+            if (firstReadPendingRef.current || lastReadKeyRef.current === getMasterKey()) {
                 return;
             }
             // Not held back by the first sync: the list is already on screen and
@@ -437,11 +458,19 @@ export const useNotes = () => {
         setFlagsKey(bootstrapKey);
         lastBootstrapSyncAtRef.current = null;
 
+        firstReadPendingRef.current = !!userId;
         const bootstrap = async () => {
             if (userId) {
                 // Older versions stored note text in the (unencrypted) label; drop it locally too.
-                await sanitizeLocalImprovementLabels(userId);
+                // Read once the key kept on this device is in memory (launchKeyGate):
+                // the notes are decrypted in one pass instead of read locked first.
+                await Promise.all([
+                    sanitizeLocalImprovementLabels(userId),
+                    waitForLaunchKey(userId, LAUNCH_KEY_WAIT_MS),
+                ]);
+                if (cancelled) return;
             }
+            firstReadPendingRef.current = false;
             await refreshFromLocal();
             if (cancelled || !userId) {
                 suppressSyncRefreshRef.current = false;
@@ -457,6 +486,19 @@ export const useNotes = () => {
                 }
                 markInitialSyncComplete();
                 return;
+            }
+
+            // The first sync starts once the list is on screen, not during the
+            // frame that replaces the splash (it decrypts and writes on the JS thread).
+            // Notes already on the device are shown without it; an empty device
+            // waits for it (the splash does), so it starts at once there.
+            if (notesRef.current.length > 0 || allNotesRef.current.length > 0) {
+                await new Promise<void>((resolve) => {
+                    const cancel = afterFirstScreen(resolve, FIRST_SYNC_AFTER_SCREEN_MS);
+                    // Never longer than the launch itself may take.
+                    setTimeout(() => { cancel(); resolve(); }, INITIAL_SYNC_TIMEOUT_MS);
+                });
+                if (cancelled) return;
             }
 
             let timeoutId: NodeJS.Timeout | null = null;

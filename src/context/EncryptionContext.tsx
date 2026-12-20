@@ -43,6 +43,8 @@ import * as ExpoCrypto from 'expo-crypto';
 import { backupKey, removeKeyBackup, restoreKey } from '../services/keyBackup';
 import { clearWidgetSnapshots } from '../widgets/widgetBridge';
 import { settleWithin } from '../utils/requestDeadline';
+import { startupMark } from '../utils/startupTrace';
+import { resetLaunchKey, settleLaunchKey } from '../utils/launchKeyGate';
 
 export type EncryptionStatus = 'loading' | 'uninitialized' | 'locked' | 'ready';
 export type ResetEncryptionResult = { purged: boolean; syncSucceeded: boolean };
@@ -50,6 +52,12 @@ export type EncryptionProgressCallback = (progress: number) => void;
 
 interface EncryptionContextType {
     status: EncryptionStatus;
+    /**
+     * What this device can read is readable now: the key kept here is restored,
+     * or no key is needed. The server's encryption state may still be loading
+     * (`status` stays 'loading' until it answers); the launch does not wait for it.
+     */
+    localReady: boolean;
     mode: CryptoMode;
     syncEnabled: boolean;
     syncLocked: boolean;
@@ -628,6 +636,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     const loadStateInner = useCallback(async (
         holdSyncForKeyCheck: () => void,
         deferKeyCheck: () => void,
+        localReady: () => void,
     ) => {
         setStatus('loading');
         // A key shown for another account (or a guest) must not follow into this one.
@@ -638,31 +647,36 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         setBundle(null);
         setHasRemoteKeyBundle(false);
 
-        const storedSyncEnabled = await storage.getSyncEnabled(userId);
-        const storedCryptoMode = await storage.getCryptoMode(userId);
         const isAuthReady = !!userId && isAuthenticated && !isGuest;
-        const destructiveResetMarker = isAuthReady
-            ? await storage.getDestructiveResetMarker(userId)
-            : null;
-        const storedVaultGeneration = isAuthReady
-            ? await storage.getVaultGeneration(userId)
-            : 0;
-        const storedResetRecoveryPending = isAuthReady
-            ? await storage.getResetRecoveryPending(userId)
-            : false;
-        const remoteDisableRescuePending = isAuthReady
-            ? await storage.getRemoteDisableRescuePending(userId)
-            : false;
+        // All read at once: one after another, these device reads (several of
+        // them from the keystore) added up on the splash screen. The key kept on
+        // the device is read alongside and used only if the states allow (below).
+        const deviceHeldKeyRead = isAuthReady ? readDeviceHeldKey(userId) : Promise.resolve(null);
+        const [
+            storedSyncEnabled,
+            storedCryptoMode,
+            destructiveResetMarker,
+            storedVaultGeneration,
+            storedResetRecoveryPending,
+            remoteDisableRescuePending,
+            pendingMigrationState,
+            storedTransitionTokenRead,
+            storedTransitionKind,
+            storedSyncResetBlocked,
+        ] = await Promise.all([
+            storage.getSyncEnabled(userId),
+            storage.getCryptoMode(userId),
+            isAuthReady ? storage.getDestructiveResetMarker(userId) : Promise.resolve(null),
+            isAuthReady ? storage.getVaultGeneration(userId) : Promise.resolve(0),
+            isAuthReady ? storage.getResetRecoveryPending(userId) : Promise.resolve(false),
+            isAuthReady ? storage.getRemoteDisableRescuePending(userId) : Promise.resolve(false),
+            isAuthReady ? storage.getEncryptionMigrationState(userId) : Promise.resolve(null),
+            isAuthReady ? storage.getEncryptionTransitionToken(userId) : Promise.resolve(null),
+            isAuthReady ? storage.getEncryptionTransitionKind(userId) : Promise.resolve(null),
+            isAuthReady ? storage.getSyncResetBlocked(userId) : Promise.resolve(false),
+        ]);
         setResetRecoveryPending(storedResetRecoveryPending);
-        const pendingMigrationState = isAuthReady
-            ? await storage.getEncryptionMigrationState(userId)
-            : null;
-        let storedTransitionToken = isAuthReady
-            ? await storage.getEncryptionTransitionToken(userId)
-            : null;
-        const storedTransitionKind = isAuthReady
-            ? await storage.getEncryptionTransitionKind(userId)
-            : null;
+        let storedTransitionToken = storedTransitionTokenRead;
         syncService.setEncryptionTransitionToken(storedTransitionToken);
         let shouldEnableSync = isAuthReady
             && !destructiveResetMarker
@@ -703,13 +717,29 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             && !destructiveResetMarker
             && !storedResetRecoveryPending
             && !remoteDisableRescuePending
-            && !(await storage.getSyncResetBlocked(userId))
+            && !storedSyncResetBlocked
         ) {
-            deviceHeldKey = await readDeviceHeldKey(userId);
+            deviceHeldKey = await deviceHeldKeyRead;
             if (deviceHeldKey) {
                 holdSyncForKeyCheck();
                 setMasterKey(deviceHeldKey);
+                startupMark('device_key_restored');
             }
+        }
+        // What this device can read, it can read now: the notes are opened and
+        // shown without waiting for the server's answer below (the splash no
+        // longer waits for it). An encrypted account without its key here opens
+        // too: what is readable is listed and the encrypted notes wait behind
+        // "Unlocking notes…" (useNotesUnlockHold, while the state still loads)
+        // instead of the splash waiting for the server. Not for the journaled
+        // reset, rescue or migration states: those keep waiting for the server.
+        if (
+            !destructiveResetMarker
+            && !storedResetRecoveryPending
+            && !remoteDisableRescuePending
+            && !pendingMigrationState
+        ) {
+            localReady();
         }
 
         const blockSyncForServerRollback = async (message: string) => {
@@ -770,6 +800,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 // An expired access token is renewed by the client and the request
                 // repeated; only a session that could not be renewed throws here.
                 const serverState = await e2eeApi.fetchState(storedTransitionToken, LAUNCH_REQUEST_TIMEOUT_MS);
+                startupMark('e2ee_state_answered');
                 // null => server doesn't support the state endpoint (older build);
                 // leave serverEncMode unknown and fall back to legacy detection.
                 if (serverState) {
@@ -1471,6 +1502,13 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         // and back in, reinstall).
         keyRestoreAttemptRef.current = null;
         const forUser = userId && isAuthenticated && !isGuest ? userId : null;
+        const loadKey = `${userId ?? ''}|${isAuthenticated}|${isGuest}`;
+        setLocalReadyKey(null);
+        resetLaunchKey(userId);
+        const markLocalReady = () => {
+            setLocalReadyKey(loadKey);
+            settleLaunchKey(userId);
+        };
         let releaseSyncHold: (() => void) | null = null;
         let keyCheckDeferred = false;
         try {
@@ -1478,8 +1516,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 releaseSyncHold ??= syncService.holdForKeyCheck();
             }, () => {
                 keyCheckDeferred = true;
-            });
+            }, markLocalReady);
         } finally {
+            // However loading ended, what can be read is decided now.
+            markLocalReady();
             // A deferred key check takes over holding uploads before the launch
             // hold goes; any other outcome ends a check left from before.
             if (keyCheckDeferred && forUser) startDeferredKeyCheck(forUser);
@@ -1498,6 +1538,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     // launch, or a guest), so it is reported as loading.
     const stateKey = `${userId ?? ''}|${isAuthenticated}|${isGuest}`;
     const [statusKey, setStatusKey] = useState<string | null>(null);
+    // The account whose notes this device can already read (key kept here restored,
+    // or none needed), while the server's answer may still be awaited.
+    const [localReadyKey, setLocalReadyKey] = useState<string | null>(null);
     useEffect(() => {
         setStatusKey(stateKey);
         void loadState();
@@ -2506,6 +2549,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
     const value = useMemo(() => ({
         status: (statusKey === stateKey ? status : 'loading') as EncryptionStatus,
+        localReady: statusKey === stateKey && (status !== 'loading' || localReadyKey === stateKey),
         mode,
         syncEnabled,
         syncLocked: status === 'locked' || (syncEnabled && !syncUnlocked),
@@ -2530,7 +2574,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         keepResetArchiveLocal,
         resumeStandardSyncAfterReset,
         lock,
-    }), [status, statusKey, stateKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetSync, resetEncryption, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
+    }), [status, statusKey, stateKey, localReadyKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetSync, resetEncryption, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
 
     return (
         <EncryptionContext.Provider value={value}>

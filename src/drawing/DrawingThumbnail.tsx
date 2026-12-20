@@ -9,6 +9,17 @@ import { darkDrawingSvg } from './drawingFormat';
 const MAX_HEIGHT = 140;
 const MIN_HEIGHT = 56;
 
+/**
+ * The width thumbnails get in the notes grid, worked out from the grid by the
+ * list (all cards in it are as wide). Used for the first render, so a card with
+ * a drawing has its final height in the frame that shows it; measured before,
+ * the card first came out short and then grew, moving the cards under it.
+ */
+let widthHint = 0;
+export const setDrawingThumbnailWidthHint = (width: number): void => {
+    widthHint = Math.max(0, Math.round(width));
+};
+
 /** Width / height of the picture, from its viewBox. */
 const aspectOf = (svg: string): number => {
     const match = /viewBox='([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+)'/.exec(svg);
@@ -45,10 +56,14 @@ export const DrawingThumbnail = React.memo(({ svg }: { svg: string }) => {
         return invert ? darkDrawingSvg(plain) : plain;
     }, [svg, invert]);
     const aspect = useMemo(() => aspectOf(svg), [svg]);
-    const [width, setWidth] = useState(0);
+    const [width, setWidth] = useState(widthHint);
     const natural = width ? width / aspect : MIN_HEIGHT;
     const height = Math.round(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, natural)));
-    const onLayout = (event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width));
+    const onLayout = (event: LayoutChangeEvent) => {
+        const measured = Math.round(event.nativeEvent.layout.width);
+        // A pixel of rounding against the hint is not worth a second layout.
+        setWidth((current) => (Math.abs(current - measured) >= 2 ? measured : current));
+    };
     return (
         <View style={[styles.sheet, invert && styles.sheetDark, !!paperColor && { backgroundColor: paperColor }, { height }]} onLayout={onLayout}>
             {width > 0 && (
