@@ -22,6 +22,7 @@ import {
     wrapMasterKey,
 } from '../crypto/e2ee';
 import '../crypto/nativeKdf';
+import '../utils/appStateBreath';
 import { setCryptoMode, isMasterCiphertext } from '../crypto/encryption';
 import { e2eeApi, E2EEEnableConflictError } from '../api/e2ee';
 import { notesApi } from '../api/notes';

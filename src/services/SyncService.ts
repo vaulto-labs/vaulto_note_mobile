@@ -49,6 +49,7 @@ import {
     shouldPauseForEncryptionState,
 } from './encryptionState';
 import { isNetworkError } from '../utils/errorMessage';
+import { breathe } from '../utils/eventLoopBreath';
 
 
 // Numeric monotonic cursor (server_seq). New key so stale ISO timestamps from
@@ -738,7 +739,7 @@ class SyncService {
                 });
                 processedNotes += 1;
                 if (processedNotes % YIELD_EVERY === 0) {
-                    await new Promise(resolve => setTimeout(resolve, 0));
+                    await breathe();
                 }
             }
 
@@ -779,7 +780,7 @@ class SyncService {
                 });
                 processedImprovements += 1;
                 if (processedImprovements % YIELD_EVERY === 0) {
-                    await new Promise(resolve => setTimeout(resolve, 0));
+                    await breathe();
                 }
             }
 
@@ -1418,7 +1419,7 @@ class SyncService {
             } as any);
             processed += 1;
             if (processed % YIELD_EVERY === 0) {
-                await new Promise(resolve => setTimeout(resolve, 0));
+                await breathe();
             }
         }
         if (skippedExpectedDecryptFailures > 0) {
@@ -1725,7 +1726,7 @@ class SyncService {
             localMap.set(serverNote.id, merged);
             processed += 1;
             if (processed % YIELD_EVERY === 0) {
-                await new Promise(resolve => setTimeout(resolve, 0));
+                await breathe();
             }
         }
         if (skippedExpectedDecryptFailures > 0) {

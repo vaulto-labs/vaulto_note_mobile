@@ -7,6 +7,8 @@
 // Output is byte-for-byte identical to @noble/hashes bytesToHex/hexToBytes and
 // to UTF-8 decoding: the storage format does not change.
 
+import { breathe } from '../utils/eventLoopBreath';
+
 /** Chars per String.fromCharCode.apply call: below Hermes' variadic argument limit. */
 const PIECE = 4096;
 /** Bytes turned into one joined hex piece. */
@@ -26,12 +28,16 @@ const HEX_DIGITS_RUN = /[0-9a-fA-F]{0,8192}/y;
 const fromCodes = (codes: Uint8Array): string =>
     String.fromCharCode.apply(null, codes as unknown as number[]);
 
-/** Lets other JS (touches, timers, renders) run when the budget is spent. */
+/**
+ * Lets other JS (touches, timers, renders) run when the budget is spent. Not
+ * by a timer of its own: in the background those wait until the app is back,
+ * and a recording's encrypted copy with them (utils/eventLoopBreath).
+ */
 class Breather {
     private last = Date.now();
     async maybe(): Promise<void> {
         if (Date.now() - this.last < BUDGET_MS) return;
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await breathe();
         this.last = Date.now();
     }
 }

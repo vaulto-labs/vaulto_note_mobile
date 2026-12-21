@@ -2239,8 +2239,13 @@ export const NoteEditScreen = () => {
         }
 
         let latestContent: string | undefined;
+        // Out of the foreground Android pauses the page and React Native's
+        // timers alike: neither the answer nor the timeout below came before
+        // the app was opened again (then "did not answer in time", once per
+        // open note). The text the page last pushed is the latest there.
+        const inBackground = AppState.currentState !== 'active';
 
-        try {
+        if (!inBackground) try {
             // A new note's primer text first settles (no WebView involved):
             // the wait allows for that (keyboardPrimer.ts editorFlushTimeoutMs).
             const timeoutMs = editorFlushTimeoutMs(!!editorRef.current?.holdsPrimerText?.());
@@ -2270,7 +2275,7 @@ export const NoteEditScreen = () => {
                 // every open and Back on a busy phone).
                 return currentContentRef.current;
             }
-            console.warn('[NoteEditScreen] The editor did not answer in time; saving the text it last reported');
+            if (!inBackground) console.warn('[NoteEditScreen] The editor did not answer in time; saving the text it last reported');
         } else if (isUneditedRenderingOf(currentContentRef.current, latestContent)) {
             // Edits reach the screen (onChange) before the flush answers: an
             // answer that is only the editor's rendering of the stored text
