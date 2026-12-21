@@ -104,6 +104,7 @@ import { getCryptoMode } from '../crypto/encryption';
 import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, getNoteById, noteHasVoiceRecordings } from '../services/DatabaseService';
 import { shareNoteAudio } from '../services/notesTransfer';
 import { pickNoteAudioFiles } from '../utils/noteTransferFormat';
+import { pickPlayableRecording } from '../utils/playableRecording';
 import { getLocalLLMModelStatus, isLocalLLMRuntimeAvailable } from '../services/LocalLLMService';
 import { Note, NotePrivacy, StorageScope, VoiceRecording } from '../api/notes';
 import * as Haptics from 'expo-haptics';
@@ -8657,13 +8658,20 @@ export const NoteEditScreen = () => {
         return needle.length > 0 && squash(richContentToPlainText(currentContentRef.current || content || '')).includes(needle);
     }, [content]);
 
-    // The latest recording, played from the pill next to the date.
+    // The latest recording, played from the pill next to the date. A voice note
+    // synced from another device has no local rows, only its own audio file:
+    // that file plays from the same pill (it is stored like a local recording).
+    const existingNoteAudioPath = existingNote?.audio_file_path;
+    const existingNoteAudioDuration = existingNote?.audio_duration;
+    const existingNoteCreatedAt = existingNote?.created_at;
     const latestRecording = useMemo(
-        () => voiceRecordings.reduce<VoiceRecording | null>(
-            (latest, rec) => (!latest || (rec.created_at || '') > (latest.created_at || '') ? rec : latest),
-            null
-        ),
-        [voiceRecordings]
+        () => pickPlayableRecording(voiceRecordings, localNoteId ? {
+            id: localNoteId,
+            audio_file_path: existingNoteAudioPath,
+            audio_duration: existingNoteAudioDuration,
+            created_at: existingNoteCreatedAt,
+        } : null),
+        [voiceRecordings, localNoteId, existingNoteAudioPath, existingNoteAudioDuration, existingNoteCreatedAt]
     );
     // Its own player already in the text (a recording still without text): no second one.
     const latestRecordingInText = !!latestRecording && embeddedAudioPaths.some(
