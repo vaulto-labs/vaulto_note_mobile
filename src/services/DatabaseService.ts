@@ -5,7 +5,9 @@ import { Note, NoteImprovement, VoiceRecording } from '../api/notes';
 import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext } from '../crypto/encryption';
 // Bare: installs the native batch decryption before the first read (Android).
 import '../crypto/nativeTextGcm';
-import { hasMasterKey } from '../crypto/e2ee';
+import { getMasterKey, hasMasterKey } from '../crypto/e2ee';
+import { ReadTextCache, cachedDecrypt } from '../crypto/readTextCache';
+import type { ImprovementSyncMeta, NoteSyncMeta } from './syncSelection';
 
 import { AudioService } from './AudioService';
 import { sanitizeStepLabel } from '../i18n/variantLabels';
@@ -17,11 +19,27 @@ import { startupMark, startupMarked } from '../utils/startupTrace';
 const STORAGE_KEY_PREFIX = 'vaulto_notes_local_store_';
 
 type StoredRecording = VoiceRecording & { user_id: string; note_ciphertext?: string; note_title_ciphertext?: string; note_transcript_ciphertext?: string };
+/**
+ * Texts already decrypted by an earlier full read (readTextCache.ts): the
+ * notes are read in full many times after a launch, and only new or changed
+ * texts need decrypting again. Scoped to the owner, master key and mode of
+ * the read (useReadScope).
+ */
+const readTextCache = new ReadTextCache();
+const useReadScope = (owner: string) => {
+    readTextCache.useScope({ owner, masterKey: getMasterKey(), mode: getCryptoMode() });
+};
+/** decrypt() of a stored text of `owner`'s, answered from the cache when known. */
+const decryptStored = (owner: string, text: string): Promise<string> => {
+    useReadScope(owner);
+    return cachedDecrypt(readTextCache, text, decrypt);
+};
+
 /** Timings are a convenience: unreadable ones (locked, damaged) are simply absent. */
-const decodeTimings = async (value: string | null | undefined): Promise<string | undefined> => {
+const decodeTimings = async (owner: string, value: string | null | undefined): Promise<string | undefined> => {
     if (!value) return undefined;
     try {
-        return (await decrypt(value)) || undefined;
+        return (await decryptStored(owner, value)) || undefined;
     } catch {
         return undefined;
     }
@@ -29,7 +47,7 @@ const decodeTimings = async (value: string | null | undefined): Promise<string |
 
 const decodeRecordings = async (rows: StoredRecording[]): Promise<VoiceRecording[]> => Promise.all(rows.map(async (row) => {
     const { note_ciphertext, note_title_ciphertext, note_transcript_ciphertext, timings: storedTimings, ...rest } = row;
-    const recording = { ...rest, timings: rest.transcription ? await decodeTimings(storedTimings) : undefined };
+    const recording = { ...rest, timings: rest.transcription ? await decodeTimings(rest.user_id, storedTimings) : undefined };
     if (!recording.transcription) return recording;
     try {
         const previous = recording.transcription;
@@ -46,7 +64,7 @@ const decodeRecordings = async (rows: StoredRecording[]): Promise<VoiceRecording
         }
         return locked
             ? { ...recording, transcription: undefined, timings: undefined }
-            : { ...recording, transcription: await decrypt(recording.transcription) };
+            : { ...recording, transcription: await decryptStored(recording.user_id, recording.transcription) };
     } catch (error) {
         console.warn('[DatabaseService] Voice transcript remains unavailable', recording.id, error);
         return { ...recording, transcription: undefined, timings: undefined };
@@ -79,19 +97,30 @@ type TextDecryptor = (ciphertext: string) => Promise<string>;
  * native batch (decryptBatch), and whatever it did not answer goes through
  * decrypt() one by one, as before (same results, same errors).
  */
-const batchDecryptor = async (ciphertexts: Iterable<string>): Promise<{ decryptText: TextDecryptor; native: number }> => {
+const batchDecryptor = async (owner: string, ciphertexts: Iterable<string>): Promise<{ decryptText: TextDecryptor; native: number; cached: number }> => {
+    // Texts an earlier read already answered are not sent again.
+    useReadScope(owner);
+    const generation = readTextCache.generation;
+    const unknown: string[] = [];
+    let cached = 0;
+    for (const text of ciphertexts) {
+        if (readTextCache.lookup(text)) cached++;
+        else unknown.push(text);
+    }
     let plain: Map<string, string>;
     try {
-        plain = await decryptBatch(ciphertexts);
+        plain = unknown.length > 0 ? await decryptBatch(unknown) : new Map();
     } catch {
         plain = new Map();
     }
+    useReadScope(owner);
+    plain.forEach((value, text) => readTextCache.remember(text, value, generation));
     const decryptText: TextDecryptor = async (ciphertext) => {
         if (!ciphertext) return '';
         const hit = plain.get(ciphertext);
-        return hit !== undefined ? hit : await decrypt(ciphertext);
+        return hit !== undefined ? hit : await decryptStored(owner, ciphertext);
     };
-    return { decryptText, native: plain.size };
+    return { decryptText, native: plain.size, cached };
 };
 
 function* noteTexts(rawNotes: any[], rawImprovements: any[]): Generator<string> {
@@ -250,21 +279,58 @@ const createTables = async (database: SQLite.SQLiteDatabase) => {
     await database.runAsync('CREATE INDEX IF NOT EXISTS idx_voice_recordings_note_id ON voice_recordings(note_id);');
 };
 
+/** Column names of a table; null when they cannot be read (every ALTER is then tried). */
+const columnsOf = async (database: SQLite.SQLiteDatabase, table: string): Promise<Set<string> | null> => {
+    try {
+        const rows = await database.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
+        return rows.length > 0 ? new Set(rows.map((row) => row.name)) : null;
+    } catch {
+        return null;
+    }
+};
+
+/** Adds a column the table lacks; true when it was added now. */
+const addColumn = async (
+    database: SQLite.SQLiteDatabase,
+    existing: Set<string> | null,
+    table: string,
+    column: string,
+    definition: string,
+): Promise<boolean> => {
+    if (existing?.has(column)) return false;
+    try {
+        await database.runAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+        existing?.add(column);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+/** Counts connections opened, so a reopened database never matches an older stamp (localDataStamp). */
+let connectionsOpened = 0;
+
 const openDb = async (): Promise<SQLite.SQLiteDatabase> => {
+    connectionsOpened++;
     const database = await SQLite.openDatabaseAsync('vaulto.db');
     await database.runAsync('PRAGMA foreign_keys = ON;');
     await createTables(database);
 
-    // Migration for existing tables
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN dirty INTEGER DEFAULT 0;'); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN deleted INTEGER DEFAULT 0;'); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN is_pinned INTEGER DEFAULT 0;'); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN is_active INTEGER DEFAULT 0;'); } catch (e) {}
-    try { await database.runAsync("ALTER TABLE notes ADD COLUMN storage_scope TEXT DEFAULT 'sync';"); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN reset_archived INTEGER DEFAULT 0;'); } catch (e) {}
-    try { await database.runAsync("ALTER TABLE notes ADD COLUMN privacy TEXT DEFAULT 'normal';"); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN pending_server_delete INTEGER DEFAULT 0;'); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN is_protected INTEGER DEFAULT 0;'); } catch (e) {}
+    // Migration for existing tables. Only the columns a table lacks are added:
+    // trying every ALTER on every launch cost ~20 failing statements (a round
+    // trip and a thrown error each) before the first read of the notes.
+    const notesColumns = await columnsOf(database, 'notes');
+    const improvementColumns = await columnsOf(database, 'note_improvements');
+    const voiceColumns = await columnsOf(database, 'voice_recordings');
+    await addColumn(database, notesColumns, 'notes', 'dirty', 'INTEGER DEFAULT 0');
+    await addColumn(database, notesColumns, 'notes', 'deleted', 'INTEGER DEFAULT 0');
+    await addColumn(database, notesColumns, 'notes', 'is_pinned', 'INTEGER DEFAULT 0');
+    await addColumn(database, notesColumns, 'notes', 'is_active', 'INTEGER DEFAULT 0');
+    await addColumn(database, notesColumns, 'notes', 'storage_scope', "TEXT DEFAULT 'sync'");
+    await addColumn(database, notesColumns, 'notes', 'reset_archived', 'INTEGER DEFAULT 0');
+    await addColumn(database, notesColumns, 'notes', 'privacy', "TEXT DEFAULT 'normal'");
+    await addColumn(database, notesColumns, 'notes', 'pending_server_delete', 'INTEGER DEFAULT 0');
+    await addColumn(database, notesColumns, 'notes', 'is_protected', 'INTEGER DEFAULT 0');
     // "Local-only" notes became protected notes with sync turned off: they keep
     // never leaving the device, and now also never reach cloud AI.
     try {
@@ -274,35 +340,33 @@ const openDb = async (): Promise<SQLite.SQLiteDatabase> => {
     } catch (e) {}
 
     // USER ID MIGRATION
-    try {
-        await database.runAsync('ALTER TABLE notes ADD COLUMN user_id TEXT;');
-        await database.runAsync('CREATE INDEX IF NOT EXISTS idx_notes_user_id ON notes(user_id);');
-    } catch (e) {}
-    try { await database.runAsync('ALTER TABLE note_improvements ADD COLUMN user_id TEXT;'); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE voice_recordings ADD COLUMN user_id TEXT;'); } catch (e) {}
+    if (await addColumn(database, notesColumns, 'notes', 'user_id', 'TEXT')) {
+        try { await database.runAsync('CREATE INDEX IF NOT EXISTS idx_notes_user_id ON notes(user_id);'); } catch (e) {}
+    }
+    await addColumn(database, improvementColumns, 'note_improvements', 'user_id', 'TEXT');
+    await addColumn(database, voiceColumns, 'voice_recordings', 'user_id', 'TEXT');
     // Phrase timestamps ("tap a phrase to hear it"), device-encrypted like the transcription.
-    try { await database.runAsync('ALTER TABLE voice_recordings ADD COLUMN timings TEXT;'); } catch (e) {}
+    await addColumn(database, voiceColumns, 'voice_recordings', 'timings', 'TEXT');
 
     // VERSION MIGRATION
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN version INTEGER DEFAULT 0;'); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE note_improvements ADD COLUMN version INTEGER DEFAULT 0;'); } catch (e) {}
+    await addColumn(database, notesColumns, 'notes', 'version', 'INTEGER DEFAULT 0');
+    await addColumn(database, improvementColumns, 'note_improvements', 'version', 'INTEGER DEFAULT 0');
 
     // AUDIO SYNC MIGRATION: blob upload/download state for voice notes.
     // audio_synced: local recording has been uploaded to server storage.
     // audio_remote: server storage holds a blob for this note (download source).
     // audio_sha256: hash of the plaintext audio, for change detection.
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN audio_synced INTEGER DEFAULT 0;'); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN audio_remote INTEGER DEFAULT 0;'); } catch (e) {}
-    try { await database.runAsync('ALTER TABLE notes ADD COLUMN audio_sha256 TEXT;'); } catch (e) {}
+    await addColumn(database, notesColumns, 'notes', 'audio_synced', 'INTEGER DEFAULT 0');
+    await addColumn(database, notesColumns, 'notes', 'audio_remote', 'INTEGER DEFAULT 0');
+    await addColumn(database, notesColumns, 'notes', 'audio_sha256', 'TEXT');
 
     // CONTENT DATE MIGRATION: when the text last changed, separate from
     // updated_at (which pins and version switches also move). Existing notes
     // start from updated_at; the backfill runs only right after the column is
-    // added, because the ALTER fails on every later start.
-    try {
-        await database.runAsync('ALTER TABLE notes ADD COLUMN content_updated_at TEXT;');
-        await database.runAsync('UPDATE notes SET content_updated_at = updated_at WHERE content_updated_at IS NULL;');
-    } catch (e) {}
+    // added.
+    if (await addColumn(database, notesColumns, 'notes', 'content_updated_at', 'TEXT')) {
+        try { await database.runAsync('UPDATE notes SET content_updated_at = updated_at WHERE content_updated_at IS NULL;'); } catch (e) {}
+    }
 
     return database;
 };
@@ -972,6 +1036,27 @@ export const saveImprovementLocal = async (userId: string, improvement: NoteImpr
     }
 };
 
+/**
+ * Changes whenever anything in the database may have changed: rows written
+ * through this connection (SQLite total_changes()), by another connection
+ * (PRAGMA data_version) or a reopened connection. Taken before a read, an
+ * equal stamp later means a new read would return the same rows. null when
+ * it cannot be told (web, an error): read again then.
+ */
+export const localDataStamp = async (): Promise<string | null> => {
+    if (Platform.OS === 'web') return null;
+    try {
+        return await withDbRetry('data stamp', async (database) => {
+            const changes = await database.getFirstAsync<{ c: number }>('SELECT total_changes() AS c');
+            const version = await database.getFirstAsync<{ data_version: number }>('PRAGMA data_version');
+            if (changes?.c == null || version?.data_version == null) return null;
+            return `${connectionsOpened}:${changes.c}:${version.data_version}`;
+        });
+    } catch {
+        return null;
+    }
+};
+
 export const getNotesLocal = async (userId: string): Promise<Note[]> => {
     userId = currentLocalOwner(userId);
     if (!userId) return [];
@@ -1021,24 +1106,182 @@ const readNotesNative = async (userId: string, stats?: ReadStats): Promise<Note[
         return { rawNotes: notes, rawImprovements: imps, allVoice: voice };
     });
 
-    const { decryptText, native } = await batchDecryptor(noteTexts(rawNotes, rawImprovements));
+    const { notes, native, cached } = await decodeNoteRows(userId, rawNotes, rawImprovements, allVoice, stats);
+    if (!startupMarked('notes_read_first')) {
+        startupMark('notes_read_first', `rows=${rawNotes.length} versions=${rawImprovements.length} voice=${allVoice.length} native=${native} ms=${Date.now() - readStartedAt}`);
+    } else if (!startupMarked('notes_read_second')) {
+        startupMark('notes_read_second', `rows=${rawNotes.length} native=${native} cached=${cached} ms=${Date.now() - readStartedAt}`);
+    }
+    return notes;
+};
+
+/** Decrypts and assembles note rows read from the database (a full read or a few by id). */
+const decodeNoteRows = async (
+    userId: string,
+    rawNotes: any[],
+    rawImprovements: any[],
+    allVoice: StoredRecording[],
+    stats?: ReadStats,
+): Promise<{ notes: Note[]; native: number; cached: number }> => {
+    const { decryptText, native, cached } = await batchDecryptor(userId, noteTexts(rawNotes, rawImprovements));
     const improvementsMap = await processImprovements(rawImprovements, false, stats, decryptText);
     const voiceMap = new Map<string, VoiceRecording[]>();
     (await decodeRecordings(allVoice)).forEach(v => { const list = voiceMap.get(v.note_id) ?? []; list.push(v); voiceMap.set(v.note_id, list); });
     const { notes, hasStuckE2EE } = await processNotes(rawNotes, improvementsMap, voiceMap, stats, decryptText);
-    if (!startupMarked('notes_read_first')) {
-        startupMark('notes_read_first', `rows=${rawNotes.length} versions=${rawImprovements.length} voice=${allVoice.length} native=${native} ms=${Date.now() - readStartedAt}`);
-    } else if (!startupMarked('notes_read_second')) {
-        startupMark('notes_read_second', `rows=${rawNotes.length} native=${native} ms=${Date.now() - readStartedAt}`);
-    }
 
     // If stuck E2EE notes were found in local mode, trigger an immediate
     // re-sync so the server provides the plaintext version without delay.
     if (hasStuckE2EE && resyncCallback) {
         resyncCallback();
     }
+    return { notes, native, cached };
+};
 
-    return notes;
+/** SQLite allows a limited number of bound parameters per statement. */
+const ID_CHUNK = 400;
+const chunksOf = <T>(items: T[]): T[][] => {
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += ID_CHUNK) chunks.push(items.slice(i, i + ID_CHUNK));
+    return chunks;
+};
+
+/**
+ * The given notes in full (texts decrypted, versions and recordings attached),
+ * as getNotesLocal would return them; only these rows are read and decrypted.
+ * A sync pass reads the flags of every note (getNoteSyncMetaLocal) and only
+ * the notes it sends or merges like this. Throws when the database cannot be
+ * read. Ids not found are left out.
+ */
+export const getNotesByIdsLocal = async (userId: string, ids: Iterable<string>): Promise<Note[]> => {
+    userId = currentLocalOwner(userId);
+    const wanted = Array.from(new Set(ids)).filter(Boolean);
+    if (!userId || wanted.length === 0) return [];
+    if (Platform.OS === 'web') {
+        const set = new Set(wanted);
+        return (await getNotesLocal(userId)).filter((n) => set.has(n.id));
+    }
+    const { rawNotes, rawImprovements, allVoice } = await withDbRetry('get notes by id', async (database) => {
+        const notes: any[] = [];
+        const imps: any[] = [];
+        const voice: StoredRecording[] = [];
+        for (const chunk of chunksOf(wanted)) {
+            const marks = chunk.map(() => '?').join(', ');
+            notes.push(...await database.getAllAsync<any>(`SELECT * FROM notes WHERE user_id = ? AND id IN (${marks}) ORDER BY updated_at DESC`, [userId, ...chunk]));
+            imps.push(...await database.getAllAsync<any>(`SELECT * FROM note_improvements WHERE user_id = ? AND note_id IN (${marks})`, [userId, ...chunk]));
+            voice.push(...await database.getAllAsync<StoredRecording>(`SELECT vr.*, n.encrypted_content AS note_ciphertext, n.encrypted_title AS note_title_ciphertext, n.encrypted_transcription AS note_transcript_ciphertext FROM voice_recordings vr JOIN notes n ON n.id = vr.note_id AND n.user_id = vr.user_id WHERE vr.user_id = ? AND vr.note_id IN (${marks})`, [userId, ...chunk]));
+        }
+        return { rawNotes: notes, rawImprovements: imps, allVoice: voice };
+    });
+    return (await decodeNoteRows(userId, rawNotes, rawImprovements, allVoice)).notes;
+};
+
+/** The given versions in full, deleted ones included, like getAllImprovementsLocal. */
+export const getImprovementsByIdsLocal = async (userId: string, ids: Iterable<string>): Promise<NoteImprovement[]> => {
+    userId = currentLocalOwner(userId);
+    const wanted = Array.from(new Set(ids)).filter(Boolean);
+    if (!userId || wanted.length === 0) return [];
+    if (Platform.OS === 'web') {
+        const set = new Set(wanted);
+        return (await getAllImprovementsLocal(userId)).filter((imp) => set.has(imp.id));
+    }
+    const raw = await withDbRetry('get improvements by id', async (database) => {
+        const rows: any[] = [];
+        for (const chunk of chunksOf(wanted)) {
+            const marks = chunk.map(() => '?').join(', ');
+            rows.push(...await database.getAllAsync<any>(`SELECT * FROM note_improvements WHERE user_id = ? AND id IN (${marks})`, [userId, ...chunk]));
+        }
+        return rows;
+    });
+    const { decryptText } = await batchDecryptor(userId, noteTexts([], raw));
+    const map = await processImprovements(raw, true, undefined, decryptText);
+    return Array.from(map.values()).flat();
+};
+
+const NOTE_META_COLUMNS = [
+    'id', 'user_id', 'created_at', 'updated_at', 'content_updated_at', 'audio_file_path', 'audio_duration',
+    'has_audio', 'synced', 'dirty', 'deleted', 'is_active', 'is_pinned', 'storage_scope', 'reset_archived',
+    'privacy', 'pending_server_delete', 'version', 'is_protected', 'audio_synced', 'audio_remote', 'audio_sha256',
+].join(', ');
+
+/** The flags as processNotes normalises them, so decisions match a full read. */
+const noteMetaOf = (n: any): NoteSyncMeta => ({
+    id: n.id,
+    user_id: n.user_id,
+    created_at: n.created_at ?? undefined,
+    updated_at: n.updated_at ?? undefined,
+    content_updated_at: n.content_updated_at ?? null,
+    audio_file_path: n.audio_file_path ?? undefined,
+    audio_duration: n.audio_duration ?? undefined,
+    has_audio: !!n.has_audio,
+    audio_synced: n.audio_synced ?? 0,
+    audio_remote: n.audio_remote ?? 0,
+    audio_sha256: n.audio_sha256 ?? null,
+    synced: n.synced ?? 1,
+    dirty: !!n.dirty,
+    deleted: !!n.deleted,
+    pending_delete: !!n.deleted || !!n.pending_delete,
+    pending_server_delete: !!n.pending_server_delete,
+    is_active: n.is_active,
+    is_pinned: !!n.is_pinned,
+    is_protected: !!n.is_protected,
+    storage_scope: normalizeStorageScope(n.storage_scope),
+    reset_archived: !!n.reset_archived,
+    privacy: normalizePrivacy(n.privacy),
+    version: n.version ?? 0,
+});
+
+/**
+ * Sync flags of every note of the owner, without reading or decrypting the
+ * texts: enough to count unsent changes, to compare with the server and to
+ * find recordings to transfer. [] when the database cannot be read, like
+ * getNotesLocal.
+ */
+export const getNoteSyncMetaLocal = async (userId: string): Promise<NoteSyncMeta[]> => {
+    userId = currentLocalOwner(userId);
+    if (!userId) return [];
+    if (Platform.OS === 'web') {
+        return getWebStore(userId).filter((n) => !n.parent_id).map(noteMetaOf);
+    }
+    try {
+        const rows = await withDbRetry('get note sync flags', (database) => (
+            database.getAllAsync<any>(`SELECT ${NOTE_META_COLUMNS} FROM notes WHERE user_id = ?`, [userId])
+        ));
+        return rows.map(noteMetaOf);
+    } catch (e) {
+        console.error('[DatabaseService] Failed to read note sync flags', e);
+        return [];
+    }
+};
+
+/** Sync flags of every version of the owner (deleted ones included), without the texts. */
+export const getImprovementSyncMetaLocal = async (userId: string): Promise<ImprovementSyncMeta[]> => {
+    userId = currentLocalOwner(userId);
+    if (!userId) return [];
+    const metaOf = (imp: any): ImprovementSyncMeta => ({
+        id: imp.id,
+        note_id: imp.note_id ?? imp.parent_id,
+        updated_at: imp.updated_at ?? undefined,
+        version: imp.version ?? 0,
+        synced: imp.synced ?? 1,
+        dirty: !!imp.dirty,
+        deleted: !!imp.deleted,
+        is_active: imp.is_active,
+    });
+    if (Platform.OS === 'web') {
+        return getWebStore(userId).filter((n) => n.parent_id).map(metaOf);
+    }
+    try {
+        const rows = await withDbRetry('get version sync flags', (database) => (
+            database.getAllAsync<any>(
+                'SELECT id, note_id, updated_at, version, synced, dirty, deleted, is_active FROM note_improvements WHERE user_id = ?',
+                [userId],
+            )
+        ));
+        return rows.map(metaOf);
+    } catch (e) {
+        console.error('[DatabaseService] Failed to read version sync flags', e);
+        return [];
+    }
 };
 
 /**

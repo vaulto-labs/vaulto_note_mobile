@@ -13,7 +13,6 @@ import {
     SyncImprovementChangeRequest,
 } from '../api/notes';
 import {
-    getNotesLocal,
     saveNoteLocal,
     hardDeleteNoteLocal,
     getAllImprovementsLocal,
@@ -24,7 +23,22 @@ import {
     setNoteAudioSyncState,
     getSyncStampLocal,
     updateSyncStateLocal,
+    getNoteSyncMetaLocal,
+    getImprovementSyncMetaLocal,
+    getNotesByIdsLocal,
+    getImprovementsByIdsLocal,
 } from './DatabaseService';
+import {
+    ImprovementSyncMeta,
+    NoteSyncMeta,
+    audioNeedsUpload,
+    audioTransferable,
+    countUnsynced,
+    improvementNeedsPush,
+    incomingNeedsLocalCopy,
+    isSyncableNote,
+    noteNeedsPush,
+} from './syncSelection';
 import { AudioService } from './AudioService';
 import { audioSyncMimeType } from '../utils/audioFormat';
 import { incomingContentUpdatedAt } from '../utils/contentDate';
@@ -79,14 +93,13 @@ type SyncEncryptionConflict = {
     transition_owned?: boolean;
 };
 
-const shouldSyncNote = (note: Note): boolean => {
-    const storageScope = note.storage_scope ?? 'sync';
-    if (storageScope !== 'sync') return false;
-    // Without end-to-end encryption the sync payload is plaintext, so a protected
-    // note (text, versions, audio) stays on the device until E2EE is on.
-    if (note.is_protected && getCryptoMode() !== 'e2ee') return false;
-    return true;
-};
+const isE2ee = (): boolean => getCryptoMode() === 'e2ee';
+
+// Without end-to-end encryption the sync payload is plaintext, so a protected
+// note (text, versions, audio) stays on the device until E2EE is on.
+const shouldSyncNote = (note: { storage_scope?: string | null; is_protected?: boolean | null }): boolean => (
+    isSyncableNote(note, isE2ee())
+);
 
 const getErrorMessage = (error: unknown): string => {
     if (error instanceof Error) return error.message;
@@ -394,29 +407,25 @@ class SyncService {
         if (!this.syncEnabled) return { unsyncedCount: 0 };
         const effectiveUserId = userId ?? this.currentUserId;
         if (!effectiveUserId) return { unsyncedCount: 0 };
-        const notes = await getNotesLocal(effectiveUserId);
-        const improvements = await getAllImprovementsLocal(effectiveUserId);
+        // Note flags only: counting never reads or decrypts the note texts.
+        const e2ee = isE2ee();
+        const notes = await getNoteSyncMetaLocal(effectiveUserId);
         const notesById = new Map(notes.map((n) => [n.id, n]));
-
-        const dirtyNotes = notes.filter(
-            (n) => (shouldSyncNote(n) || n.pending_server_delete) && (n.dirty || n.deleted || n.pending_delete || n.pending_server_delete)
-        ).length;
-        const dirtyImprovements = improvements.filter((imp) => {
-            const parent = notesById.get(imp.note_id);
-            return !!parent && shouldSyncNote(parent) && !parent.pending_server_delete && (imp.dirty || imp.deleted);
-        }).length;
-
-        const dirtyAudio = notes.filter((note) => (
-            shouldSyncNote(note)
-            && !note.deleted
-            && !note.pending_delete
-            && !note.pending_server_delete
-            && !!note.has_audio
-            && !!note.audio_file_path
-            && !note.audio_synced
-        )).length;
-
-        return { unsyncedCount: dirtyNotes + dirtyImprovements + dirtyAudio };
+        // A version that cannot be decrypted here (no key, foreign or damaged
+        // ciphertext) is never sent, so it must not count either: otherwise
+        // an encryption change waiting for "nothing unsynced" never finishes.
+        // Only the dirty versions are read in full to tell.
+        const pendingImprovementIds = (await getImprovementSyncMetaLocal(effectiveUserId))
+            .filter((imp) => improvementNeedsPush(imp, notesById.get(imp.note_id), e2ee))
+            .map((imp) => imp.id);
+        let readableImprovements: ImprovementSyncMeta[] = [];
+        try {
+            readableImprovements = (await getImprovementsByIdsLocal(effectiveUserId, pendingImprovementIds))
+                .map((imp) => ({ id: imp.id, note_id: imp.note_id, dirty: !!imp.dirty, deleted: !!imp.deleted }));
+        } catch (e) {
+            console.warn('[SyncService] Could not read pending versions to count them', e);
+        }
+        return { unsyncedCount: countUnsynced(notes, readableImprovements, e2ee) };
     }
 
     public async hasUnsyncedChanges(userId?: string | null): Promise<boolean> {
@@ -551,7 +560,7 @@ class SyncService {
         });
 
         if (incomingNotes.size > 0) {
-            const localNotes = await getNotesLocal(this.currentUserId);
+            const localNotes = await getNoteSyncMetaLocal(this.currentUserId);
             for (const local of localNotes) {
                 const server = incomingNotes.get(local.id);
                 if (!server || local.dirty) continue;
@@ -572,7 +581,7 @@ class SyncService {
         });
 
         if (incomingImprovements.size > 0) {
-            const localImprovements = await getAllImprovementsLocal(this.currentUserId);
+            const localImprovements = await getImprovementSyncMetaLocal(this.currentUserId);
             for (const local of localImprovements) {
                 const server = incomingImprovements.get(local.id);
                 if (!server || local.dirty) continue;
@@ -658,29 +667,42 @@ class SyncService {
         const outgoingEncEpoch = getCryptoMode() === 'e2ee' ? this.currentKeyEpoch : 0;
 
         try {
-            // 1. Gather local changes
-            const allNotes = await getNotesLocal(this.currentUserId);
-            const allImprovements = await getAllImprovementsLocal(this.currentUserId);
-            const notesById = new Map(allNotes.map((n) => [n.id, n]));
-            const dirtyNotes = uploadLocalChanges
-                ? allNotes.filter(
-                    (n) => (shouldSyncNote(n) || n.pending_server_delete) && (n.dirty || n.deleted || n.pending_delete || n.pending_server_delete)
-                )
+            // 1. Gather local changes. The flags of every row are read without
+            // the texts; only the notes and versions that go up are read in
+            // full (and decrypted).
+            const e2ee = isE2ee();
+            const allNoteMeta = await getNoteSyncMetaLocal(this.currentUserId);
+            const noteMetaById = new Map(allNoteMeta.map((n) => [n.id, n]));
+            const allImprovementMeta = uploadLocalChanges
+                ? await getImprovementSyncMetaLocal(this.currentUserId)
                 : [];
-            const dirtyImprovements = uploadLocalChanges
-                ? allImprovements.filter((imp) => {
-                    const parent = notesById.get(imp.note_id);
-                    return !!parent && shouldSyncNote(parent) && !parent.pending_server_delete && (imp.dirty || imp.deleted);
-                })
-                : [];
-            const hasLocalNotes = allNotes.some((n) => shouldSyncNote(n));
+            const dirtyNoteIds = new Set(
+                uploadLocalChanges ? allNoteMeta.filter((n) => noteNeedsPush(n, e2ee)).map((n) => n.id) : [],
+            );
+            const dirtyImprovementIds = allImprovementMeta
+                .filter((imp) => improvementNeedsPush(imp, noteMetaById.get(imp.note_id), e2ee))
+                .map((imp) => imp.id);
+            const dirtyNotes = (await getNotesByIdsLocal(this.currentUserId, dirtyNoteIds))
+                .filter((n) => noteNeedsPush(n, e2ee));
+            const dirtyImprovements = (await getImprovementsByIdsLocal(this.currentUserId, dirtyImprovementIds))
+                .filter((imp) => improvementNeedsPush(imp, noteMetaById.get(imp.note_id), e2ee));
+            // The version each note shows (what a full read lists as
+            // note.improvements: not deleted, active), for is_active below.
+            const activeImprovementByNote = new Map<string, string>();
+            for (const imp of allImprovementMeta) {
+                if (imp.deleted || !imp.is_active || activeImprovementByNote.has(imp.note_id)) continue;
+                activeImprovementByNote.set(imp.note_id, imp.id);
+            }
+            const hasLocalNotes = allNoteMeta.some((n) => shouldSyncNote(n));
             // updated_at of every row as this pass read it. The pass awaits the
             // network and the crypto for a long time; a row whose stamp moved
             // meanwhile was edited here (typing, a transcript arriving) and its
-            // snapshot must never be written back over it.
+            // snapshot must never be written back over it. A note sent up keeps
+            // the stamp of the copy that is sent.
             const noteStamps = new Map<string, string | null>(
-                allNotes.map((n) => [n.id, n.updated_at ?? null]),
+                allNoteMeta.map((n) => [n.id, n.updated_at ?? null]),
             );
+            dirtyNotes.forEach((n) => noteStamps.set(n.id, n.updated_at ?? null));
 
             // 2. Prepare changes for server
             const changes: SyncChangeRequest[] = [];
@@ -746,9 +768,7 @@ class SyncService {
             let processedImprovements = 0;
             for (const improvement of dirtyImprovements) {
                 improvementMap.set(improvement.id, improvement);
-                const parentNote = notesById.get(improvement.note_id);
-                const activeChild = parentNote?.improvements?.find(imp => imp.is_active);
-                const isActive = activeChild?.id === improvement.id;
+                const isActive = activeImprovementByNote.get(improvement.note_id) === improvement.id;
 
                 let improvementTitle: string | null = null;
                 if (improvement.encrypted_title) {
@@ -884,7 +904,7 @@ class SyncService {
                 const safeIncoming = Array.from(uniqueIncoming.values()).filter(
                     (note) => !retryableNoteConflictIds.has(note.id),
                 );
-                const res = await this.applyServerChanges(safeIncoming, !uploadLocalChanges, noteStamps);
+                const res = await this.applyServerChanges(safeIncoming, !uploadLocalChanges, noteStamps, noteMap);
                 deferredSeqs.push(...res.deferredSeqs);
             }
 
@@ -1115,7 +1135,7 @@ class SyncService {
     /** Ensure no server audio would be stranded by a key/mode transition. */
     public async ensureAllRemoteAudioAvailable(userId: string): Promise<void> {
         await this.syncAudioNowAndWait(false);
-        const notes = await getNotesLocal(userId);
+        const notes = await getNoteSyncMetaLocal(userId);
         const missing = notes.find((note) => (
             shouldSyncNote(note)
             && !note.deleted
@@ -1131,7 +1151,7 @@ class SyncService {
 
     /** Force local audio to be committed again under the new account mode. */
     public async markAllLocalAudioForResync(userId: string): Promise<void> {
-        const notes = await getNotesLocal(userId);
+        const notes = await getNoteSyncMetaLocal(userId);
         for (const note of notes) {
             if (
                 shouldSyncNote(note)
@@ -1156,12 +1176,14 @@ class SyncService {
         const userId = this.currentUserId;
         let appliedDownload = false;
         try {
-            const notes = await getNotesLocal(userId);
+            // Flags only: the audio state needs no decrypted text.
+            const e2ee = mode === 'e2ee';
+            const notes = await getNoteSyncMetaLocal(userId);
             for (const note of notes) {
-                if (!shouldSyncNote(note) || note.deleted || note.pending_delete || note.pending_server_delete) continue;
+                if (!audioTransferable(note, e2ee)) continue;
                 if (userId !== this.currentUserId) return; // user switched mid-pass
                 try {
-                    if (allowUploads && note.has_audio && note.audio_file_path && !note.audio_synced) {
+                    if (allowUploads && audioNeedsUpload(note, e2ee)) {
                         await this.uploadNoteAudio(userId, note);
                     } else if (note.has_audio && !note.audio_file_path && note.audio_remote) {
                         await this.downloadNoteAudio(userId, note);
@@ -1179,7 +1201,7 @@ class SyncService {
         }
     }
 
-    private async uploadNoteAudio(userId: string, note: Note): Promise<void> {
+    private async uploadNoteAudio(userId: string, note: NoteSyncMeta): Promise<void> {
         const scheme: 'none' | 'e2ee' = getCryptoMode() === 'e2ee' ? 'e2ee' : 'none';
         const plainBase64 = await AudioService.readAudioBase64(note.audio_file_path!);
         const mimeType = scheme === 'e2ee' ? 'application/octet-stream' : audioSyncMimeType(plainBase64);
@@ -1256,7 +1278,7 @@ class SyncService {
         console.log(`[SyncService] Uploaded audio for note ${note.id} (${scheme})`);
     }
 
-    private async downloadNoteAudio(userId: string, note: Note): Promise<void> {
+    private async downloadNoteAudio(userId: string, note: NoteSyncMeta): Promise<void> {
         let target;
         try {
             target = await audioApi.getDownloadUrl(note.id, this.currentTransitionToken);
@@ -1322,7 +1344,8 @@ class SyncService {
             improvements.forEach((imp) => { if (imp.server_seq != null) deferredSeqs.push(imp.server_seq); });
             return { deferredSeqs };
         }
-        const localNotes = await getNotesLocal(this.currentUserId);
+        // The parent's flags decide; its text is not needed.
+        const localNotes = await getNoteSyncMetaLocal(this.currentUserId);
         const notesById = new Map(localNotes.map((n) => [n.id, n]));
         const localImprovements = preserveAllDirty
             ? await getAllImprovementsLocal(this.currentUserId)
@@ -1434,6 +1457,7 @@ class SyncService {
         serverNotes: ServerNote[],
         preserveAllDirty = false,
         stamps: Map<string, string | null> = new Map(),
+        readThisPass: Map<string, Note> = new Map(),
     ): Promise<{ deferredSeqs: number[] }> {
         const deferredSeqs: number[] = [];
         if (!this.currentUserId) return { deferredSeqs };
@@ -1442,8 +1466,30 @@ class SyncService {
             serverNotes.forEach((n) => { if (n.server_seq != null) deferredSeqs.push(n.server_seq); });
             return { deferredSeqs };
         }
-        const localNotes = await getNotesLocal(this.currentUserId);
-        const localMap = new Map(localNotes.map(n => [n.id, n]));
+        // Flags of every note decide what is skipped; only the notes a server
+        // copy is merged into are read in full (their texts are kept or
+        // compared). A note missing from that read was removed meanwhile and
+        // is handled from its flags, as from an older copy before.
+        const e2ee = isE2ee();
+        const localMeta = await getNoteSyncMetaLocal(this.currentUserId);
+        const localMap = new Map<string, Note>(localMeta.map((n) => [n.id, n as unknown as Note]));
+        const toRead: string[] = [];
+        for (const serverNote of serverNotes) {
+            const meta = localMap.get(serverNote.id);
+            if (!incomingNeedsLocalCopy(meta, serverNote, preserveAllDirty, e2ee)) continue;
+            // A note this pass already read to send it (the server echoes it
+            // back) is not read again while its stamp is unchanged; every edit
+            // moves the stamp. Its flags are taken from the fresh read above.
+            const sent = readThisPass.get(serverNote.id);
+            if (sent && meta && (sent.updated_at ?? null) === (meta.updated_at ?? null)) {
+                localMap.set(serverNote.id, { ...sent, ...meta } as Note);
+                continue;
+            }
+            toRead.push(serverNote.id);
+        }
+        if (toRead.length > 0) {
+            (await getNotesByIdsLocal(this.currentUserId, toRead)).forEach((n) => localMap.set(n.id, n));
+        }
         let processed = 0;
         let skippedExpectedDecryptFailures = 0;
         const YIELD_EVERY = 20;
