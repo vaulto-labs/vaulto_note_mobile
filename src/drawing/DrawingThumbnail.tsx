@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { LayoutChangeEvent, StyleSheet, View } from 'react-native';
 import { createStyles } from '../theme/createStyles';
 import { SvgXml } from 'react-native-svg';
 import { colors, isDarkScheme } from '../theme/colors';
 import { darkDrawingSvg } from './drawingFormat';
+import { isFirstScreenReady, onFirstScreenReady } from '../utils/firstScreen';
 
 /** Height of a thumbnail in a note card: tall drawings show their top part. */
 const MAX_HEIGHT = 140;
@@ -51,12 +52,22 @@ const paperColorOf = (svg: string): string | null => {
 export const DrawingThumbnail = React.memo(({ svg }: { svg: string }) => {
     const invert = isDarkScheme() && !svg.includes("class='vp'");
     const paperColor = useMemo(() => paperColorOf(svg), [svg]);
-    const xml = useMemo(() => {
-        const plain = svg.replace(/<filter\b.*?<\/filter>/g, '').replace(/ filter='url\(#g\)'/g, '');
-        return invert ? darkDrawingSvg(plain) : plain;
-    }, [svg, invert]);
     const aspect = useMemo(() => aspectOf(svg), [svg]);
     const [width, setWidth] = useState(widthHint);
+    // The picture waits for the first frame without the splash: parsing and
+    // drawing SVG held up the frame that replaces it. The sheet is laid out
+    // at its final size (and paper colour) from the start, so nothing moves
+    // when the picture comes in.
+    const [pictureAllowed, setPictureAllowed] = useState(isFirstScreenReady);
+    useEffect(() => {
+        if (pictureAllowed) return undefined;
+        return onFirstScreenReady(() => setPictureAllowed(true));
+    }, [pictureAllowed]);
+    const xml = useMemo(() => {
+        if (!pictureAllowed) return '';
+        const plain = svg.replace(/<filter\b.*?<\/filter>/g, '').replace(/ filter='url\(#g\)'/g, '');
+        return invert ? darkDrawingSvg(plain) : plain;
+    }, [svg, invert, pictureAllowed]);
     const natural = width ? width / aspect : MIN_HEIGHT;
     const height = Math.round(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, natural)));
     const onLayout = (event: LayoutChangeEvent) => {
@@ -66,7 +77,7 @@ export const DrawingThumbnail = React.memo(({ svg }: { svg: string }) => {
     };
     return (
         <View style={[styles.sheet, invert && styles.sheetDark, !!paperColor && { backgroundColor: paperColor }, { height }]} onLayout={onLayout}>
-            {width > 0 && (
+            {width > 0 && pictureAllowed && (
                 <SvgXml
                     xml={xml}
                     width={width}

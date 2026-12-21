@@ -46,10 +46,88 @@ const RECORDING_STATUS_ICON: Record<RecordingStatus, keyof typeof MaterialIcons.
     queued: 'schedule',
 };
 
+/**
+ * What a card shows of a text, worked out once per text: the list draws its
+ * cards again and again (every read, every status change), and a long note's
+ * rich text was turned into plain text and previews each time. Kept by the
+ * text itself (strings are compared by value); the oldest go first.
+ */
+type TextFacts = {
+    embeddedAudio: ReturnType<typeof firstEmbeddedAudio>;
+    audioMarkdown: boolean;
+    plainContent: string;
+    fullPreview: string;
+    hasDrawing: boolean;
+    drawingSvg: string | null;
+    meaningful: boolean;
+};
+const TEXT_FACTS_MAX = 600;
+const textFactsCache = new Map<string, TextFacts>();
+const textFactsOf = (content: string): TextFacts => {
+    const known = textFactsCache.get(content);
+    if (known) return known;
+    const basePreview = richContentToPreviewText(content);
+    const hasDrawing = content.includes(DRAWING_MARKER);
+    const facts: TextFacts = {
+        embeddedAudio: firstEmbeddedAudio(content),
+        audioMarkdown: /!\[audio\]\(.*?\)/.test(content),
+        plainContent: richContentToPlainText(content),
+        // A checklist with ticked items is read further, so moving those items
+        // to the end does not hide unticked ones that come after them.
+        fullPreview: basePreview.includes('☑')
+            ? uncheckedFirst(richContentToPreviewText(content, 40, 1200))
+            : basePreview,
+        hasDrawing,
+        drawingSvg: hasDrawing ? firstDrawingSvg(content) : null,
+        meaningful: hasMeaningfulRichContent(content),
+    };
+    if (textFactsCache.size >= TEXT_FACTS_MAX) {
+        const oldest = textFactsCache.keys().next().value;
+        if (oldest !== undefined) textFactsCache.delete(oldest);
+    }
+    textFactsCache.set(content, facts);
+    return facts;
+};
+
+/**
+ * Date formats by language and kind. toLocale*String built a new formatter
+ * for every call (each card, each draw); the result is the same.
+ */
+type DateKind = 'time' | 'dayMonth' | 'dayMonthYear';
+const DATE_OPTIONS: Record<DateKind, Intl.DateTimeFormatOptions> = {
+    time: { hour: '2-digit', minute: '2-digit', hour12: false },
+    dayMonth: { day: 'numeric', month: 'short' },
+    dayMonthYear: { day: 'numeric', month: 'short', year: 'numeric' },
+};
+const dateFormatters = new Map<string, Intl.DateTimeFormat | null>();
+const formatCardDate = (date: Date, locale: string | undefined, kind: DateKind): string => {
+    const cacheKey = `${locale ?? ''}|${kind}`;
+    let formatter = dateFormatters.get(cacheKey);
+    if (formatter === undefined) {
+        try {
+            formatter = new Intl.DateTimeFormat(locale, DATE_OPTIONS[kind]);
+        } catch {
+            formatter = null;
+        }
+        dateFormatters.set(cacheKey, formatter);
+    }
+    if (formatter) {
+        try {
+            return formatter.format(date);
+        } catch {
+            // Fall through to the one-off format below.
+        }
+    }
+    return kind === 'time'
+        ? date.toLocaleTimeString(locale, DATE_OPTIONS[kind])
+        : date.toLocaleDateString(locale, DATE_OPTIONS[kind]);
+};
+
 interface NoteCardProps {
     note: Note;
-    onPress: () => void;
-    onLongPress?: () => void;
+    /** Called with the card's note, so the list can pass one function to every card (memo). */
+    onPress: (note: Note) => void;
+    onLongPress?: (note: Note) => void;
     isSelectionMode?: boolean;
     isSelected?: boolean;
     /** Search words to mark in the title and preview. */
@@ -58,7 +136,9 @@ interface NoteCardProps {
     recordingStatus?: RecordingStatus | null;
 }
 
-export const NoteCard = ({ note, onPress, onLongPress, isSelectionMode = false, isSelected = false, highlightTerms, recordingStatus }: NoteCardProps) => {
+// Memoised: the list passes stable props, so a card draws again only when its
+// own note, selection, search or recording status changes.
+export const NoteCard = React.memo(({ note, onPress, onLongPress, isSelectionMode = false, isSelected = false, highlightTerms, recordingStatus }: NoteCardProps) => {
     const { t, i18n } = useTranslation();
     // Dates follow the app language, not the device's.
     const dateLocale = i18n.language || undefined;
@@ -87,10 +167,11 @@ export const NoteCard = ({ note, onPress, onLongPress, isSelectionMode = false, 
     }
 
     // Determine if audio is present (flag or check content)
-    const embeddedAudio = useMemo(() => firstEmbeddedAudio(content), [content]);
-    const hasAudio = note.has_audio || !!embeddedAudio || /!\[audio\]\(.*?\)/.test(content);
+    const facts = textFactsOf(content);
+    const embeddedAudio = facts.embeddedAudio;
+    const hasAudio = note.has_audio || !!embeddedAudio || facts.audioMarkdown;
 
-    const plainContent = richContentToPlainText(content);
+    const plainContent = facts.plainContent;
 
     const buildTitle = () => {
         // The note keeps one title across its versions; a version's own title
@@ -113,13 +194,9 @@ export const NoteCard = ({ note, onPress, onLongPress, isSelectionMode = false, 
         );
     };
 
-    // Line breaks and checklist state survive, so a list reads as a list. A
-    // checklist with ticked items is read further, so moving those items to
-    // the end does not hide unticked ones that come after them.
-    const basePreview = richContentToPreviewText(content);
-    const fullPreview = basePreview.includes('☑')
-        ? uncheckedFirst(richContentToPreviewText(content, 40, 1200))
-        : basePreview;
+    // Line breaks and checklist state survive, so a list reads as a list
+    // (ticked items of a checklist go last: see textFactsOf).
+    const fullPreview = facts.fullPreview;
     // An untitled note's title is its first line; don't print that line twice.
     const hasStoredTitle = !!activeChildTitle || !!note.title?.trim();
     // Every card reads the same way: a bold first line, then grey text. An
@@ -141,22 +218,11 @@ export const NoteCard = ({ note, onPress, onLongPress, isSelectionMode = false, 
         const isThisYear = date.getFullYear() === now.getFullYear();
 
         if (isToday) {
-            return date.toLocaleTimeString(dateLocale, {
-                hour: '2-digit',
-                minute: '2-digit',
-                hour12: false
-            });
+            return formatCardDate(date, dateLocale, 'time');
         } else if (isThisYear) {
-            return date.toLocaleDateString(dateLocale, {
-                day: 'numeric',
-                month: 'short'
-            });
+            return formatCardDate(date, dateLocale, 'dayMonth');
         } else {
-            return date.toLocaleDateString(dateLocale, {
-                day: 'numeric',
-                month: 'short',
-                year: 'numeric'
-            });
+            return formatCardDate(date, dateLocale, 'dayMonthYear');
         }
     };
 
@@ -211,15 +277,15 @@ export const NoteCard = ({ note, onPress, onLongPress, isSelectionMode = false, 
         );
     };
 
-    const isEmpty = !title && !hasMeaningfulRichContent(content);
+    const isEmpty = !title && !facts.meaningful;
     const isVoiceOnly = !title && !!hasAudio;
     // A recording kept although only silence was heard: a flat line, not a made-up waveform.
     const isSilentRecording = useIsRecordingSilent(isVoiceOnly ? (note.audio_file_path || embeddedAudio?.path) : null);
     // A handwritten note has no text to show: say what it is instead of an empty card.
-    const hasDrawing = content.includes(DRAWING_MARKER);
+    const hasDrawing = facts.hasDrawing;
     const isDrawingOnly = !isVoiceOnly && hasDrawing && !title && !fullPreview.trim();
     // A thumbnail shows what is drawn; the stored preview picture is reused.
-    const drawingSvg = useMemo(() => (hasDrawing ? firstDrawingSvg(content) : null), [hasDrawing, content]);
+    const drawingSvg = facts.drawingSvg;
     // From stored metadata only; the recording rows fill in for notes synced without audio_duration.
     const voiceDuration = hasAudio ? formatVoiceDuration(pickVoiceDuration({
         noteDuration: note.audio_duration,
@@ -280,8 +346,8 @@ export const NoteCard = ({ note, onPress, onLongPress, isSelectionMode = false, 
 
     return (
         <Pressable
-            onPress={unreadable && !isSelectionMode ? explainUnreadable : onPress}
-            onLongPress={onLongPress}
+            onPress={unreadable && !isSelectionMode ? explainUnreadable : () => onPress(note)}
+            onLongPress={onLongPress ? () => onLongPress(note) : undefined}
             delayLongPress={350}
             onPressIn={() => animatePress(0.98)}
             onPressOut={() => animatePress(1)}
@@ -429,7 +495,8 @@ export const NoteCard = ({ note, onPress, onLongPress, isSelectionMode = false, 
         </Animated.View>
         </Pressable>
     );
-};
+});
+NoteCard.displayName = 'NoteCard';
 
 const styles = createStyles(() => ({
     // Flat paper cards: a hairline edge in light, a lighter surface in dark.

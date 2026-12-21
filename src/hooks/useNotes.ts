@@ -22,8 +22,11 @@ import {
     removeTrashEntry,
     purgeTrash,
     TRASH_RETENTION_DAYS,
+    localDataStamp,
     type TrashEntry,
 } from '../services/DatabaseService';
+import { canReuseLocalRead, type LocalReadState } from '../utils/localReadReuse';
+import { reuseUnchangedNotes } from '../utils/stableNotes';
 import { useAuth } from './useAuth';
 import { generateUUID } from '../utils/uuid';
 import { syncService } from '../services/SyncService';
@@ -116,6 +119,9 @@ export const useNotes = () => {
     // both (the older one was then dropped).
     const lastReadKeyRef = useRef<Uint8Array | null | undefined>(undefined);
     const firstReadPendingRef = useRef(false);
+    // What the list on screen was read from: an unchanged database needs no
+    // new read (localReadReuse.ts).
+    const lastReadStateRef = useRef<LocalReadState | null>(null);
 
     const markHydrated = useCallback(() => {
         if (hydratedRef.current) return;
@@ -384,15 +390,31 @@ export const useNotes = () => {
             return [];
         }
 
+        // Taken before the read: a write landing during it changes the stamp,
+        // so the next refresh reads again.
+        const readState: LocalReadState = {
+            owner: userId,
+            stamp: await localDataStamp(),
+            key: getMasterKey(),
+            mode: getCryptoMode(),
+        };
+        if (hydratedRef.current && canReuseLocalRead(lastReadStateRef.current, readState)) {
+            // Nothing written since the list was read (a sync that brought
+            // nothing, a return to the screen): the list on screen is current.
+            console.log('[useNotes] Local notes unchanged, list kept');
+            return allNotesRef.current;
+        }
         const refreshSeq = ++refreshSeqRef.current;
-        lastReadKeyRef.current = getMasterKey();
+        lastReadKeyRef.current = readState.key as Uint8Array | null;
         const localNotes = await getNotesLocal(userId);
         // A reminder ends with its task: deleted note, ticked or removed checkbox.
         void reconcileReminders(userId, reminderNoteStates(localNotes)).catch(() => undefined);
-        const visibleMain = await filterAndCleanupNotes(localNotes);
+        // Unchanged notes keep their objects: their cards are not drawn again.
+        const visibleMain = reuseUnchangedNotes(allNotesRef.current, await filterAndCleanupNotes(localNotes));
         // Reads overlap (key restored, sync finished): an older read must not
         // replace a newer one.
         if (refreshSeq !== refreshSeqRef.current) return visibleMain;
+        lastReadStateRef.current = readState;
         setLockedCount(localNotes.filter((n) => n.locked && !n.deleted && !n.pending_delete).length);
 
         const nextSignature = buildNotesSignature(visibleMain);
@@ -450,6 +472,7 @@ export const useNotes = () => {
         const INITIAL_SYNC_TIMEOUT_MS = 8000;
 
         hydratedRef.current = false;
+        lastReadStateRef.current = null;
         initialSyncRef.current = false;
         suppressSyncRefreshRef.current = true;
         pendingSyncRefreshRef.current = false;

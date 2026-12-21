@@ -4,6 +4,7 @@ import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, useWindowD
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { NoteCard } from '../components/NoteCard';
+import type { Note } from '../api/notes';
 import { EmptyState } from '../components/EmptyState';
 import { VoiceRecorder } from '../components/VoiceRecorder';
 import { SelectionActionPanel } from '../components/SelectionActionPanel';
@@ -58,6 +59,14 @@ import { setDrawingThumbnailWidthHint } from '../drawing/DrawingThumbnail';
 const SEARCH_BAR_HEIGHT = 60;
 // Rows of cards drawn in the frame that replaces the splash (the rest a moment later).
 const FIRST_FRAME_ROWS = 5;
+/**
+ * Rows added per frame after the splash, until every card is built. Built in
+ * one go, ~90 cards held the JS thread for a second or more right as the list
+ * appeared (taps on it, Ask or Settings waited); a few rows per frame keep it
+ * answering, and the rows below the screen are still there long before a
+ * scroll reaches them.
+ */
+const GROW_ROWS_PER_FRAME = 6;
 // Tag chips (36) and the gap under them: the row folds away with the search bar.
 const TAG_ROW_HEIGHT = 44;
 const DOCK_HEIGHT = 68;
@@ -173,12 +182,15 @@ export const NotesListScreen = () => {
 
     // true = Mic is Center (Primary), Note is Right (Secondary)
     // false = Note is Center (Primary), Mic is Right (Secondary)
-    // Until the splash is gone only the cards that fit on screen are built (see noteSections).
-    const [firstFrameOnly, setFirstFrameOnly] = useState(() => !isFirstScreenReady());
+    // Until the splash is gone only the cards that fit on screen are built
+    // (see noteSections); then a few more rows a frame (GROW_ROWS_PER_FRAME).
+    // Infinity: every card.
+    const [firstScreenShown, setFirstScreenShown] = useState(isFirstScreenReady);
+    const [rowBudget, setRowBudget] = useState(() => (isFirstScreenReady() ? Number.POSITIVE_INFINITY : FIRST_FRAME_ROWS));
     useEffect(() => {
-        if (!firstFrameOnly) return undefined;
-        return onFirstScreenReady(() => setFirstFrameOnly(false));
-    }, [firstFrameOnly]);
+        if (firstScreenShown) return undefined;
+        return onFirstScreenReady(() => setFirstScreenShown(true));
+    }, [firstScreenShown]);
 
     // Read as the app started (launchPrefs), so the first frame has the right dock.
     const [isMicPrimary, setIsMicPrimary] = useState(() => {
@@ -318,6 +330,12 @@ export const NotesListScreen = () => {
             haptics.medium();
         }
     };
+    // One function for every card, calling the latest handlers: the cards are
+    // memoised (NoteCard) and new closures each render drew them all again.
+    const cardHandlersRef = useRef({ press: handleNotePress, longPress: handleNoteLongPress });
+    cardHandlersRef.current = { press: handleNotePress, longPress: handleNoteLongPress };
+    const onCardPress = useCallback((note: Note) => cardHandlersRef.current.press(note), []);
+    const onCardLongPress = useCallback((note: Note) => cardHandlersRef.current.longPress(note), []);
 
     const handleSettingsPress = () => {
         navigation.navigate('Settings');
@@ -798,8 +816,19 @@ export const NotesListScreen = () => {
     setDrawingThumbnailWidthHint(
         (grid.width - grid.usedColumns * spacing.xs * 2) / grid.usedColumns - 28 - StyleSheet.hairlineWidth * 2,
     );
-    // Cards in the first frame: enough rows to fill a tall screen.
-    const cardLimit = firstFrameOnly ? grid.columnCount * FIRST_FRAME_ROWS : null;
+    // Cards in the first frame: enough rows to fill a tall screen; more follow
+    // a few rows a frame once the splash is gone.
+    const cardLimit = Number.isFinite(rowBudget) ? grid.columnCount * rowBudget : null;
+    const allCardsBuilt = cardLimit === null || cardLimit >= orderedNotes.length;
+    useEffect(() => {
+        if (!firstScreenShown || !Number.isFinite(rowBudget)) return undefined;
+        if (allCardsBuilt) {
+            setRowBudget(Number.POSITIVE_INFINITY);
+            return undefined;
+        }
+        const frame = requestAnimationFrame(() => setRowBudget((rows) => rows + GROW_ROWS_PER_FRAME));
+        return () => cancelAnimationFrame(frame);
+    }, [firstScreenShown, rowBudget, allCardsBuilt]);
     const toColumns = (list: typeof sortedNotes) => {
         const columns: (typeof sortedNotes)[] = Array.from({ length: grid.usedColumns }, () => []);
         list.forEach((note, index) => {
@@ -1142,8 +1171,8 @@ export const NotesListScreen = () => {
                                             <NoteCard
                                                 key={note.id}
                                                 note={note}
-                                                onPress={() => handleNotePress(note)}
-                                                onLongPress={() => handleNoteLongPress(note)}
+                                                onPress={onCardPress}
+                                                onLongPress={onCardLongPress}
                                                 isSelectionMode={isSelectionMode}
                                                 isSelected={selectedNoteIds.has(note.id)}
                                                 highlightTerms={searchQuery.trim() ? searchHighlightTerms : undefined}
