@@ -144,6 +144,10 @@ export const useNotes = () => {
                 note.content_updated_at ?? '',
                 note.is_pinned ? '1' : '0',
                 note.has_audio ? '1' : '0',
+                // Audio downloaded by sync changes only these two: the open
+                // note must see it to offer its play button.
+                note.audio_file_path ?? '',
+                note.audio_duration ?? '',
                 note.storage_scope ?? '',
                 note.privacy ?? '',
                 activeChild?.id ?? '',
