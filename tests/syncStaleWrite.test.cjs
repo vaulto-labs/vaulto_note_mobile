@@ -21,9 +21,11 @@ function app() {
     const secrets = new Map();
     const values = new Map();
     const database = new DatabaseSync(':memory:');
+    // Every read, so a test can tell which rows a pass read in full.
+    const reads = [];
     const sqlite = {
         runAsync: async (sql, params = []) => database.prepare(sql).run(...params),
-        getAllAsync: async (sql, params = []) => database.prepare(sql).all(...params),
+        getAllAsync: async (sql, params = []) => { reads.push({ sql, params }); return database.prepare(sql).all(...params); },
         getFirstAsync: async (sql, params = []) => database.prepare(sql).get(...params) ?? null,
         withTransactionAsync: async (fn) => fn(),
     };
@@ -126,7 +128,7 @@ function app() {
         await new Promise((resolve) => setTimeout(resolve, 50));
         database.close();
     };
-    return { db, syncService, server, values, storage, note, editLocally, close };
+    return { db, syncService, server, values, storage, note, editLocally, close, load, reads };
 }
 
 const response = (extra) => ({
@@ -295,5 +297,112 @@ test('saveNoteLocal with an expected stamp does not overwrite a row edited since
         assert.equal(await a.db.saveNoteLocal(USER, { id: 'n1', title: '', content: 'Server copy', version: 2, updated_at: '2026-12-18T20:00:00.000Z', synced: 1 }, { expectedUpdatedAt: current }), true);
         assert.equal((await a.note('n1')).content, 'Server copy');
         assert.equal(await a.db.saveNoteLocal(USER, { id: 'n2', title: '', content: 'New', updated_at: '2026-12-18T20:00:00.000Z' }, { expectedUpdatedAt: 'x' }), true, 'a missing row is inserted');
+    } finally { await a.close(); }
+});
+
+// ---------------------------------------------------------------------------
+// A pass reads the sync flags of every note, but the texts only of the notes
+// it sends or merges; counting unsent changes reads no texts at all.
+// ---------------------------------------------------------------------------
+
+const FULL_NOTES_READ = /^SELECT \* FROM notes WHERE user_id = \? ORDER BY/;
+const BY_ID_READ = /^SELECT \* FROM notes WHERE user_id = \? AND id IN/;
+const TEXT_READ = /encrypted_(content|title|transcription)|SELECT \*/;
+const fullReads = (reads) => reads.filter((r) => FULL_NOTES_READ.test(r.sql)).length;
+const idsReadInFull = (reads) => reads.filter((r) => BY_ID_READ.test(r.sql)).flatMap((r) => r.params.slice(1));
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+const seedSynced = async (a, count) => {
+    for (let i = 0; i < count; i++) {
+        await a.db.saveNoteLocal(USER, { id: `s${i}`, title: `T${i}`, content: `Synced ${i}`, version: 1, updated_at: '2026-12-18T18:00:00.000Z', synced: 1, dirty: false });
+    }
+};
+
+test('a pass with one edit reads only that note in full; the audio pass reads none', async () => {
+    const a = app();
+    try {
+        await seedSynced(a, 6);
+        await a.db.saveNoteLocal(USER, { id: 'n1', title: '', content: 'Typed', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        a.server.respond = async () => response({ updated: [serverNote('n1', 2, 'Typed')] });
+        a.reads.length = 0;
+        await a.syncService.syncNow('auto');
+        await settle();
+        assert.equal(fullReads(a.reads), 0, 'no read of every note with its texts');
+        assert.deepEqual(idsReadInFull(a.reads), ['n1']);
+        assert.equal(a.server.requests[0].changes.length, 1);
+        assert.equal(a.server.requests[0].changes[0].content_ciphertext, 'Typed');
+        assert.equal((await a.note('n1')).dirty, false);
+
+        // Nothing changed since: the next pass reads no text at all.
+        a.server.respond = async () => response({});
+        a.reads.length = 0;
+        await a.syncService.syncNow('auto');
+        await settle();
+        assert.equal(a.reads.filter((r) => TEXT_READ.test(r.sql)).length, 0, a.reads.map((r) => r.sql).join('\n'));
+        assert.equal(a.server.requests[1].changes.length, 0);
+    } finally { await a.close(); }
+});
+
+test('a change from another device reads only the note it is merged into, and keeps its transcript', async () => {
+    const a = app();
+    try {
+        await seedSynced(a, 5);
+        await a.db.saveNoteLocal(USER, { id: 'v1', title: 'Voice', content: 'Old text', transcription: 'What was said', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 1, dirty: false });
+        a.server.respond = async () => response({
+            server_changes: [
+                serverNote('v1', 2, 'Edited on the laptop'),
+                serverNote('s1', 1, 'Synced 1'), // the same version: skipped, never read
+                serverNote('new', 1, 'Created on the laptop'),
+            ],
+        });
+        a.reads.length = 0;
+        await a.syncService.syncNow('auto');
+        await settle();
+        assert.equal(fullReads(a.reads), 0);
+        assert.deepEqual(idsReadInFull(a.reads), ['v1']);
+        const merged = await a.note('v1');
+        assert.equal(merged.content, 'Edited on the laptop');
+        assert.equal(merged.transcription, 'What was said', 'the local transcript stays when the server sends none');
+        assert.equal(merged.version, 2);
+        assert.equal((await a.note('new')).content, 'Created on the laptop');
+        assert.equal((await a.note('s1')).content, 'Synced 1');
+    } finally { await a.close(); }
+});
+
+test('a dirty note behind a newer server version is merged from its full copy; a pull-only pass keeps the edit', async () => {
+    const a = app();
+    try {
+        await a.db.saveNoteLocal(USER, { id: 'd1', title: 'Mine', content: 'Local edit', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        a.server.respond = async () => response({ server_changes: [serverNote('d1', 3, 'Server text')] });
+        a.reads.length = 0;
+        await a.syncService.syncNow('e2ee_migration', false, false);
+        await settle();
+        assert.equal(a.server.requests[0].changes.length, 0, 'pull only');
+        assert.deepEqual(idsReadInFull(a.reads), ['d1']);
+        const kept = await a.note('d1');
+        assert.equal(kept.content, 'Local edit');
+        assert.equal(kept.title, 'Mine');
+        assert.equal(kept.dirty, true);
+        assert.equal(kept.version, 3, 'rebased onto the server version');
+    } finally { await a.close(); }
+});
+
+test('the unsynced count comes from the flags and matches every kind of pending change', async () => {
+    const a = app();
+    try {
+        const { encrypt } = a.load('src/crypto/encryption.ts');
+        await seedSynced(a, 3);
+        await a.db.saveNoteLocal(USER, { id: 'dirty', title: '', content: 'Edit', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        await a.db.saveNoteLocal(USER, { id: 'local', title: '', content: 'Device only', storage_scope: 'local_only', dirty: true, synced: 0 });
+        await a.db.saveNoteLocal(USER, { id: 'prot', title: '', content: 'Protected', is_protected: true, dirty: true, synced: 0 });
+        await a.db.saveNoteLocal(USER, { id: 'rec', title: '', content: 'Voice', has_audio: true, audio_file_path: 'file:///a.m4a', audio_synced: 0, synced: 1, dirty: false });
+        await a.db.saveImprovementLocal(USER, { id: 'imp1', note_id: 's0', encrypted_content: await encrypt('A version'), dirty: true, synced: 0 });
+        await a.db.saveImprovementLocal(USER, { id: 'imp2', note_id: 'local', encrypted_content: await encrypt('Not synced'), dirty: true, synced: 0 });
+        await a.db.deleteNoteLocal(USER, 's2');
+        a.reads.length = 0;
+        // dirty + deleted s2 + recording + imp1 (protected and device-only notes stay here without E2EE)
+        assert.deepEqual(await a.syncService.getSyncStatus(USER), { unsyncedCount: 4 });
+        assert.equal(await a.syncService.hasUnsyncedChanges(USER), true);
+        assert.equal(a.reads.filter((r) => TEXT_READ.test(r.sql)).length, 0, 'no texts are read to count');
     } finally { await a.close(); }
 });

@@ -7,6 +7,7 @@ import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMast
 import '../crypto/nativeTextGcm';
 import { getMasterKey, hasMasterKey } from '../crypto/e2ee';
 import { ReadTextCache, cachedDecrypt } from '../crypto/readTextCache';
+import type { ImprovementSyncMeta, NoteSyncMeta } from './syncSelection';
 
 import { AudioService } from './AudioService';
 import { sanitizeStepLabel } from '../i18n/variantLabels';
@@ -1105,24 +1106,182 @@ const readNotesNative = async (userId: string, stats?: ReadStats): Promise<Note[
         return { rawNotes: notes, rawImprovements: imps, allVoice: voice };
     });
 
-    const { decryptText, native, cached } = await batchDecryptor(userId, noteTexts(rawNotes, rawImprovements));
-    const improvementsMap = await processImprovements(rawImprovements, false, stats, decryptText);
-    const voiceMap = new Map<string, VoiceRecording[]>();
-    (await decodeRecordings(allVoice)).forEach(v => { const list = voiceMap.get(v.note_id) ?? []; list.push(v); voiceMap.set(v.note_id, list); });
-    const { notes, hasStuckE2EE } = await processNotes(rawNotes, improvementsMap, voiceMap, stats, decryptText);
+    const { notes, native, cached } = await decodeNoteRows(userId, rawNotes, rawImprovements, allVoice, stats);
     if (!startupMarked('notes_read_first')) {
         startupMark('notes_read_first', `rows=${rawNotes.length} versions=${rawImprovements.length} voice=${allVoice.length} native=${native} ms=${Date.now() - readStartedAt}`);
     } else if (!startupMarked('notes_read_second')) {
         startupMark('notes_read_second', `rows=${rawNotes.length} native=${native} cached=${cached} ms=${Date.now() - readStartedAt}`);
     }
+    return notes;
+};
+
+/** Decrypts and assembles note rows read from the database (a full read or a few by id). */
+const decodeNoteRows = async (
+    userId: string,
+    rawNotes: any[],
+    rawImprovements: any[],
+    allVoice: StoredRecording[],
+    stats?: ReadStats,
+): Promise<{ notes: Note[]; native: number; cached: number }> => {
+    const { decryptText, native, cached } = await batchDecryptor(userId, noteTexts(rawNotes, rawImprovements));
+    const improvementsMap = await processImprovements(rawImprovements, false, stats, decryptText);
+    const voiceMap = new Map<string, VoiceRecording[]>();
+    (await decodeRecordings(allVoice)).forEach(v => { const list = voiceMap.get(v.note_id) ?? []; list.push(v); voiceMap.set(v.note_id, list); });
+    const { notes, hasStuckE2EE } = await processNotes(rawNotes, improvementsMap, voiceMap, stats, decryptText);
 
     // If stuck E2EE notes were found in local mode, trigger an immediate
     // re-sync so the server provides the plaintext version without delay.
     if (hasStuckE2EE && resyncCallback) {
         resyncCallback();
     }
+    return { notes, native, cached };
+};
 
-    return notes;
+/** SQLite allows a limited number of bound parameters per statement. */
+const ID_CHUNK = 400;
+const chunksOf = <T>(items: T[]): T[][] => {
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += ID_CHUNK) chunks.push(items.slice(i, i + ID_CHUNK));
+    return chunks;
+};
+
+/**
+ * The given notes in full (texts decrypted, versions and recordings attached),
+ * as getNotesLocal would return them; only these rows are read and decrypted.
+ * A sync pass reads the flags of every note (getNoteSyncMetaLocal) and only
+ * the notes it sends or merges like this. Throws when the database cannot be
+ * read. Ids not found are left out.
+ */
+export const getNotesByIdsLocal = async (userId: string, ids: Iterable<string>): Promise<Note[]> => {
+    userId = currentLocalOwner(userId);
+    const wanted = Array.from(new Set(ids)).filter(Boolean);
+    if (!userId || wanted.length === 0) return [];
+    if (Platform.OS === 'web') {
+        const set = new Set(wanted);
+        return (await getNotesLocal(userId)).filter((n) => set.has(n.id));
+    }
+    const { rawNotes, rawImprovements, allVoice } = await withDbRetry('get notes by id', async (database) => {
+        const notes: any[] = [];
+        const imps: any[] = [];
+        const voice: StoredRecording[] = [];
+        for (const chunk of chunksOf(wanted)) {
+            const marks = chunk.map(() => '?').join(', ');
+            notes.push(...await database.getAllAsync<any>(`SELECT * FROM notes WHERE user_id = ? AND id IN (${marks}) ORDER BY updated_at DESC`, [userId, ...chunk]));
+            imps.push(...await database.getAllAsync<any>(`SELECT * FROM note_improvements WHERE user_id = ? AND note_id IN (${marks})`, [userId, ...chunk]));
+            voice.push(...await database.getAllAsync<StoredRecording>(`SELECT vr.*, n.encrypted_content AS note_ciphertext, n.encrypted_title AS note_title_ciphertext, n.encrypted_transcription AS note_transcript_ciphertext FROM voice_recordings vr JOIN notes n ON n.id = vr.note_id AND n.user_id = vr.user_id WHERE vr.user_id = ? AND vr.note_id IN (${marks})`, [userId, ...chunk]));
+        }
+        return { rawNotes: notes, rawImprovements: imps, allVoice: voice };
+    });
+    return (await decodeNoteRows(userId, rawNotes, rawImprovements, allVoice)).notes;
+};
+
+/** The given versions in full, deleted ones included, like getAllImprovementsLocal. */
+export const getImprovementsByIdsLocal = async (userId: string, ids: Iterable<string>): Promise<NoteImprovement[]> => {
+    userId = currentLocalOwner(userId);
+    const wanted = Array.from(new Set(ids)).filter(Boolean);
+    if (!userId || wanted.length === 0) return [];
+    if (Platform.OS === 'web') {
+        const set = new Set(wanted);
+        return (await getAllImprovementsLocal(userId)).filter((imp) => set.has(imp.id));
+    }
+    const raw = await withDbRetry('get improvements by id', async (database) => {
+        const rows: any[] = [];
+        for (const chunk of chunksOf(wanted)) {
+            const marks = chunk.map(() => '?').join(', ');
+            rows.push(...await database.getAllAsync<any>(`SELECT * FROM note_improvements WHERE user_id = ? AND id IN (${marks})`, [userId, ...chunk]));
+        }
+        return rows;
+    });
+    const { decryptText } = await batchDecryptor(userId, noteTexts([], raw));
+    const map = await processImprovements(raw, true, undefined, decryptText);
+    return Array.from(map.values()).flat();
+};
+
+const NOTE_META_COLUMNS = [
+    'id', 'user_id', 'created_at', 'updated_at', 'content_updated_at', 'audio_file_path', 'audio_duration',
+    'has_audio', 'synced', 'dirty', 'deleted', 'is_active', 'is_pinned', 'storage_scope', 'reset_archived',
+    'privacy', 'pending_server_delete', 'version', 'is_protected', 'audio_synced', 'audio_remote', 'audio_sha256',
+].join(', ');
+
+/** The flags as processNotes normalises them, so decisions match a full read. */
+const noteMetaOf = (n: any): NoteSyncMeta => ({
+    id: n.id,
+    user_id: n.user_id,
+    created_at: n.created_at ?? undefined,
+    updated_at: n.updated_at ?? undefined,
+    content_updated_at: n.content_updated_at ?? null,
+    audio_file_path: n.audio_file_path ?? undefined,
+    audio_duration: n.audio_duration ?? undefined,
+    has_audio: !!n.has_audio,
+    audio_synced: n.audio_synced ?? 0,
+    audio_remote: n.audio_remote ?? 0,
+    audio_sha256: n.audio_sha256 ?? null,
+    synced: n.synced ?? 1,
+    dirty: !!n.dirty,
+    deleted: !!n.deleted,
+    pending_delete: !!n.deleted || !!n.pending_delete,
+    pending_server_delete: !!n.pending_server_delete,
+    is_active: n.is_active,
+    is_pinned: !!n.is_pinned,
+    is_protected: !!n.is_protected,
+    storage_scope: normalizeStorageScope(n.storage_scope),
+    reset_archived: !!n.reset_archived,
+    privacy: normalizePrivacy(n.privacy),
+    version: n.version ?? 0,
+});
+
+/**
+ * Sync flags of every note of the owner, without reading or decrypting the
+ * texts: enough to count unsent changes, to compare with the server and to
+ * find recordings to transfer. [] when the database cannot be read, like
+ * getNotesLocal.
+ */
+export const getNoteSyncMetaLocal = async (userId: string): Promise<NoteSyncMeta[]> => {
+    userId = currentLocalOwner(userId);
+    if (!userId) return [];
+    if (Platform.OS === 'web') {
+        return getWebStore(userId).filter((n) => !n.parent_id).map(noteMetaOf);
+    }
+    try {
+        const rows = await withDbRetry('get note sync flags', (database) => (
+            database.getAllAsync<any>(`SELECT ${NOTE_META_COLUMNS} FROM notes WHERE user_id = ?`, [userId])
+        ));
+        return rows.map(noteMetaOf);
+    } catch (e) {
+        console.error('[DatabaseService] Failed to read note sync flags', e);
+        return [];
+    }
+};
+
+/** Sync flags of every version of the owner (deleted ones included), without the texts. */
+export const getImprovementSyncMetaLocal = async (userId: string): Promise<ImprovementSyncMeta[]> => {
+    userId = currentLocalOwner(userId);
+    if (!userId) return [];
+    const metaOf = (imp: any): ImprovementSyncMeta => ({
+        id: imp.id,
+        note_id: imp.note_id ?? imp.parent_id,
+        updated_at: imp.updated_at ?? undefined,
+        version: imp.version ?? 0,
+        synced: imp.synced ?? 1,
+        dirty: !!imp.dirty,
+        deleted: !!imp.deleted,
+        is_active: imp.is_active,
+    });
+    if (Platform.OS === 'web') {
+        return getWebStore(userId).filter((n) => n.parent_id).map(metaOf);
+    }
+    try {
+        const rows = await withDbRetry('get version sync flags', (database) => (
+            database.getAllAsync<any>(
+                'SELECT id, note_id, updated_at, version, synced, dirty, deleted, is_active FROM note_improvements WHERE user_id = ?',
+                [userId],
+            )
+        ));
+        return rows.map(metaOf);
+    } catch (e) {
+        console.error('[DatabaseService] Failed to read version sync flags', e);
+        return [];
+    }
 };
 
 /**
