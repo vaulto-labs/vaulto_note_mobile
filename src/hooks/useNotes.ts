@@ -17,6 +17,7 @@ import {
     saveVoiceRecordingLocal,
     noteHasVoiceRecordings,
     sanitizeLocalImprovementLabels,
+    repairUnlinkedNoteAudio,
     saveTrashEntry,
     getTrashEntries,
     removeTrashEntry,
@@ -466,6 +467,8 @@ export const useNotes = () => {
                 // the notes are decrypted in one pass instead of read locked first.
                 await Promise.all([
                     sanitizeLocalImprovementLabels(userId),
+                    // Before the read: the copies in memory then already have the path.
+                    repairUnlinkedNoteAudio(userId),
                     waitForLaunchKey(userId, LAUNCH_KEY_WAIT_MS),
                 ]);
                 if (cancelled) return;

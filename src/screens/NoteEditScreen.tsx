@@ -244,6 +244,7 @@ import { appAlert } from '../components/AppAlert';
 import { showMicPermissionDenied } from '../utils/micPermission';
 import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionErrors';
 import { isUsageLimitError } from '../utils/usageLimitError';
+import { linkRecordingAsNoteAudio } from '../utils/noteAudioLink';
 
 // Chips stay 40dp tall to keep the row compact; the slop makes the target 48dp.
 
@@ -6564,11 +6565,20 @@ export const NoteEditScreen = () => {
             setIncomingRecordingDuration(null);
 
             // ALWAYS update the parent note to indicate it has audio
-            // This ensures the microphone icon appears in the list view
-            await updateNote(currentNoteId, {
-                content: resolveOriginalNoteContentForPersistence(),
+            // This ensures the microphone icon appears in the list view.
+            // A note created meanwhile by the editor (a typed title, the text shown
+            // at the server's answer) has no audio of its own: this recording becomes
+            // it, as createNote would have made it, so the sync uploads it
+            // (utils/noteAudioLink). A note with its own audio keeps it.
+            const noteContent = resolveOriginalNoteContentForPersistence();
+            const savedWithAudio = await updateNoteWith(currentNoteId, (latest) => ({
+                content: noteContent,
                 has_audio: true,
-            });
+                ...(linkRecordingAsNoteAudio(latest, { filePath: savedPath, duration: recording.duration }) ?? {}),
+            }));
+            if (!savedWithAudio) {
+                await updateNote(currentNoteId, { content: noteContent, has_audio: true });
+            }
             setPlayingRecordingId(null);
 
             // No player is put into the note by itself: the recording stays one tap
