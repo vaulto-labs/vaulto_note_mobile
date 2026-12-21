@@ -1334,6 +1334,9 @@ export const NoteEditScreen = () => {
     const [recordingsPreviewUri, setRecordingsPreviewUri] = useState<string | null>(null);
     const [recordingsPreviewDuration, setRecordingsPreviewDuration] = useState<number>(0);
     const [isTranscribing, setIsTranscribingState] = useState(false);
+    // The last transcription of this note ended because its text is in it:
+    // "Transcribing…" goes in the same frame as the text (AIProcessingIndicator).
+    const [transcriptShown, setTranscriptShown] = useState(false);
     // Where it runs is not shown while it runs; only the slow-device hint uses the route.
     const [, setTranscribingOnDevice] = useState(false);
     const [, setIsRecordingFlowActive] = useState(false);
@@ -2470,11 +2473,15 @@ export const NoteEditScreen = () => {
         setNoteProcessingState(noteId, patch);
     }, []);
 
-    const setTrackedIsTranscribing = useCallback((value: boolean, noteIdOverride?: string) => {
+    const setTrackedIsTranscribing = useCallback((value: boolean, noteIdOverride?: string, options?: { textShown?: boolean }) => {
         // For another note (a retry that began there before this screen moved on):
         // only that note's state, not the pill of the note on screen.
         if (!noteIdOverride || !localNoteIdRef.current || noteIdOverride === localNoteIdRef.current) {
             setIsTranscribingState(value);
+            // Only a new transcription takes it back: a later "ended" from the
+            // flow's cleanup must not bring the pill back for its settle delay.
+            if (value) setTranscriptShown(false);
+            else if (options?.textShown) setTranscriptShown(true);
         }
         applyTrackedProcessingState({ isTranscribing: value }, noteIdOverride);
     }, [applyTrackedProcessingState]);
@@ -3128,6 +3135,10 @@ export const NoteEditScreen = () => {
                 if (activeVariantIdRef.current === 'original') {
                     setContent(sanitizedText);
                     currentContentRef.current = sanitizedText;
+                    // In the same render as the text: Improve, the first-text
+                    // actions and the character count follow it at once, not after
+                    // an effect's extra render (seconds on a busy phone).
+                    setVisualPlainText(richContentToPlainText(sanitizedText));
                     if (editMode === 'visual') {
                         editorRef.current?.setContent(sanitizedText);
                     }
@@ -3157,6 +3168,7 @@ export const NoteEditScreen = () => {
             if (activeVariantIdRef.current === variantId) {
                 setContent(sanitizedText);
                 currentContentRef.current = sanitizedText;
+                setVisualPlainText(richContentToPlainText(sanitizedText));
                 if (editMode === 'visual') {
                     editorRef.current?.setContent(sanitizedText);
                 }
@@ -8074,8 +8086,10 @@ export const NoteEditScreen = () => {
         const endTranscribingHere = () => {
             if (textLanded) return;
             textLanded = true;
-            setTrackedIsTranscribing(false, transcribingNoteId);
+            setTrackedIsTranscribing(false, transcribingNoteId, { textShown: true });
             setTranscribingRecordingId((current) => (current === targetRecording.id ? null : current));
+            // The list's card too: its "Transcribing…" is about the same recording.
+            endActiveTranscription();
         };
         try {
             sourceUri = options.segments?.length || handedOff ? undefined : await AudioService.readAudioFile(targetRecording.file_path, `transcription_${targetRecording.id}`);
@@ -8117,10 +8131,23 @@ export const NoteEditScreen = () => {
                 return false;
             }
 
-            if (userId && await storage.getUserId() !== userId) return false;
-            if (userId && !(await getVoiceRecordingsLocal(userId, targetRecording.note_id)).some((item) => item.id === targetRecording.id)) return false;
+            // Still this account's, and the recording still there: checked beside
+            // the text going in, not before it. Each read waits behind the sync's
+            // and the other recordings' database work on a busy phone (the text
+            // came 10-15 s after the server's answer). The note on screen that
+            // still lists the recording takes the words at once; everything
+            // stored after waits for the checks.
+            const stillOurs = (async () => {
+                if (!userId) return true;
+                if (await storage.getUserId() !== userId) return false;
+                return (await getVoiceRecordingsLocal(userId, targetRecording.note_id)).some((item) => item.id === targetRecording.id);
+            })().catch(() => false);
+            const onScreenNow = isMounted.current && localNoteIdRef.current === targetRecording.note_id
+                && voiceRecordingsRef.current.some((item) => item.id === targetRecording.id);
+            if (!onScreenNow && !(await stillOurs)) return false;
             const text = transcription.text.trim();
             if (!text) {
+                if (!(await stillOurs)) return false;
                 if (userId) await removePendingTranscription(userId, targetRecording.note_id, targetRecording.id);
                 if (options.segments?.length) await removeMeetingPartial(targetRecording.id).catch(() => undefined);
                 for (const segment of options.segments ?? []) await AudioService.deleteAudioFile(segment).catch(() => undefined);
@@ -8170,6 +8197,7 @@ export const NoteEditScreen = () => {
                 registerTranscribedInsertion(noteText);
             }
             if (insertedEarly) endTranscribingHere();
+            if (!(await stillOurs)) return false;
 
             if (userId) {
                 await saveVoiceRecordingLocal(userId, {
@@ -8754,9 +8782,13 @@ export const NoteEditScreen = () => {
             return () => { active = false; unsubscribe(); };
         }, [waitsForCloudHere]),
     );
+    // The recording a retry on this screen transcribes, if it is one of this
+    // note's own: one that began in a note the screen has left says nothing here.
+    const transcribingHereId = transcribingRecordingId && voiceRecordings.some((rec) => rec.id === transcribingRecordingId)
+        ? transcribingRecordingId : null;
     const pendingStatus = localNoteId ? noteRecordingStatuses({
         pending: pendingHere,
-        activeRecordingIds: transcribingRecordingId ? new Set([transcribingRecordingId]) : new Set<string>(),
+        activeRecordingIds: transcribingHereId ? new Set([transcribingHereId]) : new Set<string>(),
         offline: editorOffline,
         canTranscribeOnDevice: speechModel.activeNow,
         cloudAIEnabled: cloudAIOn,
@@ -8764,7 +8796,7 @@ export const NoteEditScreen = () => {
     }).get(localNoteId) ?? null : null;
     // Opening the note retries on its own: give that a moment before showing anything.
     const pendingBannerShown = useSettledVisibility(
-        !!pendingStatus && pendingStatus !== 'transcribing' && !isTranscribing && !transcribingRecordingId,
+        !!pendingStatus && pendingStatus !== 'transcribing' && !isTranscribing && !transcribingHereId,
         3000,
         0,
     );
@@ -9834,7 +9866,7 @@ export const NoteEditScreen = () => {
             <FirstTextActions
                 noteId={localNoteId}
                 plainText={plainContent}
-                busy={isTranscribing || !!transcribingRecordingId || isAIProcessing || isProtected
+                busy={isTranscribing || !!transcribingHereId || isAIProcessing || isProtected
                     || keyboardVisibleState || isColorPickerVisible || showVoiceRecorder
                     || !appearanceReady || !noteViewReady || (routeNoteId !== undefined && routeNoteId !== localNoteId)}
                 reserveEnd={FLOATING_MIC_BUTTON_SIZE + spacing.xl + spacing.s}
@@ -10055,6 +10087,7 @@ export const NoteEditScreen = () => {
                         visible={aiIndicatorVisible}
                         tasks={[...(activeImprovementTask ? [activeImprovementTask] : []), ...activeAITasks]}
                         transcribing={isTranscribing}
+                        endedWithText={transcriptShown}
                         onCancelTask={(taskId) => {
                             void cancelAgentTask(taskId);
                         }}
@@ -10254,7 +10287,7 @@ export const NoteEditScreen = () => {
                                             const canAddPlayer = !isAttachedToNote;
                                             // Decoupled from transcriptionEnabled per user request
                                             const canTranscribeThisRecording = true;
-                                            const isAnyTranscribing = !!transcribingRecordingId;
+                                            const isAnyTranscribing = !!transcribingHereId;
                                             const isTranscribingThisRecording = transcribingRecordingId === rec.id;
 
                                             return (
