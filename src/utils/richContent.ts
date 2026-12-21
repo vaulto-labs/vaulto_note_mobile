@@ -747,6 +747,26 @@ export const isEditorEchoOf = (previous: string, next: string): boolean => {
     return richContentToMarkdown(richContentToEditorHtml(previous)) === richContentToMarkdown(next);
 };
 
+/**
+ * Whether the text the editor reports is only its own rendering of `content`
+ * (what the screen holds: the stored note, or the editor's last reported
+ * edit), not an edit. Tiptap turns stored Markdown or plain text into HTML and
+ * rewrites attributes; saving that form on a mere open and Back moved the
+ * note's date every time and synced it as changed (redroid check of rc127).
+ * Real edits reach the screen through onChange before a flush returns, so
+ * there the texts are equal; on a late answer, the pushed copy that holds
+ * unreported keystrokes differs in its words and is kept.
+ */
+export const isUneditedRenderingOf = (content: string, reported: string): boolean => {
+    const base = stripAudioEmbedsFromRichContent(content);
+    const next = stripAudioEmbedsFromRichContent(reported);
+    if (base === next) {
+        return true;
+    }
+    const rendered = stripAudioEmbedsFromRichContent(richContentToEditorHtml(base));
+    return rendered === next || isEditorRenderingOf(rendered, next);
+};
+
 export const hasMeaningfulRichContent = (content: string): boolean => {
     const sanitizedContent = stripAudioEmbedsFromRichContent(content);
 

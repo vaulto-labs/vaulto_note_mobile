@@ -177,3 +177,27 @@ test('renaming a version renames every Undo step', () => {
     assert.equal(renamed.index, 1);
     assert.equal(retitleHistory(undefined, 'x'), undefined);
 });
+
+test('opening a note and leaving it untouched is not an edit (rc127: the date moved on every open)', () => {
+    const { isUneditedRenderingOf, richContentToEditorHtml } = require('../.test-build/editor/utils/richContent');
+    // A transcript stored as plain text or Markdown comes back from the editor as HTML.
+    const transcript = 'And so my fellow Americans, ask not what your country can do for you.';
+    assert.equal(isUneditedRenderingOf(transcript, `<p>${transcript}</p>`), true);
+    const markdown = '# Plan\n\nSome text\n\n- [ ] milk\n- [x] bread';
+    assert.equal(isUneditedRenderingOf(markdown, richContentToEditorHtml(markdown)), true);
+    // Tiptap gives task items a checkbox and its own attribute order.
+    assert.equal(isUneditedRenderingOf(
+        '<ul data-type="taskList"><li data-checked="false" data-type="taskItem"><p>milk</p></li></ul>',
+        '<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><label><input type="checkbox"><span></span></label><div><p>milk</p></div></li></ul>',
+    ), true);
+    assert.equal(isUneditedRenderingOf('<p>Hello</p>', '<p>Hello</p>'), true);
+    assert.equal(isUneditedRenderingOf('', '<p></p>'), true);
+    // Words typed but not yet reported are an edit and are saved.
+    assert.equal(isUneditedRenderingOf(transcript, `<p>${transcript} More</p>`), false);
+    assert.equal(isUneditedRenderingOf('<p>Hello</p>', '<p>Hello world</p>'), false);
+    assert.equal(isUneditedRenderingOf('', '<p>Quick note</p>'), false);
+    // A ticked box is an edit.
+    assert.equal(isUneditedRenderingOf(markdown, richContentToEditorHtml(markdown.replace('[ ] milk', '[x] milk'))), false);
+    // An editor that lost the text is not "unchanged" either (never mistaken for the same note).
+    assert.equal(isUneditedRenderingOf('<p>Hello</p>', '<p></p>'), false);
+});
