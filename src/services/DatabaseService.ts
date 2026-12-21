@@ -15,6 +15,7 @@ import { compareByContentDateDesc } from '../utils/contentDate';
 import { clearPendingTranscriptions, movePendingTranscriptions } from './pendingTranscriptions';
 import { clearMeetingPartials } from './meetingPartialStore';
 import { startupMark, startupMarked } from '../utils/startupTrace';
+import { repairsForUnlinkedAudio } from '../utils/noteAudioLink';
 
 const STORAGE_KEY_PREFIX = 'vaulto_notes_local_store_';
 
@@ -1909,6 +1910,54 @@ export const sanitizeLocalImprovementLabels = async (userId: string): Promise<nu
         });
     } catch (e) {
         console.warn('[DatabaseService] Failed to sanitize improvement labels', e);
+        return 0;
+    }
+};
+
+/**
+ * Notes that kept the microphone mark but lost their own audio path (a recording
+ * that came while the editor created the note: utils/noteAudioLink) get the path
+ * and length of their latest recording still on this phone, marked for upload.
+ * SQL only, nothing decrypted; no transcription, no minutes. Timestamps and the
+ * text sync state stay as they are. Run before the notes are read into memory.
+ */
+export const repairUnlinkedNoteAudio = async (userId: string): Promise<number> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return 0;
+    try {
+        const rows = await withDbRetry('find unlinked audio', (database) => database.getAllAsync<{
+            note_id: string; file_path: string | null; duration: number | null; created_at: string | null;
+        }>(
+            `SELECT vr.note_id, vr.file_path, vr.duration, vr.created_at
+               FROM notes n JOIN voice_recordings vr ON vr.note_id = n.id AND vr.user_id = n.user_id
+              WHERE n.user_id = ? AND n.has_audio = 1
+                AND (n.audio_file_path IS NULL OR n.audio_file_path = '')
+                AND COALESCE(n.audio_remote, 0) = 0
+                AND COALESCE(n.deleted, 0) = 0 AND COALESCE(n.pending_server_delete, 0) = 0
+                AND vr.file_path IS NOT NULL AND vr.file_path != ''`,
+            [userId],
+        ));
+        if (rows.length === 0) return 0;
+        const present = new Set<string>();
+        for (const row of rows) {
+            const path = row.file_path!;
+            // 0 also for a missing file (and an empty one is no recording either).
+            if (await AudioService.getFileSize(path).catch(() => 0) > 0) present.add(path);
+        }
+        const repairs = repairsForUnlinkedAudio(rows, (path) => present.has(path));
+        for (const repair of repairs) {
+            // The same conditions again: a save since the read wins.
+            await withDbRetry('link note audio', (database) => database.runAsync(
+                `UPDATE notes SET audio_file_path = ?, audio_duration = ?, audio_synced = 0, audio_sha256 = NULL
+                  WHERE id = ? AND user_id = ? AND has_audio = 1
+                    AND (audio_file_path IS NULL OR audio_file_path = '') AND COALESCE(audio_remote, 0) = 0`,
+                [repair.audio_file_path, repair.audio_duration, repair.noteId, userId],
+            ));
+        }
+        if (repairs.length) console.log(`[DatabaseService] Linked audio back to ${repairs.length} note(s)`);
+        return repairs.length;
+    } catch (e) {
+        console.warn('[DatabaseService] Failed to repair unlinked note audio', e);
         return 0;
     }
 };

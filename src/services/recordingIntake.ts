@@ -28,6 +28,7 @@ import { findNoteIdByAudioPath, getNoteById, getVoiceRecordingsLocal, saveVoiceR
 import { enqueuePendingTranscription, getPendingTranscriptions } from './pendingTranscriptions';
 import { requestPendingTranscriptionRetry } from './pendingTranscriptionRetry';
 import { currentLocalOwner } from '../utils/localOwner';
+import { linkRecordingAsNoteAudio } from '../utils/noteAudioLink';
 import { storage } from '../utils/storage';
 import {
     intakeRecoverySteps,
@@ -224,7 +225,11 @@ const recoverOne = async (ctx: RecoveryContext, entry: IntakeEntry): Promise<boo
                 created_at: new Date(entry.receivedAt || Date.now()).toISOString(),
             });
             // An existing note gets the microphone mark; a new one has it already.
-            await ctx.updateNote(noteId!, { has_audio: true }).catch(() => undefined);
+            // One without audio of its own (the editor created it first) gets this
+            // recording as its audio, so the sync uploads it (utils/noteAudioLink).
+            const current = await getNoteById(owner, noteId!).catch(() => null);
+            const linked = linkRecordingAsNoteAudio(current, { filePath: savedPath, duration });
+            await ctx.updateNote(noteId!, { has_audio: true, ...(linked ?? {}) }).catch(() => undefined);
         } else if (step === 'enqueue') {
             await enqueuePendingTranscription(owner, {
                 noteId: noteId!,
