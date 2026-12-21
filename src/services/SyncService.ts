@@ -29,6 +29,7 @@ import {
     getImprovementsByIdsLocal,
 } from './DatabaseService';
 import {
+    ImprovementSyncMeta,
     NoteSyncMeta,
     audioNeedsUpload,
     audioTransferable,
@@ -405,10 +406,25 @@ class SyncService {
         if (!this.syncEnabled) return { unsyncedCount: 0 };
         const effectiveUserId = userId ?? this.currentUserId;
         if (!effectiveUserId) return { unsyncedCount: 0 };
-        // Flags only: counting never reads or decrypts the texts.
+        // Note flags only: counting never reads or decrypts the note texts.
+        const e2ee = isE2ee();
         const notes = await getNoteSyncMetaLocal(effectiveUserId);
-        const improvements = await getImprovementSyncMetaLocal(effectiveUserId);
-        return { unsyncedCount: countUnsynced(notes, improvements, isE2ee()) };
+        const notesById = new Map(notes.map((n) => [n.id, n]));
+        // A version that cannot be decrypted here (no key, foreign or damaged
+        // ciphertext) is never sent, so it must not count either: otherwise
+        // an encryption change waiting for "nothing unsynced" never finishes.
+        // Only the dirty versions are read in full to tell.
+        const pendingImprovementIds = (await getImprovementSyncMetaLocal(effectiveUserId))
+            .filter((imp) => improvementNeedsPush(imp, notesById.get(imp.note_id), e2ee))
+            .map((imp) => imp.id);
+        let readableImprovements: ImprovementSyncMeta[] = [];
+        try {
+            readableImprovements = (await getImprovementsByIdsLocal(effectiveUserId, pendingImprovementIds))
+                .map((imp) => ({ id: imp.id, note_id: imp.note_id, dirty: !!imp.dirty, deleted: !!imp.deleted }));
+        } catch (e) {
+            console.warn('[SyncService] Could not read pending versions to count them', e);
+        }
+        return { unsyncedCount: countUnsynced(notes, readableImprovements, e2ee) };
     }
 
     public async hasUnsyncedChanges(userId?: string | null): Promise<boolean> {

@@ -403,6 +403,34 @@ test('the unsynced count comes from the flags and matches every kind of pending 
         // dirty + deleted s2 + recording + imp1 (protected and device-only notes stay here without E2EE)
         assert.deepEqual(await a.syncService.getSyncStatus(USER), { unsyncedCount: 4 });
         assert.equal(await a.syncService.hasUnsyncedChanges(USER), true);
-        assert.equal(a.reads.filter((r) => TEXT_READ.test(r.sql)).length, 0, 'no texts are read to count');
+        const noteTextReads = a.reads.filter((r) => TEXT_READ.test(r.sql) && !/FROM note_improvements WHERE user_id = \? AND id IN/.test(r.sql));
+        assert.equal(noteTextReads.length, 0, 'no note texts are read to count');
+        assert.deepEqual(
+            [...new Set(a.reads.filter((r) => /FROM note_improvements WHERE user_id = \? AND id IN/.test(r.sql)).flatMap((r) => r.params.slice(1)))],
+            ['imp1'],
+            'only the pending versions are read, to tell whether they can be sent',
+        );
+    } finally { await a.close(); }
+});
+
+test('a pending version that cannot be decrypted is not counted, as it is never sent', async () => {
+    const a = app();
+    try {
+        const { encrypt } = a.load('src/crypto/encryption.ts');
+        await seedSynced(a, 2);
+        const good = await encrypt('A version');
+        // Damaged (or another key's) ciphertext: the tag check fails.
+        const damaged = good.slice(0, -6) + (good.slice(-6, -5) === 'A' ? 'B' : 'A') + good.slice(-5);
+        await a.db.saveImprovementLocal(USER, { id: 'bad', note_id: 's0', encrypted_content: damaged, dirty: true, synced: 0 });
+        assert.deepEqual(await a.syncService.getSyncStatus(USER), { unsyncedCount: 0 },
+            'otherwise an encryption change waiting for nothing unsynced never finishes');
+        assert.equal(await a.syncService.hasUnsyncedChanges(USER), false);
+        await a.db.saveImprovementLocal(USER, { id: 'ok', note_id: 's1', encrypted_content: good, dirty: true, synced: 0 });
+        assert.deepEqual(await a.syncService.getSyncStatus(USER), { unsyncedCount: 1 });
+
+        a.server.respond = async () => response({});
+        await a.syncService.syncNow('auto');
+        const sent = a.server.requests[0].improvement_changes.map((c) => c.id);
+        assert.deepEqual(sent, ['ok'], 'the unreadable version is not sent either');
     } finally { await a.close(); }
 });
