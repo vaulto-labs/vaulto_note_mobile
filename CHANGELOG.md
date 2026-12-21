@@ -24,8 +24,11 @@
 - The note status is right from the start and only about its own recordings: no "text isn't ready · Retry" flash while a recording is being transcribed, no "Transcribing…" in another note, and the first recording's text goes into a new note as soon as it arrives. Voice recordings → Transcribe closes the sheet so the result is visible.
 - With Wi-Fi connected but no internet, the app no longer sits on the splash screen for minutes: it opens within about 12 seconds, and server requests give up instead of waiting forever.
 - Guests: after half an hour in the background, transcription and widgets keep working: the guest session is renewed quietly as the same guest instead of asking to sign in, and a widget refresh never opens a sign-in prompt.
+- A shared recording whose app was sent to the background right away gets its text and note at once, instead of only when the app is opened again.
+- After "Turn on cloud AI", a recording's text, the end of "Transcribing…" and Improve come together.
 - A recording whose app was killed right after its upload is retried under the same id, so it is neither charged twice nor turned into a second note.
 - Voice cards of older notes show the recording's length again.
+- Rate widgets show the pair asked for ("EUR to USD" is dollars per euro) and label it from the rate itself; widgets made with the pair the wrong way round are corrected.
 - Widgets: rates, crypto, weather and news say "Data not available" when the server does not offer them, instead of loading forever, and start working once it does; a widget's title no longer promises data it cannot show; 2×1 shows the whole value; the clock fits one line on 2×2; a change in words keeps what the widget had; the change panel stays above the keyboard; widgets follow the app's language.
 - Meetings and the editor tell a used-up allowance from other refusals: other errors are shown instead of silence or "no minutes".
 - Trash: a drawing note is labelled "Drawing" instead of a blank card, days left are counted in calendar days with proper plural forms, and the last day reads "Erased later today".
