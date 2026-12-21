@@ -5,7 +5,7 @@
  * while the app is open; the widget keeps the last values with their time.
  * Pure, so the contract is unit-tested with mocked answers.
  */
-import { LIMITS, validateWidgetSchema, type DataBlock, type ValidationResult, type WidgetBlock, type WidgetSchema, type WidgetSize } from './widgetSchema';
+import { fxDirectionFromText, LIMITS, validateWidgetSchema, type DataBlock, type ValidationResult, type WidgetBlock, type WidgetSchema, type WidgetSize } from './widgetSchema';
 
 export const MIN_REFRESH_S = 15 * 60;
 export const DEFAULT_REFRESH_S = 30 * 60;
@@ -20,7 +20,10 @@ export type DataResponseItem =
     | { key: string; ok: false; error: string; refresh_after_s?: number };
 
 /** Per block: when it was last asked for and when it may be asked again. */
-export type DataMeta = Record<string, { triedAt: number; nextAt: number }>;
+export type DataMeta = Record<string, { triedAt: number; nextAt: number; params?: string }>;
+
+/** What was asked for a block: a block changed since (a rate turned the right way) is asked again at once. */
+export const paramsSignature = (item: Pick<DataRequestItem, 'source' | 'params'>) => JSON.stringify([item.source, item.params]);
 
 export const dataKey = (widgetId: string, blockId: string) => `${widgetId}:${blockId}`;
 
@@ -45,8 +48,11 @@ export const dueDataItems = (
         for (const block of widget.schema.blocks) {
             if (block.type !== 'data') continue;
             const key = dataKey(widget.id, block.id);
-            if (!force && (meta[key]?.nextAt ?? 0) > now) continue;
-            items.push({ key, source: block.source, params: dataParams(block) });
+            const item: DataRequestItem = { key, source: block.source, params: dataParams(block) };
+            const known = meta[key];
+            // An entry from before signatures counts as changed: asked once more, then kept as usual.
+            if (!force && known && known.nextAt > now && known.params === paramsSignature(item)) continue;
+            items.push(item);
             if (items.length >= MAX_ITEMS) return items;
         }
     }
@@ -209,6 +215,9 @@ const formatNumber = (value: number, locale: string, digits?: number) => {
     }
 };
 
+/** A rate near 1 keeps four decimals, as rates are quoted (1.0704, not 1.07). */
+const formatRate = (value: number, locale: string) => formatNumber(value, locale, Math.abs(value) < 10 ? 4 : undefined);
+
 /** WMO weather code (open-meteo) as a picture that needs no translation. */
 export const weatherEmoji = (code: number | null): string => {
     if (code === null) return '';
@@ -250,11 +259,15 @@ const formatSource = (block: DataBlock, d: Record<string, unknown>, fetchedAt: n
             const rates = obj(d.rates);
             const entries = (block.symbols ?? []).map(code => [code, num(rates[code])] as const).filter(([, rate]) => rate !== null) as [string, number][];
             if (!entries.length) return null;
+            // Written from the pair itself, never from the model's label, so the words and the
+            // number cannot disagree: "1.0704 USD" for "1 EUR" (rates[code] is code per 1 base).
             if (entries.length === 1) {
                 const [code, rate] = entries[0];
-                return { ...base, value: formatNumber(rate, locale), caption: block.label || `${code} / ${block.base}` };
+                return { ...base, value: `${formatRate(rate, locale)} ${code}`, caption: `1 ${block.base}` };
             }
-            return { ...base, caption: block.label || block.base, rows: entries.map(([code, rate]) => ({ text: `1 ${block.base} = ${formatNumber(rate, locale)} ${code}` })) };
+            // A label that names currencies may say another pair than the rows: then the rows speak alone.
+            const caption = block.label && !fxDirectionFromText(block.label) ? block.label : undefined;
+            return { ...base, caption, rows: entries.map(([code, rate]) => ({ text: `1 ${block.base} = ${formatRate(rate, locale)} ${code}` })) };
         }
         case 'crypto': {
             const prices = obj(d.prices);

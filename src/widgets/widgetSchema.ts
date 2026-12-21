@@ -348,6 +348,128 @@ const coordinate = (value: unknown, limit: number): number | null => {
     return typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= limit ? Math.round(n * 10000) / 10000 : null;
 };
 
+// ─── direction of an exchange rate ─────────────────────────────────────────
+
+/**
+ * Currencies by the words people use for them (stems, so "долларах", "Rubel",
+ * "Dollarkurs" match). Checked in order: "canadian dollar" before "dollar".
+ */
+const CURRENCY_WORDS: [RegExp, string][] = [
+    [/^(canadian|канадск|kanadisch)/, 'CAD'], [/^(australian|австралийск|australisch)/, 'AUD'],
+    [/^(dollar|доллар|бакс)/, 'USD'], [/^(euro(?!p)|евро)/, 'EUR'],
+    [/^(ruble|rouble|rubel|рубл|руб$)/, 'RUB'], [/^(pound|sterling|фунт|pfund)/, 'GBP'],
+    [/^(yen|иен|йен)/, 'JPY'], [/^(yuan|юан|renminbi)/, 'CNY'], [/^(franc|frank|франк)/, 'CHF'],
+    [/^(lira|lire|лир)/, 'TRY'], [/^(tenge|тенге)/, 'KZT'], [/^(hryvn|hrywn|гривн|гривен)/, 'UAH'],
+    [/^(rupee|rupie|рупи)/, 'INR'], [/^(zloty|złot|злот)/, 'PLN'], [/^(dirham|дирхам)/, 'AED'],
+    [/^(lari|лари)$/, 'GEL'], [/^(dram|драм)$/, 'AMD'],
+];
+const CURRENCY_SIGNS: Record<string, string> = { '$': 'USD', '€': 'EUR', '₽': 'RUB', '£': 'GBP', '¥': 'JPY', '₸': 'KZT', '₴': 'UAH', '₹': 'INR', '₺': 'TRY' };
+/** ISO codes also written in lower case; others ("TRY", "ALL") only in capitals, they are words too. */
+const COMMON_CODES = new Set(['USD', 'EUR', 'RUB', 'GBP', 'JPY', 'CNY', 'CHF', 'KZT', 'UAH', 'INR', 'PLN', 'AED', 'GEL', 'AMD', 'KRW', 'BRL', 'CAD', 'AUD', 'BYN', 'SEK', 'NOK', 'DKK', 'CZK', 'HUF', 'ILS', 'THB', 'HKD', 'SGD', 'MXN']);
+const ANY_CODE = /^[A-Z]{3}$/;
+const NOT_CODES = new Set(['AND', 'THE', 'FOR', 'PER', 'NOW', 'NEW', 'TOP', 'DAY', 'API', 'RSS', 'BTC', 'ETH', 'ALL']);
+
+/** "to", "in", "/", "в", "к", "zu"… between two currencies: the first is the one priced. */
+const PAIR_JOIN = /^(?:[-–—/\\:=→>|]|to|in|into|vs|versus|against|over|в|во|к|ко|на|против|zu|zum|zur|nach|gegen|im|en|a|contra)$/i;
+/** "per", "за", "pro", "für": the currency after it is the one priced ("rubles per dollar"). */
+const PER_JOIN = /^(?:per|за|pro|für|je|par|por)$/i;
+const FILLER = /^(?:1|one|один|одного|одна|eine?n?|the|a|an|rate|курс|kurs|exchange|обмен|price|цена|стоимость|of|des|der|den|us|u|s)$/i;
+
+type Mention = { code: string; start: number; end: number };
+
+const currencyMentions = (text: string): Mention[] => {
+    const found: Mention[] = [];
+    const re = /[\p{L}]+|[$€₽£¥₸₴₹₺]/gu;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text))) {
+        const token = m[0];
+        let code: string | undefined = CURRENCY_SIGNS[token];
+        if (!code && ANY_CODE.test(token) && !NOT_CODES.has(token)) code = token;
+        if (!code && token.length === 3 && COMMON_CODES.has(token.toUpperCase())) code = token.toUpperCase();
+        if (!code) {
+            const lower = token.toLowerCase();
+            code = CURRENCY_WORDS.find(([stem]) => stem.test(lower))?.[1];
+        }
+        if (code) found.push({ code, start: m.index, end: m.index + token.length });
+    }
+    return found;
+};
+
+const wordsOf = (text: string) => text.split(/[\s,;()«»"'“”„.]+|(?<=[-–—/\\:=→>|])|(?=[-–—/\\:=→>|])/).map(word => word.trim()).filter(word => word && !/^[\d.,]+$/.test(word));
+
+/**
+ * Which way a rate is asked for, read from words in en/ru/de and more:
+ * "EUR to USD", "EUR/USD", "евро к доллару", "Euro in Dollar", "1 EUR = ? USD"
+ * all mean how many USD for 1 EUR: { base: 'EUR', quote: 'USD' }; "rubles per
+ * dollar" is { base: 'USD', quote: 'RUB' }. One currency on its own ("курс
+ * доллара", "Dollarkurs") is the priced one, { base }; after "in"/"в" ("rate
+ * in rubles") it is what the price is in, { quote }. Null when no currency or
+ * a list of them is named ("dollar and euro").
+ */
+export const fxDirectionFromText = (text: unknown): { base?: string; quote?: string } | null => {
+    if (typeof text !== 'string' || !text.trim()) return null;
+    const mentions = currencyMentions(text.slice(0, 1000));
+    const codes = [...new Set(mentions.map(m => m.code))];
+    if (codes.length === 1) {
+        // A bare "RUB" may be the priced currency or the one prices are in: no direction.
+        if (/^\s*([A-Za-z]{3}|[$€₽£¥₸₴₹₺])\s*$/.test(text)) return null;
+        const first = mentions.find(m => m.code === codes[0])!;
+        const before = wordsOf(text.slice(0, first.start)).filter(word => !/^(1|one|один|одного|eine?n?)$/i.test(word)).pop() ?? '';
+        if (PER_JOIN.test(before)) return { base: codes[0] };
+        if (/^(in|into|в|во|im|zu|zum|nach|to|к|ко|en)$/i.test(before)) return { quote: codes[0] };
+        return { base: codes[0] };
+    }
+    if (codes.length !== 2) return null;
+    const a = mentions[0];
+    const b = mentions.find(m => m.code !== a.code)!;
+    // Only the same currency may sit between them ("EUR (euro) to USD") - anything else is a list.
+    if (mentions.some(m => m.start > a.start && m.start < b.start && m.code !== a.code)) return null;
+    const between = wordsOf(text.slice(a.end, b.start)).filter(word => !FILLER.test(word) || PAIR_JOIN.test(word) || PER_JOIN.test(word));
+    if (between.some(word => PER_JOIN.test(word))) return { base: b.code, quote: a.code };
+    if (between.every(word => PAIR_JOIN.test(word))) return { base: a.code, quote: b.code };
+    return null;
+};
+
+/**
+ * A rate block turned the right way: the model sometimes writes the pair
+ * backwards to its own label or the request ("EUR to USD" with base USD,
+ * symbols EUR - the widget then showed 0.93 instead of 1.07). Only a block of
+ * one rate is turned; a list of rates says "1 USD = …" on each row.
+ */
+export const fxBlockFacing = <T extends { base?: string; symbols?: string[] }>(block: T, text: unknown): T => {
+    const symbol = block.symbols?.length === 1 ? block.symbols[0] : undefined;
+    const base = block.base;
+    if (!symbol || !base || symbol === base) return block;
+    const asked = fxDirectionFromText(text);
+    if (!asked) return block;
+    const backwards = asked.base && asked.quote
+        ? asked.base === symbol && asked.quote === base
+        : asked.base ? asked.base === symbol : asked.quote === base;
+    return backwards ? { ...block, base: symbol, symbols: [base] } : block;
+};
+
+/**
+ * A generated widget's rates turned the way the person asked ("EUR to USD
+ * rate" -> base EUR, symbols USD) when the model wrote them backwards. A label
+ * that then says the opposite is replaced by the pair itself, so the block
+ * keeps facing this way when it is validated again on every read.
+ */
+export const fxFacingRequest = (schema: WidgetSchema, request: string, current?: WidgetSchema): WidgetSchema => {
+    let changed = false;
+    // A change ("add the ruble rate") speaks of new blocks: rates the widget already had stay as they were.
+    const had = new Set((current?.blocks ?? []).map(block => block.type === 'data' && block.source === 'fx' ? `${block.base}>${block.symbols?.join(',')}` : ''));
+    const blocks = schema.blocks.map(block => {
+        if (block.type !== 'data' || block.source !== 'fx') return block;
+        if (had.has(`${block.base}>${block.symbols?.join(',')}`) || had.has(`${block.symbols?.join(',')}>${block.base}`)) return block;
+        const turned = fxBlockFacing(block, request);
+        if (turned === block) return block;
+        changed = true;
+        const pair = `${turned.base} → ${turned.symbols![0]}`;
+        return fxBlockFacing(turned, turned.label) === turned ? turned : { ...turned, label: pair };
+    });
+    return changed ? { ...schema, blocks } : schema;
+};
+
 export const dataBlockFrom = (raw: Record<string, unknown>): Omit<DataBlock, 'id'> | null => {
     const source = SOURCE_ALIASES[String(raw.source ?? raw.kind ?? raw.type ?? '').toLowerCase()];
     const label = cleanText(raw.label ?? raw.title, LIMITS.label);
@@ -355,7 +477,10 @@ export const dataBlockFrom = (raw: Record<string, unknown>): Omit<DataBlock, 'id
         case 'fx': {
             const base = codeList([raw.base ?? 'USD'], /^[A-Z]{3}$/, 1, true)[0];
             const symbols = codeList(raw.symbols ?? raw.currencies, /^[A-Z]{3}$/, 4, true).filter(code => code !== base).slice(0, 3);
-            return base && symbols.length ? { type: 'data', source, label, base, symbols } : null;
+            if (!base || !symbols.length) return null;
+            // Turned to agree with its own label ("EUR to USD" with base USD was 0.93, not 1.07).
+            const block: Omit<DataBlock, 'id'> = { type: 'data', source, label, base, symbols };
+            return fxBlockFacing(block, label);
         }
         case 'crypto': {
             const ids = codeList(raw.ids ?? raw.coins, /^[a-z0-9-]{1,40}$/, 3, false);

@@ -456,9 +456,10 @@ test('data: due blocks become request items in the server contract', () => {
     assert.deepEqual(items[1].params, { base: 'USD', symbols: ['EUR', 'RUB'] });
     assert.deepEqual(items[2].params, { ids: ['bitcoin'], vs: 'usd' });
     assert.deepEqual(items[3].params, { url: 'https://example.com/feed.xml', limit: 2 });
-    const later = data.dueDataItems([dataWidget()], { 'w1:wx': { triedAt: NOW, nextAt: NOW + 1000 } }, NOW);
+    const wxParams = data.paramsSignature(items[0]);
+    const later = data.dueDataItems([dataWidget()], { 'w1:wx': { triedAt: NOW, nextAt: NOW + 1000, params: wxParams } }, NOW);
     assert.equal(later.length, 3);
-    assert.equal(data.dueDataItems([dataWidget()], { 'w1:wx': { triedAt: NOW, nextAt: NOW + 1000 } }, NOW, true).length, 4);
+    assert.equal(data.dueDataItems([dataWidget()], { 'w1:wx': { triedAt: NOW, nextAt: NOW + 1000, params: wxParams } }, NOW, true).length, 4);
 });
 
 test('data: 404 (endpoint not deployed), errors and junk read as unavailable; retry in 15 min', () => {
@@ -701,7 +702,8 @@ test('data service: a refused session (401) is a failed request, retried in 15 m
     assert.equal(data.classifyServiceStatus(401), 'present');
     assert.equal(data.serviceKnownMissing(data.nextServiceState(null, 'present', NOW), NOW), false);
     // Not asked again on every 15-minute tick or return to the app before the retry time.
-    const meta = { 'w1:wx': { triedAt: NOW, nextAt: data.nextRefreshAt(null, NOW) } };
+    const wx = data.dueDataItems([dataWidget()], {}, NOW)[0];
+    const meta = { 'w1:wx': { triedAt: NOW, nextAt: data.nextRefreshAt(null, NOW), params: data.paramsSignature(wx) } };
     assert.equal(data.dueDataItems([dataWidget()], meta, NOW + 60_000).filter(i => i.key === 'w1:wx').length, 0);
     assert.equal(data.dueDataItems([dataWidget()], meta, NOW + 15 * 60_000).filter(i => i.key === 'w1:wx').length, 1);
 });
@@ -866,4 +868,103 @@ test('a clock on 2x2 and tall: AM/PM split off to be drawn smaller, one line, sa
     const xml = fs.readFileSync(path.join(android, 'res', 'layout', 'ai_widget_clock.xml'), 'utf8');
     const time = xml.slice(xml.indexOf('aiw_clock_time'), xml.indexOf('/>', xml.indexOf('aiw_clock_time')));
     assert.match(time, /android:maxLines="1"/);
+});
+
+// ─── direction of exchange rates ───────────────────────────────────────────
+
+test('fx direction: "X to Y" in en/ru/de is how many Y for 1 X', () => {
+    const dir = schema.fxDirectionFromText;
+    const pair = { base: 'EUR', quote: 'USD' };
+    for (const words of [
+        'EUR to USD', 'EUR/USD', 'EUR-USD', 'EUR → USD', 'eur to usd rate', 'Weather in Berlin and EUR to USD rate',
+        'euro to dollar', 'Euro in Dollar', 'Euro zu Dollar', 'Kurs Euro zum US-Dollar', 'EUR in USD',
+        'евро к доллару', 'курс евро к доллару', 'EUR в USD', 'евро в долларах', '1 EUR = 1.07 USD', '€/$',
+        'dollars per euro', 'долларов за евро', 'Dollar pro Euro',
+    ]) assert.deepEqual(dir(words), pair, words);
+    assert.deepEqual(dir('курс доллара в рублях'), { base: 'USD', quote: 'RUB' });
+    assert.deepEqual(dir('yen to dollar'), { base: 'JPY', quote: 'USD' });
+    assert.deepEqual(dir('Курс доллара'), { base: 'USD' });
+    assert.deepEqual(dir('Dollarkurs'), { base: 'USD' });
+    assert.deepEqual(dir('Euro-Kurs'), { base: 'EUR' });
+    assert.deepEqual(dir('dollar rate'), { base: 'USD' });
+    assert.deepEqual(dir('rate in rubles'), { quote: 'RUB' });
+    assert.deepEqual(dir('курс в рублях'), { quote: 'RUB' });
+    assert.equal(dir('курс доллара и евро'), null, 'a list, not a pair');
+    assert.equal(dir('dollar and euro'), null);
+    assert.equal(dir('USD, EUR, GBP'), null);
+    assert.equal(dir('Exchange rates'), null);
+    assert.equal(dir('Weather in Berlin'), null);
+    assert.equal(dir(''), null);
+    assert.equal(dir('RUB'), null, 'a bare code says no direction');
+});
+
+test('fx direction: a rate written backwards to its label is turned (seen: "EUR to USD" showed 0.93)', () => {
+    const fx = (block) => ok({ blocks: [{ type: 'data', source: 'fx', ...block }] }).schema.blocks[0];
+    const seen = fx({ label: 'EUR to USD', base: 'USD', symbols: ['EUR'] });
+    assert.equal(seen.base, 'EUR');
+    assert.deepEqual(seen.symbols, ['USD']);
+    assert.equal(seen.label, 'EUR to USD');
+    const right = fx({ label: 'EUR to USD', base: 'EUR', symbols: ['USD'] });
+    assert.deepEqual([right.base, right.symbols], ['EUR', ['USD']], 'already right: left alone');
+    const ru = fx({ label: 'Курс доллара', base: 'RUB', symbols: ['USD'] });
+    assert.deepEqual([ru.base, ru.symbols], ['USD', ['RUB']]);
+    const de = fx({ label: 'Euro in Dollar', base: 'USD', symbols: ['EUR'] });
+    assert.deepEqual([de.base, de.symbols], ['EUR', ['USD']]);
+    const inRub = fx({ label: 'Курс в рублях', base: 'RUB', symbols: ['USD'] });
+    assert.deepEqual([inRub.base, inRub.symbols], ['USD', ['RUB']]);
+    const generic = fx({ label: 'Rate', base: 'USD', symbols: ['EUR'] });
+    assert.deepEqual([generic.base, generic.symbols], ['USD', ['EUR']], 'no direction in the label: kept');
+    const list = fx({ label: 'EUR to USD', base: 'USD', symbols: ['EUR', 'RUB'] });
+    assert.deepEqual([list.base, list.symbols], ['USD', ['EUR', 'RUB']], 'a list of rates is not turned');
+    // Validating again (every read) keeps it facing the same way.
+    const again = ok({ blocks: [seen] }).schema.blocks[0];
+    assert.deepEqual([again.base, again.symbols], ['EUR', ['USD']]);
+});
+
+test('fx direction: the request turns a backwards rate, and a contrary label gives way to the pair', () => {
+    const built = ok({ blocks: [
+        { type: 'data', id: 'wx', source: 'weather', lat: 52.52, lon: 13.4, place: 'Berlin' },
+        { type: 'data', id: 'fx', source: 'fx', label: 'USD to EUR', base: 'USD', symbols: ['EUR'] },
+    ] }).schema;
+    const turned = schema.fxFacingRequest(built, 'Weather in Berlin and EUR to USD rate');
+    const fx = turned.blocks[1];
+    assert.deepEqual([fx.base, fx.symbols, fx.label], ['EUR', ['USD'], 'EUR → USD']);
+    assert.deepEqual(ok(turned).schema.blocks[1].base, 'EUR', 'stays turned on the next read');
+    const generic = ok({ blocks: [{ type: 'data', id: 'fx', source: 'fx', label: 'Kurs', base: 'USD', symbols: ['EUR'] }] }).schema;
+    const de = schema.fxFacingRequest(generic, 'Wechselkurs Euro zu Dollar').blocks[0];
+    assert.deepEqual([de.base, de.symbols, de.label], ['EUR', ['USD'], 'Kurs']);
+    const ru = ok({ blocks: [{ type: 'data', id: 'fx', source: 'fx', label: 'Курс', base: 'RUB', symbols: ['USD'] }] }).schema;
+    assert.equal(schema.fxFacingRequest(ru, 'курс доллара').blocks[0].base, 'USD');
+    assert.equal(schema.fxFacingRequest(built, 'make it bigger'), built, 'a request without currencies changes nothing');
+    const usdRub = ok({ blocks: [{ type: 'data', id: 'fx', source: 'fx', label: 'Доллар', base: 'USD', symbols: ['RUB'] }] }).schema;
+    assert.equal(schema.fxFacingRequest(usdRub, 'добавь курс рубля', usdRub), usdRub, 'a change leaves the rates the widget had');
+});
+
+test('fx caption is written from the pair, so the words and the number agree', () => {
+    const block = { type: 'data', id: 'fx', source: 'fx', label: 'USD to EUR (wrong label)', base: 'EUR', symbols: ['USD'] };
+    const view = data.formatDataView(block, { base: 'EUR', rates: { USD: 1.0704 } }, NOW, 'en');
+    assert.equal(view.value, '1.0704 USD');
+    assert.equal(view.caption, '1 EUR');
+    const list = { type: 'data', id: 'fx', source: 'fx', label: 'EUR to USD', base: 'USD', symbols: ['EUR', 'RUB'] };
+    const rows = data.formatDataView(list, { base: 'USD', rates: { EUR: 0.9342, RUB: 99.5 } }, NOW, 'en');
+    assert.deepEqual(rows.rows.map(r => r.text), ['1 USD = 0.9342 EUR', '1 USD = 99.5 RUB']);
+    assert.equal(rows.caption, undefined, 'a label naming another pair is not shown over the rows');
+    assert.equal(data.formatDataView({ ...list, label: 'Rates' }, { rates: { EUR: 0.9, RUB: 99 } }, NOW, 'en').caption, 'Rates');
+});
+
+test('fx: a block whose pair changed is asked again at once; old meta without a signature too', () => {
+    const w = { id: 'w1', schema: widget([{ type: 'data', id: 'fx', source: 'fx', base: 'EUR', symbols: ['USD'] }]) };
+    const [item] = data.dueDataItems([w], {}, NOW);
+    const fresh = { 'w1:fx': { triedAt: NOW, nextAt: NOW + 1000, params: data.paramsSignature(item) } };
+    assert.equal(data.dueDataItems([w], fresh, NOW).length, 0, 'same pair: waits');
+    const turnedSince = { 'w1:fx': { triedAt: NOW, nextAt: NOW + 1000, params: data.paramsSignature({ source: 'fx', params: { base: 'USD', symbols: ['EUR'] } }) } };
+    assert.equal(data.dueDataItems([w], turnedSince, NOW).length, 1);
+    assert.equal(data.dueDataItems([w], { 'w1:fx': { triedAt: NOW, nextAt: NOW + 1000 } }, NOW).length, 1);
+});
+
+test('fx prompt: "X to Y" is spelled out as base X', () => {
+    const prompt = require('../.test-build/widgets/widgets/widgetPrompt.js');
+    const text = prompt.WIDGET_INSTRUCTION_LINES.join('\n');
+    assert.match(text, /"EUR to USD" is \{"base":"EUR","symbols":\["USD"\]\}/);
+    assert.doesNotMatch(text, /"yen to dollar" means base "USD"/);
 });

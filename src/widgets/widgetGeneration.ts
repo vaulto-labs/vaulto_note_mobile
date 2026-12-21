@@ -11,7 +11,7 @@ import { getLocales } from 'expo-localization';
 import { buildWidgetInstruction, buildWidgetRequest, homeCurrencyFor, keepBlocksOnChange, WIDGET_JSON_SCHEMA } from './widgetPrompt';
 import { usesServerData, withoutNewServerData } from './widgetData';
 import { isDataServiceMissing } from './widgetDataService';
-import { parseWidgetReply, validateWidgetSchema, type ValidationIssue, type WidgetSchema } from './widgetSchema';
+import { fxFacingRequest, parseWidgetReply, validateWidgetSchema, type ValidationIssue, type WidgetSchema } from './widgetSchema';
 
 export type WidgetGeneration =
     | { ok: true; schema: WidgetSchema; warnings: ValidationIssue[]; onDevice: boolean }
@@ -56,7 +56,8 @@ export async function generateWidget(
         if (result.ok) {
             // A change keeps the blocks the model dropped without being asked to (size fitted again).
             const changed = options.current ? validateWidgetSchema(keepBlocksOnChange(options.current, result.schema, description)) : null;
-            const built = changed?.ok ? changed.schema : result.schema;
+            // Rates face the way the words ask ("EUR to USD" is USD for 1 EUR), whatever the model wrote.
+            const built = fxFacingRequest(changed?.ok ? changed.schema : result.schema, description, options.current);
             // Privacy switches are the person's, never the model's: kept from the widget being changed.
             const { includeProtected: _p, titlesWhenLocked: _t, ...schema } = built;
             const kept = {
@@ -67,7 +68,7 @@ export async function generateWidget(
             };
             // Live data (rates, weather, news) while the server has no data service: refused
             // honestly like any source the app cannot reach, instead of a widget that never fills.
-            if (usesServerData(kept) && await isDataServiceMissing()) {
+            if (usesServerData(kept) && await isDataServiceMissing(kept)) {
                 const reason = i18n.t('widgets.dataServiceMissing', 'Live data (exchange rates, crypto, weather, news) is not available in Vaulto yet.');
                 // Fitted again from the size the reply asked for: "made bigger" only if still needed.
                 const asked = result.warnings.find(issue => issue.code === 'size_grown')?.asked;

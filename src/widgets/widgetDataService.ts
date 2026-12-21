@@ -24,7 +24,7 @@ import { API_URL } from '../utils/env';
 import { getWidgetData, listWidgets, setWidgetData } from './widgetBridge';
 import {
     classifyServiceStatus, dueDataItems, formatDataView, missingServiceView, nextRefreshAt, nextServiceState,
-    parseDataResponse, SERVICE_RECHECK_MS, serviceKnownMissing, usesServerData,
+    paramsSignature, parseDataResponse, SERVICE_RECHECK_MS, serviceKnownMissing, usesServerData,
     type DataMeta, type DataRequestItem, type DataResponseItem, type DataServiceState, type ServiceOutcome,
 } from './widgetData';
 import type { DataBlock, WidgetSchema } from './widgetSchema';
@@ -71,6 +71,8 @@ const readMeta = async (): Promise<DataMeta> => {
  * no answers when it cannot be reached or has no such endpoint (404).
  */
 const requestItems = async (items: DataRequestItem[]): Promise<{ byKey: Map<string, DataResponseItem>; outcome: ServiceOutcome }> => {
+    // The server refuses an empty list (422): nothing is sent, nothing is learnt.
+    if (!items.length) return { byKey: new Map(), outcome: 'unknown' };
     let status = 0;
     let body: unknown = null;
     const abort = new AbortController();
@@ -97,14 +99,18 @@ const requestItems = async (items: DataRequestItem[]): Promise<{ byKey: Map<stri
 
 /**
  * Whether the server has no data service. A fresh remembered answer is used
- * as is; otherwise it is asked (an empty request). Offline or a server error
- * counts as "not known missing": live data is not refused for a bad network.
+ * as is; otherwise it is asked with one real item of the widget (an empty
+ * list is refused with 422, "at least 1 item"). Nothing to ask with is "not
+ * known missing", as is offline or a server error: live data is not refused
+ * for a bad network.
  */
-export const isDataServiceMissing = async (): Promise<boolean> => {
+export const isDataServiceMissing = async (schema?: WidgetSchema): Promise<boolean> => {
     const now = Date.now();
     const state = await readServiceState();
     if (state && now - state.checkedAt >= 0 && now - state.checkedAt < SERVICE_RECHECK_MS) return state.missing;
-    const { outcome } = await requestItems([]);
+    const probe = schema ? dueDataItems([{ id: 'probe', schema }], {}, now, true).slice(0, 1) : [];
+    if (!probe.length) return false;
+    const { outcome } = await requestItems(probe);
     return outcome === 'missing';
 };
 
@@ -165,7 +171,7 @@ export const refreshWidgetData = (options: { force?: boolean } = {}): Promise<vo
                 const blockId = item.key.slice(widget.id.length + 1);
                 const block = widget.schema.blocks.find((b): b is DataBlock => b.type === 'data' && b.id === blockId);
                 const answer = byKey.get(item.key) ?? null;
-                if (!knownMissing) meta[item.key] = { triedAt: now, nextAt: nextRefreshAt(answer, now) };
+                if (!knownMissing) meta[item.key] = { triedAt: now, nextAt: nextRefreshAt(answer, now), params: paramsSignature(item) };
                 if (!block) continue;
                 if (answer?.ok) {
                     const fetchedAt = Date.parse(answer.fetched_at ?? '') || now;
