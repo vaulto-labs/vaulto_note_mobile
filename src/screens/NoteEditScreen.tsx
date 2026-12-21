@@ -164,6 +164,7 @@ import {
     extractEmbeddedAudioPaths,
     hasMeaningfulRichContent,
     isEditorEchoOf,
+    isUneditedRenderingOf,
     isEditorRenderingOf,
     isRichHtmlContent,
     removeAudioFromRichContent,
@@ -2263,7 +2264,18 @@ export const NoteEditScreen = () => {
             if (typeof latestContent !== 'string') {
                 return currentContentRef.current;
             }
+            if (isUneditedRenderingOf(currentContentRef.current, latestContent)) {
+                // Only the editor's form of the text the screen holds: nothing
+                // was typed, and the note must not be saved (its date moved on
+                // every open and Back on a busy phone).
+                return currentContentRef.current;
+            }
             console.warn('[NoteEditScreen] The editor did not answer in time; saving the text it last reported');
+        } else if (isUneditedRenderingOf(currentContentRef.current, latestContent)) {
+            // Edits reach the screen (onChange) before the flush answers: an
+            // answer that is only the editor's rendering of the stored text
+            // (Markdown turned into HTML) is not an edit to save.
+            return currentContentRef.current;
         }
 
         const sanitizedLatestContent = stripAudioEmbedsFromRichContent(latestContent);
@@ -4977,7 +4989,9 @@ export const NoteEditScreen = () => {
                 // edits.
                 if (editMode === 'visual') {
                     const reported = editorRef.current?.latestReportedContent?.();
-                    if (typeof reported === 'string') {
+                    // Only the editor's form of the text on screen is not an
+                    // edit: going Home must not save an untouched note.
+                    if (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported)) {
                         const latest = stripAudioEmbedsFromRichContent(reported);
                         currentContentRef.current = latest;
                         if (activeVariantIdRef.current !== 'original') {
