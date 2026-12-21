@@ -665,9 +665,20 @@ export async function isOnDeviceTranscriptionActive(): Promise<boolean> {
 export const ON_DEVICE_MODEL_REQUIRED = 'on_device_model_required';
 
 /** With "auto": the language to ask for again when the text came back in one the person does not speak. */
-async function misheardRetryLanguage(text: string): Promise<string> {
-    if ((await getTranscriptionLanguage().catch(() => 'auto')) !== 'auto') return '';
-    const history = await getHeardLanguages();
+type MisheardContext = { auto: boolean; history: Awaited<ReturnType<typeof getHeardLanguages>> };
+
+/** Read while the audio is on its way: after the answer nothing waits for storage. */
+async function loadMisheardContext(): Promise<MisheardContext> {
+    const [language, history] = await Promise.all([
+        getTranscriptionLanguage().catch(() => 'auto'),
+        getHeardLanguages(),
+    ]);
+    return { auto: language === 'auto', history };
+}
+
+async function misheardRetryLanguage(text: string, context: Promise<MisheardContext>): Promise<string> {
+    const { auto, history } = await context;
+    if (!auto) return '';
     const known = knownLanguages(phoneLocaleTags(), history);
     const misheard = misheardLanguage(text, known);
     return misheard ? retryLanguage(misheard, known, history) : '';
@@ -682,12 +693,16 @@ export async function transcribeAudio(
     language?: string,
     options: Parameters<typeof transcribeAudioOnce>[2] = {},
 ): Promise<TranscriptionResult> {
+    // Settings and the languages heard before are read beside the request: two
+    // storage reads after the answer waited behind other writes on a busy phone.
+    const misheardContext = language ? null : loadMisheardContext();
+    misheardContext?.catch(() => undefined);
     let result = await transcribeAudioOnce(audioUri, language, options);
     // "Auto" sometimes mishears the language (Russian written out as Polish or
     // Czech). Text in a language this person never speaks is asked for once more
     // in their own language.
-    if (result.success && result.text && !language) {
-        const retry = await misheardRetryLanguage(result.text).catch(() => '');
+    if (result.success && result.text && misheardContext) {
+        const retry = await misheardRetryLanguage(result.text, misheardContext).catch(() => '');
         if (retry) {
             console.warn('[Transcription] misheard language, retrying as', retry);
             const again = await transcribeAudioOnce(audioUri, retry, {

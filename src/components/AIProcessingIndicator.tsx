@@ -30,6 +30,12 @@ interface AIProcessingIndicatorProps {
     transcribing?: boolean;
     /** A notice holds the slot for now: hidden, but its clock keeps running. */
     suppressed?: boolean;
+    /**
+     * The transcription ended because its text is in the note: with nothing
+     * else at work the pill goes in the same frame as the text, not after the
+     * settle delay (a timer, which a busy phone ran ten seconds and more late).
+     */
+    endedWithText?: boolean;
 }
 
 const formatElapsed = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -45,6 +51,7 @@ export const AIProcessingIndicator: React.FC<AIProcessingIndicatorProps> = ({
     onCancelTask,
     transcribing = false,
     suppressed = false,
+    endedWithText = false,
 }) => {
     const { t } = useTranslation();
     const [elapsed, setElapsed] = useState(0);
@@ -100,7 +107,7 @@ export const AIProcessingIndicator: React.FC<AIProcessingIndicatorProps> = ({
         if (!shown) announcedRef.current = false;
     }, [shown]);
 
-    if (!shown || suppressed) return null;
+    if (!shown || suppressed || (!active && endedWithText)) return null;
 
     return (
         <Animated.View entering={STATUS_LOADER_ENTERING} exiting={STATUS_PILL_EXITING} style={styles.card}>

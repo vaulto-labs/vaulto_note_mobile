@@ -189,7 +189,7 @@ test('the note banner and "Transcribing…" follow only this note\'s own recordi
     assert.match(retry, /finally \{\s*releaseHeldInNote\?\.\(\);/);
     const now = source.slice(source.indexOf('const retryTranscriptionNow = async ('));
     const ender = now.slice(now.indexOf('const endTranscribingHere = () => {'), now.indexOf('try {', now.indexOf('const endTranscribingHere = () => {')));
-    assert.match(ender, /textLanded = true;\s*setTrackedIsTranscribing\(false, transcribingNoteId\);\s*setTranscribingRecordingId\(\(current\) => \(current === targetRecording\.id \? null : current\)\);/);
+    assert.match(ender, /textLanded = true;\s*setTrackedIsTranscribing\(false, transcribingNoteId, \{ textShown: true \}\);\s*setTranscribingRecordingId\(\(current\) => \(current === targetRecording\.id \? null : current\)\);\s*\/\/[^\n]*\n\s*endActiveTranscription\(\);/);
     const landed = now.indexOf('if (insertedEarly) endTranscribingHere();');
     assert.ok(landed > 0);
     assert.ok(landed < now.indexOf('await saveVoiceRecordingLocal(userId, {'));
@@ -216,4 +216,46 @@ test('the note banner and "Transcribing…" follow only this note\'s own recordi
     // Voice recordings → Transcribe closes the sheet: the result is shown in the note.
     const chip = source.slice(source.indexOf("// shows in the note: under this sheet it looked like nothing happened."));
     assert.ok(chip.indexOf('closeRecordingsList();') < chip.indexOf('await handleRetryTranscription(rec, {'));
+});
+
+test('"Turn on cloud AI" with two recordings: the text comes at the answer, the pill and Improve follow it in the same frame', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '../src/screens/NoteEditScreen.tsx'), 'utf8');
+    const now = source.slice(source.indexOf('const retryTranscriptionNow = async ('), source.indexOf('retryPendingTranscriptionsRef.current = async () => {'));
+    // No storage or database read between the server's answer and the words going in
+    // for the note on screen: the account and recording checks run beside it...
+    const answered = now.indexOf('if (!transcription.success) {');
+    const insert = now.indexOf('await applyPlainTextToVariant(targetVariantId, noteText, endTranscribingHere)');
+    assert.ok(answered > 0 && insert > answered);
+    const between = now.slice(answered, insert);
+    const tail = between.slice(between.indexOf('return false;\n            }\n\n'));
+    assert.doesNotMatch(tail.replace(/const stillOurs = \(async \(\) => \{[\s\S]*?\}\)\(\)\.catch\(\(\) => false\);/, ''), /await (storage\.getUserId|getVoiceRecordingsLocal)\(/);
+    assert.match(between, /const onScreenNow = isMounted\.current && localNoteIdRef\.current === targetRecording\.note_id\s*&& voiceRecordingsRef\.current\.some\(\(item\) => item\.id === targetRecording\.id\);/);
+    assert.match(between, /if \(!onScreenNow && !\(await stillOurs\)\) return false;/);
+    // ...and still gate everything that is stored afterwards.
+    const gate = now.indexOf('if (!(await stillOurs)) return false;\n\n            if (userId) {');
+    assert.ok(gate > insert && gate < now.indexOf('await saveVoiceRecordingLocal(userId, {'));
+
+    // Improve (canUseAI) and the first-text actions read the plain text set in the same batch as the text.
+    const write = source.slice(source.indexOf('const setVariantContentWithOptions = useCallback('), source.indexOf('const resolvePendingInsertionContext = useCallback('));
+    assert.equal((write.match(/setContent\(sanitizedText\);\s*currentContentRef\.current = sanitizedText;\s*(\/\/[^\n]*\n\s*)*setVisualPlainText\(richContentToPlainText\(sanitizedText\)\);/g) || []).length, 2);
+
+    // The pill goes with the text, without the settle timer.
+    const indicator = fs.readFileSync(path.join(__dirname, '../src/components/AIProcessingIndicator.tsx'), 'utf8');
+    assert.match(indicator, /if \(!shown \|\| suppressed \|\| \(!active && endedWithText\)\) return null;/);
+    assert.match(source, /transcribing=\{isTranscribing\}\s*endedWithText=\{transcriptShown\}/);
+    const tracked = source.slice(source.indexOf('const setTrackedIsTranscribing = useCallback('));
+    assert.match(tracked.slice(0, tracked.indexOf('}, [')), /if \(value\) setTranscriptShown\(false\);\s*else if \(options\?\.textShown\) setTranscriptShown\(true\);/);
+
+    // Busy and the banner count only a recording of this note.
+    assert.match(source, /const transcribingHereId = transcribingRecordingId && voiceRecordings\.some\(\(rec\) => rec\.id === transcribingRecordingId\)/);
+    assert.match(source, /busy=\{isTranscribing \|\| !!transcribingHereId \|\|/);
+    assert.doesNotMatch(source, /!!transcribingRecordingId/);
+
+    // The language check after the answer reads nothing from storage: read beside the request.
+    const service = fs.readFileSync(path.join(__dirname, '../src/services/TranscriptionService.ts'), 'utf8');
+    const transcribe = service.slice(service.indexOf('export async function transcribeAudio('), service.indexOf('async function transcribeAudioOnce('));
+    assert.ok(transcribe.indexOf('loadMisheardContext()') < transcribe.indexOf('await transcribeAudioOnce(audioUri, language, options)'));
+    assert.match(transcribe, /misheardRetryLanguage\(result\.text, misheardContext\)/);
 });
