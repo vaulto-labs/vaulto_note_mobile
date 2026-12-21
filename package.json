@@ -58,7 +58,7 @@
     "test:speech-language": "tsc --ignoreConfig src/utils/speechLanguage.ts --target ES2020 --module commonjs --outDir .test-build/speechLanguage --skipLibCheck --esModuleInterop && node --test tests/speechLanguage.test.cjs",
     "test:consent-refusal": "tsc --ignoreConfig src/utils/cloudRefusal.ts src/utils/recordingStatus.ts src/utils/pendingRetryPlan.ts --target ES2020 --module commonjs --outDir .test-build/consentRefusal --rootDir src --skipLibCheck --esModuleInterop && node --test tests/cloudRefusal.test.cjs",
     "test:share-intake": "tsc --ignoreConfig src/utils/shareDrain.ts --target ES2020 --module commonjs --outDir .test-build/shareDrain --skipLibCheck --esModuleInterop && node --test tests/shareDrain.test.cjs",
-    "test:keep-alive": "tsc --ignoreConfig src/utils/transcriptionKeepAlive.ts --target ES2020 --module commonjs --outDir .test-build/keepAlive --skipLibCheck --esModuleInterop && node --test tests/transcriptionKeepAlive.test.cjs",
+    "test:keep-alive": "tsc --ignoreConfig src/utils/transcriptionKeepAlive.ts src/utils/eventLoopBreath.ts --target ES2020 --module commonjs --outDir .test-build/keepAlive --skipLibCheck --esModuleInterop && node --test tests/transcriptionKeepAlive.test.cjs tests/eventLoopBreath.test.cjs",
     "test:live-transcript": "tsc --ignoreConfig src/utils/liveTranscript.ts src/utils/liveRestart.ts --target ES2020 --module commonjs --outDir .test-build/liveTranscript --skipLibCheck --esModuleInterop && node --test tests/liveTranscript.test.cjs"
   },
   "expo": {
