@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.128] - 2026-12-22
+
+### Changed
+- The app opens faster again: repeated reads at launch decrypt only notes that changed, and the list fills in after the splash instead of holding it.
+- Sync is lighter: each pass and the "not synced" counter read flags in the local database instead of decrypting every note, so syncing no longer slows the app down with many notes.
+
+### Fixed
+- A voice note synced from another device plays on this one: its recording button and player use the downloaded audio.
+- An open note shows audio that sync downloads while it is open, without restarting the app.
+- A recording that lands in a note the editor had already created (for example a second share soon after launch) keeps its audio and uploads it; notes affected earlier get their audio linked back and uploaded at the next launch.
+- A version that cannot be decrypted is no longer counted as waiting to sync, so the counter does not stay at "still pending".
+
 ## [1.0.127] - 2026-12-21
 
 ### Added
