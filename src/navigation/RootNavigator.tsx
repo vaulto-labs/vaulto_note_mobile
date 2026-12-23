@@ -56,7 +56,7 @@ export const RootNavigator = () => {
     }, [upkeepReady]);
     const isHydrated = notesHydrated && upkeepReady;
     useNoteShortcutLabels(getAllNotes(), isHydrated);
-    const { userId, isGuest } = useAuth();
+    const { userId, isGuest, isAuthenticated } = useAuth();
     // Widgets built in the app: their words follow the language, note blocks get fresh snapshots.
     const { status: encryptionStatus } = useEncryption();
     useHomeWidgets(getAllNotes(), isHydrated, userId, { updateNoteWith, updateImprovement }, encryptionStatus);
@@ -114,7 +114,9 @@ export const RootNavigator = () => {
     useNotificationRouting();
     // The daily reminder: set again on each visit, paused after three ignored.
     // The summary of the day follows the sign-in: a guest without AI on the phone gets none.
-    useDailyNudgeUpkeep(userId ? `${userId}:${isGuest ? 'guest' : 'account'}` : null);
+    // A sign-out changes the key at once (the account's token is gone), even when
+    // the notes stay under the same id and the new guest session is slow or offline.
+    useDailyNudgeUpkeep(userId ? `${userId}:${isAuthenticated ? 'account' : isGuest ? 'guest' : 'none'}` : null);
     // Recordings still without text are transcribed without opening their note.
     usePendingTranscriptionRetry();
     // Shared files and recordings a killed app left half-saved are finished (and queued).
