@@ -58,6 +58,7 @@ function transcriptionService(state) {
     // The upload asks for a token renewed ahead of expiry; the account check is the real, dependency-free code.
     '../api/tokenRefresh': { freshAccessToken: async () => 'synthetic-token', REQUEST_REFRESH_MARGIN_MS: 60000 },
     '../utils/sessionErrors': sessionErrors,
+    '../utils/cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'),
     '../utils/guestSession': guestSession,
     '../utils/connectivity': { isDeviceOffline: async () => state.offline },
     '../utils/limitEvents': { onLimitReached: { emit: () => {} } },
