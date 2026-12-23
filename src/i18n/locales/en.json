@@ -51,6 +51,7 @@
     "unlock": "Unlock"
   },
   "notes": {
+    "conflictCopyTitle": "Version from another device, {{date}}",
     "statusDetailsTitle": "Current status",
     "statusDetailsHint": "View current status details",
     "moreStatuses": "+{{statusCount}} more",

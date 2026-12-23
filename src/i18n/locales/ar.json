@@ -51,6 +51,7 @@
     "unlock": "إلغاء القفل"
   },
   "notes": {
+    "conflictCopyTitle": "نسخة من جهاز آخر، {{date}}",
     "statusDetailsTitle": "الحالة الحالية",
     "statusDetailsHint": "عرض تفاصيل الحالة الحالية",
     "moreStatuses": "{{statusCount}} إضافية",

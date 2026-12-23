@@ -51,6 +51,7 @@
     "unlock": "Déverrouiller"
   },
   "notes": {
+    "conflictCopyTitle": "Version d’un autre appareil, {{date}}",
     "statusDetailsTitle": "État actuel",
     "statusDetailsHint": "Voir les détails de l’état actuel",
     "moreStatuses": "{{statusCount}} de plus",

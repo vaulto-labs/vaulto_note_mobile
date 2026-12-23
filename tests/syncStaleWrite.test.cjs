@@ -16,11 +16,13 @@ const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 const USER = 'alice';
 
-function app() {
+function app(options = {}) {
     const cache = new Map();
-    const secrets = new Map();
-    const values = new Map();
-    const database = new DatabaseSync(':memory:');
+    const secrets = options.secrets ?? new Map();
+    const values = options.values ?? new Map();
+    // A database from an earlier app() is a relaunch: the modules load anew
+    // and open it again, migrations included.
+    const database = options.database ?? new DatabaseSync(':memory:');
     // Every read, so a test can tell which rows a pass read in full.
     const reads = [];
     const sqlite = {
@@ -121,14 +123,14 @@ function app() {
             dirty: true,
         });
     };
-    const close = async () => {
+    const close = async ({ keepDatabase = false } = {}) => {
         syncService.syncEnabled = false;
         clearTimeout(syncService.syncTimeout);
         // Let the audio pass that follows every sync finish on the open database.
         await new Promise((resolve) => setTimeout(resolve, 50));
-        database.close();
+        if (!keepDatabase) database.close();
     };
-    return { db, syncService, server, values, storage, note, editLocally, close, load, reads };
+    return { db, syncService, server, values, storage, note, editLocally, close, load, reads, database, secrets };
 }
 
 const response = (extra) => ({
@@ -217,6 +219,8 @@ test('a version conflict rebase keeps an edit made during the pass', async () =>
         assert.equal(copy.content, 'Re-encrypted elsewhere');
         assert.equal(copy.storage_scope, 'local_only');
         assert.equal(copy.dirty, false);
+        assert.match(copy.title, /^↔ Version from another device, .+/);
+        assert.doesNotMatch(copy.title, /2026-12-18T|20:00:00/, 'no raw server timestamp in the title');
         assert.equal(stored.version, 7);
         assert.ok(stored.updated_at > '2026-12-18T20:00:00.000Z', 'the retry must pass the server replay guard');
     } finally { await a.close(); }
@@ -525,4 +529,73 @@ test('a pending version that cannot be decrypted is not counted, as it is never 
         const sent = a.server.requests[0].improvement_changes.map((c) => c.id);
         assert.deepEqual(sent, ['ok'], 'the unreadable version is not sent either');
     } finally { await a.close(); }
+});
+
+test('a conflict copy of a titled note keeps the title; an untitled one never shows the raw server time', async () => {
+    const a = app();
+    try {
+        await a.db.saveNoteLocal(USER, { id: 'n1', title: 'Groceries', content: 'Milk', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        await a.db.saveNoteLocal(USER, { id: 'n2', title: '', content: 'Draft', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        a.server.respond = async () => response({
+            updated: [
+                serverNote('n1', 3, 'Milk and bread'),
+                // What the server really sends: microseconds and an offset.
+                serverNote('n2', 3, 'Draft from the tablet', { updated_at: '2026-12-23T10:14:24.860000+00:00' }),
+            ],
+            conflicts: [
+                { id: 'n1', error: 'version_conflict', server_version: 3 },
+                { id: 'n2', error: 'version_conflict', server_version: 3 },
+            ],
+        });
+        await a.syncService.syncNow('auto');
+        const copies = (await a.db.getNotesLocal(USER)).filter((n) => n.id !== 'n1' && n.id !== 'n2');
+        const titled = copies.find((n) => n.content === 'Milk and bread');
+        const untitled = copies.find((n) => n.content === 'Draft from the tablet');
+        assert.equal(titled.title, '↔ Groceries');
+        assert.match(untitled.title, /^↔ Version from another device, December 23, /);
+        assert.doesNotMatch(untitled.title, /T10:14|\+00:00|860000/);
+    } finally { await a.close(); }
+});
+
+test('a conflict copy stays unprotected after the app is opened again', async () => {
+    const first = app();
+    let copyId;
+    try {
+        await first.db.saveNoteLocal(USER, { id: 'n1', title: '', content: 'Mine', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        first.server.respond = async () => response({
+            updated: [serverNote('n1', 4, 'Theirs')],
+            conflicts: versionConflict(4),
+        });
+        await first.syncService.syncNow('auto');
+        const copy = (await otherNotes(first))[0];
+        assert.equal(copy.storage_scope, 'local_only');
+        assert.equal(!!copy.is_protected, false);
+        copyId = copy.id;
+    } finally { await first.close({ keepDatabase: true }); }
+    const relaunched = app({ database: first.database, secrets: first.secrets, values: first.values });
+    try {
+        const copy = await relaunched.note(copyId);
+        assert.equal(copy.content, 'Theirs');
+        assert.equal(!!copy.is_protected, false, 'a relaunch must not protect a note kept on this phone');
+        const row = first.database.prepare('SELECT is_protected FROM notes WHERE id = ?').get(copyId);
+        assert.equal(row.is_protected, 0);
+    } finally { await relaunched.close(); }
+});
+
+test('local-only notes from before protected notes still become protected once', async () => {
+    const first = app();
+    try {
+        await first.db.getNotesLocal(USER);
+    } finally { await first.close({ keepDatabase: true }); }
+    const database = first.database;
+    // The schema of an app from before is_protected, with a local-only note.
+    database.exec('ALTER TABLE notes DROP COLUMN is_protected');
+    database.prepare(
+        "INSERT INTO notes (id, user_id, encrypted_title, encrypted_content, created_at, updated_at, storage_scope) VALUES ('old', ?, '', '', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 'local_only')"
+    ).run(USER);
+    const upgraded = app({ database });
+    try {
+        await upgraded.db.getNotesLocal(USER);
+        assert.equal(database.prepare("SELECT is_protected FROM notes WHERE id = 'old'").get().is_protected, 1);
+    } finally { await upgraded.close(); }
 });

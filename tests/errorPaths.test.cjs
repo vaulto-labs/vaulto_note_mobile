@@ -17,7 +17,8 @@ const { accessTokenExpiresAt, expiresWithin, createFreshTokenGetter } = require(
 const { createGuestRenewal, GUEST_RENEWAL_RETRY_AFTER_MS } = require(`${build}/guestRenewal.js`);
 const limit = require(`${build}/aiLimitState.js`);
 const { isUsageLimitError } = require(`${build}/usageLimitError.js`);
-const { formatAppDate } = require(`${build}/dateFormat.js`);
+const { formatAppDate, formatAppDateTime } = require(`${build}/dateFormat.js`);
+const { conflictCopyTitle, parseServerTime } = require(`${build}/conflictCopy.js`);
 const { isUnreadableNote, summarizeUnlock } = require(`${build}/unreadableNote.js`);
 const { estimateSecondsLeft, roundTimeLeft } = require(`${build}/progressEstimate.js`);
 
@@ -656,6 +657,37 @@ test('dates follow the app language, not the device locale', () => {
     assert.match(formatAppDate(new Date(2027, 0, 5, 12), 'de', now), /5\. Januar 2027/);
     assert.equal(formatAppDate(null, 'ru', now), '');
     assert.equal(formatAppDate('not a date', 'ru', now), '');
+});
+
+test('a date with the time of day follows the app language too', () => {
+    const now = new Date(2026, 11, 20);
+    assert.equal(formatAppDateTime(new Date(2026, 11, 23, 10, 14), 'ru', now), '23 декабря, 10:14');
+    assert.match(formatAppDateTime(new Date(2026, 11, 23, 10, 14), 'en', now), /^December 23, 10:14/);
+    assert.equal(formatAppDateTime('not a date', 'en', now), '');
+});
+
+test('a conflict copy is named in the app language, never with the raw server time', () => {
+    const now = new Date(2026, 11, 23, 12);
+    // Server timestamps carry microseconds.
+    const saved = parseServerTime('2026-12-23T10:14:24.860000+00:00');
+    assert.equal(saved.toISOString(), '2026-12-23T10:14:24.860Z');
+    assert.equal(parseServerTime('nonsense'), null);
+    const local = new Date('2026-12-23T10:14:24.860Z');
+    const ru = { 'notes.conflictCopyTitle': 'Версия с другого устройства, {{date}}' };
+    const translate = (key, fallback, { date }) => (ru[key] ?? fallback).replace('{{date}}', date);
+    assert.equal(
+        conflictCopyTitle({ title: '', localTitle: '', savedAt: '2026-12-23T10:14:24.860000+00:00', language: 'ru', translate, now }),
+        `↔ Версия с другого устройства, ${formatAppDateTime(local, 'ru', now)}`,
+    );
+    // i18n not ready yet: English, still readable.
+    const en = conflictCopyTitle({ savedAt: '2026-12-23T10:14:24.860000+00:00', language: 'en', translate: () => undefined, now });
+    assert.equal(en, `↔ Version from another device, ${formatAppDateTime(local, 'en', now)}`);
+    assert.doesNotMatch(en, /T10:14|860000|\+00:00/);
+    // A titled note keeps its title; the server title comes first.
+    assert.equal(conflictCopyTitle({ title: 'Plan', localTitle: 'Old', savedAt: null, translate }), '↔ Plan');
+    assert.equal(conflictCopyTitle({ title: '  ', localTitle: 'Old', translate }), '↔ Old');
+    // No usable time: the moment the copy is made.
+    assert.match(conflictCopyTitle({ savedAt: 'garbage', language: 'en', now }), /^↔ Version from another device, December 23, /);
 });
 
 // --- unlock result ---------------------------------------------------------------------------

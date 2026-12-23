@@ -51,6 +51,7 @@
     "unlock": "Desbloquear"
   },
   "notes": {
+    "conflictCopyTitle": "Versão de outro dispositivo, {{date}}",
     "statusDetailsTitle": "Estado atual",
     "statusDetailsHint": "Ver detalhes do estado atual",
     "moreStatuses": "mais {{statusCount}}",

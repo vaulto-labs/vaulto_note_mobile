@@ -51,6 +51,7 @@
     "unlock": "ロック解除"
   },
   "notes": {
+    "conflictCopyTitle": "別のデバイスのバージョン、{{date}}",
     "statusDetailsTitle": "現在の状態",
     "statusDetailsHint": "現在の状態の詳細を表示",
     "moreStatuses": "あと{{statusCount}}件",
