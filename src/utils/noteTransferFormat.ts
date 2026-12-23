@@ -36,9 +36,85 @@ export const noteToMarkdownFile = (title: string, markdown: string, createdAt?: 
     return `${parts.join('\n\n')}\n`;
 };
 
+// An audio card as richContentToMarkdown writes it ("![audio](<stored path>)"),
+// and a recording still being processed (no file yet).
+const AUDIO_LINK = /!\[audio\]\(([^)\n]*)\)/gi;
+const PROCESSING_LINK = /!\[processing\]\([^)\n]*\)/gi;
+
+/**
+ * Rewrites the audio links of each line; a line that held only links and is
+ * empty afterwards goes (with no blank line left in its place), other lines and
+ * the user's own blank lines stay as they were.
+ */
+const replaceLinksByLine = (markdown: string, replaceAudio: (path: string) => string): string => {
+    const out: string[] = [];
+    let dropped = false;
+    for (const line of markdown.split('\n')) {
+        const hasLink = /!\[(?:audio|processing)\]\(/i.test(line);
+        const next = hasLink
+            ? line.replace(PROCESSING_LINK, '').replace(AUDIO_LINK, (_match, path: string) => replaceAudio(path))
+            : line;
+        if (hasLink && !next.trim()) {
+            dropped = true;
+            continue;
+        }
+        // The blank line that separated a dropped card from the text is not doubled.
+        if (dropped && !next.trim() && out.length > 0 && !out[out.length - 1].trim()) continue;
+        dropped = false;
+        out.push(next);
+    }
+    return out.join('\n').trim();
+};
+
+const audioKey = (path: string): string | null => {
+    let value = path.trim();
+    try {
+        value = decodeURI(value);
+    } catch {
+        // A stray "%" is part of the name.
+    }
+    return normalizeAudioFilePath(value);
+};
+
+/** A relative Markdown link to an archive entry ("recordings/Call - 1.m4a"). */
+const archiveLink = (entry: string): string =>
+    encodeURI(entry).replace(/\(/g, '%28').replace(/\)/g, '%29');
+
+/**
+ * The exported text of a note never carries a path of this device
+ * ("![audio](file:///data/user/0/…)" means nothing anywhere else and shows
+ * where the app keeps its files): a recording added to the archive links to
+ * its entry ("![audio](recordings/Call.m4a)"), any other audio card and a
+ * recording still being processed are left out. `entries`: stored path → archive
+ * entry name, for the recordings written to the ZIP.
+ */
+export const rewriteExportAudioLinks = (markdown: string, entries: Array<{ path: string; entry: string }> = []): string => {
+    if (!/!\[(?:audio|processing)\]\(/i.test(markdown || '')) return markdown || '';
+    const byKey = new Map<string, string>();
+    entries.forEach(({ path, entry }) => {
+        const key = audioKey(path);
+        if (key && !byKey.has(key)) byKey.set(key, entry);
+    });
+    return replaceLinksByLine(markdown, (path) => {
+        const key = path.trim() ? audioKey(path) : null;
+        const entry = key ? byKey.get(key) : undefined;
+        return entry ? `![audio](${archiveLink(entry)})` : '';
+    });
+};
+
+/**
+ * Audio cards in an imported file are dropped: the import takes text only, and
+ * the path (a device path in older exports, an archive entry in newer ones)
+ * would give the new note a player for a file it does not own.
+ */
+export const stripImportedAudioLinks = (text: string): string => {
+    if (!/!\[(?:audio|processing)\]\(/i.test(text)) return text;
+    return replaceLinksByLine(text, () => '');
+};
+
 /** A Markdown/text file back into a note: a leading "# heading" becomes the title. */
 export const parseTextNote = (text: string, fileName: string): ImportedNote | null => {
-    const clean = (text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/<!-- created: [^>]*-->\n*/g, '');
+    const clean = stripImportedAudioLinks((text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/<!-- created: [^>]*-->\n*/g, ''));
     const lines = clean.split('\n');
     const first = lines.findIndex((line) => line.trim());
     if (first === -1) return null;

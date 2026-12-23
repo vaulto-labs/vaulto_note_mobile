@@ -10,6 +10,7 @@
 - The text of a shared or recorded audio always appears in the open note. On a busy phone the page could miss it: the note looked empty, Back saved it empty and typing replaced the transcript.
 - A delayed editor update no longer reloads older text over newer typing. Empty notes report readiness on open.
 - When sync retries conflicting text edits and receives the other device’s newer text, it keeps a local copy marked ↔ before retrying.
+- Exported notes no longer contain the phone's internal file paths of recordings: with recordings included, the text links to them inside the ZIP (recordings/…); otherwise the audio card is left out. Importing a ZIP (old or new) takes the text without audio cards.
 - A voice note synced from another device plays on this one: its recording button and player use the downloaded audio.
 - An open note shows audio that sync downloads while it is open, without restarting the app.
 - A recording that lands in a note the editor had already created (for example a second share soon after launch) keeps its audio and uploads it; notes affected earlier get their audio linked back and uploaded at the next launch.

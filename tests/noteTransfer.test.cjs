@@ -151,3 +151,28 @@ test('audio size estimate from stored size and its label', () => {
     assert.strictEqual(f.formatApproxSize(12 * 1024 * 1024), '12 MB');
     assert.strictEqual(f.formatApproxSize(1.4 * 1024 * 1024 * 1024), '1.4 GB');
 });
+
+test('exported text never carries a device path: recordings link to their archive entry, others are left out', () => {
+    const md = 'Call notes\n\n![audio](file:///data/user/0/com.vaultonotemobile/files/rec%201.m4a)\n\n![audio](/data/user/0/com.vaultonotemobile/files/other.m4a)\n![processing](x)\n\nend';
+    // Without recordings (or a recording that is not on this device): no card, no path.
+    const plain = f.rewriteExportAudioLinks(md);
+    assert.strictEqual(plain, 'Call notes\n\nend');
+    assert.ok(!/\/data\/|file:/.test(plain));
+    // With the recording in the ZIP: a relative link to it, whatever spelling the text stored.
+    const linked = f.rewriteExportAudioLinks(md, [{ path: '/data/user/0/com.vaultonotemobile/files/rec 1.m4a', entry: 'recordings/Call (2).m4a' }]);
+    assert.strictEqual(linked, 'Call notes\n\n![audio](recordings/Call%20%282%29.m4a)\n\nend');
+    // A card inside a line keeps the line's text; text without cards is untouched (blank lines too).
+    assert.strictEqual(f.rewriteExportAudioLinks('Listen ![audio](/data/a.m4a) here'), 'Listen  here');
+    assert.strictEqual(f.rewriteExportAudioLinks('a\n\n\nb'), 'a\n\n\nb');
+    assert.strictEqual(f.rewriteExportAudioLinks(''), '');
+});
+
+test('import takes text only: audio cards of old (device path) and new (archive entry) exports are dropped', () => {
+    const old = f.noteToMarkdownFile('Call', 'Before\n\n![audio](file:///data/user/0/com.vaultonotemobile/files/rec.m4a)\n\nAfter', '2026-10-02T10:00:00Z');
+    assert.deepStrictEqual(f.parseTextNote(old, 'Call.md'), { title: 'Call', content: 'Before\n\nAfter' });
+    const fresh = f.noteToMarkdownFile('Call', 'Before\n\n![audio](recordings/Call.m4a)\n\nAfter');
+    assert.deepStrictEqual(f.parseTextNote(fresh, 'Call.md'), { title: 'Call', content: 'Before\n\nAfter' });
+    // A voice note with no text but its title still comes back.
+    assert.deepStrictEqual(f.parseTextNote('# Memo\n\n![audio](/data/x.m4a)\n', 'Memo.md'), { title: 'Memo', content: '' });
+    assert.strictEqual(f.parseTextNote('![audio](/data/x.m4a)\n', 'x.txt'), null);
+});
