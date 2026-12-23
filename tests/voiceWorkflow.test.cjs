@@ -154,6 +154,7 @@ function transcription(options = {}) {
     './heardLanguages': { noteHeardSpeech: async () => {}, getHeardLanguages: async () => [], phoneLocaleTags: () => ['ru-RU'] },
     '../utils/speechLanguage': { knownLanguages: () => ['ru'], misheardLanguage: (text) => (state.misheard && text === 'Kupiłem kurczaka' ? 'pl' : ''), retryLanguage: () => 'ru' },
     './localSpeechSpeed': { recordLocalTranscription: async (elapsedMs, audioMs) => { calls.timings.push({ elapsedMs, audioMs }); } },
+    '../utils/transcriptionKeepAlive': load('src/utils/transcriptionKeepAlive.ts'),
     './transcriptionForeground': {
       shouldKeepAliveForUpload: (size) => size >= (state.keepAliveBytes ?? 1_000_000),
       withTranscriptionKeepAlive: async (task) => {

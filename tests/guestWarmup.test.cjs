@@ -81,6 +81,7 @@ function firstRecording({ session = { ms: 200, ok: true }, profile = null, token
         '../utils/featureFlags': { LOCAL_WHISPER_ENABLED: true },
         '../utils/whisperText': { stripWhisperHallucinations: (text) => text, toWhisperLanguages: () => [], normalizeVocabulary: () => [], vocabularyPrompt: () => '', stripPromptEcho: (text) => text },
         '../utils/checklistCleanup': load('src/utils/checklistCleanup.ts'),
+        '../utils/transcriptionKeepAlive': load('src/utils/transcriptionKeepAlive.ts'),
         './transcriptionForeground': { shouldKeepAliveForUpload: () => false, withTranscriptionKeepAlive: async (task) => task(() => {}) },
         'expo-localization': { getLocales: () => [] },
         '../utils/openaiCompat': { buildOpenAICompatibleUrl: (base, route) => base + route }, '../utils/richContent': {},
