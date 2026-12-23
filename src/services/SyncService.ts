@@ -980,7 +980,13 @@ class SyncService {
                 const local = noteMap.get(conflict.id);
                 if (!local) continue;
                 const serverNote = uniqueIncoming.get(conflict.id);
-                const serverVersion = conflict.server_version ?? serverNote?.version;
+                // A stale_timestamp conflict carries no version (only the
+                // server's stamp, from a device whose clock runs ahead) and the
+                // server copy is usually pulled already: the base is unchanged,
+                // only the stamp moves, else the note is re-sent with the same
+                // old stamp and refused on every pass.
+                const serverVersion = conflict.server_version ?? serverNote?.version
+                    ?? (conflict.error === 'stale_timestamp' ? local.version ?? 0 : undefined);
                 if (serverVersion == null) continue;
                 // The retry replaces the other device's text. Preserve that
                 // revision first, locally only, without sharing audio paths.
@@ -1024,7 +1030,8 @@ class SyncService {
                 const local = improvementMap.get(conflict.id);
                 if (!local) continue;
                 const serverImprovement = incomingImprovements.find((item) => item.id === conflict.id);
-                const serverVersion = conflict.server_version ?? serverImprovement?.version;
+                const serverVersion = conflict.server_version ?? serverImprovement?.version
+                    ?? (conflict.error === 'stale_timestamp' ? local.version ?? 0 : undefined);
                 if (serverVersion == null) continue;
                 const retryTimestamp = rebasedClientTimestamp(
                     Date.now(),

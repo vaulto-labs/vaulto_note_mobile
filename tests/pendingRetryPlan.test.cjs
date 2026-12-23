@@ -572,6 +572,19 @@ test('a transcript is in the note text across formatting, case and punctuation',
     assert.equal(bodyHasTranscript('anything', '  ...  '), false);
 });
 
+test('a new recording whose words sit inside a longer word of the note still goes in', () => {
+    // Letters inside another word are not the transcript: a one-word answer
+    // dictated into a note that says "когда", or "art" into "restart", must not
+    // be dropped as "already in the note".
+    assert.equal(bodyHasTranscript('Когда встречаемся?', 'Да.'), false);
+    assert.equal(bodyHasTranscript('Please restart the server', 'Art'), false);
+    assert.equal(bodyHasTranscript('Buy milkshake powder', 'milk'), false);
+    assert.equal(bodyHasTranscript('Notes 2026', '20'), false);
+    // Whole words are still found, as the crash guard needs.
+    assert.equal(bodyHasTranscript('Intro\n\nRestart the server.', 'restart the server'), true);
+    assert.equal(bodyHasTranscript('Да', 'да'), true);
+});
+
 test('a transcript that came back after the note was left goes into the stored note, once', () => {
     // The person left before the words went in: written into the stored original.
     assert.equal(transcriptDeliveryAfterLeaving({ variantId: 'original', forNoteAI: false, textInBody: false }), 'write');

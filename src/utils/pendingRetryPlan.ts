@@ -394,7 +394,9 @@ const comparableWords = (text: string): string =>
  */
 export const bodyHasTranscript = (bodyPlainText: string, words: string): boolean => {
     const needle = comparableWords(words);
-    return !!needle && comparableWords(bodyPlainText).includes(needle);
+    // Whole words only: "да" is not in "когда", "art" not in "restart" - a
+    // short recording would otherwise be dropped as if it were already there.
+    return !!needle && ` ${comparableWords(bodyPlainText)} `.includes(` ${needle} `);
 };
 
 /**
