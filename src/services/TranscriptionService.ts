@@ -38,6 +38,7 @@ import { normalizeVocabulary, stripPromptEcho, stripWhisperHallucinations, toWhi
 import { getLocales } from 'expo-localization';
 import { clearAiLimit, isLlmLimitReason, markAiLimitReached } from '../utils/aiLimitState';
 import { cleanChecklistMarkdown } from '../utils/checklistCleanup';
+import { AUDIO_TOO_LONG_FOR_CLOUD, exceedsCloudAudioLimit, isTooLongForCloud } from '../utils/cloudAudioLimit';
 
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000; // 2 seconds
@@ -671,6 +672,8 @@ export async function isOnDeviceTranscriptionActive(): Promise<boolean> {
  * Transcribe audio file using OpenAI Whisper API
  */
 export const ON_DEVICE_MODEL_REQUIRED = 'on_device_model_required';
+/** Longer than the cloud takes in one request (25 MB / 30 min) and no speech model on the phone (utils/cloudAudioLimit). */
+export { AUDIO_TOO_LONG_FOR_CLOUD };
 
 /** With "auto": the language to ask for again when the text came back in one the person does not speak. */
 type MisheardContext = { auto: boolean; history: Awaited<ReturnType<typeof getHeardLanguages>> };
@@ -751,6 +754,11 @@ async function transcribeAudioOnce(
          */
         yieldWhen?: () => boolean;
         /**
+         * The recording's length in seconds, when known: one clearly over the
+         * cloud's 30 minutes is not uploaded only to be refused.
+         */
+        durationSeconds?: number;
+        /**
          * The cloud request has been handed to the network layer (the upload
          * goes on natively): heavy JS work may start (utils/uploadBeforeEncrypt).
          * Not called for the phone's model or when nothing is sent.
@@ -765,6 +773,16 @@ async function transcribeAudioOnce(
         return transcribeViaLocalWhisper(audioUri, selectedLanguage, !!options.background, options.yieldWhen, vocabulary);
     };
     const localReadyForFallback = async () => !options.cloudOnly && await isLocalSpeechReady();
+    // Too long for the cloud in one request: the model on the phone, if its file
+    // is there (switched off or not: the server cannot take it), else an error
+    // that offers the model. Never another upload of the same file.
+    const tooLongForCloud = async (): Promise<TranscriptionResult> => {
+        if (!options.cloudOnly && await isLocalSpeechModelDownloaded()) {
+            console.warn('[Transcription] too long for the cloud; transcribing on this phone');
+            return local();
+        }
+        return { text: '', success: false, error: AUDIO_TOO_LONG_FOR_CLOUD, httpStatus: 413 };
+    };
     if (options.cloudOnly && (options.onDeviceOnly || await getOnDeviceTranscription() || await isOnDeviceTranscriptionActive())) {
         // The phone is where this goes: the caller leaves it for the note.
         return { text: '', success: false, error: ON_DEVICE_MODEL_REQUIRED };
@@ -788,7 +806,8 @@ async function transcribeAudioOnce(
         // A downloaded model handles exhausted minutes or a lost connection.
         // Keep the cloud preference for the next request after reconnection.
         const localReady = await localReadyForFallback();
-        const cloud = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, idempotencyKey: options.idempotencyKey, vocabulary, onSent: options.onSent });
+        const cloud = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, idempotencyKey: options.idempotencyKey, vocabulary, onSent: options.onSent, durationSeconds: options.durationSeconds });
+        if (!cloud.success && isTooLongForCloud(cloud)) return tooLongForCloud();
         if (localReady && (cloud.error === USAGE_LIMIT_REACHED || cloud.errorKind === 'network' || cloud.errorKind === 'cloudOff')) {
             return local();
         }
@@ -863,6 +882,11 @@ async function transcribeAudioOnce(
                 body: formData,
             });
 
+            if (response.status === 413) {
+                // The provider's own size limit (OpenAI: 25 MB): the same answer every time.
+                console.warn('[Transcription] custom provider refused the file as too large (413)');
+                return tooLongForCloud();
+            }
             if (!response.ok) {
                 const errorText = await response.text();
                 throw new Error(`API error: ${response.status} - ${errorText}`);
@@ -1015,7 +1039,7 @@ const USAGE_LIMIT_REACHED = 'Usage limit reached';
 async function transcribeViaBackend(
     audioUri: string,
     language?: string,
-    options: { announceLimit?: boolean; idempotencyKey?: string; vocabulary?: string[]; onSent?: () => void } = {},
+    options: { announceLimit?: boolean; idempotencyKey?: string; vocabulary?: string[]; onSent?: () => void; durationSeconds?: number } = {},
 ): Promise<TranscriptionResult> {
     const vocabulary = options.vocabulary ?? [];
     const idempotencyKey = options.idempotencyKey || await generateUUID();
@@ -1032,6 +1056,11 @@ async function transcribeViaBackend(
                 };
             }
             sizeBytes = fileInfo.size;
+        }
+        // The server would refuse it (413) after the whole upload: nothing is sent.
+        if (exceedsCloudAudioLimit({ sizeBytes, durationSeconds: options.durationSeconds })) {
+            console.warn('[Transcription] too long for one cloud request', { sizeBytes, durationSeconds: options.durationSeconds });
+            return { text: '', success: false, error: AUDIO_TOO_LONG_FOR_CLOUD, httpStatus: 413, errorCode: 'audio_too_long' };
         }
 
         // A long recording's upload and the server's work take long enough for a
@@ -1054,6 +1083,12 @@ async function transcribeViaBackend(
                 error: USAGE_LIMIT_REACHED,
                 httpStatus: 403,
             };
+        }
+
+        if (response.status === 413) {
+            const { detail, code } = await readResponseError(response);
+            if (detail) console.warn('[Transcription] backend refused as too long', detail);
+            return { text: '', success: false, error: AUDIO_TOO_LONG_FOR_CLOUD, httpStatus: 413, ...(code ? { errorCode: code } : {}) };
         }
 
         if (!response.ok) {

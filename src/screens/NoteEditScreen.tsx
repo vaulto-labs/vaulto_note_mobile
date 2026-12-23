@@ -97,7 +97,7 @@ import { useSettledVisibility } from '../components/statusPill';
 import { persistMeetingParts, transcribeMeetingParts, type MeetingTranscriptionResult } from '../services/meetingTranscription';
 import { getMeetingPartial, removeMeetingPartial, saveMeetingPart } from '../services/meetingPartialStore';
 import { applyMeetingPartial, completeMeetingPartial, type MeetingPartialNote } from '../services/meetingPartialFlow';
-import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLocalSpeechReady, isCloudTranscriptionAllowed, ON_DEVICE_MODEL_REQUIRED, type TranscriptionResult } from '../services/TranscriptionService';
+import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLocalSpeechReady, isLocalSpeechModelDownloaded, isCloudTranscriptionAllowed, ON_DEVICE_MODEL_REQUIRED, AUDIO_TOO_LONG_FOR_CLOUD, type TranscriptionResult } from '../services/TranscriptionService';
 import { hasSharedAudioKeepAlive, holdTranscriptionKeepAlive, releaseSharedAudioKeepAlive, shouldKeepAliveForRecording } from '../services/transcriptionForeground';
 import { watchTranscriptionForResume } from '../services/transcriptionResume';
 import { getCryptoMode } from '../crypto/encryption';
@@ -2011,6 +2011,26 @@ export const NoteEditScreen = () => {
                 {
                     text: t('edit.protected.modelDownload', 'Download model'),
                     onPress: () => {
+                        setWhisperModalPurpose('protected');
+                        setShowLocalWhisperModal(true);
+                    },
+                },
+            ],
+        );
+    }, [t]);
+
+    // A shared file over the cloud's 25 MB / 30 minutes and no speech model on
+    // the phone: said why, with the model offered (it has no such limit).
+    const promptTooLongForCloud = useCallback(() => {
+        appAlert(
+            t('voice.tooLongForCloudTitle', 'Too long for cloud transcription'),
+            t('voice.tooLongForCloudDesc', 'The recording is saved. Cloud transcription takes up to 30 minutes or 25 MB at once. Download the speech model to transcribe this recording on your phone.'),
+            [
+                { text: t('common.cancel'), style: 'cancel' },
+                {
+                    text: t('edit.protected.modelDownload', 'Download model'),
+                    onPress: () => {
+                        // After the download the saved recordings are transcribed.
                         setWhisperModalPurpose('protected');
                         setShowLocalWhisperModal(true);
                     },
@@ -6401,6 +6421,8 @@ export const NoteEditScreen = () => {
                 // person starts next (a recording); the queue finishes it later.
                 yieldWhen: personLeftNote,
                 onSent,
+                // A long shared file is not uploaded only to be refused.
+                durationSeconds: recording.duration || undefined,
             });
             // Cloud text: the plain recording is uploaded
             // first and the encrypted copy is written while it goes (encrypting in JS
@@ -6675,6 +6697,9 @@ export const NoteEditScreen = () => {
                         // Nothing runs while the person decides: no "Transcribing" service meanwhile.
                         endKeepAlive();
                         promptOnDeviceModelRequired();
+                    } else if (transcription.error === AUDIO_TOO_LONG_FOR_CLOUD) {
+                        endKeepAlive();
+                        promptTooLongForCloud();
                     }
                     yieldedToUser = transcription.error === LOCAL_WHISPER_YIELDED;
                 }
@@ -6805,8 +6830,10 @@ export const NoteEditScreen = () => {
                     rawErrorLower.includes('trial') ||
                     rawErrorLower === 'transcription disabled' ||
                     errorMsgLower === 'transcription disabled' ||
-                    // Protected note without the on-device model: its own prompt explains.
-                    transcription.error === ON_DEVICE_MODEL_REQUIRED;
+                    // Protected note without the on-device model, or a file too long for
+                    // the cloud: its own prompt explains.
+                    transcription.error === ON_DEVICE_MODEL_REQUIRED ||
+                    transcription.error === AUDIO_TOO_LONG_FOR_CLOUD;
 
                 const cloudOff = isCloudOff(transcription);
                 // By errorKind, not the message: "Could not verify the cloud AI
@@ -6823,7 +6850,8 @@ export const NoteEditScreen = () => {
                         // behind Wi-Fi) is a network failure, so the queue timer retries it.
                         networkError: transportFailure,
                         limitOrAuth: isAuthOrQuotaError,
-                        modelRequired: transcription.error === ON_DEVICE_MODEL_REQUIRED,
+                        // Too long for the cloud: waits for the model, never sent again.
+                        modelRequired: transcription.error === ON_DEVICE_MODEL_REQUIRED || transcription.error === AUDIO_TOO_LONG_FOR_CLOUD,
                     })).catch(() => undefined);
                 }
                 if (yieldedToUser) {
@@ -8089,7 +8117,7 @@ export const NoteEditScreen = () => {
                 offline: networkError && await isDeviceOffline(),
                 networkError,
                 limitOrAuth: isLimitOrAuthFailure({ error, httpStatus }),
-                modelRequired: error === ON_DEVICE_MODEL_REQUIRED,
+                modelRequired: error === ON_DEVICE_MODEL_REQUIRED || error === AUDIO_TOO_LONG_FOR_CLOUD,
             })).catch(() => undefined);
         };
         let sourceUri: string | undefined;
@@ -8111,7 +8139,7 @@ export const NoteEditScreen = () => {
             sourceUri = options.segments?.length || handedOff ? undefined : await AudioService.readAudioFile(targetRecording.file_path, `transcription_${targetRecording.id}`);
             const transcription: MeetingTranscriptionResult | TranscriptionResult = handedOff ?? (options.segments?.length
                 ? await transcribeMeetingSegments(options.segments, onDeviceOnly, targetRecording.id, options.segmentsEncrypted)
-                : await transcribeAudio(sourceUri!, undefined, { onDeviceOnly, idempotencyKey: targetRecording.id, onMode: (mode) => setTranscribingOnDevice(mode === 'device'), yieldWhen: personLeftNote }));
+                : await transcribeAudio(sourceUri!, undefined, { onDeviceOnly, idempotencyKey: targetRecording.id, onMode: (mode) => setTranscribingOnDevice(mode === 'device'), yieldWhen: personLeftNote, durationSeconds: targetRecording.duration || undefined }));
 
             if (!transcription.success) {
                 setRecordingOutcomeStatus(targetRecording.id, 'Saved recording');
@@ -8137,6 +8165,9 @@ export const NoteEditScreen = () => {
                         // Nothing runs while the person decides: no "Transcribing" service meanwhile.
                         keepAliveHold?.release();
                         promptOnDeviceModelRequired();
+                    } else if (transcription.error === AUDIO_TOO_LONG_FOR_CLOUD) {
+                        keepAliveHold?.release();
+                        promptTooLongForCloud();
                     } else {
                         showPrettyQuotaNotification(
                             transcription.error,
@@ -8372,6 +8403,10 @@ export const NoteEditScreen = () => {
                     ? cloudWaitRetryRoute({ cloudAllowed: await isCloudTranscriptionAllowed(), localSpeechReady: await isLocalSpeechReady() })
                     : undefined;
                 if (cloudRoute === null) continue;
+                // Waits for the speech model (a protected note, or a file too long for
+                // the cloud): on the phone once its file is there, else nothing is sent.
+                const modelRoute = job.failure === 'model' && !recording.transcription?.trim() && !job.transcript && !hasHandedOffTranscript(job.recordingId);
+                if (modelRoute && !(await isLocalSpeechModelDownloaded())) continue;
                 // A crash after saving the transcript must not insert or bill it twice;
                 // a transcript kept for the note (it was left before the words went in)
                 // still goes in, also when the recording holds the words too.
@@ -8379,7 +8414,7 @@ export const NoteEditScreen = () => {
                     recordingHasText: !!recording.transcription?.trim(),
                     transcriptKept: !!job.transcript || hasHandedOffTranscript(job.recordingId),
                 });
-                if (entryAction === 'drop' || await handleRetryTranscription(recording, { silent: true, variantId: job.variantId, micMode: job.micMode, segments: job.segments, segmentsEncrypted: job.segmentsEncrypted, ...(cloudRoute === 'device' ? { onDevice: true } : {}) })) {
+                if (entryAction === 'drop' || await handleRetryTranscription(recording, { silent: true, variantId: job.variantId, micMode: job.micMode, segments: job.segments, segmentsEncrypted: job.segmentsEncrypted, ...(cloudRoute === 'device' || modelRoute ? { onDevice: true } : {}) })) {
                     networkRetryCountRef.current = 0;
                     await removePendingTranscription(userId, localNoteId, job.recordingId);
                     if (job.segmentsEncrypted) for (const path of job.segments ?? []) await AudioService.deleteAudioFile(path).catch(() => undefined);
@@ -8864,7 +8899,10 @@ export const NoteEditScreen = () => {
         text: {
             waitingNetwork: t('recordingStatus.note.waitingNetwork', 'Waiting for network. The recording is saved on this phone; its text will appear once you’re online.'),
             failed: t('recordingStatus.note.failed', 'Couldn’t transcribe. The recording is saved on this phone; nothing is lost.'),
-            needsModel: t('recordingStatus.note.needsModel', 'The recording is saved. This note is transcribed only on this phone: download the speech model to get its text.'),
+            needsModel: isProtected
+                ? t('recordingStatus.note.needsModel', 'The recording is saved. This note is transcribed only on this phone: download the speech model to get its text.')
+                // Not protected: only a file too long for the cloud waits for the model.
+                : t('recordingStatus.note.tooLongForCloud', 'The recording is saved. It is too long for cloud transcription (over 30 minutes or 25 MB): download the speech model to transcribe it on this phone.'),
             queued: t('recordingStatus.note.queued', 'The recording is saved. Its text isn’t ready yet.'),
             awaitingNote: t('recordingStatus.note.awaitingNote', 'The text of the recording is ready but hasn’t been added yet. Tap Retry to add it.'),
             audioOnly: t('recordingStatus.note.cloudOff', 'Cloud AI is off in Settings. The recording is saved on this phone without text.'),
