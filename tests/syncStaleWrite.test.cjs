@@ -662,3 +662,21 @@ test('a conflicting AI version that cannot be decrypted does not stop the pass',
         assert.equal(a.values.get(`vaulto_last_sync_seq_${USER}`), '20', 'the cursor moves on');
     } finally { await a.close(); }
 });
+
+test('sent AI versions are listed apart from notes, so many of them cannot push a note out', async () => {
+    const a = app();
+    try {
+        await seedVersion(a, 'My summary');
+        // A note's own earlier text is on the list; 300 versions were sent since.
+        const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`v-old-${i}`, [i]]));
+        a.values.set(`vaulto_sync_sent_texts_${USER}`, JSON.stringify({ n1: [Date.parse('2026-12-18T18:00:00.000Z')] }));
+        a.values.set(`vaulto_sync_sent_texts_versions_${USER}`, JSON.stringify(many));
+        a.server.respond = async () => response({});
+        await a.syncService.syncNow('auto');
+        const notes = JSON.parse(a.values.get(`vaulto_sync_sent_texts_${USER}`));
+        assert.deepEqual(Object.keys(notes), ['n1'], 'the notes list is untouched by versions');
+        const versions = JSON.parse(a.values.get(`vaulto_sync_sent_texts_versions_${USER}`));
+        assert.equal(Object.keys(versions).length, 300);
+        assert.deepEqual(versions.v1, [Date.parse('2026-12-18T19:00:00.000Z')]);
+    } finally { await a.close(); }
+});

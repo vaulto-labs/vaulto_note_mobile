@@ -873,11 +873,21 @@ class SyncService {
             // Written down before the request: its reply may never arrive.
             const sentTextsKey = `${SENT_TEXTS_KEY}_${this.currentUserId}`;
             let sentTexts = parseSentTexts(await AsyncStorage.getItem(sentTextsKey).catch(() => null));
-            if (changes.length > 0 || improvementChanges.length > 0) {
-                // Versions too: the server keeps their client_updated_at.
-                sentTexts = withSentTexts(sentTexts, [...changes, ...improvementChanges]);
+            if (changes.length > 0) {
+                sentTexts = withSentTexts(sentTexts, changes);
                 await AsyncStorage.setItem(sentTextsKey, JSON.stringify(sentTexts)).catch((error) => {
                     console.warn('[SyncService] Could not note the texts being sent', error);
+                });
+            }
+            // Versions too (the server keeps their client_updated_at), in a list
+            // of their own: a push of many versions (enabling encryption) must
+            // not push the notes out of the 300 the list keeps.
+            const sentVersionsKey = `${SENT_TEXTS_KEY}_versions_${this.currentUserId}`;
+            let sentVersions = parseSentTexts(await AsyncStorage.getItem(sentVersionsKey).catch(() => null));
+            if (improvementChanges.length > 0) {
+                sentVersions = withSentTexts(sentVersions, improvementChanges);
+                await AsyncStorage.setItem(sentVersionsKey, JSON.stringify(sentVersions)).catch((error) => {
+                    console.warn('[SyncService] Could not note the versions being sent', error);
                 });
             }
 
@@ -1079,7 +1089,7 @@ class SyncService {
                 // device's own earlier text, not an unreadable one.
                 if (serverImprovement && !serverImprovement.deleted && serverImprovement.content_ciphertext &&
                     serverVersion > (local.version ?? 0) && !local.deleted &&
-                    !isOwnSentText(sentTexts, {
+                    !isOwnSentText(sentVersions, {
                         id: serverImprovement.id,
                         content_updated_at: parseServerTime(serverImprovement.updated_at)?.toISOString() ?? null,
                     })) {
