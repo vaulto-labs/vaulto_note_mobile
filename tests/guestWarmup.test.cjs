@@ -32,7 +32,7 @@ function load(file, imports = {}, globals = {}) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const sessionErrors = load('src/utils/sessionErrors.ts');
-const errorMessage = load('src/utils/errorMessage.ts', { './cloudAudioLimit': load('src/utils/cloudAudioLimit.ts') });
+const errorMessage = load('src/utils/errorMessage.ts', { './cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'), './audioRejected': load('src/utils/audioRejected.ts') });
 
 /**
  * The real TranscriptionService with a fake device: `session` decides how the
@@ -93,6 +93,7 @@ function firstRecording({ session = { ms: 200, ok: true }, profile = null, token
         '../utils/guestSession': guestSession,
         '../utils/connectivity': { isDeviceOffline: async () => false },
         '../utils/limitEvents': { onLimitReached: { emit: () => {} } },
+        '../utils/audioRejected': load('src/utils/audioRejected.ts'),
         '../utils/aiLimitState': { clearAiLimit: () => {}, isLlmLimitReason: () => false, markAiLimitReached: () => {} },
         './cloudAIConsent': {
             CloudAIDisabled: class extends Error {},
