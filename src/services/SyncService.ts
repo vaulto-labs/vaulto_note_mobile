@@ -387,6 +387,11 @@ class SyncService {
             await new Promise<void>((resolve) => setTimeout(resolve, 100));
         }
         if (this.isSyncing) {
+            // The pass asked for (a full pull after unlock, say) still has to
+            // run: one more pass once the running one ends. Not for a pull-only
+            // call (a migration preflight): the follow-up is a regular pass that
+            // uploads, which such a caller must never cause (as in syncNow).
+            if (uploadLocalChanges) this.followUpRequested = true;
             if (throwOnError) throw syncError('sync_timeout', 'SyncTimeoutError');
             console.warn('[SyncService] Timed out waiting for the previous sync operation.');
             return;
