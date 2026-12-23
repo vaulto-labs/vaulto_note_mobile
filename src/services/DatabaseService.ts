@@ -12,7 +12,7 @@ import type { ImprovementSyncMeta, NoteSyncMeta } from './syncSelection';
 import { AudioService } from './AudioService';
 import { sanitizeStepLabel } from '../i18n/variantLabels';
 import { compareByContentDateDesc } from '../utils/contentDate';
-import { clearPendingTranscriptions, movePendingTranscriptions } from './pendingTranscriptions';
+import { clearPendingTranscriptions, movePendingTranscriptions, removePendingTranscriptionsForNotes } from './pendingTranscriptions';
 import { clearMeetingPartials } from './meetingPartialStore';
 import { startupMark, startupMarked } from '../utils/startupTrace';
 import { repairsForUnlinkedAudio } from '../utils/noteAudioLink';
@@ -2030,6 +2030,11 @@ export const migrateGuestData = async (fromUserId: string, toUserId: string): Pr
 export const TRASH_RETENTION_DAYS = 30;
 
 export interface TrashedRecording {
+    /**
+     * The recording's own id (absent in entries from older versions): it comes
+     * back with it, so its transcription queue entry and Idempotency-Key still match.
+     */
+    id?: string;
     file_path: string;
     duration: number;
     transcription?: string;
@@ -2119,6 +2124,11 @@ export const purgeTrash = async (
     for (const entry of doomed) {
         await purgeAudioFiles(trashAudioPaths(entry), 'trash');
         await removeTrashEntry(userId, entry.id);
+    }
+    // Recordings that waited for text in those notes are gone for good: so are their queue entries.
+    if (doomed.length) {
+        const parts = await removePendingTranscriptionsForNotes(userId, doomed.map((entry) => entry.id)).catch(() => [] as string[]);
+        for (const path of parts) await AudioService.deleteAudioFile(path).catch(() => undefined);
     }
     if (cutoff !== null) {
         // Rows that no longer decrypt never appear above; drop them once expired.

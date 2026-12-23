@@ -30,6 +30,8 @@ import { canReuseLocalRead, type LocalReadState } from '../utils/localReadReuse'
 import { reuseUnchangedNotes } from '../utils/stableNotes';
 import { useAuth } from './useAuth';
 import { generateUUID } from '../utils/uuid';
+import { restoredRecordingIds } from '../utils/pendingQueueLink';
+import { movePendingTranscriptionsToRestoredNote } from '../services/pendingTranscriptions';
 import { syncService } from '../services/SyncService';
 import { AudioService } from '../services/AudioService';
 import { drawingWordsIn, hasMeaningfulRichContent, richContentToMarkdown, richContentToPlainText } from '../utils/richContent';
@@ -883,6 +885,7 @@ export const useNotes = () => {
             audio_file_path: existing.audio_file_path ?? null,
             audio_duration: existing.audio_duration ?? null,
             recordings: recordings.map((recording) => ({
+                id: recording.id,
                 file_path: recording.file_path,
                 duration: recording.duration,
                 transcription: recording.transcription,
@@ -1504,10 +1507,15 @@ export const useNotes = () => {
                     content_updated_at: entry.content_updated_at,
                 },
             });
-            // Every recording gets its row back, so it shows in the recordings list.
-            for (const recording of entry.recordings) {
+            // Every recording gets its row back, so it shows in the recordings list,
+            // under its own id where the trash kept it (older entries: a new one).
+            const recordingIds = await restoredRecordingIds(entry.recordings, generateUUID);
+            for (const [index, recording] of entry.recordings.entries()) {
+                const recordingId = recordingIds[index];
+                // A row left behind under the old note (its delete failed) must not keep it there.
+                if (recording.id === recordingId) await deleteVoiceRecordingLocal(userId, recordingId, { keepFile: true });
                 await saveVoiceRecordingLocal(userId, {
-                    id: await generateUUID(),
+                    id: recordingId,
                     note_id: restored.id,
                     file_path: recording.file_path,
                     duration: recording.duration,
@@ -1527,6 +1535,14 @@ export const useNotes = () => {
                 if (version.is_active) activeId = created.id;
             }
             if (activeId) await setActiveVariant(restored.id, activeId);
+            // A recording that waited for text, or a transcript already received
+            // for it, follows the note: transcribed or inserted as before the trash.
+            await movePendingTranscriptionsToRestoredNote(userId, {
+                oldNoteId: entry.id,
+                newNoteId: restored.id,
+                trashed: entry.recordings.map((recording) => ({ id: recording.id, hasText: !!recording.transcription?.trim() })),
+                restoredIds: recordingIds,
+            }).catch((error) => console.warn('[useNotes] Could not move pending transcriptions to the restored note', error));
             await removeTrashEntry(userId, id);
             await refreshFromLocal();
             return restored.id;
