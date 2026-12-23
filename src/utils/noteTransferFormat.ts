@@ -37,9 +37,11 @@ export const noteToMarkdownFile = (title: string, markdown: string, createdAt?: 
 };
 
 // An audio card as richContentToMarkdown writes it ("![audio](<stored path>)"),
-// and a recording still being processed (no file yet).
-const AUDIO_LINK = /!\[audio\]\(([^)\n]*)\)/gi;
-const PROCESSING_LINK = /!\[processing\]\([^)\n]*\)/gi;
+// and a recording still being processed (no file yet). The path is written as
+// stored, so it may hold balanced brackets: a shared file keeps its own name
+// ("WhatsApp Audio (1).opus").
+const AUDIO_LINK = /!\[audio\]\(((?:[^()\n]|\([^()\n]*\))*)\)/gi;
+const PROCESSING_LINK = /!\[processing\]\((?:[^()\n]|\([^()\n]*\))*\)/gi;
 
 /**
  * Rewrites the audio links of each line; a line that held only links and is

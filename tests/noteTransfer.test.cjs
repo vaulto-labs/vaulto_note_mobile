@@ -165,6 +165,14 @@ test('exported text never carries a device path: recordings link to their archiv
     assert.strictEqual(f.rewriteExportAudioLinks('Listen ![audio](/data/a.m4a) here'), 'Listen  here');
     assert.strictEqual(f.rewriteExportAudioLinks('a\n\n\nb'), 'a\n\n\nb');
     assert.strictEqual(f.rewriteExportAudioLinks(''), '');
+    // A shared file keeps its own name, brackets included: the whole path goes, nothing is left behind.
+    const shared = 'Voice\n\n![audio](file:///data/user/0/com.vaultonotemobile/files/incoming/WhatsApp Audio (1).opus)\n\nend';
+    assert.strictEqual(f.rewriteExportAudioLinks(shared), 'Voice\n\nend');
+    assert.strictEqual(
+        f.rewriteExportAudioLinks(shared, [{ path: 'file:///data/user/0/com.vaultonotemobile/files/incoming/WhatsApp Audio (1).opus', entry: 'recordings/Voice.opus' }]),
+        'Voice\n\n![audio](recordings/Voice.opus)\n\nend',
+    );
+    assert.strictEqual(f.parseTextNote('# M\n\n![audio](/data/incoming/A (2).m4a)\n\nx', 'M.md').content, 'x');
 });
 
 test('import takes text only: audio cards of old (device path) and new (archive entry) exports are dropped', () => {
