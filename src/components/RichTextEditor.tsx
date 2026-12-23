@@ -50,6 +50,7 @@ import {
     stripTransientAudioEmbedState,
 } from '../utils/audioEmbeds';
 import { tiptapDocumentToMarkdown } from '../utils/tiptapMarkdownAdapter';
+import { EDITOR_LOAD_ANSWER_MS, editorLoadCheckDelay, editorLoadStep } from '../utils/editorLoad';
 import {
     editorTextCoversPrimer,
     primerHandoffWait,
@@ -1174,6 +1175,15 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // report of it is stale, not an edit.
     const htmlBeforeProgrammaticRef = useRef<string | null>(null);
     const pendingFlushTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const loadCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const unmountedRef = useRef(false);
+    useEffect(() => {
+        unmountedRef.current = false;
+        return () => {
+            unmountedRef.current = true;
+            if (loadCheckTimerRef.current) clearTimeout(loadCheckTimerRef.current);
+        };
+    }, []);
     const lastFocusedRef = useRef(false);
     const editorApi = editor as typeof editor & {
         setPlaceholder?: (value: string) => void;
@@ -1263,23 +1273,51 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         // When Tiptap's rendering equals what the editor already reported, no
         // new content report arrives to clear the pending load; every later
         // edit was then dropped as "still loading" (not saved, not undoable).
-        // Confirm the rendering directly instead.
-        setTimeout(() => {
+        // Confirm the rendering directly instead, and send the text again if
+        // the page never got it (see editorLoad.ts).
+        followProgrammaticLoad(nextHtml);
+    };
+
+    const followProgrammaticLoad = (nextHtml: string, attempt = 0) => {
+        if (loadCheckTimerRef.current) {
+            clearTimeout(loadCheckTimerRef.current);
+            loadCheckTimerRef.current = null;
+        }
+        const delay = editorLoadCheckDelay(attempt);
+        if (delay === null) {
+            console.warn('[RichTextEditor] The editor page never confirmed a loaded text');
+            return;
+        }
+        loadCheckTimerRef.current = setTimeout(async () => {
+            loadCheckTimerRef.current = null;
             if (pendingProgrammaticHtmlRef.current !== nextHtml) {
                 return;
             }
-            void editor.getHTML().then((html) => {
-                const renderedHtml = normalizeEditorHtml(html);
-                if (
-                    pendingProgrammaticHtmlRef.current === nextHtml
-                    && isEditorRenderingOf(nextHtml, renderedHtml)
-                ) {
-                    pendingProgrammaticHtmlRef.current = null;
-                    lastHtmlRef.current = renderedHtml;
-                    latestHtmlRef.current = renderedHtml;
-                }
-            }).catch(() => undefined);
-        }, 250);
+            const html = await Promise.race([
+                editor.getHTML().catch(() => undefined),
+                new Promise<undefined>((resolve) => { setTimeout(() => resolve(undefined), EDITOR_LOAD_ANSWER_MS); }),
+            ]);
+            // Another load took over (it has its own check), or the screen closed.
+            if (pendingProgrammaticHtmlRef.current !== nextHtml || loadCheckTimerRef.current || unmountedRef.current) {
+                return;
+            }
+            const shown = typeof html === 'string' ? normalizeEditorHtml(html) : undefined;
+            const step = editorLoadStep({ loaded: nextHtml, before: htmlBeforeProgrammaticRef.current, shown });
+            if (step === 'landed' && shown !== undefined) {
+                pendingProgrammaticHtmlRef.current = null;
+                lastHtmlRef.current = shown;
+                latestHtmlRef.current = shown;
+                return;
+            }
+            if (step === 'edited') {
+                return;
+            }
+            if (step === 'resend') {
+                console.warn(`[RichTextEditor] The editor page missed a loaded text; sent again (check ${attempt + 1})`);
+                editor.setContent(nextHtml);
+            }
+            followProgrammaticLoad(nextHtml, attempt + 1);
+        }, delay);
     };
 
     const flushPendingContent = async (): Promise<string> => {
@@ -1316,6 +1354,15 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         if (editorReportIsStale(nextHtml)) {
             return lastHtmlRef.current;
         }
+        if (
+            pendingProgrammaticHtmlRef.current !== null
+            && nextHtml === htmlBeforeProgrammaticRef.current
+            && !isEditorRenderingOf(pendingProgrammaticHtmlRef.current, nextHtml)
+        ) {
+            // The page does not show the loaded text yet. The note is that text:
+            // answering with the old page saved a transcript as an empty note.
+            return pendingProgrammaticHtmlRef.current;
+        }
         latestHtmlRef.current = nextHtml;
 
         if (pendingFlushTimeoutRef.current) {
@@ -1324,13 +1371,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
 
         if (pendingProgrammaticHtmlRef.current !== null) {
-            if (
-                isEditorRenderingOf(pendingProgrammaticHtmlRef.current, nextHtml)
-                || nextHtml === htmlBeforeProgrammaticRef.current
-            ) {
-                if (nextHtml !== htmlBeforeProgrammaticRef.current) {
-                    pendingProgrammaticHtmlRef.current = null;
-                }
+            if (isEditorRenderingOf(pendingProgrammaticHtmlRef.current, nextHtml)) {
+                pendingProgrammaticHtmlRef.current = null;
                 lastHtmlRef.current = nextHtml;
                 return nextHtml;
             }
@@ -1672,11 +1714,16 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             return;
         }
 
-        const flushPendingHtml = async (forceRead: boolean = false) => {
+        const flushPendingHtml = async () => {
             let nextHtml = latestHtmlRef.current;
 
-            if (forceRead) {
+            // Exactly the text from before the last load: a late report rather
+            // than an edit (a transcript "vanished" and came back). Ask the page.
+            if (nextHtml === htmlBeforeProgrammaticRef.current && nextHtml !== lastHtmlRef.current) {
                 nextHtml = normalizeEditorHtml(await editor.getHTML());
+                if (pendingProgrammaticHtmlRef.current !== null || unmountedRef.current) {
+                    return;
+                }
                 latestHtmlRef.current = nextHtml;
             }
 
@@ -1693,7 +1740,10 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             reportEdit(nextHtml);
         };
 
-        if (!editorState.isReady || typeof currentEditorHtml !== 'string') {
+        // Until the page reports for the first time currentEditorHtml is the text
+        // it is expected to show: taking that for a report confirmed a loaded
+        // text the page never got.
+        if (!editorHtml || typeof currentEditorHtml !== 'string') {
             return;
         }
 
@@ -1701,12 +1751,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         if (editorReportIsStale(normalizedEditorHtml)) {
             return;
         }
-        latestHtmlRef.current = normalizedEditorHtml;
         if (pendingProgrammaticHtmlRef.current !== null) {
             // Tiptap's rendering of what it was given, not an edit.
             if (isEditorRenderingOf(pendingProgrammaticHtmlRef.current, normalizedEditorHtml)) {
                 pendingProgrammaticHtmlRef.current = null;
                 lastHtmlRef.current = normalizedEditorHtml;
+                latestHtmlRef.current = normalizedEditorHtml;
                 return;
             }
             // A late report of the text shown before the load.
@@ -1717,6 +1767,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             // neither saved nor undoable.
             pendingProgrammaticHtmlRef.current = null;
         }
+        latestHtmlRef.current = normalizedEditorHtml;
 
         if (normalizedEditorHtml === lastHtmlRef.current) {
             return;
