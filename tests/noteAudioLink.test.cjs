@@ -90,3 +90,18 @@ test('of several lost recordings the one with the note length, else the earliest
     assert.equal(recordingForNoteAudio(rows, { audio_file_path: 'file:///n.wav', audio_duration: 4.2 }, present)?.id, 'late');
     assert.equal(recordingForNoteAudio(rows, { audio_file_path: 'file:///n.wav', audio_duration: 0 }, present)?.id, 'early');
 });
+
+test('a lost recording of another length never takes the note audio', () => {
+    const present = onDisk('file:///n.wav');
+    const note = { audio_file_path: 'file:///n.wav', audio_duration: 60 };
+    // The note's own recording was deleted, a second (shorter) one lost its file.
+    assert.equal(recordingForNoteAudio([{ id: 'b', file_path: 'file:///b.wav', duration: 12 }], note, present), null);
+    // Close enough (rounding, container overhead) still matches; an unknown length too.
+    assert.equal(recordingForNoteAudio([{ id: 'a', file_path: 'file:///a.wav', duration: 61.5 }], note, present)?.id, 'a');
+    assert.equal(recordingForNoteAudio([{ id: 'a', file_path: 'file:///a.wav', duration: 0 }], note, present)?.id, 'a');
+    // Of two lost ones only the one of the note's length.
+    assert.equal(recordingForNoteAudio([
+        { id: 'short', file_path: 'file:///s.wav', duration: 5, created_at: '2026-12-23T09:00:00Z' },
+        { id: 'main', file_path: 'file:///m.wav', duration: 59, created_at: '2026-12-23T10:00:00Z' },
+    ], note, present)?.id, 'main');
+});
