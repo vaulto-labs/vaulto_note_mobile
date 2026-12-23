@@ -254,6 +254,30 @@ test('a lost reply and more typing leave no conflict copy of this device\'s own 
     } finally { await a.close(); }
 });
 
+test('a stale timestamp conflict (another device\'s clock ahead) is retried, not stuck dirty', async () => {
+    const a = app();
+    try {
+        // Pulled from a device whose clock runs ahead, then edited here: the
+        // local stamp is older than the server's, the version is current.
+        await a.db.saveNoteLocal(USER, { id: 'n1', title: '', content: 'Edited here', version: 3, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        a.server.respond = async () => response({
+            conflicts: [{ id: 'n1', error: 'stale_timestamp', server_updated_at: '2026-12-18T19:10:00+00:00', client_updated_at: '2026-12-18T19:00:00+00:00' }],
+        });
+        await a.syncService.syncNow('auto');
+        const stored = await a.note('n1');
+        assert.equal(stored.content, 'Edited here');
+        assert.equal(stored.dirty, true);
+        assert.equal(stored.version, 3, 'the base version did not move');
+        assert.deepEqual(await otherNotes(a), [], 'nothing from another device to keep');
+
+        a.server.respond = async () => response({ updated: [serverNote('n1', 4, 'Edited here')] });
+        await a.syncService.syncNow('auto');
+        const retry = a.server.requests[1].changes.find((c) => c.id === 'n1');
+        assert.ok(retry.client_updated_at > '2026-12-18T19:10:00.000Z', 'the retry must pass the server replay guard');
+        assert.equal(retry.base_version, 3);
+    } finally { await a.close(); }
+});
+
 test('a conflicting server text that cannot be decrypted does not stop the pass', async () => {
     const a = app();
     try {
