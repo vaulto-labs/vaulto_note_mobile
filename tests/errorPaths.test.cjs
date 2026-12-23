@@ -46,6 +46,12 @@ test('statuses of our own services map to calm copy, never the body', () => {
     assert.doesNotMatch(custom, /[{}]/);
     assert.match(getErrorMessage('API error: 415 - <html><body>Unsupported</body></html>'), /refused the request\. Check .*Retry\.$/);
     assert.match(getErrorMessage('API error: 422 - '), /refused the request\. Check .*Retry\.$/);
+    // A provider quoting the key back: the key never reaches the screen.
+    const quoted = getErrorMessage('API error: 400 - {"error":{"message":"Invalid key sk-proj-AbCdEf1234567890xyz for model whisper-1"}}');
+    assert.doesNotMatch(quoted, /AbCdEf1234567890/);
+    assert.match(quoted, /whisper-1/);
+    assert.doesNotMatch(getErrorMessage('API error: 400 - token Bearer abc.def.ghi rejected'), /abc\.def/);
+    assert.doesNotMatch(getErrorMessage('API error: 400 - bad 0123456789abcdef0123456789abcdef99'), /0123456789abcdef0123/);
     assert.match(getErrorMessage('Session expired. Please sign in again.'), /Sign in again to continue/);
     assert.match(getErrorMessage(new Error('LLM returned empty response')), /sent back nothing/);
     assert.match(describeServerStatus(503), /temporarily unavailable/);

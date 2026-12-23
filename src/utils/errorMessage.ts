@@ -280,6 +280,11 @@ const providerDetail = (body: string): string => {
         // Not JSON: an HTML page says nothing useful; short plain text does.
         if (/^</.test(text)) text = '';
     }
+    // Some providers quote the key or a token back: never show anything key-like.
+    text = text
+        .replace(/\b(?:sk|pk|rk|gsk|xai|key|api[_-]?key)[-_][A-Za-z0-9_\-*.]{6,}/gi, '…')
+        .replace(/\bBearer\s+\S+/gi, 'Bearer …')
+        .replace(/[A-Za-z0-9_\-]{32,}/g, '…');
     return text.length > 160 ? `${text.slice(0, 157)}…` : text;
 };
 
