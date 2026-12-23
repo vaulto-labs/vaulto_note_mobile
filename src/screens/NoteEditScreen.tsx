@@ -8552,11 +8552,14 @@ export const NoteEditScreen = () => {
 
         // 3. Update DB state if no recordings left
         if (remaining.length === 0 && localNoteId) {
-            await updateNote(localNoteId, {
-                has_audio: false,
-                audio_file_path: '',
-                audio_duration: 0,
-            });
+            // The last row is not always the note's audio: audio synced from
+            // another phone has no row, so deleting a recording made here
+            // must not clear it (has_audio=false drops it on the server too).
+            const note = userId ? await getNoteById(userId, localNoteId).catch(() => null) : null;
+            const nextAudio = note
+                ? noteAudioAfterRecordingDeleted(note, path, [])
+                : { has_audio: false, audio_file_path: '', audio_duration: 0 };
+            if (nextAudio) await updateNote(localNoteId, nextAudio);
 
             // 4. Auto-delete check (Deferred to handleBack)
             const latestContent = currentContentRef.current;

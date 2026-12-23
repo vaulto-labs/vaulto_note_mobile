@@ -96,3 +96,12 @@ test('a note without audio of its own takes the latest recording left', () => {
         has_audio: true, audio_file_path: 'file:///data/audio/a.enc', audio_duration: 0,
     });
 });
+
+test('deleting the last recording made here keeps audio synced from another phone (it has no row)', () => {
+    const synced = { audio_file_path: 'file:///data/audio/downloaded.enc', audio_remote: 1 };
+    assert.equal(noteAudioAfterRecordingDeleted(synced, 'file:///data/audio/b.enc', []), null);
+    assert.equal(noteAudioAfterRecordingDeleted({ audio_file_path: '', audio_remote: 1 }, 'file:///data/audio/b.enc', []), null);
+    assert.deepEqual(noteAudioAfterRecordingDeleted({ audio_file_path: '', audio_remote: 0 }, 'file:///data/audio/b.enc', []), {
+        has_audio: false, audio_file_path: '', audio_duration: 0,
+    });
+});
