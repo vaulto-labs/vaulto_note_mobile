@@ -10,7 +10,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const build = '../.test-build/pendingRetry';
-const { AUDIO_UNREADABLE, isAudioRejected } = require(`${build}/audioRejected.js`);
+const { AUDIO_UNREADABLE, CUSTOM_PROVIDER_REFUSED, isAudioRejected } = require(`${build}/audioRejected.js`);
 const { classifyAttempt, isBackgroundRetryable, retriedOnNoteOpen } = require(`${build}/pendingRetryPlan.js`);
 const { recordingFailureFor, recordingStatusOf, isRecordingFailure } = require(`${build}/recordingStatus.js`);
 
@@ -21,12 +21,25 @@ test('the gateway refusing the audio itself is permanent', () => {
     assert.equal(isAudioRejected(failed({ httpStatus: 422, errorCode: 'invalid_audio', error: 'Transcription request failed (422)' })), true);
     assert.equal(isAudioRejected(failed({ httpStatus: 422, errorCode: 'audio_duration_mismatch', error: 'Transcription request failed (422)' })), true);
     assert.equal(isAudioRejected(failed({ error: AUDIO_UNREADABLE, httpStatus: 422 })), true);
-    // A bad request or a format the provider does not take, our server or a custom one.
+    // A bad request or a format the provider does not take, from our gateway.
     assert.equal(isAudioRejected(failed({ httpStatus: 400, error: 'Transcription request failed (400)' })), true);
     assert.equal(isAudioRejected(failed({ httpStatus: 415, error: 'Transcription request failed (415)' })), true);
-    assert.equal(isAudioRejected(failed({ error: 'API error: 400 - {"error":{"message":"Invalid file format."}}' })), true);
     // An empty file on the phone: nothing to send, ever.
     assert.equal(isAudioRejected(failed({ error: AUDIO_UNREADABLE, errorCode: 'audio_empty' })), true);
+});
+
+test('a custom (own-key) provider refusing the request is a plain failure, not rejected', () => {
+    // Usually a wrong key, model or address: the user fixes Settings and retries;
+    // opening the note tries it again (failure 'error').
+    for (const status of [400, 415, 422]) {
+        assert.equal(isAudioRejected(failed({ error: `API error: ${status} - {"error":{"message":"Invalid model"}}`, errorCode: CUSTOM_PROVIDER_REFUSED })), false, `${status}`);
+        // Also without the code (an older or thrown result) and even with a status.
+        assert.equal(isAudioRejected(failed({ error: `API error: ${status} - bad request` })), false, `${status} plain`);
+        assert.equal(isAudioRejected(failed({ error: `API error: ${status} - x`, httpStatus: status, errorCode: CUSTOM_PROVIDER_REFUSED })), false, `${status} status`);
+    }
+    const base = { offline: false, networkError: false, limitOrAuth: false, modelRequired: false };
+    assert.equal(recordingFailureFor({ ...base, rejected: isAudioRejected(failed({ error: 'API error: 400 - x', errorCode: CUSTOM_PROVIDER_REFUSED })) }), 'error');
+    assert.equal(retriedOnNoteOpen({ failure: 'error', transcriptKept: false, recordingHasText: false }), true);
 });
 
 test('transient failures, limits and the other refusals are not', () => {

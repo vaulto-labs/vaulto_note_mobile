@@ -39,6 +39,13 @@ test('statuses of our own services map to calm copy, never the body', () => {
     assert.match(getErrorMessage(new Error('Transcription request failed (422)')), /Something went wrong/);
     // A file the server cannot read as audio says so, not "try again later".
     assert.match(getErrorMessage('audio_unreadable'), /can’t be read as audio/);
+    // A custom (own-key) provider's 400: points at Settings, keeps the provider's reason, no raw JSON.
+    const custom = getErrorMessage('API error: 400 - {"error":{"message":"Invalid model name","type":"invalid_request_error"}}');
+    assert.match(custom, /AI provider refused the request.*API key, model and server address.*Retry/);
+    assert.match(custom, /\(Invalid model name\)$/);
+    assert.doesNotMatch(custom, /[{}]/);
+    assert.match(getErrorMessage('API error: 415 - <html><body>Unsupported</body></html>'), /refused the request\. Check .*Retry\.$/);
+    assert.match(getErrorMessage('API error: 422 - '), /refused the request\. Check .*Retry\.$/);
     assert.match(getErrorMessage('Session expired. Please sign in again.'), /Sign in again to continue/);
     assert.match(getErrorMessage(new Error('LLM returned empty response')), /sent back nothing/);
     assert.match(describeServerStatus(503), /temporarily unavailable/);
