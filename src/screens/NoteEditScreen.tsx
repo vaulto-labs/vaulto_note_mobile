@@ -8827,7 +8827,8 @@ export const NoteEditScreen = () => {
     [pendingForUser, localNoteId, voiceRecordings]);
     const editorNetInfo = useNetInfo();
     const editorOffline = editorNetInfo.isConnected === false;
-    const [speechModel, setSpeechModel] = useState({ ready: false, activeNow: false });
+    // onDeviceOnly: "Transcribe on this phone" is on, so the cloud is never asked.
+    const [speechModel, setSpeechModel] = useState({ ready: false, activeNow: false, onDeviceOnly: false });
     const hasPendingHere = pendingHere.length > 0;
     useEffect(() => {
         if (!hasPendingHere || !LOCAL_WHISPER_ENABLED) return undefined;
@@ -8835,7 +8836,8 @@ export const NoteEditScreen = () => {
         void Promise.all([
             getLocalWhisperModelStatus().then((status) => !!status.isDownloaded).catch(() => false),
             isOnDeviceTranscriptionActive().catch(() => false),
-        ]).then(([ready, activeNow]) => { if (active) setSpeechModel({ ready, activeNow }); });
+            getOnDeviceTranscription().catch(() => false),
+        ]).then(([ready, activeNow, onDeviceOnly]) => { if (active) setSpeechModel({ ready, activeNow, onDeviceOnly }); });
         return () => { active = false; };
     }, [hasPendingHere, editorOffline, showLocalWhisperModal]);
     // "Cloud AI" in Settings, read again whenever the note is shown (it is
@@ -8915,9 +8917,10 @@ export const NoteEditScreen = () => {
                 // Refused for its audio: not tried again on its own, so said why.
                 ? t('recordingStatus.note.rejected', 'Couldn’t transcribe: this file can’t be read as audio. The recording is kept on this phone; it isn’t sent again unless you tap Retry.')
                 : t('recordingStatus.note.failed', 'Couldn’t transcribe. The recording is saved on this phone; nothing is lost.'),
-            needsModel: isProtected
+            // Protected, or "Transcribe on this phone" on without the model: the phone
+            // only. Otherwise only a file too long for the cloud waits for the model.
+            needsModel: isProtected || speechModel.onDeviceOnly
                 ? t('recordingStatus.note.needsModel', 'The recording is saved. This note is transcribed only on this phone: download the speech model to get its text.')
-                // Not protected: only a file too long for the cloud waits for the model.
                 : t('recordingStatus.note.tooLongForCloud', 'The recording is saved. It is too long for cloud transcription (over 30 minutes or 25 MB): download the speech model to transcribe it on this phone.'),
             queued: t('recordingStatus.note.queued', 'The recording is saved. Its text isn’t ready yet.'),
             awaitingNote: t('recordingStatus.note.awaitingNote', 'The text of the recording is ready but hasn’t been added yet. Tap Retry to add it.'),
@@ -9109,6 +9112,7 @@ export const NoteEditScreen = () => {
         pendingBannerStatus,
         speechModel.ready,
         speechModel.activeNow,
+        speechModel.onDeviceOnly,
         editorOffline,
     ]);
 
