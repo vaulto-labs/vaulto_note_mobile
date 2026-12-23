@@ -245,7 +245,7 @@ import { appAlert } from '../components/AppAlert';
 import { showMicPermissionDenied } from '../utils/micPermission';
 import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionErrors';
 import { isUsageLimitError } from '../utils/usageLimitError';
-import { linkRecordingAsNoteAudio } from '../utils/noteAudioLink';
+import { linkRecordingAsNoteAudio, noteAudioAfterRecordingDeleted } from '../utils/noteAudioLink';
 
 // Chips stay 40dp tall to keep the row compact; the slop makes the target 48dp.
 
@@ -8565,12 +8565,16 @@ export const NoteEditScreen = () => {
                 console.log('[AutoClean] Note came empty after deleting last audio. Will be auto-deleted on exit if left empty.');
             }
         } else {
-            if (localNoteId) {
-                await updateNote(localNoteId, {
-                    audio_file_path: '',
-                    audio_duration: 0,
-                    has_audio: true,
-                });
+            if (localNoteId && userId) {
+                // Only clearing the path left audio_remote set, so the sync
+                // downloaded the deleted recording back (utils/noteAudioLink).
+                const note = await getNoteById(userId, localNoteId).catch(() => null);
+                const present: VoiceRecording[] = [];
+                for (const recording of remaining) {
+                    if (await AudioService.getFileSize(recording.file_path).catch(() => 0) > 0) present.push(recording);
+                }
+                const nextAudio = noteAudioAfterRecordingDeleted(note, path, present);
+                if (nextAudio) await updateNote(localNoteId, nextAudio);
             }
             const latestContent = currentContentRef.current;
             updateHistory(title, latestContent);
