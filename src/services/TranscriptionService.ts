@@ -5,7 +5,7 @@ import { authorizeVaultoAIRequest, CloudAIDisabled, CloudAIProviderUnavailable, 
 import axios from 'axios';
 import * as FileSystem from 'expo-file-system/legacy';
 import { File as ExpoFile } from 'expo-file-system';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { API_URL } from '../utils/env';
 import {
     storage,
@@ -39,7 +39,7 @@ import { clearAiLimit, isLlmLimitReason, markAiLimitReached } from '../utils/aiL
 import { cleanChecklistMarkdown } from '../utils/checklistCleanup';
 import { AUDIO_TOO_LONG_FOR_CLOUD, exceedsCloudAudioLimit, isTooLongForCloud } from '../utils/cloudAudioLimit';
 import { AUDIO_UNREADABLE } from '../utils/audioRejected';
-import { isServerUnavailable } from '../utils/transportFailure';
+import { cloudRetryPause, isServerUnavailable, pauseBeforeCloudRetry } from '../utils/transportFailure';
 
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000; // 2 seconds
@@ -800,7 +800,29 @@ async function transcribeAudioOnce(
         // A downloaded model handles exhausted minutes or a lost connection.
         // Keep the cloud preference for the next request after reconnection.
         const localReady = await localReadyForFallback();
-        const cloud = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, idempotencyKey: options.idempotencyKey, vocabulary, onSent: options.onSent, durationSeconds: options.durationSeconds });
+        // One key for both tries: the gateway answers a repeat from its record
+        // (or "still running"), so a second try never charges twice.
+        const idempotencyKey = options.idempotencyKey || await generateUUID();
+        const send = async () => {
+            const attempt: BackendAttempt = { sizeBytes: 0, transient: false };
+            const started = Date.now();
+            const result = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, idempotencyKey, vocabulary, onSent: options.onSent, durationSeconds: options.durationSeconds, attempt });
+            return { result, attempt, elapsedMs: Date.now() - started };
+        };
+        const first = await send();
+        let cloud = first.result;
+        // The gateway restarting (a deploy) is gone in a few seconds: one more
+        // try before the phone's slow model or the background queue. Not for the
+        // queue's own runs (it tries again on its own schedule), nor when the app
+        // is in the background or the phone is offline.
+        const pause = cloud.success || options.cloudOnly || options.background
+            ? null
+            : cloudRetryPause({ ...first.attempt, elapsedMs: first.elapsedMs });
+        if (pause !== null && await mayRetryCloudNow()) {
+            console.warn('[Transcription] gateway unavailable; one more try in', pause, 'ms', { status: cloud.httpStatus });
+            await pauseBeforeCloudRetry(pause);
+            if (await mayRetryCloudNow()) cloud = (await send()).result;
+        }
         if (!cloud.success && isTooLongForCloud(cloud)) return tooLongForCloud();
         // The gateway down for a moment (502/503/504) counts as a lost connection.
         if (localReady && (cloud.error === USAGE_LIMIT_REACHED || cloud.errorKind === 'network' || cloud.errorKind === 'cloudOff' || isServerUnavailable(cloud))) {
@@ -1038,10 +1060,17 @@ async function transcribeViaLocalWhisperInner(
 
 const USAGE_LIMIT_REACHED = 'Usage limit reached';
 
+/** What one cloud try learned, for the decision to try once more (utils/transportFailure). */
+type BackendAttempt = { sizeBytes: number; transient: boolean; retryAfter?: string | null };
+
+/** In the foreground and online: a second try now is worth it. */
+const mayRetryCloudNow = async (): Promise<boolean> =>
+    AppState?.currentState === 'active' && !(await isDeviceOffline().catch(() => false));
+
 async function transcribeViaBackend(
     audioUri: string,
     language?: string,
-    options: { announceLimit?: boolean; idempotencyKey?: string; vocabulary?: string[]; onSent?: () => void; durationSeconds?: number } = {},
+    options: { announceLimit?: boolean; idempotencyKey?: string; vocabulary?: string[]; onSent?: () => void; durationSeconds?: number; attempt?: BackendAttempt } = {},
 ): Promise<TranscriptionResult> {
     const vocabulary = options.vocabulary ?? [];
     const idempotencyKey = options.idempotencyKey || await generateUUID();
@@ -1062,6 +1091,7 @@ async function transcribeViaBackend(
                 };
             }
             sizeBytes = fileInfo.size;
+            if (options.attempt) options.attempt.sizeBytes = sizeBytes;
         }
         // The server would refuse it (413) after the whole upload: nothing is sent.
         if (exceedsCloudAudioLimit({ sizeBytes, durationSeconds: options.durationSeconds })) {
@@ -1124,13 +1154,18 @@ async function transcribeViaBackend(
                         // copy for the status (utils/errorMessage).
                         : `Transcription request failed (${response.status})`;
             if (detail) console.warn('[Transcription] backend refused', response.status, detail);
-            return {
+            const failed: TranscriptionResult = {
                 text: '',
                 success: false,
                 error,
                 httpStatus: response.status,
                 ...(code ? { errorCode: code } : {}),
             };
+            if (options.attempt && isServerUnavailable(failed)) {
+                options.attempt.transient = true;
+                options.attempt.retryAfter = response.headers.get('retry-after');
+            }
+            return failed;
         }
 
         const result = await response.json();
@@ -1155,6 +1190,7 @@ async function transcribeViaBackend(
         if (error instanceof CloudAIProviderUnavailable) {
             // Like a lost connection: a downloaded speech model takes over.
             console.warn('[Transcription] cloud AI provider unavailable');
+            if (options.attempt) options.attempt.transient = true;
             return { text: '', success: false, error: error.message, errorKind: 'network' };
         }
         if (isGuestSessionUnavailable(error)) {
@@ -1170,6 +1206,11 @@ async function transcribeViaBackend(
             : error instanceof Error
                 ? error.message
                 : 'Failed to get transcription from server';
+        // A dropped connection or a proxy's page instead of JSON: the gateway
+        // for a moment. A timeout is not (a second try would wait as long).
+        if (options.attempt && !isAbortError(error) && (isNetworkRequestError(error) || isServerUnavailable({ error: message }))) {
+            options.attempt.transient = true;
+        }
         return { text: '', success: false, error: message, ...(isNetworkRequestError(error) ? { errorKind: 'network' as const } : {}) };
     }
 }
