@@ -31,6 +31,7 @@ import type { TimedSegment, TimingSource } from '../utils/phraseTiming';
 import { isDeviceOffline } from '../utils/connectivity';
 import { recordLocalTranscription } from './localSpeechSpeed';
 import { shouldKeepAliveForUpload, withTranscriptionKeepAlive } from './transcriptionForeground';
+import { cloudTranscribeTimeoutMs } from '../utils/transcriptionKeepAlive';
 import { getHeardLanguages, noteHeardSpeech, phoneLocaleTags } from './heardLanguages';
 import { knownLanguages, misheardLanguage, retryLanguage } from '../utils/speechLanguage';
 import { normalizeVocabulary, stripPromptEcho, stripWhisperHallucinations, toWhisperLanguages, vocabularyPrompt } from '../utils/whisperText';
@@ -42,7 +43,6 @@ const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000; // 2 seconds
 const BACKEND_TRANSCRIBE_PATH = '/ai/transcribe';
 const BACKEND_TRANSCRIBE_URL = `${API_URL}${BACKEND_TRANSCRIBE_PATH}`;
-const BACKEND_TRANSCRIBE_TIMEOUT_MS = 90000;
 const BACKEND_PROCESS_NOTE_PATH = '/ai/agent';
 const BACKEND_PROCESS_NOTE_URL = `${API_URL}${BACKEND_PROCESS_NOTE_PATH}`;
 // The agent may chain a checklist pass before the main pass, each with its own
@@ -361,6 +361,7 @@ async function performBackendTranscriptionRequest(
     language?: string,
     prompt?: string,
     onSent?: () => void,
+    sizeBytes?: number,
 ): Promise<Response> {
     // Use fetch for native multipart audio uploads to avoid Axios adapter issues and the shared 30s client timeout.
     return fetchWithTimeout(
@@ -374,7 +375,8 @@ async function performBackendTranscriptionRequest(
             },
             body: buildBackendTranscriptionFormData(audioUri, language, prompt, onSent),
         },
-        BACKEND_TRANSCRIBE_TIMEOUT_MS,
+        // Long files get time for the upload too (a cut-off upload is sent again).
+        cloudTranscribeTimeoutMs(sizeBytes),
     );
 }
 
@@ -384,6 +386,7 @@ async function fetchBackendTranscriptionWithAuth(
     language?: string,
     prompt?: string,
     onSent?: () => void,
+    sizeBytes?: number,
 ): Promise<Response> {
     const authorized = await authorizeBackendCall();
     const { accessToken } = authorized;
@@ -396,6 +399,7 @@ async function fetchBackendTranscriptionWithAuth(
         language,
         prompt,
         onSent,
+        sizeBytes,
     );
 
     // The server switched AI providers after we asked (412, nothing was
@@ -410,6 +414,8 @@ async function fetchBackendTranscriptionWithAuth(
             accessToken,
             language,
             prompt,
+            undefined,
+            sizeBytes,
         );
     }
 
@@ -429,6 +435,8 @@ async function fetchBackendTranscriptionWithAuth(
         refreshedAccessToken,
         language,
         prompt,
+        undefined,
+        sizeBytes,
     );
 }
 
@@ -1028,7 +1036,7 @@ async function transcribeViaBackend(
 
         // A long recording's upload and the server's work take long enough for a
         // backgrounded app to be killed meanwhile.
-        const request = () => fetchBackendTranscriptionWithAuth(audioUri, idempotencyKey, language, vocabularyPrompt(vocabulary), options.onSent);
+        const request = () => fetchBackendTranscriptionWithAuth(audioUri, idempotencyKey, language, vocabularyPrompt(vocabulary), options.onSent, sizeBytes);
         const response = shouldKeepAliveForUpload(sizeBytes)
             ? await withTranscriptionKeepAlive(request)
             : await request();
