@@ -65,3 +65,15 @@ test('a new note: the primer hands its own text over to the new page, never twic
     // Handed to the page that died before it showed it: that text goes in.
     assert.equal(contentForNewPage({ primerHolds: false, unconfirmedHandover: '<p>hello world</p>', snapshot: '<p></p>', latest: '<p>hello</p>' }), '<p>hello world</p>');
 });
+
+test('a page that loaded but is slow to start its editor gets up to 45 s before it is replaced', () => {
+    const { editorReadyExtension, LOADED_PAGE_READY_MS } = require('../.test-build/editor/utils/editorRecovery');
+    assert.equal(LOADED_PAGE_READY_MS, 45_000);
+    // The document never loaded (the renderer did not attach): replaced at once.
+    assert.equal(editorReadyExtension(false, 15_000), 0);
+    // Loaded: waits for the rest of the 45 s, then no longer.
+    assert.equal(editorReadyExtension(true, 15_000), 30_000);
+    assert.equal(editorReadyExtension(true, 25_000), 20_000);
+    assert.equal(editorReadyExtension(true, 45_000), 0);
+    assert.equal(editorReadyExtension(true, 60_000), 0);
+});

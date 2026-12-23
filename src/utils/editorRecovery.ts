@@ -32,6 +32,22 @@ const READY_TIMEOUTS_MS = [15_000, 25_000];
 export const editorReadyTimeout = (generation: number): number =>
     READY_TIMEOUTS_MS[Math.min(Math.max(0, Math.floor(generation)), READY_TIMEOUTS_MS.length - 1)];
 
+/**
+ * A page whose document did load (the WebView's onLoadEnd: its renderer is
+ * alive) but whose editor is slow to start on a loaded phone (seen at ~30 s
+ * on a busy emulator) gets this long in all before it is replaced: a new page
+ * would only start that work over. A renderer that never attached ("start
+ * timeout") never loads the document and is replaced at editorReadyTimeout.
+ */
+export const LOADED_PAGE_READY_MS = 45_000;
+
+/**
+ * When the ready watchdog fires `elapsedMs` after the page was mounted: how
+ * much longer to wait (0: replace it now).
+ */
+export const editorReadyExtension = (documentLoaded: boolean, elapsedMs: number): number =>
+    documentLoaded ? Math.max(0, LOADED_PAGE_READY_MS - Math.max(0, elapsedMs)) : 0;
+
 export type EditorRecoveryState = {
     /** Pages mounted on their own since the editor last worked for a while. */
     automaticRemounts: number;

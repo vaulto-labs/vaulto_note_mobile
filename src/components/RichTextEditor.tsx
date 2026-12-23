@@ -67,6 +67,7 @@ import {
 import { createStyles } from '../theme/createStyles';
 import {
     contentForNewPage,
+    editorReadyExtension,
     editorReadyTimeout,
     editorRecoveryAction,
     type EditorRecoveryCause,
@@ -1370,8 +1371,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         if (pageDownRef.current) {
             // The page is gone or not back yet (it would never answer): the
             // note is what it last held, or a load it did not get to show.
-            const held = pendingProgrammaticHtmlRef.current ?? snapshotHtmlRef.current ?? latestHtmlRef.current;
-            if (held !== lastHtmlRef.current && pendingProgrammaticHtmlRef.current === null) {
+            // A pushed copy is newer than a load it came after (a copy of the
+            // text from before the load is never kept), as in contentForNewPage.
+            const snapshot = snapshotHtmlRef.current;
+            const held = snapshot ?? pendingProgrammaticHtmlRef.current ?? latestHtmlRef.current;
+            if (held !== lastHtmlRef.current && (snapshot !== null || pendingProgrammaticHtmlRef.current === null)) {
                 lastHtmlRef.current = held;
                 reportEdit(held);
             }
@@ -1738,6 +1742,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // The generation whose page said it is ready (-1: none yet).
     const readyGenerationRef = useRef(-1);
     const readyWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // The generation whose document finished loading (-1: none yet).
+    const loadedGenerationRef = useRef(-1);
+    const handlePageLoadEnd = useCallback(() => {
+        loadedGenerationRef.current = pageGenerationRef.current;
+    }, []);
 
     const remountPage = (reason: EditorRecoveryCause | 'manual') => {
         const generation = pageGenerationRef.current + 1;
@@ -1870,19 +1879,28 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // (a page does not load in the background).
     useEffect(() => {
         if (readyGenerationRef.current === pageGeneration) return undefined;
-        const arm = () => {
+        const mountedAt = Date.now();
+        const arm = (delay: number) => {
             readyWatchdogRef.current = setTimeout(() => {
                 readyWatchdogRef.current = null;
                 if (readyGenerationRef.current === pageGeneration || unmountedRef.current) return;
                 if (AppState.currentState !== 'active') {
-                    arm();
+                    arm(editorReadyTimeout(pageGeneration));
+                    return;
+                }
+                // Its document loaded (the renderer is alive), the editor is
+                // just slow on a busy phone: a new page would start over.
+                const more = editorReadyExtension(loadedGenerationRef.current === pageGeneration, Date.now() - mountedAt);
+                if (more > 0) {
+                    console.warn('[RichTextEditor] The editor page loaded but is slow to start; waiting', { generation: pageGeneration, more });
+                    arm(more);
                     return;
                 }
                 console.warn('[RichTextEditor] The editor page did not get ready in time', { generation: pageGeneration });
                 recoverPageRef.current('readyTimeout');
-            }, editorReadyTimeout(pageGeneration));
+            }, delay);
         };
-        arm();
+        arm(editorReadyTimeout(pageGeneration));
         return () => {
             if (readyWatchdogRef.current) {
                 clearTimeout(readyWatchdogRef.current);
@@ -1948,6 +1966,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         // it is expected to show: taking that for a report confirmed a loaded
         // text the page never got.
         if (!editorHtml || typeof currentEditorHtml !== 'string') {
+            return;
+        }
+        // A new page reports the text its source started with until it has been
+        // given the note (restoreIntoNewPage): not an edit. Taken for one, it
+        // was saved over newer text, and a save in that window answered with it.
+        if (pageDownRef.current) {
             return;
         }
 
@@ -2272,6 +2296,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 nestedScrollEnabled
                 overScrollMode="never"
                 style={styles.webview}
+                onLoadEnd={handlePageLoadEnd}
                 onRenderProcessGone={handleRenderProcessGone}
                 onContentProcessDidTerminate={handleRenderProcessGone}
             />
