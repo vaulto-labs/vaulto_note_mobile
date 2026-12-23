@@ -195,3 +195,15 @@ test('voice titles keep numeric time and decimal dots without merging separate s
     assert.equal(deriveTitleFromTranscript('Release v2.0 tomorrow. Send notes.'), 'Release v2.0 tomorrow');
     assert.equal(deriveTitleFromTranscript('Hello!Next step.'), 'Hello');
 });
+
+test('rapid typing: a delayed screen echo must not replace newer WebView text', () => {
+    const { consumeEditorEcho } = require('../.test-build/editor/utils/editHistory');
+    const pending = ['a', 'ab', 'abc'];
+    assert.equal(consumeEditorEcho(pending, 'ab', false), true);
+    assert.deepEqual(pending, ['abc']);
+    assert.equal(consumeEditorEcho(pending, 'abc', false), true);
+    assert.equal(consumeEditorEcho(pending, 'ab', false), false, 'undo is a real load');
+    pending.push('abc');
+    assert.equal(consumeEditorEcho(pending, 'abc', true), false, 'explicit reload wins');
+    assert.deepEqual(pending, []);
+});

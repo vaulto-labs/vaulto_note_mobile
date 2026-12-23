@@ -115,3 +115,14 @@ export const resumeHistoryOnSwitch = (
     history[current.index] = { title: shown.title, content: shown.content };
     return { history, index: current.index };
 };
+
+/** Consume delayed React echoes in order. An explicit load invalidates the queue. */
+export function consumeEditorEcho(pending: string[], value: string, reparse: boolean): boolean {
+    const index = reparse ? -1 : pending.lastIndexOf(value);
+    if (index < 0) {
+        pending.length = 0;
+        return false;
+    }
+    pending.splice(0, index + 1);
+    return true;
+}

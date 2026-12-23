@@ -1,3 +1,4 @@
+import { consumeEditorEcho } from '../utils/editHistory';
 import React, {
     forwardRef,
     memo,
@@ -1157,6 +1158,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         debounceInterval: 80,
     });
 
+    // React can echo a debounced edit after the WebView has moved on.
+    // Never feed that snapshot back through setContent and reset the caret.
+    const pendingEchoes = useRef<string[]>([]);
+    const reportEdit = (html: string) => {
+        pendingEchoes.current = [...pendingEchoes.current.slice(-3), html];
+        onChange(html);
+    };
     const lastExternalContentRef = useRef(initialContent);
     const lastHtmlRef = useRef(initialEditorHtmlRef.current);
     const latestHtmlRef = useRef(initialEditorHtmlRef.current);
@@ -1332,7 +1340,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
         if (nextHtml !== lastHtmlRef.current) {
             lastHtmlRef.current = nextHtml;
-            onChange(nextHtml);
+            reportEdit(nextHtml);
         }
 
         return nextHtml;
@@ -1682,7 +1690,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             }
 
             lastHtmlRef.current = nextHtml;
-            onChange(nextHtml);
+            reportEdit(nextHtml);
         };
 
         if (!editorState.isReady || typeof currentEditorHtml !== 'string') {
@@ -1741,6 +1749,10 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
 
         const reparseChanged = reparseTrigger !== lastReparseTriggerRef.current;
+        if (consumeEditorEcho(pendingEchoes.current, initialContent, reparseChanged)) {
+            lastExternalContentRef.current = initialContent;
+            return;
+        }
         const contentChanged = initialContent !== lastExternalContentRef.current;
         const renderedHtmlChanged = renderedExternalHtml !== lastHtmlRef.current;
 

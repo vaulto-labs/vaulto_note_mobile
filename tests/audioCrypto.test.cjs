@@ -302,7 +302,10 @@ for (const engine of ['atob/btoa', 'JS fallback']) {
     }));
 }
 
-test('base64 codec yields to the event loop on long recordings', async () => {
+test('base64 codec yields to the event loop on long recordings', async (t) => {
+    // Simulate a slow phone even when a fast host finishes within one budget.
+    let elapsed = 0;
+    t.mock.method(Date, 'now', () => elapsed += 2);
     const bytes = new Uint8Array(crypto.randomBytes(4 * 1024 * 1024 + 1));
     let ticks = 0;
     const timer = setInterval(() => { ticks++; }, 1);

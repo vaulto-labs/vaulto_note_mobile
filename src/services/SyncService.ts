@@ -2,6 +2,7 @@ import { AppState, AppStateStatus, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
+import { generateUUID } from '../utils/uuid';
 import * as FileSystem from 'expo-file-system/legacy';
 
 import {
@@ -951,6 +952,26 @@ class SyncService {
                 const serverNote = uniqueIncoming.get(conflict.id);
                 const serverVersion = conflict.server_version ?? serverNote?.version;
                 if (serverVersion == null) continue;
+                // The retry replaces the other device's text. Preserve that
+                // revision first, locally only, without sharing audio paths.
+                if (serverNote && !serverNote.deleted && serverNote.content_ciphertext &&
+                    serverVersion > (local.version ?? 0) && !local.deleted && !local.pending_delete) {
+                    const content = await decryptFromSync(serverNote.content_ciphertext);
+                    const title = serverNote.title ? await decryptFromSync(serverNote.title) : '';
+                    if (content !== (local.content ?? '') || title !== (local.title ?? '')) {
+                        const id = await generateUUID();
+                        const now = new Date().toISOString();
+                        const saved = await saveNoteLocal(this.currentUserId, {
+                            id, title: `↔ ${title || local.title || serverNote.updated_at}`,
+                            content, encrypted_content: await encrypt(content),
+                            created_at: now, updated_at: now, is_active: true,
+                            is_protected: !!local.is_protected || !!serverNote.is_protected,
+                            privacy: local.privacy, storage_scope: 'local_only',
+                            dirty: false, synced: 0, version: 0,
+                        }, { throwOnError: true });
+                        if (!saved) throw new Error('Could not preserve conflicting note');
+                    }
+                }
                 const retryTimestamp = rebasedClientTimestamp(
                     Date.now(),
                     conflict.server_updated_at ?? serverNote?.updated_at,

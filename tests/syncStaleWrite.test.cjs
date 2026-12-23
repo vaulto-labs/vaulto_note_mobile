@@ -213,6 +213,10 @@ test('a version conflict rebase keeps an edit made during the pass', async () =>
         const stored = await a.note('n1');
         assert.equal(stored.content, 'Offline edit, then more typing');
         assert.equal(stored.dirty, true);
+        const copy = (await a.db.getNotesLocal(USER)).find(n => n.id !== 'n1');
+        assert.equal(copy.content, 'Re-encrypted elsewhere');
+        assert.equal(copy.storage_scope, 'local_only');
+        assert.equal(copy.dirty, false);
         assert.equal(stored.version, 7);
         assert.ok(stored.updated_at > '2026-12-18T20:00:00.000Z', 'the retry must pass the server replay guard');
     } finally { await a.close(); }
@@ -420,7 +424,7 @@ test('a pending version that cannot be decrypted is not counted, as it is never 
         await seedSynced(a, 2);
         const good = await encrypt('A version');
         // Damaged (or another key's) ciphertext: the tag check fails.
-        const damaged = good.slice(0, -6) + (good.slice(-6, -5) === 'A' ? 'B' : 'A') + good.slice(-5);
+        const damaged = good.slice(0, -6) + (good.slice(-6, -5) === '0' ? '1' : '0') + good.slice(-5);
         await a.db.saveImprovementLocal(USER, { id: 'bad', note_id: 's0', encrypted_content: damaged, dirty: true, synced: 0 });
         assert.deepEqual(await a.syncService.getSyncStatus(USER), { unsyncedCount: 0 },
             'otherwise an encryption change waiting for nothing unsynced never finishes');
