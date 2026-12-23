@@ -55,6 +55,7 @@ import {
     isDeviceCiphertext,
     encryptAudioBase64ForSync,
     decryptAudioBase64FromSync,
+    AUDIO_NOT_E2EE_ERROR,
 } from '../crypto/encryption';
 import { hasMasterKey, subscribeMasterKey } from '../crypto/e2ee';
 import { storage, hasPendingDecryptSync, clearPendingDecryptSync } from '../utils/storage';
@@ -1363,9 +1364,20 @@ class SyncService {
             await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
         }
 
-        const plainBase64 = target.enc_scheme === 'e2ee'
-            ? await decryptAudioBase64FromSync(payloadBase64)
-            : payloadBase64;
+        let plainBase64: string;
+        try {
+            plainBase64 = target.enc_scheme === 'e2ee'
+                ? await decryptAudioBase64FromSync(payloadBase64)
+                : payloadBase64;
+        } catch (error) {
+            if (getErrorMessage(error) !== AUDIO_NOT_E2EE_ERROR) throw error;
+            // Not this person's recording (no VAE1 frame): downloading it again
+            // every sync would only waste data. As after a 404, it is retried
+            // when the server reports the note's audio again.
+            console.warn(`[SyncService] Audio for note ${note.id} is not end-to-end encrypted; not stored.`);
+            await setNoteAudioSyncState(userId, note.id, { audio_remote: 0 });
+            return;
+        }
 
         if (target.sha256) {
             const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
