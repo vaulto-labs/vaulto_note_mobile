@@ -105,6 +105,16 @@ test('mishearing: Russian written out as Polish or Czech is caught, real text is
     assert.equal(misheardLanguage('Kupiłem kurczaka żeby źle', []), '');
 });
 
+test('a foreign name in a long recording is not a mishearing; a long text in another language still is', () => {
+    const french = 'Nous avons parlé du projet avec toute l’équipe et décidé de continuer la semaine prochaine. '.repeat(40);
+    assert.equal(misheardLanguage(`${french} Monsieur Müller a répondu à Madame Müller.`, ['fr']), '');
+    assert.equal(misheardLanguage(`${french} Dvořák, Kovář et Malmö, Åre.`, ['fr', 'en']), '');
+    const german = 'Wir müssen morgen früh die Verträge prüfen und später mit den Kollegen über die Lösung sprechen. '.repeat(40);
+    assert.equal(misheardLanguage(german, ['fr']), 'de');
+    const polish = 'Kupiłem kurczaka i zadzwoniłem do Andrzeja, żeby wysłać umowę jeszcze przed południem. '.repeat(40);
+    assert.equal(misheardLanguage(polish, ['ru', 'en']), 'pl');
+});
+
 test('retry language: a Slavic mishearing goes back to the person’s Slavic language', () => {
     assert.equal(retryLanguage('pl', ['en', 'ru'], ['en', 'en']), 'ru');
     assert.equal(retryLanguage('cs', ['en', 'uk'], ['uk']), 'uk');
