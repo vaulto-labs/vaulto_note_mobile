@@ -447,19 +447,24 @@ export async function encryptAudioBase64ForSync(plainBase64: string): Promise<st
 const AUDIO_HEAD_CHARS = 24;
 const AUDIO_MIN_BYTES = AUDIO_MAGIC_BYTES.length + AUDIO_NONCE_SIZE + 16;
 
+/** What decryptAudioBase64FromSync rejects a payload without the VAE1 frame with. */
+export const AUDIO_NOT_E2EE_ERROR = 'Audio is not end-to-end encrypted';
+
 /**
- * Decrypts a downloaded audio payload (base64 of the stored bytes) back to the
- * base64 of the plain m4a. Payloads without the VAE1 magic are plaintext audio
- * from a non-encrypted account and pass through unchanged. Invalid base64,
- * a locked vault and a wrong key reject as the synchronous version threw.
+ * Decrypts a downloaded E2EE audio payload (base64 of the stored bytes, server
+ * enc_scheme 'e2ee') back to the base64 of the plain m4a. Only a VAE1 payload
+ * is accepted: this client always uploads E2EE audio framed, so plain audio
+ * here is a blob the server (or someone with its storage) put in place of the
+ * person's recording, and it is rejected rather than played as theirs. Audio
+ * stored without E2EE (enc_scheme 'none', older recordings) is not passed here.
+ * Invalid base64, a locked vault and a wrong key reject as before.
  */
 export async function decryptAudioBase64FromSync(payloadBase64: string): Promise<string> {
-    // Only the header is decoded before we know this is a VAE1 payload; a
-    // plaintext one is still checked in full, as decoding it used to do.
+    // Only the header is decoded before we know this is a VAE1 payload.
     if (base64ShapeByteLength(payloadBase64) < AUDIO_MIN_BYTES
         || !hasAudioMagic(base64HeadToBytes(payloadBase64, AUDIO_HEAD_CHARS))) {
         await checkBase64Async(payloadBase64);
-        return payloadBase64;
+        throw new Error(AUDIO_NOT_E2EE_ERROR);
     }
     const raw = await base64ToBytesAsync(payloadBase64);
     // Same order as before: invalid base64 first, then the key, then the tag.

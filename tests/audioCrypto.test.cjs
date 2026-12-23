@@ -350,16 +350,18 @@ for (const mode of ['noble only', 'native AES-GCM']) {
     });
 }
 
-test('VAE1 decryption keeps the previous outcomes for plaintext, locked, foreign and broken payloads', async () => {
+test('VAE1 decryption rejects plaintext and keeps the previous outcomes for locked, foreign and broken payloads', async () => {
     const masterKey = new Uint8Array(crypto.randomBytes(32));
     const otherKey = new Uint8Array(crypto.randomBytes(32));
     const enc = encryption({ masterKey, native: nativeAes() });
     const locked = encryption({ masterKey: null, native: nativeAes() });
     const plainAudio = audioBase64(100000);
     const shortVae1 = Buffer.from('VAE1' + 'x'.repeat(27)).toString('base64'); // 31 bytes: too short to be VAE1
+    // E2EE audio is always uploaded framed: plain audio in its place was put
+    // there by someone else and is not played as the person's recording.
     for (const payload of [plainAudio, '', shortVae1, audioBase64(10)]) {
-        assert.equal(await enc.decryptAudioBase64FromSync(payload), vae1Reference.decrypt(payload, masterKey));
-        assert.equal(await locked.decryptAudioBase64FromSync(payload), payload, 'plaintext passes through while locked');
+        await assert.rejects(enc.decryptAudioBase64FromSync(payload), { message: 'Audio is not end-to-end encrypted' });
+        await assert.rejects(locked.decryptAudioBase64FromSync(payload), { message: 'Audio is not end-to-end encrypted' });
     }
     for (const size of [10, 100000]) {
         const foreign = vae1Reference.encrypt(audioBase64(size), otherKey, new Uint8Array(crypto.randomBytes(12)));
