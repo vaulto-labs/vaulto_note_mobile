@@ -917,7 +917,8 @@ test('a gateway that is down for a moment (502/503/504, a proxy page) is retried
     assert.equal(isServerUnavailable({ error: 'Transcription request failed (500)', httpStatus: 500 }), false);
     assert.equal(failureOf({ success: false, text: '', error: 'Transcription request failed (500)', httpStatus: 500 }), 'error');
     assert.equal(failureOf({ success: false, text: '', error: 'Transcription request failed (400)', httpStatus: 400 }), 'rejected');
-    assert.equal(failureOf({ success: false, text: '', error: 'API error: 422 - <html>bad gateway</html>' }), 'rejected');
+    // A custom provider's 422 (even with a proxy page) is a setting to fix, not unreadable audio: 'error' (Retry).
+    assert.equal(failureOf({ success: false, text: '', error: 'API error: 422 - <html>bad gateway</html>' }), 'error');
     assert.equal(failureOf({ success: false, text: '', error: 'audio_unreadable', httpStatus: 422, errorCode: 'invalid_audio' }), 'rejected');
     assert.equal(failureOf({ success: false, text: '', error: 'Usage limit reached', httpStatus: 403 }), 'limit');
     assert.equal(isServerUnavailable({ error: 'Bad Gateway', errorKind: 'cloudOff' }), false);
