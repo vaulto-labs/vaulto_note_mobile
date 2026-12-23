@@ -9,6 +9,7 @@ import {
     notesApi,
     Note,
     ServerNote,
+    NoteImprovement,
     ServerImprovement,
     SyncChangeRequest,
     SyncImprovementChangeRequest,
@@ -66,7 +67,7 @@ import {
 import { isOwnSentText, parseSentTexts, withSentTexts } from './sentTexts';
 import { isNetworkError } from '../utils/errorMessage';
 import { breathe } from '../utils/eventLoopBreath';
-import { conflictCopyTitle } from '../utils/conflictCopy';
+import { conflictCopyTitle, parseServerTime } from '../utils/conflictCopy';
 import i18n from 'i18next';
 
 
@@ -617,6 +618,45 @@ class SyncService {
         }
     }
 
+    /**
+     * Keeps another device's version of an AI version, which a retry is about
+     * to replace, as a separate note on this phone only: a version cannot be
+     * kept on the phone alone, and a new one would go up with its note.
+     * Nothing to keep when it says the same, or cannot be read.
+     */
+    private async keepServerImprovement(
+        server: ServerImprovement,
+        local: NoteImprovement,
+        parent: NoteSyncMeta | undefined,
+    ): Promise<void> {
+        if (!this.currentUserId) return;
+        let content: string;
+        let title: string;
+        try {
+            content = await decryptFromSync(server.content_ciphertext);
+            title = server.encrypted_title ? await decryptFromSync(server.encrypted_title) : '';
+        } catch (error) {
+            console.warn(`[SyncService] Could not read the server revision of version ${server.id}; no copy kept`, getErrorMessage(error));
+            return;
+        }
+        if (content === (local.content ?? '') && title === (local.title ?? '')) return;
+        const now = new Date().toISOString();
+        const saved = await saveNoteLocal(this.currentUserId, {
+            id: await generateUUID(),
+            title: conflictCopyTitle({
+                title, localTitle: local.title || local.label, savedAt: server.updated_at,
+                language: i18n.language,
+                translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
+            }),
+            content, encrypted_content: await encrypt(content),
+            created_at: now, updated_at: now, is_active: true,
+            is_protected: !!parent?.is_protected,
+            privacy: parent?.privacy, storage_scope: 'local_only',
+            dirty: false, synced: 0, version: 0,
+        }, { throwOnError: true });
+        if (!saved) throw new Error('Could not preserve conflicting version');
+    }
+
     public async syncNow(
         reason: SyncReason,
         throwOnError = false,
@@ -839,6 +879,17 @@ class SyncService {
                     console.warn('[SyncService] Could not note the texts being sent', error);
                 });
             }
+            // Versions too (the server keeps their client_updated_at), in a list
+            // of their own: a push of many versions (enabling encryption) must
+            // not push the notes out of the 300 the list keeps.
+            const sentVersionsKey = `${SENT_TEXTS_KEY}_versions_${this.currentUserId}`;
+            let sentVersions = parseSentTexts(await AsyncStorage.getItem(sentVersionsKey).catch(() => null));
+            if (improvementChanges.length > 0) {
+                sentVersions = withSentTexts(sentVersions, improvementChanges);
+                await AsyncStorage.setItem(sentVersionsKey, JSON.stringify(sentVersions)).catch((error) => {
+                    console.warn('[SyncService] Could not note the versions being sent', error);
+                });
+            }
 
             const response = await notesApi.sync({
                 changes,
@@ -1040,6 +1091,17 @@ class SyncService {
                 const serverVersion = conflict.server_version ?? serverImprovement?.version
                     ?? (conflict.error === 'stale_timestamp' ? local.version ?? 0 : undefined);
                 if (serverVersion == null) continue;
+                // As for notes: the retry replaces the other device's version,
+                // so keep it first as a note on this phone only. Not this
+                // device's own earlier text, not an unreadable one.
+                if (serverImprovement && !serverImprovement.deleted && serverImprovement.content_ciphertext &&
+                    serverVersion > (local.version ?? 0) && !local.deleted &&
+                    !isOwnSentText(sentVersions, {
+                        id: serverImprovement.id,
+                        content_updated_at: parseServerTime(serverImprovement.updated_at)?.toISOString() ?? null,
+                    })) {
+                    await this.keepServerImprovement(serverImprovement, local, noteMetaById.get(local.note_id));
+                }
                 const retryTimestamp = rebasedClientTimestamp(
                     Date.now(),
                     conflict.server_updated_at ?? serverImprovement?.updated_at,
