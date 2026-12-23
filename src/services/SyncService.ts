@@ -63,6 +63,7 @@ import {
     rebasedClientTimestamp,
     shouldPauseForEncryptionState,
 } from './encryptionState';
+import { isOwnSentText, parseSentTexts, withSentTexts } from './sentTexts';
 import { isNetworkError } from '../utils/errorMessage';
 import { breathe } from '../utils/eventLoopBreath';
 
@@ -70,6 +71,8 @@ import { breathe } from '../utils/eventLoopBreath';
 // Numeric monotonic cursor (server_seq). New key so stale ISO timestamps from
 // the previous timestamp-based cursor are never parsed as a number.
 const SYNC_SEQ_KEY = 'vaulto_last_sync_seq';
+// Times of the texts this device sent, per user; see sentTexts.ts.
+const SENT_TEXTS_KEY = 'vaulto_sync_sent_texts';
 const SYNC_DEBOUNCE_MS = 5000;
 const RESUME_SYNC_THRESHOLD_MS = 30000; // 30 seconds
 
@@ -595,6 +598,23 @@ class SyncService {
         }
     }
 
+    /**
+     * The text of a server revision, or null if this device cannot read it (a
+     * damaged text, another key). There is nothing to keep then, and it must not
+     * stop the pass: it would fail the same way every time, for every note.
+     */
+    private async readServerRevision(note: ServerNote): Promise<{ content: string; title: string } | null> {
+        try {
+            return {
+                content: await decryptFromSync(note.content_ciphertext),
+                title: note.title ? await decryptFromSync(note.title) : '',
+            };
+        } catch (error) {
+            console.warn(`[SyncService] Could not read the server revision of note ${note.id}; no copy kept`, getErrorMessage(error));
+            return null;
+        }
+    }
+
     public async syncNow(
         reason: SyncReason,
         throwOnError = false,
@@ -808,6 +828,16 @@ class SyncService {
             // 3. Send to server (monotonic seq cursor; 0 = full pull)
             const sinceSeq = !hasLocalNotes || this.lastSyncSeq == null ? 0 : this.lastSyncSeq;
 
+            // Written down before the request: its reply may never arrive.
+            const sentTextsKey = `${SENT_TEXTS_KEY}_${this.currentUserId}`;
+            let sentTexts = parseSentTexts(await AsyncStorage.getItem(sentTextsKey).catch(() => null));
+            if (changes.length > 0) {
+                sentTexts = withSentTexts(sentTexts, changes);
+                await AsyncStorage.setItem(sentTextsKey, JSON.stringify(sentTexts)).catch((error) => {
+                    console.warn('[SyncService] Could not note the texts being sent', error);
+                });
+            }
+
             const response = await notesApi.sync({
                 changes,
                 improvement_changes: improvementChanges,
@@ -954,11 +984,14 @@ class SyncService {
                 if (serverVersion == null) continue;
                 // The retry replaces the other device's text. Preserve that
                 // revision first, locally only, without sharing audio paths.
+                // Not this device's own earlier text (a push whose reply was
+                // lost): the retry only continues it.
                 if (serverNote && !serverNote.deleted && serverNote.content_ciphertext &&
-                    serverVersion > (local.version ?? 0) && !local.deleted && !local.pending_delete) {
-                    const content = await decryptFromSync(serverNote.content_ciphertext);
-                    const title = serverNote.title ? await decryptFromSync(serverNote.title) : '';
-                    if (content !== (local.content ?? '') || title !== (local.title ?? '')) {
+                    serverVersion > (local.version ?? 0) && !local.deleted && !local.pending_delete &&
+                    !isOwnSentText(sentTexts, serverNote)) {
+                    const revision = await this.readServerRevision(serverNote);
+                    const { content, title } = revision ?? { content: '', title: '' };
+                    if (revision && (content !== (local.content ?? '') || title !== (local.title ?? ''))) {
                         const id = await generateUUID();
                         const now = new Date().toISOString();
                         const saved = await saveNoteLocal(this.currentUserId, {

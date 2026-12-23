@@ -222,6 +222,70 @@ test('a version conflict rebase keeps an edit made during the pass', async () =>
     } finally { await a.close(); }
 });
 
+const versionConflict = (version) => [{ id: 'n1', error: 'version_conflict', server_version: version }];
+const otherNotes = async (a) => (await a.db.getNotesLocal(USER)).filter((n) => n.id !== 'n1');
+
+test('a lost reply and more typing leave no conflict copy of this device\'s own text', async () => {
+    const a = app();
+    try {
+        await a.db.saveNoteLocal(USER, { id: 'n1', title: '', content: 'Hello', version: 1, updated_at: '2026-12-18T19:00:00.000Z', content_updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        a.server.respond = async () => { throw new Error('Network request failed'); };
+        await a.syncService.syncNow('auto');
+        await a.db.saveNoteLocal(USER, { ...(await a.note('n1')), content: 'Hello world', encrypted_content: undefined, updated_at: '2026-12-18T19:05:00.000Z', content_updated_at: '2026-12-18T19:05:00.000Z', dirty: true });
+
+        // The first push did arrive, and an audio upload moved the version since.
+        a.server.respond = async () => response({
+            updated: [serverNote('n1', 3, 'Hello', { content_updated_at: '2026-12-18T19:00:00+00:00' })],
+            conflicts: versionConflict(3),
+        });
+        await a.syncService.syncNow('auto');
+        assert.deepEqual(await otherNotes(a), []);
+        const stored = await a.note('n1');
+        assert.equal(stored.content, 'Hello world');
+        assert.equal(stored.version, 3, 'the retry goes on top of it');
+
+        // Another device's text is still kept.
+        a.server.respond = async () => response({
+            updated: [serverNote('n1', 4, 'From the laptop', { content_updated_at: '2026-12-18T19:06:00+00:00' })],
+            conflicts: versionConflict(4),
+        });
+        await a.syncService.syncNow('auto');
+        assert.deepEqual((await otherNotes(a)).map((n) => n.content), ['From the laptop']);
+    } finally { await a.close(); }
+});
+
+test('a conflicting server text that cannot be decrypted does not stop the pass', async () => {
+    const a = app();
+    try {
+        await a.db.saveNoteLocal(USER, { id: 'n1', title: '', content: 'Mine', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        const { encrypt } = a.load('src/crypto/encryption.ts');
+        const good = await encrypt('Theirs');
+        const damaged = good.slice(0, -6) + (good.slice(-6, -5) === '0' ? '1' : '0') + good.slice(-5);
+        a.server.respond = async () => response({ updated: [serverNote('n1', 2, damaged)], conflicts: versionConflict(2) });
+        await a.syncService.syncNow('auto', true);
+        assert.deepEqual(await otherNotes(a), []);
+        const stored = await a.note('n1');
+        assert.equal(stored.content, 'Mine');
+        assert.equal(stored.version, 2);
+        assert.equal(a.values.get(`vaulto_last_sync_seq_${USER}`), '20', 'the cursor moves on');
+    } finally { await a.close(); }
+});
+
+test('sent texts: bounded, clamped like the server does, safe on damaged storage', () => {
+    const a = app();
+    const { withSentTexts, isOwnSentText, parseSentTexts } = a.load('src/services/sentTexts.ts');
+    const at = (n) => new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString();
+    let sent = {};
+    for (let i = 0; i < 400; i++) sent = withSentTexts(sent, [{ id: `n${i}`, client_updated_at: at(1) }]);
+    assert.equal(Object.keys(sent).length, 300);
+    assert.equal(isOwnSentText(sent, { id: 'n399', content_updated_at: at(1) }), true);
+    assert.equal(isOwnSentText(sent, { id: 'n0', content_updated_at: at(1) }), false);
+    sent = withSentTexts({}, [{ id: 'n', client_updated_at: at(5), content_updated_at: at(9) }]);
+    assert.equal(isOwnSentText(sent, { id: 'n', content_updated_at: at(5) }), true);
+    assert.equal(isOwnSentText(sent, { id: 'n' }), false, 'a server without the date: keep the copy');
+    for (const raw of [null, '', '{', '[]', 'null', '{"n":5}']) assert.deepEqual(parseSentTexts(raw), {});
+});
+
 test('a server change does not replace a local edit made during the pass, and is pulled again', async () => {
     const a = app();
     try {
