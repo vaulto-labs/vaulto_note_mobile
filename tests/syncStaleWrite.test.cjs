@@ -575,3 +575,90 @@ test('local-only notes from before protected notes still become protected once',
         assert.equal(database.prepare("SELECT is_protected FROM notes WHERE id = 'old'").get().is_protected, 1);
     } finally { await upgraded.close(); }
 });
+
+// An AI version of n1 that this device edited offline, on base version 1.
+const seedVersion = async (a, content, extra = {}) => {
+    const { encrypt } = a.load('src/crypto/encryption.ts');
+    await a.db.saveNoteLocal(USER, { id: 'n1', title: 'Meeting', content: 'Original', version: 1, updated_at: '2026-12-18T18:00:00.000Z', synced: 1, dirty: false });
+    await a.db.saveImprovementLocal(USER, {
+        id: 'v1', note_id: 'n1', encrypted_content: await encrypt(content), label: 'Summary',
+        version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true, ...extra,
+    });
+};
+const serverVersion = (version, content, extra = {}) => ({
+    id: 'v1', note_id: 'n1', content_ciphertext: content, deleted: false, version,
+    updated_at: '2026-12-18T20:00:00.000000+00:00', server_seq: 16, ...extra,
+});
+const versionConflictOn = (version) => [{ id: 'v1', note_id: 'n1', error: 'version_conflict', server_version: version }];
+const storedVersion = async (a) => (await a.db.getAllImprovementsLocal(USER)).find((v) => v.id === 'v1');
+
+test('a version conflict on an AI version keeps the other device\'s text as a note on this phone', async () => {
+    const a = app();
+    try {
+        await seedVersion(a, 'My summary');
+        a.server.respond = async () => response({
+            improvement_changes: [serverVersion(3, 'Summary from the laptop')],
+            improvement_conflicts: versionConflictOn(3),
+        });
+        await a.syncService.syncNow('auto');
+        const copies = await otherNotes(a);
+        assert.equal(copies.length, 1);
+        assert.equal(copies[0].content, 'Summary from the laptop');
+        assert.equal(copies[0].storage_scope, 'local_only');
+        assert.equal(copies[0].dirty, false);
+        assert.equal(copies[0].title, '↔ Summary');
+        const stored = await storedVersion(a);
+        assert.equal(stored.content, 'My summary', 'this device\'s version is what the retry carries');
+        assert.equal(stored.version, 3);
+        assert.equal(stored.dirty, true);
+
+        a.server.respond = async () => response({});
+        await a.syncService.syncNow('auto');
+        const retry = a.server.requests[1];
+        assert.deepEqual(retry.improvement_changes.map((c) => [c.id, c.content_ciphertext, c.base_version]), [['v1', 'My summary', 3]]);
+        assert.deepEqual(retry.changes.map((c) => c.id), [], 'the copy never goes up');
+        assert.equal((await otherNotes(a)).length, 1);
+    } finally { await a.close(); }
+});
+
+test('a lost reply and more editing leave no conflict copy of this device\'s own AI version', async () => {
+    const a = app();
+    try {
+        await seedVersion(a, 'My summary');
+        a.server.respond = async () => { throw new Error('Network request failed'); };
+        await a.syncService.syncNow('auto');
+        const { encrypt } = a.load('src/crypto/encryption.ts');
+        await a.db.saveImprovementLocal(USER, { ...(await storedVersion(a)), encrypted_content: await encrypt('My summary, edited'), content: undefined, updated_at: '2026-12-18T19:05:00.000Z', dirty: true });
+
+        // The first push did arrive: the server kept our client_updated_at.
+        a.server.respond = async () => response({
+            improvement_changes: [serverVersion(2, 'My summary', { updated_at: '2026-12-18T19:00:00+00:00' })],
+            improvement_conflicts: versionConflictOn(2),
+        });
+        await a.syncService.syncNow('auto');
+        assert.deepEqual(await otherNotes(a), []);
+        const stored = await storedVersion(a);
+        assert.equal(stored.content, 'My summary, edited');
+        assert.equal(stored.version, 2);
+    } finally { await a.close(); }
+});
+
+test('a conflicting AI version that cannot be decrypted does not stop the pass', async () => {
+    const a = app();
+    try {
+        await seedVersion(a, 'My summary');
+        const { encrypt } = a.load('src/crypto/encryption.ts');
+        const good = await encrypt('Theirs');
+        const damaged = good.slice(0, -6) + (good.slice(-6, -5) === '0' ? '1' : '0') + good.slice(-5);
+        a.server.respond = async () => response({
+            improvement_changes: [serverVersion(2, damaged)],
+            improvement_conflicts: versionConflictOn(2),
+        });
+        await a.syncService.syncNow('auto', true);
+        assert.deepEqual(await otherNotes(a), []);
+        const stored = await storedVersion(a);
+        assert.equal(stored.content, 'My summary');
+        assert.equal(stored.version, 2);
+        assert.equal(a.values.get(`vaulto_last_sync_seq_${USER}`), '20', 'the cursor moves on');
+    } finally { await a.close(); }
+});
