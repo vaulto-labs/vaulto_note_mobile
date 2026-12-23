@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A long recording sent for cloud transcription on a slow connection is no longer cut off after 90 s and uploaded again: the wait grows with the file size.
+- A shared audio file longer than the cloud takes at once (30 minutes or 25 MB) is transcribed on the phone when the speech model is downloaded; otherwise the note says why and offers the model, instead of a vague error. Such a file is not uploaded again.
+
 ## [1.0.128] - 2026-12-22
 
 ### Changed
@@ -7,7 +13,6 @@
 - Sync is lighter: each pass and the "not synced" counter read flags in the local database instead of decrypting every note, so syncing no longer slows the app down with many notes.
 
 ### Fixed
-- A long recording sent for cloud transcription on a slow connection is no longer cut off after 90 s and uploaded again: the wait grows with the file size.
 - The text of a shared or recorded audio always appears in the open note. On a busy phone the page could miss it: the note looked empty, Back saved it empty and typing replaced the transcript.
 - A delayed editor update no longer reloads older text over newer typing. Empty notes report readiness on open.
 - When sync retries conflicting text edits and receives the other device’s newer text, it keeps a local copy marked ↔ before retrying.
@@ -15,7 +20,6 @@
 - An open note shows audio that sync downloads while it is open, without restarting the app.
 - A recording that lands in a note the editor had already created (for example a second share soon after launch) keeps its audio and uploads it; notes affected earlier get their audio linked back and uploaded at the next launch.
 - A version that cannot be decrypted is no longer counted as waiting to sync, so the counter does not stay at "still pending".
-- A shared audio file longer than the cloud takes at once (30 minutes or 25 MB) is transcribed on the phone when the speech model is downloaded; otherwise the note says why and offers the model, instead of a vague error. Such a file is not uploaded again.
 
 ## [1.0.127] - 2026-12-21
 
