@@ -1426,7 +1426,22 @@
     "exportDrawingsCount": "手書き：{{count}} 件。drawings フォルダに PNG 画像として保存されます。",
     "exportVoiceOnlyCount": "テキストのない音声メモ：{{count}} 件。書き出すテキストがないため、「録音を含める」で録音だけを書き出せます。",
     "exportSkippedNoContentCount": "この端末にテキスト・手書き・録音のいずれもないためスキップしたノート：{{count}} 件。",
-    "exportNothingWritable": "まだ書き出せるものがありません。"
+    "exportNothingWritable": "まだ書き出せるものがありません。",
+    "vaultTitle": "Obsidian 向けにエクスポート",
+    "vaultDesc": "すべてのメモを Markdown ファイルに：Obsidian や自分の AI ツール用",
+    "vaultIntro": "各メモはプロパティ（タイトル、日付、タグ）付きの Markdown ファイルとして、ZIP 内の 1 つのフォルダにまとめられます。展開して Obsidian で保管庫として開くか、端末上のアプリや AI に渡せます。サーバーには何も送信されません。",
+    "vaultSummaryCount": "メモ：{{count}} 件（文字起こし付き）。手書きは attachments フォルダの画像としてリンクされます。",
+    "vaultWithVersions": "AI バージョンを含める",
+    "vaultAudioAsk": "この端末の録音：{{count}} 件、約 {{size}}。attachments フォルダにコピーしてメモからリンクしますか？",
+    "vaultWithoutAudio": "録音なし",
+    "vaultRecording": "録音",
+    "vaultDrawing": "手書き",
+    "vaultRecordingNotIncluded": "録音（Vaulto に保存）",
+    "vaultDrawingNotIncluded": "手書き（Vaulto に保存）",
+    "vaultOriginal": "オリジナル",
+    "vaultTranscript": "文字起こし",
+    "vaultVersions": "その他のバージョン",
+    "vaultRecordings": "録音"
   },
   "notify": {
     "remindersChannel": "タスクのリマインダー",

@@ -1455,7 +1455,22 @@
     "exportDrawingsCount": "Рисунков: {{count}}, картинками PNG в папке drawings.",
     "exportVoiceOnlyCount": "Голосовых заметок без текста: {{count}}. Текста в них нет, поэтому экспортировать можно только их аудиозаписи — кнопкой «С аудио».",
     "exportSkippedNoContentCount": "Пропущено заметок без текста, рисунка и аудиозаписи на этом устройстве: {{count}}.",
-    "exportNothingWritable": "Пока экспортировать нечего."
+    "exportNothingWritable": "Пока экспортировать нечего.",
+    "vaultTitle": "Экспорт для Obsidian",
+    "vaultDesc": "Все заметки файлами Markdown: для Obsidian или своих ИИ-инструментов",
+    "vaultIntro": "Каждая заметка станет файлом Markdown со свойствами (заголовок, даты, теги) в одной папке внутри ZIP. Распакуйте его и откройте папку как хранилище в Obsidian или отдайте любому приложению или ИИ на своём устройстве. На сервер ничего не отправляется.",
+    "vaultSummaryCount": "Заметок: {{count}}, с расшифровками. Рисунки — картинками из папки attachments со ссылками из заметок.",
+    "vaultWithVersions": "С ИИ-версиями",
+    "vaultAudioAsk": "Записей на этом устройстве: {{count}}, около {{size}}. Скопировать их в папку attachments со ссылками из заметок?",
+    "vaultWithoutAudio": "Без записей",
+    "vaultRecording": "Запись",
+    "vaultDrawing": "Рисунок",
+    "vaultRecordingNotIncluded": "Запись (осталась в Vaulto)",
+    "vaultDrawingNotIncluded": "Рисунок (остался в Vaulto)",
+    "vaultOriginal": "Оригинал",
+    "vaultTranscript": "Расшифровка",
+    "vaultVersions": "Другие версии",
+    "vaultRecordings": "Записи"
   },
   "notify": {
     "remindersChannel": "Напоминания о задачах",

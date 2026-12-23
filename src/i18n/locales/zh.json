@@ -1426,7 +1426,22 @@
     "exportDrawingsCount": "手绘：{{count}} 个，以 PNG 图片保存在 drawings 文件夹中。",
     "exportVoiceOnlyCount": "没有文字的语音笔记：{{count}} 条。它们没有可写出的文字，只能通过“包含录音”导出录音。",
     "exportSkippedNoContentCount": "已跳过此设备上没有文字、手绘或录音的笔记：{{count}} 条。",
-    "exportNothingWritable": "暂时没有可导出的内容。"
+    "exportNothingWritable": "暂时没有可导出的内容。",
+    "vaultTitle": "导出到 Obsidian",
+    "vaultDesc": "所有笔记导出为 Markdown 文件：用于 Obsidian 或你自己的 AI 工具",
+    "vaultIntro": "每条笔记会成为一个带属性（标题、日期、标签）的 Markdown 文件，放在 ZIP 中的一个文件夹里。解压后可在 Obsidian 中将该文件夹作为仓库打开，或交给你设备上的任何应用或 AI。不会向服务器发送任何内容。",
+    "vaultSummaryCount": "笔记：{{count}} 条，含转写。绘图以图片形式从 attachments 文件夹链接。",
+    "vaultWithVersions": "包含 AI 版本",
+    "vaultAudioAsk": "此设备上的录音：{{count}} 个，约 {{size}}。要复制到 attachments 文件夹并从笔记中链接吗？",
+    "vaultWithoutAudio": "不含录音",
+    "vaultRecording": "录音",
+    "vaultDrawing": "绘图",
+    "vaultRecordingNotIncluded": "录音（保留在 Vaulto 中）",
+    "vaultDrawingNotIncluded": "绘图（保留在 Vaulto 中）",
+    "vaultOriginal": "原文",
+    "vaultTranscript": "转写",
+    "vaultVersions": "其他版本",
+    "vaultRecordings": "录音"
   },
   "notify": {
     "remindersChannel": "任务提醒",

@@ -1436,7 +1436,22 @@
     "exportDrawingsCount": "Desenhos: {{count}}, como imagens PNG na pasta drawings.",
     "exportVoiceOnlyCount": "Notas de voz sem texto: {{count}}. Não têm texto para salvar, então só as gravações podem ser exportadas, com “Com gravações”.",
     "exportSkippedNoContentCount": "Notas ignoradas sem texto, desenho ou gravação neste dispositivo: {{count}}.",
-    "exportNothingWritable": "Ainda não há nada para exportar."
+    "exportNothingWritable": "Ainda não há nada para exportar.",
+    "vaultTitle": "Exportar para Obsidian",
+    "vaultDesc": "Todas as notas como arquivos Markdown: para o Obsidian ou suas próprias ferramentas de IA",
+    "vaultIntro": "Cada nota vira um arquivo Markdown com propriedades (título, datas, tags) em uma pasta dentro de um ZIP. Descompacte e abra a pasta como cofre no Obsidian, ou entregue a qualquer app ou IA no seu aparelho. Nada é enviado a um servidor.",
+    "vaultSummaryCount": "Notas: {{count}}, com transcrições. Os desenhos são vinculados como imagens da pasta attachments.",
+    "vaultWithVersions": "Com versões de IA",
+    "vaultAudioAsk": "Gravações neste aparelho: {{count}}, cerca de {{size}}. Copiá-las para a pasta attachments, vinculadas às notas?",
+    "vaultWithoutAudio": "Sem gravações",
+    "vaultRecording": "Gravação",
+    "vaultDrawing": "Desenho",
+    "vaultRecordingNotIncluded": "Gravação (fica no Vaulto)",
+    "vaultDrawingNotIncluded": "Desenho (fica no Vaulto)",
+    "vaultOriginal": "Original",
+    "vaultTranscript": "Transcrição",
+    "vaultVersions": "Outras versões",
+    "vaultRecordings": "Gravações"
   },
   "notify": {
     "remindersChannel": "Lembretes de tarefas",

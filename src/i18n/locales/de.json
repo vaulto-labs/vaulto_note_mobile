@@ -1432,7 +1432,22 @@
     "exportDrawingsCount": "Zeichnungen: {{count}}, als PNG-Bilder im Ordner drawings.",
     "exportVoiceOnlyCount": "Sprachnotizen ohne Text: {{count}}. Sie haben keinen Text, daher lassen sich nur ihre Aufnahmen exportieren, mit „Mit Aufnahmen“.",
     "exportSkippedNoContentCount": "Übersprungene Notizen ohne Text, Zeichnung oder Aufnahme auf diesem Gerät: {{count}}.",
-    "exportNothingWritable": "Noch gibt es nichts zu exportieren."
+    "exportNothingWritable": "Noch gibt es nichts zu exportieren.",
+    "vaultTitle": "Export für Obsidian",
+    "vaultDesc": "Alle Notizen als Markdown-Dateien: für Obsidian oder eigene KI-Tools",
+    "vaultIntro": "Jede Notiz wird eine Markdown-Datei mit Eigenschaften (Titel, Daten, Tags) in einem Ordner einer ZIP-Datei. Entpacken und den Ordner in Obsidian als Vault öffnen oder einer App bzw. KI auf dem eigenen Gerät geben. Nichts wird an einen Server gesendet.",
+    "vaultSummaryCount": "Notizen: {{count}}, mit Transkripten. Zeichnungen sind als Bilder aus dem Ordner attachments verlinkt.",
+    "vaultWithVersions": "Mit KI-Versionen",
+    "vaultAudioAsk": "Aufnahmen auf diesem Gerät: {{count}}, etwa {{size}}. In den Ordner attachments kopieren und aus den Notizen verlinken?",
+    "vaultWithoutAudio": "Ohne Aufnahmen",
+    "vaultRecording": "Aufnahme",
+    "vaultDrawing": "Zeichnung",
+    "vaultRecordingNotIncluded": "Aufnahme (bleibt in Vaulto)",
+    "vaultDrawingNotIncluded": "Zeichnung (bleibt in Vaulto)",
+    "vaultOriginal": "Original",
+    "vaultTranscript": "Transkript",
+    "vaultVersions": "Weitere Versionen",
+    "vaultRecordings": "Aufnahmen"
   },
   "notify": {
     "remindersChannel": "Aufgaben-Erinnerungen",

@@ -1,6 +1,7 @@
 /**
  * Pure conversions for export/import (no app imports, so tests can load it).
  */
+import { splitFrontMatter } from './markdownVault';
 
 export interface ImportedNote {
     title: string;
@@ -38,6 +39,16 @@ export const noteToMarkdownFile = (title: string, markdown: string, createdAt?: 
 
 /** A Markdown/text file back into a note: a leading "# heading" becomes the title. */
 export const parseTextNote = (text: string, fileName: string): ImportedNote | null => {
+    // Obsidian (and our own "Export for Obsidian") files start with YAML front matter.
+    const front = splitFrontMatter(text || '');
+    if (front) {
+        const note = parseTextNote(front.body, fileName);
+        const title = (front.data.title || '').trim().slice(0, MAX_TITLE);
+        if (!title) return note;
+        if (!note) return { title, content: '' };
+        // A heading repeating the title stays the title, not the first line of the text.
+        return { title, content: note.title === title ? note.content : front.body.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim() };
+    }
     const clean = (text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/<!-- created: [^>]*-->\n*/g, '');
     const lines = clean.split('\n');
     const first = lines.findIndex((line) => line.trim());

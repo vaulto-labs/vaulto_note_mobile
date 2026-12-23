@@ -1432,7 +1432,22 @@
     "exportDrawingsCount": "ड्रॉइंग: {{count}}, drawings फ़ोल्डर में PNG इमेज के रूप में।",
     "exportVoiceOnlyCount": "बिना टेक्स्ट वाले वॉइस नोट्स: {{count}}। इनमें लिखने के लिए टेक्स्ट नहीं है, इसलिए “रिकॉर्डिंग के साथ” से केवल इनकी रिकॉर्डिंग एक्सपोर्ट हो सकती है।",
     "exportSkippedNoContentCount": "इस डिवाइस पर बिना टेक्स्ट, ड्रॉइंग या रिकॉर्डिंग वाले छोड़े गए नोट्स: {{count}}।",
-    "exportNothingWritable": "अभी एक्सपोर्ट करने के लिए कुछ नहीं है।"
+    "exportNothingWritable": "अभी एक्सपोर्ट करने के लिए कुछ नहीं है।",
+    "vaultTitle": "Obsidian के लिए एक्सपोर्ट",
+    "vaultDesc": "सभी नोट्स Markdown फ़ाइलों के रूप में: Obsidian या अपने AI टूल्स के लिए",
+    "vaultIntro": "हर नोट गुणों (शीर्षक, तारीखें, टैग) वाली एक Markdown फ़ाइल बनेगा, ZIP के एक फ़ोल्डर में। इसे अनज़िप करें और फ़ोल्डर को Obsidian में वॉल्ट के रूप में खोलें, या अपने डिवाइस पर किसी ऐप या AI को दें। सर्वर पर कुछ नहीं भेजा जाता।",
+    "vaultSummaryCount": "नोट्स: {{count}}, ट्रांसक्रिप्ट के साथ। ड्रॉइंग attachments फ़ोल्डर की तस्वीरों के रूप में लिंक होती हैं।",
+    "vaultWithVersions": "AI संस्करणों के साथ",
+    "vaultAudioAsk": "इस डिवाइस पर रिकॉर्डिंग: {{count}}, लगभग {{size}}। उन्हें attachments फ़ोल्डर में कॉपी करें और नोट्स से लिंक करें?",
+    "vaultWithoutAudio": "रिकॉर्डिंग के बिना",
+    "vaultRecording": "रिकॉर्डिंग",
+    "vaultDrawing": "ड्रॉइंग",
+    "vaultRecordingNotIncluded": "रिकॉर्डिंग (Vaulto में रखी गई)",
+    "vaultDrawingNotIncluded": "ड्रॉइंग (Vaulto में रखी गई)",
+    "vaultOriginal": "मूल",
+    "vaultTranscript": "ट्रांसक्रिप्ट",
+    "vaultVersions": "अन्य संस्करण",
+    "vaultRecordings": "रिकॉर्डिंग"
   },
   "notify": {
     "remindersChannel": "काम के रिमाइंडर",
