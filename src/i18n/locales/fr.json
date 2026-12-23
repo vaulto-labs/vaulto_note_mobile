@@ -882,7 +882,8 @@
       "findTasks": "Trouver les tâches",
       "improve": "Améliorer le texte",
       "hide": "Masquer ces suggestions"
-    }
+    },
+    "reloadEditor": "Recharger l’éditeur"
   },
   "voice": {
     "modelNotDownloaded": "Modèle vocal non téléchargé · voir Paramètres",

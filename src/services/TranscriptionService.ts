@@ -40,6 +40,7 @@ import { clearAiLimit, isLlmLimitReason, markAiLimitReached } from '../utils/aiL
 import { cleanChecklistMarkdown } from '../utils/checklistCleanup';
 import { AUDIO_TOO_LONG_FOR_CLOUD, exceedsCloudAudioLimit, isTooLongForCloud } from '../utils/cloudAudioLimit';
 import { AUDIO_UNREADABLE } from '../utils/audioRejected';
+import { isServerUnavailable } from '../utils/transportFailure';
 
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000; // 2 seconds
@@ -809,7 +810,8 @@ async function transcribeAudioOnce(
         const localReady = await localReadyForFallback();
         const cloud = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, idempotencyKey: options.idempotencyKey, vocabulary, onSent: options.onSent, durationSeconds: options.durationSeconds });
         if (!cloud.success && isTooLongForCloud(cloud)) return tooLongForCloud();
-        if (localReady && (cloud.error === USAGE_LIMIT_REACHED || cloud.errorKind === 'network' || cloud.errorKind === 'cloudOff')) {
+        // The gateway down for a moment (502/503/504) counts as a lost connection.
+        if (localReady && (cloud.error === USAGE_LIMIT_REACHED || cloud.errorKind === 'network' || cloud.errorKind === 'cloudOff' || isServerUnavailable(cloud))) {
             return local();
         }
         return cloud;

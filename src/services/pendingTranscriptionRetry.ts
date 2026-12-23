@@ -83,6 +83,7 @@ import { resolveVoiceAgentRoute } from './voiceAgent';
 import { currentLocalOwner } from '../utils/localOwner';
 import { isDeviceOffline } from '../utils/connectivity';
 import { isNetworkError } from '../utils/errorMessage';
+import { isServerUnavailable } from '../utils/transportFailure';
 import { isAudioRejected } from '../utils/audioRejected';
 import { getAIProvider, getDictationCleanupEnabled, getOnDeviceTranscription, storage } from '../utils/storage';
 import { cleanDictation } from '../utils/dictationCleanup';
@@ -328,7 +329,9 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
             skipped.add(job.recordingId);
             return 'skip';
         }
-        const networkError = result.errorKind === 'network' || isNetworkError(result.error);
+        // A 502/503/504 or a proxy's error page (the gateway restarting): like a
+        // dropped connection, tried again after the usual pause.
+        const networkError = result.errorKind === 'network' || isNetworkError(result.error) || isServerUnavailable(result);
         const outcome = classifyAttempt({
             success: result.success,
             cloudOff: result.errorKind === 'cloudOff',

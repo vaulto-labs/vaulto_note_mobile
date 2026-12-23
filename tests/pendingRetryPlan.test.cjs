@@ -878,3 +878,49 @@ test('a transcription that failed on the network is queued so the timer retries 
     assert.equal(isBackgroundRetryable(job(failureOf(serverError))), false);
     assert.equal(failureOf({ success: false, text: '', error: 'Cloud AI is off in Settings.', errorKind: 'cloudOff' }), 'error');
 });
+
+test('a gateway that is down for a moment (502/503/504, a proxy page) is retried in the background like a lost connection', () => {
+    const { recordingFailureFor } = require('../.test-build/pendingRetry/recordingStatus.js');
+    const { isTranscriptionTransportFailure, isServerUnavailable } = require('../.test-build/pendingRetry/transportFailure.js');
+    const { isAudioRejected } = require('../.test-build/pendingRetry/audioRejected.js');
+    const failureOf = (result) => {
+        const networkError = isTranscriptionTransportFailure(result);
+        return recordingFailureFor({
+            offline: false,
+            networkError,
+            limitOrAuth: isLimitOrAuthFailure(result),
+            modelRequired: false,
+            rejected: !networkError && isAudioRejected(result),
+        });
+    };
+    const job = (failure) => ({ noteId: 'n', recordingId: 'r', variantId: 'original', failure });
+    for (const status of [502, 503, 504]) {
+        const result = { success: false, text: '', error: `Transcription request failed (${status})`, httpStatus: status };
+        assert.equal(isServerUnavailable(result), true, String(status));
+        assert.equal(failureOf(result), 'network', String(status));
+        assert.equal(isBackgroundRetryable(job(failureOf(result))), true, String(status));
+        // The background pass: later, with the usual pause, and the pass stops (the server is down for all).
+        assert.deepEqual(classifyAttempt({
+            success: false, networkError: isServerUnavailable(result), offline: false,
+            limitOrAuth: isLimitOrAuthFailure(result), rateLimited: isRateLimited(result),
+            rejected: !isServerUnavailable(result) && isAudioRejected(result),
+        }), { kind: 'later', failure: 'network', stopPass: true });
+    }
+    // A custom provider behind a proxy.
+    assert.equal(isServerUnavailable({ error: 'API error: 503 - <html><head><title>503 Service Temporarily Unavailable</title></head></html>' }), true);
+    // nginx's page without a status (read where JSON was expected).
+    assert.equal(isServerUnavailable({ error: '<html>\r\n<head><title>502 Bad Gateway</title></head>' }), true);
+    assert.equal(isServerUnavailable({ error: 'JSON Parse error: Unexpected character: <' }), true);
+    assert.equal(failureOf({ success: false, text: '', error: 'JSON Parse error: Unexpected character: <' }), 'network');
+
+    // Unchanged: a real server error waits for Retry; refused audio is 'rejected'; limits are 'limit'.
+    assert.equal(isServerUnavailable({ error: 'Transcription request failed (500)', httpStatus: 500 }), false);
+    assert.equal(failureOf({ success: false, text: '', error: 'Transcription request failed (500)', httpStatus: 500 }), 'error');
+    assert.equal(failureOf({ success: false, text: '', error: 'Transcription request failed (400)', httpStatus: 400 }), 'rejected');
+    assert.equal(failureOf({ success: false, text: '', error: 'API error: 422 - <html>bad gateway</html>' }), 'rejected');
+    assert.equal(failureOf({ success: false, text: '', error: 'audio_unreadable', httpStatus: 422, errorCode: 'invalid_audio' }), 'rejected');
+    assert.equal(failureOf({ success: false, text: '', error: 'Usage limit reached', httpStatus: 403 }), 'limit');
+    assert.equal(isServerUnavailable({ error: 'Bad Gateway', errorKind: 'cloudOff' }), false);
+    assert.equal(isBackgroundRetryable(job('error')), false);
+    assert.equal(isBackgroundRetryable(job('rejected')), false);
+});

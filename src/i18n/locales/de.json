@@ -881,7 +881,8 @@
       "findTasks": "Aufgaben finden",
       "improve": "Text verbessern",
       "hide": "Diese Vorschläge ausblenden"
-    }
+    },
+    "reloadEditor": "Editor neu laden"
   },
   "voice": {
     "modelNotDownloaded": "Sprachmodell nicht geladen · siehe Einstellungen",
