@@ -713,6 +713,7 @@ test('sent AI versions are listed apart from notes, so many of them cannot push 
         assert.equal(Object.keys(versions).length, 300);
         assert.deepEqual(versions.v1, [Date.parse('2026-12-18T19:00:00.000Z')]);
     } finally { await a.close(); }
+});
 
 test('automatic encryption setup hold: nothing goes up until it is released, a shorter hold does not cut it', async () => {
     const a = app();
