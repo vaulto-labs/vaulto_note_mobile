@@ -881,7 +881,8 @@
       "findTasks": "Encontrar tarefas",
       "improve": "Melhorar texto",
       "hide": "Ocultar estas sugestões"
-    }
+    },
+    "reloadEditor": "Recarregar o editor"
   },
   "voice": {
     "modelNotDownloaded": "Modelo de fala não baixado · veja Configurações",

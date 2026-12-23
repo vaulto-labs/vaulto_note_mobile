@@ -9,7 +9,8 @@ import React, {
     useRef,
     useState,
 } from 'react';
-import { KeyboardAvoidingView, Platform, TextInput, View } from 'react-native';
+import { AppState, KeyboardAvoidingView, Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import {
     BridgeExtension,
     PlaceholderBridge,
@@ -64,6 +65,12 @@ import {
     resolveChecklistScaleFactor,
 } from '../utils/checklistScale';
 import { createStyles } from '../theme/createStyles';
+import {
+    contentForNewPage,
+    editorReadyTimeout,
+    editorRecoveryAction,
+    type EditorRecoveryCause,
+} from '../utils/editorRecovery';
 
 interface RichTextEditorProps {
     initialContent: string;
@@ -1031,7 +1038,14 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // message comes as soon as the editor exists.
     const [editorPageReady, setEditorPageReady] = useState(false);
     const onEditorPageReadyRef = useRef<(() => void) | null>(null);
-    onEditorPageReadyRef.current = () => setEditorPageReady(true);
+    // The WebView mounted now: a new one replaces a page whose renderer died
+    // or that never got ready (editorRecovery.ts).
+    const [pageGeneration, setPageGeneration] = useState(0);
+    const pageGenerationRef = useRef(0);
+    pageGenerationRef.current = pageGeneration;
+    // From a renderer's death (or a watchdog's remount) until the new page is
+    // ready and has the note's text: nothing can be asked of the page.
+    const pageDownRef = useRef(false);
     // The page answered the handover: once it holds the primer's text, every
     // later report of it is the note (keyboardPrimer.ts primerHandoverLanded).
     const onPrimerHandoverLandedRef = useRef<((payload: unknown) => void) | null>(null);
@@ -1150,6 +1164,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     });
 
     const editorState = useBridgeState(editor) as Record<string, any>;
+    // The bridge is ready, and so is the page now mounted (a replaced page
+    // needs its styles and scripts again).
+    const bridgeReady = !!editorState.isReady && (pageGeneration === 0 || editorPageReady);
     const editorHtml = useEditorContent(editor, {
         type: 'html',
         debounceInterval: 150,
@@ -1220,7 +1237,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // colour) from a stylesheet; rules are cached per drawing src, so typing
     // does not rebuild SVGs (see darkDrawingCssRule).
     useEffect(() => {
-        if (!editorState.isReady || !isDarkScheme() || typeof currentEditorHtml !== 'string') return;
+        if (!bridgeReady || !isDarkScheme() || typeof currentEditorHtml !== 'string') return;
         const cache = darkDrawingRulesRef.current;
         const srcs = drawingSrcsIn(currentEditorHtml);
         const rules = darkDrawingRulesFor(srcs, cache);
@@ -1232,7 +1249,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         lastDarkDrawingCssRef.current = rules;
         editorApi.injectCSS?.(rules, 'vaulto-dark-drawings');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentEditorHtml, editorState.isReady]);
+    }, [currentEditorHtml, bridgeReady]);
     const checklistSourceHtml = typeof currentEditorHtml === 'string'
         ? currentEditorHtml
         : bridgeInitialContent;
@@ -1350,6 +1367,16 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 return lastHtmlRef.current;
             }
         }
+        if (pageDownRef.current) {
+            // The page is gone or not back yet (it would never answer): the
+            // note is what it last held, or a load it did not get to show.
+            const held = pendingProgrammaticHtmlRef.current ?? snapshotHtmlRef.current ?? latestHtmlRef.current;
+            if (held !== lastHtmlRef.current && pendingProgrammaticHtmlRef.current === null) {
+                lastHtmlRef.current = held;
+                reportEdit(held);
+            }
+            return held;
+        }
         const nextHtml = normalizeEditorHtml(await editor.getHTML());
         if (editorReportIsStale(nextHtml)) {
             return lastHtmlRef.current;
@@ -1389,7 +1416,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     };
 
     useEffect(() => {
-        if (!editorState.isReady) {
+        if (!bridgeReady) {
             return;
         }
 
@@ -1417,7 +1444,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         return () => {
             clearTimeout(thresholdTimer);
         };
-    }, [baseFontSize, checklistScaleFactor, contentBottomPadding, editor, editorApi, editorState.isReady, resolvedPlaceholder]);
+    }, [baseFontSize, bridgeReady, checklistScaleFactor, contentBottomPadding, editor, editorApi, resolvedPlaceholder]);
 
     // Once per editor: a fresh note opens ready to type. Android does not raise
     // the keyboard for a WebView focused from code, so (as tentap's own autofocus
@@ -1675,7 +1702,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }, 80);
     }, [endPrimer, handOverPrimer]);
 
-    const primerPageReady = !!editorState.isReady || editorPageReady;
+    // A replaced page counts only once it says so itself (the bridge's isReady
+    // stays from the page that died).
+    const primerPageReady = editorPageReady || (pageGeneration === 0 && !!editorState.isReady);
     useEffect(() => {
         if (!autoFocusPending || !primerPageReady) {
             return;
@@ -1701,6 +1730,181 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [primerPageReady]);
+
+    // ---- A page whose renderer died, or that never got ready (editorRecovery.ts).
+    const { t } = useTranslation();
+    const [offerReload, setOfferReload] = useState(false);
+    const recoveryRef = useRef<{ automaticRemounts: number; readyAt: number | null }>({ automaticRemounts: 0, readyAt: null });
+    // The generation whose page said it is ready (-1: none yet).
+    const readyGenerationRef = useRef(-1);
+    const readyWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const remountPage = (reason: EditorRecoveryCause | 'manual') => {
+        const generation = pageGenerationRef.current + 1;
+        console.warn('[RichTextEditor] Mounting a new editor page', { reason, generation, automaticRemounts: recoveryRef.current.automaticRemounts });
+        pageDownRef.current = true;
+        recoveryRef.current.readyAt = null;
+        if (autoFocusPendingRef.current && primerForwardedRef.current === null) {
+            // The primer keeps what is typed and hands it to the new page once
+            // that is ready, not to the one that died.
+            if (primerTimerRef.current) {
+                clearTimeout(primerTimerRef.current);
+                primerTimerRef.current = null;
+            }
+            primerReadyAtRef.current = null;
+        }
+        // The new page starts from the HTML baked into its source.
+        lastDarkDrawingCssRef.current = '';
+        setEditorPageReady(false);
+        setOfferReload(false);
+        pageGenerationRef.current = generation;
+        setPageGeneration(generation);
+    };
+
+    const recoverPage = (cause: EditorRecoveryCause) => {
+        if (unmountedRef.current) return;
+        const decision = editorRecoveryAction(recoveryRef.current, cause, Date.now());
+        recoveryRef.current.automaticRemounts = decision.automaticRemounts;
+        pageDownRef.current = true;
+        if (decision.action === 'offerReload') {
+            console.warn('[RichTextEditor] The editor page did not come back; offering Reload editor', { cause, generation: pageGenerationRef.current });
+            recoveryRef.current.readyAt = null;
+            setOfferReload(true);
+            return;
+        }
+        remountPage(cause);
+    };
+
+    // The new page has the note's text put back through the usual load path
+    // (followProgrammaticLoad: sent again until it shows).
+    const restoreIntoNewPage = async (generation: number) => {
+        const primerHolds = autoFocusPendingRef.current && primerForwardedRef.current === null;
+        const unconfirmedHandover = !primerHolds && primerOwnsContentRef.current !== null
+            ? richContentToEditorHtml(primerTextToHtml(primerTextRef.current))
+            : null;
+        const html = contentForNewPage({
+            primerHolds,
+            unconfirmedHandover,
+            snapshot: snapshotHtmlRef.current,
+            latest: pendingProgrammaticHtmlRef.current ?? latestHtmlRef.current,
+        });
+        if (unconfirmedHandover !== null) {
+            // The text goes in as the note's content now: the primer's backstop
+            // would type it a second time.
+            primerOwnsContentRef.current = null;
+            if (primerReleaseTimerRef.current) {
+                clearTimeout(primerReleaseTimerRef.current);
+                primerReleaseTimerRef.current = null;
+            }
+        }
+        if (html === null) {
+            pageDownRef.current = false;
+            console.log('[RichTextEditor] New editor page ready; the primer keeps the text', { generation });
+            return;
+        }
+        // What the new page shows by itself (its source's initial content).
+        const shown = await Promise.race([
+            editor.getHTML().catch(() => undefined),
+            new Promise<undefined>((resolve) => { setTimeout(() => resolve(undefined), EDITOR_LOAD_ANSWER_MS); }),
+        ]);
+        if (unmountedRef.current || pageGenerationRef.current !== generation) return;
+        // No answer: what its source was given.
+        const before = normalizeEditorHtml(typeof shown === 'string' ? shown : bridgeInitialContent);
+        // Typed into the page that died, pushed as its snapshot, not reported
+        // yet (the report is debounced): the screen saves it now.
+        if (html !== lastHtmlRef.current && pendingProgrammaticHtmlRef.current !== html) {
+            lastHtmlRef.current = html;
+            reportEdit(html);
+        }
+        latestHtmlRef.current = html;
+        pageDownRef.current = false;
+        if (isEditorRenderingOf(html, before)) {
+            pendingProgrammaticHtmlRef.current = null;
+            lastHtmlRef.current = before;
+            latestHtmlRef.current = before;
+            console.log('[RichTextEditor] New editor page ready with the note', { generation });
+            return;
+        }
+        if (pendingFlushTimeoutRef.current) {
+            clearTimeout(pendingFlushTimeoutRef.current);
+            pendingFlushTimeoutRef.current = null;
+        }
+        htmlBeforeProgrammaticRef.current = before;
+        pendingProgrammaticHtmlRef.current = html;
+        snapshotHtmlRef.current = null;
+        lastHtmlRef.current = html;
+        editor.setContent(html);
+        followProgrammaticLoad(html);
+        console.log('[RichTextEditor] New editor page ready; the note sent to it', { generation, chars: html.length });
+    };
+
+    const markPageReady = () => {
+        const generation = pageGenerationRef.current;
+        if (readyGenerationRef.current === generation) return;
+        readyGenerationRef.current = generation;
+        recoveryRef.current.readyAt = Date.now();
+        if (readyWatchdogRef.current) {
+            clearTimeout(readyWatchdogRef.current);
+            readyWatchdogRef.current = null;
+        }
+        setOfferReload(false);
+        if (generation > 0) {
+            void restoreIntoNewPage(generation);
+        } else {
+            pageDownRef.current = false;
+        }
+    };
+    onEditorPageReadyRef.current = () => {
+        setEditorPageReady(true);
+        markPageReady();
+    };
+    useEffect(() => {
+        // The first page: the bridge's state report counts as ready too.
+        if (editorState.isReady && pageGeneration === 0) markPageReady();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editorState.isReady]);
+
+    const recoverPageRef = useRef(recoverPage);
+    recoverPageRef.current = recoverPage;
+    // Each page has a while to say it is ready, counted with the app in front
+    // (a page does not load in the background).
+    useEffect(() => {
+        if (readyGenerationRef.current === pageGeneration) return undefined;
+        const arm = () => {
+            readyWatchdogRef.current = setTimeout(() => {
+                readyWatchdogRef.current = null;
+                if (readyGenerationRef.current === pageGeneration || unmountedRef.current) return;
+                if (AppState.currentState !== 'active') {
+                    arm();
+                    return;
+                }
+                console.warn('[RichTextEditor] The editor page did not get ready in time', { generation: pageGeneration });
+                recoverPageRef.current('readyTimeout');
+            }, editorReadyTimeout(pageGeneration));
+        };
+        arm();
+        return () => {
+            if (readyWatchdogRef.current) {
+                clearTimeout(readyWatchdogRef.current);
+                readyWatchdogRef.current = null;
+            }
+        };
+    }, [pageGeneration]);
+
+    const handleRenderProcessGone = useCallback((event: { nativeEvent?: unknown }) => {
+        console.warn('[RichTextEditor] The editor page renderer is gone', {
+            didCrash: (event?.nativeEvent as { didCrash?: boolean } | undefined)?.didCrash,
+            generation: pageGenerationRef.current,
+            wasReady: readyGenerationRef.current === pageGenerationRef.current,
+        });
+        recoverPageRef.current('processGone');
+    }, []);
+    const remountPageRef = useRef(remountPage);
+    remountPageRef.current = remountPage;
+    const handleReloadPress = useCallback(() => {
+        console.log('[RichTextEditor] Reload editor tapped');
+        remountPageRef.current('manual');
+    }, []);
 
     useEffect(() => () => {
         [primerTimerRef, primerMirrorTimerRef, primerReleaseTimerRef, primerUnmountTimerRef].forEach((timerRef) => {
@@ -2062,12 +2266,26 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     return (
         <View style={styles.editorShell}>
             <RichText
+                key={`editor-page-${pageGeneration}`}
                 editor={editor}
                 androidLayerType={Platform.OS === 'android' ? 'software' : undefined}
                 nestedScrollEnabled
                 overScrollMode="never"
                 style={styles.webview}
+                onRenderProcessGone={handleRenderProcessGone}
+                onContentProcessDidTerminate={handleRenderProcessGone}
             />
+            {offerReload && (
+                <View pointerEvents="box-none" style={styles.reloadLayer}>
+                    <Pressable
+                        accessibilityRole="button"
+                        onPress={handleReloadPress}
+                        style={({ pressed }) => [styles.reloadButton, pressed && styles.reloadButtonPressed]}
+                    >
+                        <Text style={styles.reloadText}>{t('edit.reloadEditor', 'Reload editor')}</Text>
+                    </Pressable>
+                </View>
+            )}
             {autoFocusPending && Platform.OS === 'android' && (
                 // Over the editor, in its font: empty, it lets taps through and
                 // the page's placeholder show; with text, it covers the page.
@@ -2190,6 +2408,31 @@ const styles = createStyles(() => ({
     },
     keyboardPrimerFilled: {
         backgroundColor: colors.background,
+    },
+    reloadLayer: {
+        position: 'absolute',
+        top: 24,
+        left: 0,
+        right: 0,
+        alignItems: 'center',
+        zIndex: 40,
+        elevation: 40,
+    },
+    reloadButton: {
+        paddingHorizontal: 18,
+        paddingVertical: 10,
+        borderRadius: 20,
+        backgroundColor: colors.surface,
+        borderWidth: 1,
+        borderColor: colors.border,
+    },
+    reloadButtonPressed: {
+        opacity: 0.7,
+    },
+    reloadText: {
+        color: colors.primary,
+        fontSize: 15,
+        fontWeight: '600',
     },
     toolbarAvoiding: {
         position: 'absolute',

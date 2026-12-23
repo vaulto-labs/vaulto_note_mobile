@@ -877,7 +877,8 @@
       "findTasks": "タスクを探す",
       "improve": "テキストを改善",
       "hide": "この提案を非表示"
-    }
+    },
+    "reloadEditor": "エディタを再読み込み"
   },
   "voice": {
     "modelNotDownloaded": "音声モデル未ダウンロード · 設定を確認してください",

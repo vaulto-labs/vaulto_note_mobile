@@ -880,7 +880,8 @@
       "findTasks": "Find tasks",
       "improve": "Improve text",
       "hide": "Hide these suggestions"
-    }
+    },
+    "reloadEditor": "Reload editor"
   },
   "voice": {
     "modelNotDownloaded": "Speech model not downloaded · see Settings",

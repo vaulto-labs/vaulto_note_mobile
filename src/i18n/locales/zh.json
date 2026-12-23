@@ -877,7 +877,8 @@
       "findTasks": "查找任务",
       "improve": "改进文本",
       "hide": "隐藏这些建议"
-    }
+    },
+    "reloadEditor": "重新加载编辑器"
   },
   "voice": {
     "modelNotDownloaded": "语音模型未下载 · 请查看设置",
