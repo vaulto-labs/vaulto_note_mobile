@@ -146,6 +146,13 @@ const MARKS: Array<[RegExp, string[]]> = [
     [/[іїєґ]/i, ['uk']],
     [/[ў]/i, ['be']],
 ];
+/**
+ * The least share of a text's letters that telltale letters take when the text
+ * really is in their language (German umlauts ~2%, Polish and Czech marks more).
+ * A count alone is not enough: a five-minute French recording that names
+ * "Müller" twice is still French, and asking for it again costs a whole upload.
+ */
+const MARKS_MIN_SHARE = 0.005;
 const SLAVIC = new Set([...CYRILLIC, 'pl', 'cs', 'sk', 'sl', 'hr', 'bs']);
 
 const mainScript = (text: string): 'cyrillic' | 'latin' | 'other' | '' => {
@@ -177,10 +184,12 @@ export const misheardLanguage = (text: string, known: string[]): string => {
         return language && !codes.has(language) ? language : '';
     }
     // A borrowed word ("naïve", "café") is not a language: the telltale letters
-    // must come up at least twice.
+    // must come up at least twice, and more often the longer the text is.
+    const letterCount = text.match(/\p{L}/gu)?.length ?? 0;
+    const needed = Math.max(2, Math.ceil(letterCount * MARKS_MIN_SHARE));
     for (const [letters, languages] of MARKS) {
         const count = text.match(new RegExp(letters.source, 'gi'))?.length ?? 0;
-        if (count >= 2 && !languages.some((code) => codes.has(code))) return languages[0];
+        if (count >= needed && !languages.some((code) => codes.has(code))) return languages[0];
     }
     return '';
 };
