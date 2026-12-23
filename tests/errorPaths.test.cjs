@@ -20,6 +20,7 @@ const { isUsageLimitError } = require(`${build}/usageLimitError.js`);
 const { formatAppDate } = require(`${build}/dateFormat.js`);
 const { isUnreadableNote, summarizeUnlock } = require(`${build}/unreadableNote.js`);
 const { estimateSecondsLeft, roundTimeLeft } = require(`${build}/progressEstimate.js`);
+const { waitForSyncSettled } = require(`${build}/syncSettled.js`);
 
 // --- plain words instead of server text ------------------------------------------
 
@@ -671,6 +672,36 @@ test('an unlock counts readable notes and the ones still sealed', () => {
     assert.deepEqual(summarizeUnlock(notes), { readable: 2, unreadable: 2 });
     assert.equal(isUnreadableNote({ title: '[Encrypted]', content: '[Encrypted]' }), true);
     assert.equal(isUnreadableNote({ title: 'Encrypted notes', content: 'about [Encrypted] text' }), false);
+});
+
+const fakeSync = (syncing) => {
+    const listeners = [];
+    return {
+        isSyncing: () => syncing,
+        onSyncEnd: (listener) => { listeners.push(listener); return () => listeners.splice(listeners.indexOf(listener), 1); },
+        end() { syncing = false; [...listeners].forEach((l) => l()); },
+        listeners,
+    };
+};
+
+test('the unlock count waits for the pull still saving notes', async () => {
+    const sync = fakeSync(true);
+    let settled = null;
+    const waiting = waitForSyncSettled(sync.isSyncing, sync.onSyncEnd, 5000).then((value) => { settled = value; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, null, 'counting now would show only the notes saved so far');
+    sync.end();
+    await waiting;
+    assert.equal(settled, true);
+    assert.equal(sync.listeners.length, 0, 'no listener left behind');
+});
+
+test('an idle sync counts at once; a pass running past the limit gives no count', async () => {
+    const idle = fakeSync(false);
+    assert.equal(await waitForSyncSettled(idle.isSyncing, idle.onSyncEnd, 5000), true);
+    const stuck = fakeSync(true);
+    assert.equal(await waitForSyncSettled(stuck.isSyncing, stuck.onSyncEnd, 20), false);
+    assert.equal(stuck.listeners.length, 0);
 });
 
 test('time left comes from how fast the bar really moved', () => {

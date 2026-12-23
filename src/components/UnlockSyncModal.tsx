@@ -24,6 +24,8 @@ import { appAlert } from './AppAlert';
 import { useAuth } from '../hooks/useAuth';
 import { getNotesLocal } from '../services/DatabaseService';
 import { summarizeUnlock, type UnlockSummary } from '../utils/unreadableNote';
+import { waitForSyncSettled } from '../utils/syncSettled';
+import { syncService } from '../services/SyncService';
 import { getErrorMessage, isNetworkError, isWrongSecretError } from '../utils/errorMessage';
 
 interface UnlockSyncModalProps {
@@ -35,6 +37,9 @@ interface UnlockSyncModalProps {
     onError?: (message: string) => void;
     errorMessage?: string | null;
 }
+
+/** How long the unlock result waits for the pull to finish before speaking. */
+const UNLOCK_COUNT_WAIT_MS = 90000;
 
 const waitForCompletionFrame = () => new Promise<void>((resolve) => {
     setTimeout(resolve, 350);
@@ -111,8 +116,16 @@ export const UnlockSyncModal = ({
 
     // Every unlock ends in a sentence: what is readable now, and what still is
     // not (notes sealed with a key this phone no longer has).
+    // The count waits for the pull the unlock started: on a fresh sign-in it
+    // saves the notes one by one, and a count taken midway reads as notes lost.
+    // A pull still running after the wait gets the sentence without a number.
     const announceUnlocked = async () => {
-        const summary = userId
+        const settled = await waitForSyncSettled(
+            () => syncService.isSyncInProgress(),
+            (listener) => syncService.onSyncEnd(listener),
+            UNLOCK_COUNT_WAIT_MS,
+        );
+        const summary = userId && settled
             ? summarizeUnlock(await getNotesLocal(userId).catch(() => []))
             : null;
         appAlert(t('aux.unlockedTitle', 'Notes unlocked'), describeUnlockResult(summary, t));
