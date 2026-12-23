@@ -1680,7 +1680,11 @@
     "follow": "Aktuellen Satz zeigen",
     "entryHint": "Tippe auf einen Satz, um ihn zu hören",
     "unlinkedLine": "Bearbeitet · kein Ton",
-    "hintEdited": "Tippe auf einen Satz · bearbeitete Zeilen haben keinen Ton"
+    "hintEdited": "Tippe auf einen Satz · bearbeitete Zeilen haben keinen Ton",
+    "speed": "Wiedergabegeschwindigkeit {{rate}}",
+    "speedHint": "Ändert, wie schnell die Aufnahme abgespielt wird",
+    "back": "{{seconds}} Sekunden zurück",
+    "forward": "{{seconds}} Sekunden vor"
   },
   "quickAccess": {
     "title": "Aufnahme mit einem Tipp",

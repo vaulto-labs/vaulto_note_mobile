@@ -1670,7 +1670,11 @@
     "follow": "再生中の文を表示",
     "entryHint": "文をタップして再生",
     "unlinkedLine": "編集済み · 音声なし",
-    "hintEdited": "文をタップ · 編集した行は音声なし"
+    "hintEdited": "文をタップ · 編集した行は音声なし",
+    "speed": "再生速度 {{rate}}",
+    "speedHint": "録音の再生速度を変更します",
+    "back": "{{seconds}}秒戻る",
+    "forward": "{{seconds}}秒進む"
   },
   "quickAccess": {
     "title": "ワンタップで録音",

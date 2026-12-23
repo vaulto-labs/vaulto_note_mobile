@@ -1687,7 +1687,11 @@
     "follow": "Show the current sentence",
     "entryHint": "Tap a sentence to hear it",
     "unlinkedLine": "Edited · no audio",
-    "hintEdited": "Tap a sentence · edited lines have no audio"
+    "hintEdited": "Tap a sentence · edited lines have no audio",
+    "speed": "Playback speed {{rate}}",
+    "speedHint": "Changes how fast the recording plays",
+    "back": "Back {{seconds}} seconds",
+    "forward": "Forward {{seconds}} seconds"
   },
   "quickAccess": {
     "title": "Record in one tap",

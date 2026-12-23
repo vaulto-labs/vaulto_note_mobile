@@ -1670,7 +1670,11 @@
     "follow": "显示当前句子",
     "entryHint": "点按句子即可收听",
     "unlinkedLine": "已编辑 · 无音频",
-    "hintEdited": "点按句子 · 已编辑的行没有音频"
+    "hintEdited": "点按句子 · 已编辑的行没有音频",
+    "speed": "播放速度 {{rate}}",
+    "speedHint": "更改录音的播放速度",
+    "back": "后退 {{seconds}} 秒",
+    "forward": "前进 {{seconds}} 秒"
   },
   "quickAccess": {
     "title": "一键录音",
