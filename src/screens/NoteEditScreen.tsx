@@ -1,5 +1,9 @@
 import { noteShortcuts, shortcutLabel } from '../services/noteShortcuts';
-import { noteTranscribed } from '../services/returnPrompts';
+import { dailyNudgeAnswered, noteTranscribed } from '../services/returnPrompts';
+import { isDailyNudgeOn, offerDailyNudge } from '../services/dailyNudges';
+import { claimFirstAiCard } from '../services/firstAiCard';
+import { FirstAiCard, type FirstAiCardModel } from '../components/FirstAiCard';
+import { FIRST_AI_CARD_MAX_TASKS, FIRST_AI_CARD_TIMEOUT_MS, firstAiCardVariant } from '../utils/firstAiCard';
 import { useTranslation } from 'react-i18next';
 import React, { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect, memo } from 'react';
 import {
@@ -52,7 +56,7 @@ import { AudioPlayer } from '../components/AudioPlayer';
 import { DeleteConfirmationDialog } from '../components/DeleteConfirmationDialog';
 import { VersionsSheet, VersionListItem } from '../components/VersionsSheet';
 import { TasksSheet, TaskSheetItem } from '../components/TasksSheet';
-import { FirstTextActions } from '../components/FirstTextActions';
+import { endFirstTextActions, FirstTextActions } from '../components/FirstTextActions';
 import { ListenSheet } from '../components/ListenSheet';
 import type { PhraseAudio } from '../hooks/usePhrasePlayer';
 import {
@@ -118,6 +122,7 @@ import {
     DEFAULT_IMPROVEMENT_OPTIONS,
     ensureTemplateHasPlaceholder,
     extractTasks,
+    extractGistAndTasks,
 } from '../services/AIService';
 import { isDeviceAgentCandidate, resolveVoiceAgentRoute, VoiceAgentRoute } from '../services/voiceAgent';
 import { DEFAULT_VOICE_INPUT_MODE, VoiceInputMode } from '../utils/micRoute';
@@ -155,7 +160,7 @@ import { ErrorModal } from '../components/ErrorModal';
 import { SignInRequiredModal } from '../components/SignInRequiredModal';
 import { getErrorMessage } from '../utils/errorMessage';
 import { isGuestSessionUnavailable } from '../utils/guestSession';
-import { DRAWING_ENABLED, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
+import { DRAWING_ENABLED, FIRST_AI_CARD, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
 import { DrawingEditor } from '../drawing/DrawingEditor';
 import { DRAWING_MARKER, DrawingDocument, buildDrawingSrc } from '../drawing/drawingEmbeds';
 import { drawingHasContent, upsertDrawingInHtml } from '../drawing/drawingFormat';
@@ -233,14 +238,14 @@ import { getEffectiveAIProvider } from '../services/effectiveProvider';
 import { getAIProvider, getDictationCleanupEnabledCached, storage } from '../utils/storage';
 import { getOfflineStatus } from '../services/offlineMode';
 import { cloudOffBeforeTranscribing, cloudWaitRetryRoute, isCloudOff } from '../utils/cloudRefusal';
-import { getCloudAIEnabled, setCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIConsent';
+import { getCloudAIEnabled, isCloudAIAllowed, setCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIConsent';
 import { isDeviceOffline } from '../utils/connectivity';
 import { decideUploadBeforeEncrypt, showsTextAtAnswer, startUploadThenSave, whenAnswered } from '../utils/uploadBeforeEncrypt';
 import { isTranscriptionTransportFailure } from '../utils/transportFailure';
 import { contentDateOf } from '../utils/contentDate';
 import { takeSlowTranscriptionHint } from '../services/localSpeechSpeed';
 import NetInfo, { useNetInfo } from '@react-native-community/netinfo';
-import { cancelTaskReminder, getNoteReminderTitles, scheduleTaskReminder } from '../services/notifications';
+import { cancelTaskReminder, getNoteReminderTitles, notificationsBlocked, scheduleTaskReminder } from '../services/notifications';
 import { appAlert } from '../components/AppAlert';
 import { showMicPermissionDenied } from '../utils/micPermission';
 import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionErrors';
@@ -1013,6 +1018,10 @@ export const NoteEditScreen = () => {
     /** Writes of the "opens next time" version flag, kept in tap order. */
     const activeFlagWriteRef = useRef<Promise<unknown>>(Promise.resolve());
     const [showCompareVersions, setShowCompareVersions] = useState(false);
+    // "Vaulto noticed" (FIRST_AI_CARD): the card under the text of a first note.
+    const [firstAiCard, setFirstAiCard] = useState<FirstAiCardModel | null>(null);
+    const firstAiRequestRef = useRef(0);
+    const startFirstAiCardRef = useRef<((input: { noteId: string; text: string; durationSeconds: number | null | undefined; cloudTranscription: boolean }) => void) | null>(null);
     const [tasksSheet, setTasksSheet] = useState<{ visible: boolean; loading: boolean; error: string | null; tasks: TaskSheetItem[] }>({
         visible: false, loading: false, error: null, tasks: [],
     });
@@ -4509,6 +4518,59 @@ export const NoteEditScreen = () => {
         );
     }, [closeTasksSheet, editMode, flushVisualEditorContent, formatTaskDue, resolveVariantContent, setVariantContentWithOptions, showVoiceEditSummary, t]);
 
+    // "Vaulto noticed" (utils/firstAiCard.ts): one gist + tasks pass after the
+    // cloud transcription of a first note; no answer in time, the usual chips.
+    startFirstAiCardRef.current = FIRST_AI_CARD ? ({ noteId, text, durationSeconds, cloudTranscription }) => {
+        void (async () => {
+            const provider = await getEffectiveAIProvider().catch(() => null);
+            const run = await claimFirstAiCard({
+                noteId,
+                text,
+                durationSeconds,
+                cloudTranscription,
+                protectedNote: isProtectedRef.current,
+                onDeviceAI: provider !== 'vaulto_ai',
+                cloudAIAllowed: await isCloudAIAllowed().catch(() => false),
+                signedIn: isAuthenticated && !isGuest,
+                aiLimitKnown: isAiLimitKnown(),
+            });
+            if (!run || localNoteIdRef.current !== noteId) return;
+            const request = ++firstAiRequestRef.current;
+            setFirstAiCard({ noteId, loading: true, variant: 'chips', gist: null, tasks: [] });
+            const canRemind = (async () => !(await isDailyNudgeOn().catch(() => true)) && !(await notificationsBlocked().catch(() => true)))();
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const answer = await Promise.race([
+                extractGistAndTasks(text).catch((error) => {
+                    console.warn('[FirstAiCard] pass failed', getErrorMessage(error, ''));
+                    return null;
+                }),
+                new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), FIRST_AI_CARD_TIMEOUT_MS); }),
+            ]);
+            if (timer) clearTimeout(timer);
+            if (request !== firstAiRequestRef.current) return;
+            const tasks = (answer?.tasks ?? []).slice(0, FIRST_AI_CARD_MAX_TASKS);
+            const variant = firstAiCardVariant(answer ? { gist: answer.gist, taskCount: tasks.length } : null, await canRemind);
+            if (request !== firstAiRequestRef.current) return;
+            if (variant === 'chips' || localNoteIdRef.current !== noteId || isProtectedRef.current) {
+                setFirstAiCard(null);
+                return;
+            }
+            // The AI showed what it does here: the strip has nothing more to point at.
+            void endFirstTextActions();
+            setFirstAiCard({ noteId, loading: false, variant, gist: answer?.gist ?? null, tasks });
+        })().catch(() => setFirstAiCard(null));
+    } : null;
+
+    const hideFirstAiCard = useCallback(() => {
+        firstAiRequestRef.current += 1;
+        setFirstAiCard(null);
+    }, []);
+    const addFirstAiTask = useCallback((task: ExtractedTask) => { void handleAddTasksToNote([task]); }, [handleAddTasksToNote]);
+    const continueTomorrowFromFirstAiCard = useCallback(() => {
+        hideFirstAiCard();
+        offerDailyNudge(() => { void dailyNudgeAnswered(); });
+    }, [hideFirstAiCard]);
+
     const handleAddTaskToCalendar = useCallback(async (task: ExtractedTask): Promise<boolean> => {
         const event = taskToCalendarEvent(task);
         const details = (noteTitle || title || '').trim();
@@ -6746,6 +6808,15 @@ export const NoteEditScreen = () => {
             if (isTranscriptionSuccess) {
                 refreshProfile?.().catch(() => {});
                 noteTranscribed(transcription.text);
+                if (FIRST_AI_CARD && !recording.meeting) {
+                    startFirstAiCardRef.current?.({
+                        noteId: currentNoteId,
+                        text: transcription.text,
+                        durationSeconds: transcription.durationSeconds ?? recording.duration,
+                        // The phone's speech model gives its own timings ('device').
+                        cloudTranscription: !onDeviceTranscription && !protectedNote && transcription.segmentsSource !== 'device',
+                    });
+                }
                 if (onDeviceTranscription) void suggestCloudIfSlow();
                 if (!onDeviceTranscription && !protectedNote) {
                     void incrementRecordingsCount().then((count) => {
@@ -9886,10 +9957,24 @@ export const NoteEditScreen = () => {
 
             {/* The AI actions under the first notes with text, outside the
                 exported image (viewShotRef) and gone while typing. */}
+            {FIRST_AI_CARD && firstAiCard && firstAiCard.noteId === localNoteId && !isProtected
+                && !keyboardVisibleState && !isColorPickerVisible && !showVoiceRecorder && (
+                <FirstAiCard
+                    key={`first-ai-${firstAiCard.noteId}`}
+                    card={firstAiCard}
+                    reserveEnd={FLOATING_MIC_BUTTON_SIZE + spacing.xl + spacing.s}
+                    formatDue={formatTaskDue}
+                    onAddTask={addFirstAiTask}
+                    onRemind={handleRemindTask}
+                    onContinueTomorrow={continueTomorrowFromFirstAiCard}
+                    onHide={hideFirstAiCard}
+                />
+            )}
             <FirstTextActions
                 noteId={localNoteId}
                 plainText={plainContent}
                 busy={isTranscribing || !!transcribingHereId || isAIProcessing || isProtected
+                    || (FIRST_AI_CARD && !!firstAiCard && firstAiCard.noteId === localNoteId)
                     || keyboardVisibleState || isColorPickerVisible || showVoiceRecorder
                     || !appearanceReady || !noteViewReady || (routeNoteId !== undefined && routeNoteId !== localNoteId)}
                 reserveEnd={FLOATING_MIC_BUTTON_SIZE + spacing.xl + spacing.s}
