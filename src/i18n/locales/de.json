@@ -51,6 +51,7 @@
     "unlock": "Entsperren"
   },
   "notes": {
+    "conflictCopyTitle": "Version von einem anderen Gerät, {{date}}",
     "statusDetailsTitle": "Aktueller Status",
     "statusDetailsHint": "Details zum aktuellen Status",
     "moreStatuses": "{{statusCount}} weitere",

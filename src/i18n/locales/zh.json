@@ -51,6 +51,7 @@
     "unlock": "解锁"
   },
   "notes": {
+    "conflictCopyTitle": "来自另一台设备的版本，{{date}}",
     "statusDetailsTitle": "当前状态",
     "statusDetailsHint": "查看当前状态详情",
     "moreStatuses": "另有 {{statusCount}} 项",

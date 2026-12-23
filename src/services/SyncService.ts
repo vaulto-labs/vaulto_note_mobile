@@ -66,6 +66,8 @@ import {
 import { isOwnSentText, parseSentTexts, withSentTexts } from './sentTexts';
 import { isNetworkError } from '../utils/errorMessage';
 import { breathe } from '../utils/eventLoopBreath';
+import { conflictCopyTitle } from '../utils/conflictCopy';
+import i18n from 'i18next';
 
 
 // Numeric monotonic cursor (server_seq). New key so stale ISO timestamps from
@@ -995,7 +997,12 @@ class SyncService {
                         const id = await generateUUID();
                         const now = new Date().toISOString();
                         const saved = await saveNoteLocal(this.currentUserId, {
-                            id, title: `↔ ${title || local.title || serverNote.updated_at}`,
+                            id,
+                            title: conflictCopyTitle({
+                                title, localTitle: local.title, savedAt: serverNote.updated_at,
+                                language: i18n.language,
+                                translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
+                            }),
                             content, encrypted_content: await encrypt(content),
                             created_at: now, updated_at: now, is_active: true,
                             is_protected: !!local.is_protected || !!serverNote.is_protected,

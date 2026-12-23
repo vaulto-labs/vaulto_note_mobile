@@ -331,14 +331,18 @@ const openDb = async (): Promise<SQLite.SQLiteDatabase> => {
     await addColumn(database, notesColumns, 'notes', 'reset_archived', 'INTEGER DEFAULT 0');
     await addColumn(database, notesColumns, 'notes', 'privacy', "TEXT DEFAULT 'normal'");
     await addColumn(database, notesColumns, 'notes', 'pending_server_delete', 'INTEGER DEFAULT 0');
-    await addColumn(database, notesColumns, 'notes', 'is_protected', 'INTEGER DEFAULT 0');
     // "Local-only" notes became protected notes with sync turned off: they keep
-    // never leaving the device, and now also never reach cloud AI.
-    try {
-        await database.runAsync(
-            "UPDATE notes SET is_protected = 1 WHERE storage_scope = 'local_only' AND COALESCE(reset_archived, 0) = 0 AND COALESCE(is_protected, 0) = 0;"
-        );
-    } catch (e) {}
+    // never leaving the device, and now also never reach cloud AI. Once, when
+    // the column arrives: since then a note kept on this phone without
+    // protection (sync turned off, a sync conflict copy) is a choice of its
+    // own, and re-running this on every launch made those notes protected.
+    if (await addColumn(database, notesColumns, 'notes', 'is_protected', 'INTEGER DEFAULT 0')) {
+        try {
+            await database.runAsync(
+                "UPDATE notes SET is_protected = 1 WHERE storage_scope = 'local_only' AND COALESCE(reset_archived, 0) = 0 AND COALESCE(is_protected, 0) = 0;"
+            );
+        } catch (e) {}
+    }
 
     // USER ID MIGRATION
     if (await addColumn(database, notesColumns, 'notes', 'user_id', 'TEXT')) {

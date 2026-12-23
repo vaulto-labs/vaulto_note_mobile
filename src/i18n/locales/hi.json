@@ -51,6 +51,7 @@
     "unlock": "अनलॉक"
   },
   "notes": {
+    "conflictCopyTitle": "दूसरे डिवाइस का संस्करण, {{date}}",
     "statusDetailsTitle": "वर्तमान स्थिति",
     "statusDetailsHint": "वर्तमान स्थिति का विवरण देखें",
     "moreStatuses": "{{statusCount}} और",

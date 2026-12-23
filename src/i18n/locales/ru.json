@@ -51,6 +51,7 @@
     "unlock": "Разблокировать"
   },
   "notes": {
+    "conflictCopyTitle": "Версия с другого устройства, {{date}}",
     "statusDetailsTitle": "Текущее состояние",
     "statusDetailsHint": "Подробнее о текущем состоянии",
     "moreStatuses": "Ещё {{statusCount}}",
