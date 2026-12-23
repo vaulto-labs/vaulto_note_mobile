@@ -1687,7 +1687,11 @@
     "follow": "Afficher la phrase en cours",
     "entryHint": "Touchez une phrase pour l’écouter",
     "unlinkedLine": "Modifiée · sans audio",
-    "hintEdited": "Touchez une phrase · les lignes modifiées n’ont pas d’audio"
+    "hintEdited": "Touchez une phrase · les lignes modifiées n’ont pas d’audio",
+    "speed": "Vitesse de lecture {{rate}}",
+    "speedHint": "Change la vitesse de lecture de l’enregistrement",
+    "back": "Reculer de {{seconds}} secondes",
+    "forward": "Avancer de {{seconds}} secondes"
   },
   "quickAccess": {
     "title": "Enregistrez d’un seul geste",

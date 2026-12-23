@@ -132,13 +132,17 @@ export const usePhrasePlayer = (sources: PhraseAudio[], active: boolean) => {
                 return;
             }
             if (uri !== source.path) ownedUriRef.current = uri;
-            const { sound, status } = await Sound.createAsync({ uri }, { progressUpdateIntervalMillis: 120, rate: rateRef.current }, onStatus(token));
+            const loadRate = rateRef.current;
+            const { sound, status } = await Sound.createAsync({ uri }, { progressUpdateIntervalMillis: 120, rate: loadRate }, onStatus(token));
             if (token !== tokenRef.current) {
                 await sound.unloadAsync();
                 return;
             }
             soundRef.current = sound;
             loadedIdRef.current = recordingId;
+            // The speed was changed (or the saved one arrived) while this loaded,
+            // when there was no sound to set it on.
+            if (rateRef.current !== loadRate) await sound.setRateAsync(rateRef.current, true).catch(() => undefined);
             await sound.setPositionAsync(from * 1000);
             await sound.playAsync();
             // Still loading: the status listener clears it once sound comes out.

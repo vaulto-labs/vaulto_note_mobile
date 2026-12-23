@@ -1687,7 +1687,11 @@
     "follow": "Mostrar a frase atual",
     "entryHint": "Toque numa frase para ouvi-la",
     "unlinkedLine": "Editada · sem áudio",
-    "hintEdited": "Toque numa frase · linhas editadas não têm áudio"
+    "hintEdited": "Toque numa frase · linhas editadas não têm áudio",
+    "speed": "Velocidade de reprodução {{rate}}",
+    "speedHint": "Altera a velocidade de reprodução da gravação",
+    "back": "Voltar {{seconds}} segundos",
+    "forward": "Avançar {{seconds}} segundos"
   },
   "quickAccess": {
     "title": "Grave com um toque",
