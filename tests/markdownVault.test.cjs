@@ -127,3 +127,17 @@ test('a vault note imports back with its title and text', () => {
 test('vault folder is named by the local date', () => {
     assert.strictEqual(v.vaultFolderName(new Date(2026, 0, 5, 12)), 'Vaulto notes 2026-01-05');
 });
+
+test('text between two leading "---" rules is not taken for properties', () => {
+    assert.strictEqual(v.splitFrontMatter('---\nHello there\n---\nWorld'), null);
+    assert.deepStrictEqual(f.parseTextNote('---\nHello there\n---\nWorld', 'a.md').content.includes('Hello there'), true);
+    // Obsidian's own lists and comments are still properties.
+    const back = v.splitFrontMatter('---\ntitle: Plan\ntags:\n- a\n  - b\n# note\naliases:\n---\nBody');
+    assert.deepStrictEqual(back, { data: { title: 'Plan' }, body: 'Body' });
+});
+
+test('attachment names are one safe path segment, whatever the title', () => {
+    assert.strictEqual(v.vaultFileStem('../../etc/passwd'), 'etc passwd');
+    assert.strictEqual(v.vaultFileStem('Call 2026/12/23: plan'), 'Call 2026 12 23 plan');
+    assert.strictEqual(v.vaultFileStem('..'), 'Untitled');
+});

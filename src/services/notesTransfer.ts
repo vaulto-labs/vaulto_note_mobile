@@ -32,6 +32,7 @@ import {
     rewriteVaultLinks,
     VAULT_ATTACHMENTS_DIR,
     vaultFileName,
+    vaultFileStem,
     vaultFolderName,
     vaultNoteTitle,
     type VaultSection,
@@ -353,7 +354,8 @@ export const exportNotesAsVault = async (notes: Note[], options: VaultExportOpti
         const marked = markDrawingImages(exportedContent(note));
         const draft = richContentToMarkdown(marked.html).trim();
         const fileTitle = vaultNoteTitle(title, draft.replace(/!\[(?:audio|drawing|processing)\]\([^)]*\)/gi, ''));
-        const stem = fileTitle || audioFileBaseName('', note.created_at, 'Vaulto note');
+        // Attachments are named after the note: one safe path segment.
+        const stem = fileTitle ? vaultFileStem(fileTitle) : audioFileBaseName('', note.created_at, 'Vaulto note');
 
         // Drawings: pictures next to the note, linked where each one was.
         const drawingLinks = marked.srcs.map((src) => {

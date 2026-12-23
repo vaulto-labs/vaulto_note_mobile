@@ -74,10 +74,16 @@ export const splitFrontMatter = (text: string): { data: Record<string, string>; 
     const match = (text || '').replace(/^\uFEFF/, '').match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
     if (!match) return null;
     const data: Record<string, string> = {};
+    let keys = 0;
     for (const line of match[1].split(/\r?\n/)) {
-        const pair = line.match(/^([A-Za-z_][\w-]*):[ \t]*(.*)$/);
-        if (pair && pair[2] !== '') data[pair[1]] = unquoteYaml(pair[2]);
+        if (!line.trim() || /^\s*#/.test(line) || /^\s+\S/.test(line) || /^-\s/.test(line)) continue;
+        const pair = line.match(/^([A-Za-z_][\w-]*):(?:[ \t]+(.*))?$/);
+        // Text between two "---" rules is the note's own text, not properties.
+        if (!pair) return null;
+        keys += 1;
+        if (pair[2]) data[pair[1]] = unquoteYaml(pair[2]);
     }
+    if (keys === 0) return null;
     return { data, body: text.replace(/^\uFEFF/, '').slice(match[0].length) };
 };
 
@@ -87,10 +93,10 @@ export const splitFrontMatter = (text: string): { data: Record<string, string>; 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
 
 /**
- * A note file name that works on every OS and as an Obsidian link target
- * (no \ / : * ? " < > | # ^ [ ]), unique (case-insensitively) within `used`.
+ * A title made safe as one path segment: no separators, no "..", nothing
+ * Windows or Obsidian links refuse. Attachments are named from it too.
  */
-export const vaultFileName = (title: string, used: Set<string>, extension = 'md', fallback = 'Untitled'): string => {
+export const vaultFileStem = (title: string, fallback = 'Untitled'): string => {
     let base = (title || '')
         .replace(/[\\/:*?"<>|#^[\]\u0000-\u001f\u007f]+/g, ' ')
         .replace(/\s+/g, ' ')
@@ -100,6 +106,15 @@ export const vaultFileName = (title: string, used: Set<string>, extension = 'md'
         .replace(/[. ]+$/, '');
     if (!base) base = fallback;
     if (WINDOWS_RESERVED.test(base)) base = `${base}_`;
+    return base;
+};
+
+/**
+ * A note file name that works on every OS and as an Obsidian link target
+ * (no \ / : * ? " < > | # ^ [ ]), unique (case-insensitively) within `used`.
+ */
+export const vaultFileName = (title: string, used: Set<string>, extension = 'md', fallback = 'Untitled'): string => {
+    const base = vaultFileStem(title, fallback);
     const ext = extension.replace(/^\./, '');
     let name = `${base}.${ext}`;
     let counter = 2;
