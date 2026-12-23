@@ -436,12 +436,19 @@ const AUDIO_MIN_BYTES = AUDIO_MAGIC_BYTES.length + AUDIO_NONCE_SIZE + 16;
  * base64 of the plain m4a. Payloads without the VAE1 magic are plaintext audio
  * from a non-encrypted account and pass through unchanged. Invalid base64,
  * a locked vault and a wrong key reject as the synchronous version threw.
+ * With requireEncrypted (a blob the server labels e2ee and has no checksum
+ * for) only a VAE1 payload is accepted, so its AES-GCM tag is what proves the
+ * audio is ours: a plaintext substitute is refused instead of passed through.
  */
-export async function decryptAudioBase64FromSync(payloadBase64: string): Promise<string> {
+export async function decryptAudioBase64FromSync(
+    payloadBase64: string,
+    { requireEncrypted = false }: { requireEncrypted?: boolean } = {},
+): Promise<string> {
     // Only the header is decoded before we know this is a VAE1 payload; a
     // plaintext one is still checked in full, as decoding it used to do.
     if (base64ShapeByteLength(payloadBase64) < AUDIO_MIN_BYTES
         || !hasAudioMagic(base64HeadToBytes(payloadBase64, AUDIO_HEAD_CHARS))) {
+        if (requireEncrypted) throw new Error('Audio is not encrypted');
         await checkBase64Async(payloadBase64);
         return payloadBase64;
     }

@@ -55,3 +55,63 @@ test('failed PUT deletes decoded temporary audio and does not commit or mark syn
  await assert.rejects(service.uploadNoteAudio('own-qa',{id:'n',audio_file_path:'private/stored'}),/HTTP 503/);
  assert.equal(calls.deletes.length,1);assert.equal(calls.commits.length,0);assert.equal(calls.states.length,0);
 });
+
+// Privacy: under E2EE the plaintext hash would let the server match a recording
+// against a known file and link copies across accounts.
+test('an E2EE commit carries no plaintext hash; a plain one still does; both keep it locally',async()=>{
+ for(const mode of ['e2ee','off']){
+  const {service,calls}=harness(fixtures.m4a.toString('base64'),mode);
+  await service.uploadNoteAudio('own-qa',{id:'n',audio_file_path:'private/stored'});
+  const commit=calls.commits[0][1];
+  if(mode==='e2ee') assert.ok(!('sha256' in commit),'no sha256 sent under E2EE');
+  else assert.equal(commit.sha256,'f'.repeat(64));
+  assert.equal(calls.states[0][2].audio_sha256,'f'.repeat(64),'the local re-upload check keeps working');
+ }
+});
+test('the same bytes already on the server are not uploaded again, with or without E2EE',async()=>{
+ for(const mode of ['e2ee','off']){
+  const {service,calls}=harness(fixtures.m4a.toString('base64'),mode);
+  await service.uploadNoteAudio('own-qa',{id:'n',audio_file_path:'private/stored',audio_remote:1,audio_sha256:'f'.repeat(64)});
+  assert.equal(calls.targets.length,0);assert.equal(calls.commits.length,0);assert.equal(calls.uploads.length,0);
+  assert.equal(JSON.stringify(calls.states[0][2]),JSON.stringify({audio_synced:1,audio_sha256:'f'.repeat(64)}));
+ }
+});
+
+const dlMethod = source.slice(source.indexOf('    private async downloadNoteAudio('),source.indexOf('    private async applyServerImprovements('));
+const dlCode = ts.transpileModule('class Harness {\n'+dlMethod+'\n}\nexports.Harness=Harness;', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
+function download(target, stored, decrypt) {
+ const calls={decrypts:[],written:[],states:[]};
+ const exports={};
+ vm.runInNewContext(dlCode,{
+  exports, console:{log:()=>{},warn:()=>{}},
+  hasMasterKey:()=>true,
+  audioApi:{getDownloadUrl:async()=>({url:'https://qa.invalid',duration:3,...target})},
+  FileSystem:{cacheDirectory:'cache/',downloadAsync:async()=>({status:200}),readAsStringAsync:async()=>stored,deleteAsync:async()=>{}},
+  decryptAudioBase64FromSync:async(...args)=>{calls.decrypts.push(args);return decrypt(...args);},
+  Crypto:{CryptoDigestAlgorithm:{SHA256:'SHA256'},digestStringAsync:async(_a,b)=>'h:'+b},
+  AudioService:{writeAudioBase64:async b=>{calls.written.push(b);return 'file:///dl.m4a';}},
+  setNoteAudioSyncState:async(...args)=>calls.states.push(args),
+ });
+ return {service:new exports.Harness(),calls};
+}
+test('an E2EE download without a server hash is checked by decryption and hashed locally',async()=>{
+ const {service,calls}=download({enc_scheme:'e2ee',sha256:null},'CIPHER',async()=>'PLAIN');
+ await service.downloadNoteAudio('own-qa',{id:'n'});
+ assert.equal(JSON.stringify(calls.decrypts[0]),JSON.stringify(['CIPHER',{requireEncrypted:true}]),'only a VAE1 payload is accepted');
+ assert.deepEqual(calls.written,['PLAIN']);
+ assert.equal(calls.states[0][2].audio_sha256,'h:PLAIN','local hash for the re-upload check');
+});
+test('an E2EE download that fails its tag (or is not encrypted) writes nothing',async()=>{
+ const {service,calls}=download({enc_scheme:'e2ee',sha256:null},'CIPHER',async()=>{throw new Error('Invalid ciphertext');});
+ await assert.rejects(service.downloadNoteAudio('own-qa',{id:'n'}),/Invalid ciphertext/);
+ assert.deepEqual(calls.written,[]);assert.deepEqual(calls.states,[]);
+});
+test('a legacy blob with a server hash is still verified against it',async()=>{
+ const ok=download({enc_scheme:'e2ee',sha256:'h:PLAIN'},'CIPHER',async()=>'PLAIN');
+ await ok.service.downloadNoteAudio('own-qa',{id:'n'});
+ assert.equal(ok.calls.decrypts[0][1].requireEncrypted,false);
+ assert.equal(ok.calls.written.length,1);
+ const bad=download({enc_scheme:'none',sha256:'h:OTHER'},'PLAIN',async()=>{throw new Error('not called');});
+ await assert.rejects(bad.service.downloadNoteAudio('own-qa',{id:'n'}),/checksum mismatch/);
+ assert.deepEqual(bad.calls.decrypts,[]);assert.deepEqual(bad.calls.written,[]);
+});

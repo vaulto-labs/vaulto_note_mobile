@@ -637,3 +637,35 @@ test('the bounded sign-in hold pulls while it lasts and uploads when it runs out
         assert.equal(a.server.requests[1].changes[0].id, 'n1');
     } finally { await a.close(); }
 });
+
+test('under E2EE a pull keeps the local audio hash and ignores one the server sends; a plain account takes it', async () => {
+    for (const mode of ['e2ee', 'local']) {
+        const a = app();
+        const crypto = a.load('src/crypto/encryption.ts');
+        const e2ee = a.load('src/crypto/e2ee.ts');
+        try {
+            if (mode === 'e2ee') e2ee.setMasterKey(new Uint8Array(randomBytes(32)));
+            crypto.setCryptoMode(mode);
+            const base = { title: '', content: 'Recorded', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 1, dirty: false, has_audio: true, audio_file_path: 'file:///rec.m4a', audio_remote: 1, audio_synced: 1, audio_sha256: 'a'.repeat(64) };
+            await a.db.saveNoteLocal(USER, { id: 'rec', ...base });
+            await a.db.saveNoteLocal(USER, { id: 'dirty', ...base, dirty: true, synced: 0 });
+            const text = mode === 'e2ee' ? await crypto.encryptForSync('Renamed elsewhere') : 'Renamed elsewhere';
+            const audio = { has_audio: true, audio_available: true, audio_sha256: 'b'.repeat(64) };
+            a.server.respond = async () => response({
+                enc_mode: mode === 'e2ee' ? 'e2ee' : 'off',
+                server_changes: [serverNote('rec', 2, text, audio), serverNote('dirty', 2, text, { ...audio, server_seq: 16 })],
+            });
+            // The pull-only migration preflight path (keeps dirty notes) and the regular merge.
+            await a.syncService.syncNow('e2ee_migration', false, false);
+            await waitFor(() => !a.syncService.audioSyncInProgress);
+            const expected = mode === 'e2ee' ? 'a'.repeat(64) : 'b'.repeat(64);
+            assert.equal((await a.note('rec')).content, 'Renamed elsewhere');
+            assert.equal((await a.note('rec')).audio_sha256, expected, `${mode}: merged note`);
+            assert.equal((await a.note('dirty')).audio_sha256, expected, `${mode}: rebased dirty note`);
+        } finally {
+            e2ee.clearMasterKey();
+            crypto.setCryptoMode('local');
+            await a.close();
+        }
+    }
+});

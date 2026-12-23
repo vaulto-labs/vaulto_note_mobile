@@ -1388,7 +1388,11 @@ class SyncService {
             enc_scheme: scheme,
             enc_epoch: scheme === 'e2ee' ? this.currentKeyEpoch : 0,
             mime_type: mimeType,
-            sha256,
+            // The hash is of the plaintext: under E2EE it would let the server
+            // match a recording against a known file and link copies across
+            // accounts. It stays on this device for the re-upload check; the
+            // AES-GCM tag protects the encrypted blob on download.
+            ...(scheme === 'e2ee' ? {} : { sha256 }),
             duration: note.audio_duration ?? null,
             vault_generation: this.currentVaultGeneration,
             transition_token: this.currentTransitionToken ?? undefined,
@@ -1433,15 +1437,17 @@ class SyncService {
             await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
         }
 
+        // E2EE blobs from current clients carry no server checksum: then the
+        // payload must be VAE1 and its AES-GCM tag is the integrity check.
+        // Older uploads still have one and are verified against it as before.
         const plainBase64 = target.enc_scheme === 'e2ee'
-            ? await decryptAudioBase64FromSync(payloadBase64)
+            ? await decryptAudioBase64FromSync(payloadBase64, { requireEncrypted: !target.sha256 })
             : payloadBase64;
 
-        if (target.sha256) {
-            const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
-            if (sha256 !== target.sha256) {
-                throw new Error(`Audio checksum mismatch for note ${note.id}`);
-            }
+        // Kept locally only, so a later pass does not upload the same bytes again.
+        const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
+        if (target.sha256 && sha256 !== target.sha256) {
+            throw new Error(`Audio checksum mismatch for note ${note.id}`);
         }
 
         const filePath = await AudioService.writeAudioBase64(plainBase64);
@@ -1449,7 +1455,7 @@ class SyncService {
             audio_file_path: filePath,
             audio_synced: 1,
             audio_remote: 1,
-            audio_sha256: target.sha256 ?? null,
+            audio_sha256: sha256,
             has_audio: true,
             audio_duration: target.duration ?? note.audio_duration ?? null,
         });
@@ -1640,6 +1646,11 @@ class SyncService {
             if (serverNote.server_seq != null) deferredSeqs.push(serverNote.server_seq);
         };
 
+        // Under E2EE the server's audio hash is not ours to trust (current
+        // clients send none; one left from an old upload says nothing about
+        // the local file): the local hash is computed on upload and download.
+        const trustServerAudioHash = getCryptoMode() !== 'e2ee';
+
         for (const serverNote of serverNotes) {
             const existing = localMap.get(serverNote.id);
 
@@ -1655,7 +1666,7 @@ class SyncService {
                     version: Math.max(existing.version ?? 0, serverNote.version ?? 0),
                     server_updated_at: serverNote.updated_at,
                     audio_remote: serverHasAudio ? 1 : 0,
-                    audio_sha256: serverHasAudio
+                    audio_sha256: serverHasAudio && trustServerAudioHash
                         ? serverNote.audio_sha256 ?? existing.audio_sha256 ?? null
                         : existing.audio_sha256 ?? null,
                     audio_duration: serverNote.audio_duration ?? existing.audio_duration,
@@ -1859,7 +1870,9 @@ class SyncService {
                 has_audio: mergedHasAudio,
                 audio_remote: serverNote.audio_available ? 1 : 0,
                 audio_synced: serverRemovedAudio ? 0 : existing?.audio_synced ?? 0,
-                audio_sha256: serverRemovedAudio ? null : serverNote.audio_sha256 ?? existing?.audio_sha256 ?? null,
+                audio_sha256: serverRemovedAudio
+                    ? null
+                    : (trustServerAudioHash ? serverNote.audio_sha256 : null) ?? existing?.audio_sha256 ?? null,
                 is_pinned: serverNote.is_pinned ?? existing?.is_pinned ?? false,
                 is_protected: serverNote.is_protected ?? existing?.is_protected ?? false,
                 synced: 1,
