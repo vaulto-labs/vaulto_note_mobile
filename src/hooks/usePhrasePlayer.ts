@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Sound, type PlaybackStatus } from '../services/audioPlayback';
 import { AudioService } from '../services/AudioService';
 import { playbackStartFor } from '../utils/phraseTiming';
+import { nextPlaybackRate, normalizePlaybackRate, skipTarget } from '../utils/audioSeek';
+import { getListenPlaybackRate, setListenPlaybackRate } from '../utils/storage';
 
 /** A recording that phrases can point into. */
 export interface PhraseAudio {
@@ -41,6 +43,21 @@ export const usePhrasePlayer = (sources: PhraseAudio[], active: boolean) => {
     const tokenRef = useRef(0);
     const sourcesRef = useRef(sources);
     sourcesRef.current = sources;
+    // Speed survives a new recording loading and the sheet reopening (kept on this device).
+    const [rate, setRate] = useState(1);
+    const rateRef = useRef(1);
+
+    useEffect(() => {
+        let cancelled = false;
+        void getListenPlaybackRate().then((stored) => {
+            if (cancelled) return;
+            const value = normalizePlaybackRate(stored);
+            rateRef.current = value;
+            setRate(value);
+            if (value !== 1) void soundRef.current?.setRateAsync(value, true).catch(() => undefined);
+        });
+        return () => { cancelled = true; };
+    }, []);
 
     const release = useCallback(async () => {
         const sound = soundRef.current;
@@ -115,7 +132,7 @@ export const usePhrasePlayer = (sources: PhraseAudio[], active: boolean) => {
                 return;
             }
             if (uri !== source.path) ownedUriRef.current = uri;
-            const { sound, status } = await Sound.createAsync({ uri }, { progressUpdateIntervalMillis: 120 }, onStatus(token));
+            const { sound, status } = await Sound.createAsync({ uri }, { progressUpdateIntervalMillis: 120, rate: rateRef.current }, onStatus(token));
             if (token !== tokenRef.current) {
                 await sound.unloadAsync();
                 return;
@@ -150,5 +167,27 @@ export const usePhrasePlayer = (sources: PhraseAudio[], active: boolean) => {
         await sound.playAsync();
     }, [state.duration, state.isPlaying, state.position]);
 
-    return { state, playFrom, toggle, stop };
+    /** Steps to the next speed (1× → 1.25× → 1.5× → 2× → 1×), playing or not. */
+    const cycleRate = useCallback(async () => {
+        const next = nextPlaybackRate(rateRef.current);
+        rateRef.current = next;
+        setRate(next);
+        void setListenPlaybackRate(next);
+        await soundRef.current?.setRateAsync(next, true).catch(() => undefined);
+    }, []);
+
+    /**
+     * Jumps back (negative) or forward within the loaded recording; it keeps
+     * playing or stays paused. A sentence played on its own plays on after it.
+     */
+    const skipBy = useCallback(async (seconds: number) => {
+        const sound = soundRef.current;
+        if (!sound) return;
+        stopAtRef.current = null;
+        const target = skipTarget(state.position, state.duration, seconds);
+        setState((prev) => ({ ...prev, position: target }));
+        await sound.setPositionAsync(target * 1000);
+    }, [state.duration, state.position]);
+
+    return { state, playFrom, toggle, stop, rate, cycleRate, skipBy };
 };

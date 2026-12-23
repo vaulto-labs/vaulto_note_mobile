@@ -25,6 +25,7 @@ import {
     type LinkedPhrase,
     type TimingSourceRecording,
 } from '../utils/phraseTiming';
+import { formatPlaybackRate, SKIP_SECONDS } from '../utils/audioSeek';
 
 interface ListenSheetProps {
     visible: boolean;
@@ -101,7 +102,7 @@ const PhraseRow = memo(({ phrase, active, onPress, onLayoutY, playHint, unlinked
 export const ListenSheet = ({ visible, onClose, text, sources, audio, title, footer, autoPlay }: ListenSheetProps) => {
     const { t } = useTranslation();
     const insets = useSafeAreaInsets();
-    const { state, playFrom, toggle, stop } = usePhrasePlayer(audio, visible);
+    const { state, playFrom, toggle, stop, rate, cycleRate, skipBy } = usePhrasePlayer(audio, visible);
     const scrollRef = useRef<ScrollView>(null);
     const rowY = useRef<Record<string, number>>({});
     const [follow, setFollow] = useState(true);
@@ -189,6 +190,8 @@ export const ListenSheet = ({ visible, onClose, text, sources, audio, title, foo
         ? shownDuration
         : shownDuration > 0 ? Math.min(state.position, shownDuration) : state.position;
     const progress = shownDuration > 0 ? Math.min(1, shownPosition / shownDuration) : 0;
+    // Back/forward move within the recording once it is loaded (not while it loads or after a failure).
+    const canSkip = !!state.recordingId && !state.failed && !state.isLoading;
     const playHint = t('listen.playHint', 'Plays the recording from this sentence');
     const unlinkedLabel = t('listen.unlinkedLine', 'Edited · no audio');
     const hint = rewritten
@@ -240,21 +243,7 @@ export const ListenSheet = ({ visible, onClose, text, sources, audio, title, foo
                             </ScrollView>
 
                             <View style={styles.player}>
-                                <TouchableOpacity
-                                    onPress={handlePlayPause}
-                                    style={styles.playButton}
-                                    disabled={!firstLinked || state.isLoading}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={state.isPlaying ? t('listen.pause', 'Pause') : t('listen.play', 'Play')}
-                                    accessibilityState={{ busy: state.isLoading, disabled: !firstLinked }}
-                                >
-                                    {state.isLoading ? (
-                                        <ActivityIndicator color={colors.onPrimary} size="small" />
-                                    ) : (
-                                        <MaterialIcons name={state.isPlaying ? 'pause' : 'play-arrow'} size={28} color={colors.onPrimary} />
-                                    )}
-                                </TouchableOpacity>
-                                <View style={styles.playerMiddle}>
+                                <View style={styles.progress}>
                                     <View style={styles.track} importantForAccessibility="no-hide-descendants">
                                         <View style={[styles.trackFill, { width: `${progress * 100}%` }]} />
                                     </View>
@@ -270,18 +259,63 @@ export const ListenSheet = ({ visible, onClose, text, sources, audio, title, foo
                                             : `${formatPhraseTime(shownPosition)} / ${formatPhraseTime(shownDuration)}`}
                                     </Text>
                                 </View>
-                                {!follow && state.isPlaying ? (
+                                <View style={styles.controls}>
                                     <TouchableOpacity
-                                        onPress={() => setFollow(true)}
-                                        style={styles.iconButton}
+                                        onPress={() => { void cycleRate(); }}
+                                        style={[styles.speedButton, rate !== 1 && styles.speedButtonActive]}
                                         accessibilityRole="button"
-                                        accessibilityLabel={t('listen.follow', 'Show the current sentence')}
+                                        accessibilityLabel={t('listen.speed', 'Playback speed {{rate}}', { rate: formatPlaybackRate(rate) })}
+                                        accessibilityHint={t('listen.speedHint', 'Changes how fast the recording plays')}
                                     >
-                                        <MaterialIcons name="vertical-align-center" size={22} color={colors.primary} />
+                                        <Text style={[styles.speedText, rate !== 1 && styles.speedTextActive]}>{formatPlaybackRate(rate)}</Text>
                                     </TouchableOpacity>
-                                ) : (
-                                    <View style={styles.iconButton} />
-                                )}
+                                    <TouchableOpacity
+                                        onPress={() => { void skipBy(-SKIP_SECONDS); }}
+                                        style={styles.iconButton}
+                                        disabled={!canSkip}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={t('listen.back', 'Back {{seconds}} seconds', { seconds: SKIP_SECONDS })}
+                                        accessibilityState={{ disabled: !canSkip }}
+                                    >
+                                        <MaterialIcons name="replay-10" size={28} color={canSkip ? colors.text : colors.textTertiary} />
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                        onPress={handlePlayPause}
+                                        style={styles.playButton}
+                                        disabled={!firstLinked || state.isLoading}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={state.isPlaying ? t('listen.pause', 'Pause') : t('listen.play', 'Play')}
+                                        accessibilityState={{ busy: state.isLoading, disabled: !firstLinked }}
+                                    >
+                                        {state.isLoading ? (
+                                            <ActivityIndicator color={colors.onPrimary} size="small" />
+                                        ) : (
+                                            <MaterialIcons name={state.isPlaying ? 'pause' : 'play-arrow'} size={28} color={colors.onPrimary} />
+                                        )}
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                        onPress={() => { void skipBy(SKIP_SECONDS); }}
+                                        style={styles.iconButton}
+                                        disabled={!canSkip}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={t('listen.forward', 'Forward {{seconds}} seconds', { seconds: SKIP_SECONDS })}
+                                        accessibilityState={{ disabled: !canSkip }}
+                                    >
+                                        <MaterialIcons name="forward-10" size={28} color={canSkip ? colors.text : colors.textTertiary} />
+                                    </TouchableOpacity>
+                                    {!follow && state.isPlaying ? (
+                                        <TouchableOpacity
+                                            onPress={() => setFollow(true)}
+                                            style={styles.speedSlot}
+                                            accessibilityRole="button"
+                                            accessibilityLabel={t('listen.follow', 'Show the current sentence')}
+                                        >
+                                            <MaterialIcons name="vertical-align-center" size={22} color={colors.primary} />
+                                        </TouchableOpacity>
+                                    ) : (
+                                        <View style={styles.speedSlot} />
+                                    )}
+                                </View>
                             </View>
                             {footer}
                         </View>
@@ -380,25 +414,56 @@ const styles = createStyles(() => ({
         color: colors.textSecondary,
     },
     player: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: spacing.s,
         paddingHorizontal: spacing.m,
         paddingTop: spacing.s,
         borderTopWidth: 1,
         borderTopColor: colors.border,
+        gap: spacing.xs,
+    },
+    progress: {
+        gap: 6,
+    },
+    controls: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
     },
     playButton: {
-        width: 48,
-        height: 48,
-        borderRadius: 24,
+        width: 56,
+        height: 56,
+        borderRadius: 28,
         backgroundColor: colors.primary,
         alignItems: 'center',
         justifyContent: 'center',
     },
-    playerMiddle: {
-        flex: 1,
-        gap: 6,
+    // The speed chip and the slot opposite it are the same width, so play stays centred.
+    speedButton: {
+        width: 64,
+        height: 36,
+        borderRadius: 18,
+        borderWidth: 1,
+        borderColor: colors.border,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    speedButtonActive: {
+        borderColor: colors.primary,
+        backgroundColor: colors.primaryLight,
+    },
+    speedText: {
+        fontSize: 14,
+        fontWeight: '700',
+        color: colors.textSecondary,
+        fontVariant: ['tabular-nums'],
+    },
+    speedTextActive: {
+        color: colors.primary,
+    },
+    speedSlot: {
+        width: 64,
+        height: 48,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     track: {
         height: 4,

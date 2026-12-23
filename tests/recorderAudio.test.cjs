@@ -9,7 +9,17 @@ const {
     DISCARD_CONFIRM_WINDOW_MS,
     shownRecordingSeconds,
 } = require('../.test-build/recorderAudio/recordingClock.js');
-const { accessibleSeekStepSeconds, accessibleSeekTarget, formatClock } = require('../.test-build/recorderAudio/audioSeek.js');
+const {
+    accessibleSeekStepSeconds,
+    accessibleSeekTarget,
+    formatClock,
+    PLAYBACK_RATES,
+    normalizePlaybackRate,
+    nextPlaybackRate,
+    formatPlaybackRate,
+    SKIP_SECONDS,
+    skipTarget,
+} = require('../.test-build/recorderAudio/audioSeek.js');
 
 test('5 s speech, 30 s pause, 5 s speech is stored as 0:10', () => {
     const clock = new ActiveClock();
@@ -70,6 +80,32 @@ test('screen-reader seek steps 10 s on long recordings and 5 % on short ones, cl
     assert.equal(accessibleSeekTarget(0, 0, 1), 0);
     assert.equal(formatClock(83), '1:23');
     assert.equal(formatClock(300), '5:00');
+});
+
+test('listen speed steps 1× → 1.25× → 1.5× → 2× → 1×; a stored odd value plays at 1×', () => {
+    assert.deepEqual([...PLAYBACK_RATES], [1, 1.25, 1.5, 2]);
+    assert.equal(nextPlaybackRate(1), 1.25);
+    assert.equal(nextPlaybackRate(1.25), 1.5);
+    assert.equal(nextPlaybackRate(1.5), 2);
+    assert.equal(nextPlaybackRate(2), 1);
+    assert.equal(nextPlaybackRate(3), 1.25, 'unknown speed counts as 1×');
+    assert.equal(normalizePlaybackRate('1.5'), 1.5, 'read back from storage');
+    assert.equal(normalizePlaybackRate(null), 1);
+    assert.equal(normalizePlaybackRate('fast'), 1);
+    assert.equal(normalizePlaybackRate(0.5), 1);
+    assert.equal(formatPlaybackRate(1), '1×');
+    assert.equal(formatPlaybackRate(1.25), '1.25×');
+    assert.equal(formatPlaybackRate(2), '2×');
+});
+
+test('back/forward jump 10 s and stay inside the recording', () => {
+    assert.equal(SKIP_SECONDS, 10);
+    assert.equal(skipTarget(42, 120, -SKIP_SECONDS), 32);
+    assert.equal(skipTarget(42, 120, SKIP_SECONDS), 52);
+    assert.equal(skipTarget(4, 120, -SKIP_SECONDS), 0, 'not before the start');
+    assert.equal(skipTarget(115, 120, SKIP_SECONDS), 120, 'not past the end');
+    assert.equal(skipTarget(5, 0, SKIP_SECONDS), 15, 'length not known yet');
+    assert.equal(skipTarget(Number.NaN, 120, SKIP_SECONDS), 10);
 });
 
 test('Done stores the seconds the timer shows; the bin waits 6 s for a second tap (review 2026-11-20)', () => {

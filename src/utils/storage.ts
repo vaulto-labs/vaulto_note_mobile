@@ -68,6 +68,7 @@ const SPEECH_VOCABULARY_KEY = 'vaulto_speech_vocabulary_v1';
 const LOCAL_LLM_MODEL_KEY = 'vaulto_local_llm_model_v1';
 const VERSION_SWIPE_HINT_SEEN_KEY = 'vaulto_version_swipe_hint_seen_v1';
 const LISTEN_TIP_SEEN_KEY = 'vaulto_listen_tip_seen_v1';
+const LISTEN_PLAYBACK_RATE_KEY = 'vaulto_listen_playback_rate_v1';
 const MIC_HINT_SEEN_KEY_PREFIX = 'vaulto_mic_hint_seen_v1_';
 // NOTE: legacy App Lock keys may still exist on user devices, but the feature was removed.
 
@@ -1233,5 +1234,22 @@ export const setListenTipSeen = async (): Promise<void> => {
         await AsyncStorage.setItem(LISTEN_TIP_SEEN_KEY, '1');
     } catch {
         // The tip may simply show once more.
+    }
+};
+
+/** The speed chosen in "Text and audio" (this device only); the next note plays at it too. */
+export const getListenPlaybackRate = async (): Promise<string | null> => {
+    try {
+        return await AsyncStorage.getItem(LISTEN_PLAYBACK_RATE_KEY);
+    } catch {
+        return null;
+    }
+};
+
+export const setListenPlaybackRate = async (rate: number): Promise<void> => {
+    try {
+        await AsyncStorage.setItem(LISTEN_PLAYBACK_RATE_KEY, String(rate));
+    } catch {
+        // The next opening plays at normal speed.
     }
 };
