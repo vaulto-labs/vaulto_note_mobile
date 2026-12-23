@@ -40,7 +40,7 @@ function app() {
         setVaultGeneration: async () => {},
         getEncryptionTransitionToken: async () => null,
     };
-    const server = { requests: [], respond: async () => ({}) };
+    const server = { requests: [], audio: [], respond: async () => ({}) };
     const overrides = {
         'react-native': {
             Platform: { OS: 'android' },
@@ -68,7 +68,9 @@ function app() {
             hasPendingDecryptSync: async () => false,
             clearPendingDecryptSync: async () => {},
         },
-        [path.join(root, 'src/services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {} } },
+        [path.join(root, 'src/services/AudioService.ts')]: {
+            AudioService: { deleteAudioFile: async () => {}, readAudioBase64: async () => 'AAAA' },
+        },
         [path.join(root, 'src/api/notes.ts')]: {
             notesApi: {
                 sync: async (request) => {
@@ -77,7 +79,15 @@ function app() {
                 },
             },
         },
-        [path.join(root, 'src/api/audio.ts')]: { audioApi: {} },
+        // Every audio call is recorded; a test that expects none fails on any.
+        [path.join(root, 'src/api/audio.ts')]: {
+            audioApi: new Proxy({}, {
+                get: (_, name) => async (...args) => {
+                    server.audio.push({ name, args });
+                    throw new Error(`audio ${String(name)} is not served in this test`);
+                },
+            }),
+        },
     };
     function load(file) {
         const resolved = path.resolve(root, file);
@@ -515,10 +525,115 @@ test('automatic encryption setup hold: nothing goes up until it is released, a s
         await new Promise((resolve) => setTimeout(resolve, 5));
         await a.syncService.syncNow('auto');
         await a.syncService.syncNow('resume');
-        assert.equal(a.server.requests.length, 0, 'no plain-text upload while the setup is undecided');
+        assert.ok(a.server.requests.every((r) => r.changes.length === 0), 'no plain-text upload while the setup is undecided');
         await assert.rejects(a.syncService.syncNow('manual', true), (e) => e.message === 'encryption_setup_in_progress');
+        const held = a.server.requests.length;
         a.syncService.releaseEncryptionHold();
-        for (let i = 0; i < 50 && a.server.requests.length === 0; i++) await new Promise(setImmediate);
-        assert.equal(a.server.requests.length, 1, 'released: the pass runs');
+        for (let i = 0; i < 50 && a.server.requests.length === held; i++) await new Promise(setImmediate);
+        assert.equal(a.server.requests.length, held + 1, 'released: the pass runs');
+        assert.equal(a.server.requests[held].changes[0].id, 'n1');
+    } finally { await a.close(); }
+});
+
+const waitFor = async (check) => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
+test('during the encryption setup hold, notes from other devices still arrive and nothing is written to the server', async () => {
+    const a = app();
+    const crypto = a.load('src/crypto/encryption.ts');
+    const e2ee = a.load('src/crypto/e2ee.ts');
+    try {
+        crypto.setCryptoMode('local');
+        // A local edit and a recording not yet uploaded: both must wait.
+        await a.db.saveNoteLocal(USER, { id: 'mine', title: 'Mine', content: 'Private text', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        await a.db.saveNoteLocal(USER, { id: 'rec', title: '', content: 'Recorded', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 1, dirty: false, has_audio: true, audio_file_path: 'file:///rec.m4a' });
+        await a.db.saveNoteLocal(USER, { id: 'old', title: '', content: 'Before', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 1, dirty: false });
+        a.syncService.holdForEncryptionSetup(Number.POSITIVE_INFINITY);
+        a.server.respond = async () => response({
+            server_changes: [
+                serverNote('laptop', 3, 'Written on the laptop'),
+                serverNote('old', 2, 'Edited on the laptop', { server_seq: 16 }),
+            ],
+        });
+
+        await a.syncService.syncNow('auto');
+        await waitFor(() => !a.syncService.audioSyncInProgress);
+
+        assert.equal(a.server.requests.length, 1, 'the pull runs during the hold');
+        assert.deepEqual(a.server.requests[0].changes, []);
+        assert.deepEqual(a.server.requests[0].improvement_changes, []);
+        assert.deepEqual(a.server.audio, [], 'no audio upload, commit or delete while held');
+        assert.equal((await a.note('laptop')).content, 'Written on the laptop');
+        assert.equal((await a.note('old')).content, 'Edited on the laptop');
+        assert.equal(a.values.get(`vaulto_last_sync_seq_${USER}`), '20');
+        const mine = await a.note('mine');
+        assert.equal(mine.dirty, true, 'the held edit stays queued');
+        assert.equal(mine.content, 'Private text');
+
+        // "Sync now" pulls too, and still says the upload waits.
+        a.server.respond = async () => response({});
+        await assert.rejects(a.syncService.syncNow('manual', true), (e) => e.message === 'encryption_setup_in_progress');
+        assert.equal(a.server.requests.length, 2);
+        assert.deepEqual(a.server.requests[1].changes, []);
+        assert.deepEqual(a.server.audio, []);
+
+        // The setup turns on encryption and lets go: the held edit goes up
+        // at once, encrypted, without waiting for the next poll.
+        e2ee.setMasterKey(new Uint8Array(randomBytes(32)));
+        crypto.setCryptoMode('e2ee');
+        a.server.respond = async (request) => response({
+            enc_mode: 'e2ee',
+            updated: request.changes.map((c) => serverNote(c.id, 2, c.content_ciphertext)),
+        });
+        a.syncService.releaseEncryptionHold();
+        await waitFor(() => a.server.requests.length > 2 && !a.syncService.isSyncing);
+        assert.equal(a.server.requests.length, 3);
+        const pushed = a.server.requests[2].changes.find((c) => c.id === 'mine');
+        assert.ok(pushed, 'the held note is sent after the release');
+        assert.ok(pushed.content_ciphertext.startsWith(crypto.V3_MASTER_PREFIX), 'sent encrypted');
+        assert.ok(!pushed.content_ciphertext.includes('Private text'));
+        assert.ok(!pushed.title.includes('Mine'));
+        await waitFor(() => a.server.audio.length > 0);
+        assert.equal(a.server.audio[0]?.name, 'getUploadUrl', 'the held recording is offered for upload now');
+        await waitFor(() => !a.syncService.isSyncing);
+        assert.equal((await a.note('mine')).dirty, false);
+    } finally {
+        e2ee.clearMasterKey();
+        crypto.setCryptoMode('local');
+        await a.close();
+    }
+});
+
+test('a pull that is running when the hold ends is followed by the upload at once', async () => {
+    const a = app();
+    try {
+        await a.db.saveNoteLocal(USER, { id: 'n1', title: '', content: 'Typed', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        a.syncService.holdForEncryptionSetup(Number.POSITIVE_INFINITY);
+        a.server.respond = async () => {
+            a.syncService.releaseEncryptionHold();
+            a.server.respond = async () => response({ updated: [serverNote('n1', 2, 'Typed')] });
+            return response({});
+        };
+        await a.syncService.syncNow('auto');
+        await waitFor(() => a.server.requests.length > 1 && !a.syncService.isSyncing);
+        assert.equal(a.server.requests.length, 2, 'not left to the debounce or the poll');
+        assert.deepEqual(a.server.requests[0].changes, []);
+        assert.equal(a.server.requests[1].changes[0].id, 'n1');
+    } finally { await a.close(); }
+});
+
+test('the bounded sign-in hold pulls while it lasts and uploads when it runs out', async () => {
+    const a = app();
+    try {
+        await a.db.saveNoteLocal(USER, { id: 'n1', title: '', content: 'Typed', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        a.server.respond = async (request) => response({ updated: request.changes.map((c) => serverNote(c.id, 2, c.content_ciphertext)) });
+        a.syncService.holdForEncryptionSetup(40);
+        await a.syncService.syncNow('app_start');
+        assert.equal(a.server.requests.length, 1);
+        assert.deepEqual(a.server.requests[0].changes, []);
+        await waitFor(() => a.server.requests.length > 1 && !a.syncService.isSyncing);
+        assert.equal(a.server.requests.length, 2, 'the end of the hold starts the upload');
+        assert.equal(a.server.requests[1].changes[0].id, 'n1');
     } finally { await a.close(); }
 });

@@ -481,10 +481,43 @@ class SyncService {
     // load holds without a limit (Infinity) for an account that should be
     // encrypted, until the setup decides. A shorter hold never cuts a longer one.
     // The encryption migration itself is never held.
+    // While held, passes only pull (see syncNow): notes from other devices
+    // still arrive, nothing is written to the server. A pass that left local
+    // changes behind for the hold sets uploadsHeld; when the hold ends (the
+    // setup releases it, or a bounded hold runs out) a full pass runs at once.
     private encryptionHoldUntil = 0;
+    private encryptionHoldTimer: ReturnType<typeof setTimeout> | null = null;
+    private uploadsHeld = false;
+
+    private encryptionSetupHeld() {
+        return Date.now() < this.encryptionHoldUntil;
+    }
 
     public holdForEncryptionSetup(ms = 120_000) {
         this.encryptionHoldUntil = Math.max(this.encryptionHoldUntil, Date.now() + ms);
+        if (this.encryptionHoldTimer) clearTimeout(this.encryptionHoldTimer);
+        this.encryptionHoldTimer = null;
+        if (!Number.isFinite(this.encryptionHoldUntil)) return;
+        const timer = setTimeout(() => {
+            this.encryptionHoldTimer = null;
+            if (this.encryptionSetupHeld()) return;
+            this.encryptionHoldUntil = 0;
+            this.runHeldUploads();
+        }, Math.max(0, this.encryptionHoldUntil - Date.now()) + 10);
+        (timer as { unref?: () => void }).unref?.();
+        this.encryptionHoldTimer = timer;
+    }
+
+    /** The hold has ended: send what it kept back now, not at the next poll. */
+    private runHeldUploads() {
+        if (!this.uploadsHeld) return;
+        if (this.isSyncing) {
+            // The running pass read the notes under the hold; one full pass
+            // right after it (see the end of syncNow).
+            this.followUpRequested = true;
+            return;
+        }
+        void this.syncNow('auto');
     }
 
     // Encryption state loads that opened the notes with the key kept on this
@@ -509,8 +542,15 @@ class SyncService {
     }
 
     public releaseEncryptionHold() {
+        if (this.encryptionHoldTimer) clearTimeout(this.encryptionHoldTimer);
+        this.encryptionHoldTimer = null;
         if (this.encryptionHoldUntil === 0) return;
         this.encryptionHoldUntil = 0;
+        if (this.isSyncing) {
+            this.followUpRequested = true;
+            this.uploadsHeld = true;
+            return;
+        }
         void this.syncNow('auto');
     }
 
@@ -649,15 +689,19 @@ class SyncService {
             if (throwOnError) throw syncError('encryption_locked', 'EncryptionLockedError');
             return;
         }
+        // Automatic encryption setup undecided: this pass only pulls. Nothing
+        // is read to go up and no audio is uploaded, so no note can reach the
+        // server in plain text; the encryption state of every response is
+        // still checked before anything is applied.
+        const uploadsHeldForSetup = uploadLocalChanges && reason !== 'e2ee_migration' && this.encryptionSetupHeld();
+        if (uploadsHeldForSetup) {
+            console.log('[SyncService] Waiting for automatic encryption setup. Pulling only.');
+            uploadLocalChanges = false;
+        }
         if (this.keyCheckHolds > 0 && uploadLocalChanges && reason !== 'e2ee_migration') {
             console.log('[SyncService] Checking the encryption state. Skipping sync.');
             this.skippedForKeyCheck = true;
             if (throwOnError) throw syncError('encryption_check_in_progress', 'EncryptionCheckInProgressError');
-            return;
-        }
-        if (Date.now() < this.encryptionHoldUntil && reason !== 'e2ee_migration') {
-            console.log('[SyncService] Waiting for automatic encryption setup. Skipping sync.');
-            if (throwOnError) throw syncError('encryption_setup_in_progress', 'EncryptionSetupInProgressError');
             return;
         }
         // Claimed before the first await: two calls in the same tick (a poll
@@ -683,6 +727,10 @@ class SyncService {
 
         console.log(`[SyncService] Starting sync for user ${this.currentUserId}. Reason: ${reason}`);
         this.passesStarted++;
+        // A full pass sends everything the hold kept back.
+        if (uploadsHeldForSetup) this.uploadsHeld = true;
+        else if (uploadLocalChanges) this.uploadsHeld = false;
+        let passCompleted = false;
         this.followUpRequested = false;
         let changedDuringSync = false;
         // Stamp the generation the ciphertext was produced under. Plaintext
@@ -1135,6 +1183,7 @@ class SyncService {
                     await storage.clearEncryptionMigrationState(this.currentUserId);
                 }
             }
+            passCompleted = true;
 
         } catch (e) {
             if (isNetworkError(e)) {
@@ -1151,9 +1200,14 @@ class SyncService {
             this.endListeners.forEach((l) => { try { l(); } catch { /* a listener must not break sync */ } });
         }
 
+        // The hold ended while this pull ran: the full pass goes right away.
+        const heldUploadsReleased = this.uploadsHeld && !this.encryptionSetupHeld();
         // An edit made during the pass asked for a sync that was ignored as
         // "already in progress"; send it now instead of waiting for the poll.
-        if (changedDuringSync || this.followUpRequested) {
+        if (heldUploadsReleased) {
+            this.followUpRequested = false;
+            void this.syncNow('auto');
+        } else if (changedDuringSync || this.followUpRequested) {
             this.followUpRequested = false;
             this.scheduleAutoSync();
         }
@@ -1162,9 +1216,19 @@ class SyncService {
         // section so slow transfers never block the next text sync. Retries are
         // driven by the per-note state flags, so a failed pass self-heals on the
         // following sync.
-        void this.syncAudioBlobs(uploadLocalChanges).catch((audioError) => {
-            console.warn('[SyncService] Audio blob sync failed', audioError);
-        });
+        // Not when the full pass was just started: it moves the audio both
+        // ways, and a download-only pass still running would make it skip
+        // the recordings the hold kept back.
+        if (!heldUploadsReleased) {
+            void this.syncAudioBlobs(uploadLocalChanges).catch((audioError) => {
+                console.warn('[SyncService] Audio blob sync failed', audioError);
+            });
+        }
+
+        // "Sync now" pulled; its upload part waits for the setup.
+        if (passCompleted && uploadsHeldForSetup && throwOnError) {
+            throw syncError('encryption_setup_in_progress', 'EncryptionSetupInProgressError');
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1227,6 +1291,10 @@ class SyncService {
         if (this.audioSyncInProgress) return;
         const mode = getCryptoMode();
         if (mode === 'e2ee' && !hasMasterKey()) return; // locked: retry next sync
+        // Whoever asks: no recording goes up unencrypted while the automatic
+        // setup may still turn encryption on (the migration itself uploads
+        // under e2ee and is not affected).
+        if (mode !== 'e2ee' && this.encryptionSetupHeld()) allowUploads = false;
 
         this.audioSyncInProgress = true;
         const userId = this.currentUserId;
