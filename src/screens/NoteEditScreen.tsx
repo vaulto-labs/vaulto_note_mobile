@@ -4064,6 +4064,12 @@ export const NoteEditScreen = () => {
         // never be saved as "no audio", nor deleted as an empty note.
         let hasAudio = voiceRecordingsRef.current.length > 0;
         if (!hasAudio && noteId && userId) hasAudio = await noteHasVoiceRecordings(userId, noteId);
+        // Audio synced from another phone has no recording row here: saving
+        // has_audio=false for it made the server delete it everywhere.
+        if (!hasAudio && noteId) {
+            const stored = notesRef.current.find((n) => n.id === noteId);
+            hasAudio = !!stored?.has_audio && !!((stored.audio_file_path || '').trim() || stored.audio_remote);
+        }
         const hasImprovements = noteImprovements.length > 0;
         const isContentEmpty = !currentTitle.trim() && !hasMeaningfulRichContent(currentContent);
 
