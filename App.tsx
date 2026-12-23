@@ -36,7 +36,7 @@ import { hasMasterKey } from './src/crypto/e2ee';
 import NetInfo from '@react-native-community/netinfo';
 import { setNetworkStateSource } from './src/utils/errorMessage';
 import { installSessionExpiredPrompt } from './src/navigation/sessionExpiredPrompt';
-import { BOOT_HARD_TIMEOUT_MS, BOOT_TIMEOUT_MS, isBootReady } from './src/utils/bootGate';
+import { BOOT_HARD_TIMEOUT_MS, BOOT_TIMEOUT_MS, isBootReady, notesHydratedMark } from './src/utils/bootGate';
 
 // The last network state Android reported, so an error message never says "no
 // internet" while there is a network (a request can break on the way anyway).
@@ -118,8 +118,10 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     useEffect(() => { if (!isLoading) startupMark('auth_loaded'); }, [isLoading]);
     useEffect(() => { startupMark(`encryption_${status}`); }, [status]);
     useEffect(() => {
-        if (isHydrated) startupMark('notes_hydrated', `notes=${notes.length} locked=${lockedCount}`);
-    }, [isHydrated, notes.length, lockedCount]);
+        // Not the empty read made before the session is known (see notesHydratedMark).
+        const detail = notesHydratedMark({ authLoading: isLoading, isHydrated, hasUserId: !!userId, notes: notes.length, locked: lockedCount });
+        if (detail) startupMark('notes_hydrated', detail);
+    }, [isLoading, isHydrated, userId, notes.length, lockedCount]);
     useEffect(() => { if (appReady) startupMark('boot_ready'); }, [appReady]);
 
     useEffect(() => {

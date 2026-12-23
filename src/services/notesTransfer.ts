@@ -23,6 +23,7 @@ import {
     parseTextNote,
     pickNoteAudioFiles,
     normalizeAudioFilePath,
+    rewriteExportAudioLinks,
     safeFileName,
     summarizeExport,
 } from '../utils/noteTransferFormat';
@@ -175,10 +176,17 @@ export const shareNoteAudio = async (input: { title: string; createdAt?: string 
 const exportedContent = (note: Note): string =>
     note.improvements?.find((improvement) => improvement.is_active)?.content || note.content || '';
 
+/**
+ * `markdown`: the text with no audio cards (a device path must not leave the
+ * phone); `withAudio(entries)`: the text with its cards linked to the
+ * recordings added to the archive.
+ */
 const exportedText = (note: Note) => {
     const title = stripStoredTitleMarkdown(note.title || '').trim();
-    const markdown = richContentToMarkdown(exportedContent(note)).trim();
-    return { title, markdown };
+    const raw = richContentToMarkdown(exportedContent(note)).trim();
+    const markdown = rewriteExportAudioLinks(raw);
+    const withAudio = (entries: Array<{ path: string; entry: string }>) => rewriteExportAudioLinks(raw, entries);
+    return { title, markdown, withAudio };
 };
 
 /** Drawings with anything in them, in the exported version of the note. */
@@ -242,12 +250,12 @@ export const exportNotesAsZip = async (notes: Note[], options: ExportOptions = {
             skippedProtected += 1;
             continue;
         }
-        const { title, markdown } = exportedText(note);
+        const { title, markdown, withAudio } = exportedText(note);
         let stem = '';
+        let mdName: string | null = null;
         if (title || markdown) {
-            const name = safeFileName(title || markdown.split('\n')[0].replace(/^[#>*\-\s[\]x]+/, ''), used);
-            zip.file(name, noteToMarkdownFile(title, markdown, note.created_at));
-            stem = name.replace(/\.md$/, '');
+            mdName = safeFileName(title || markdown.split('\n')[0].replace(/^[#>*\-\s[\]x]+/, ''), used);
+            stem = mdName.replace(/\.md$/, '');
             exported += 1;
         }
         // Drawings as pictures next to the text: "Sketch.md" and drawings/"Sketch.png".
@@ -266,26 +274,34 @@ export const exportNotesAsZip = async (notes: Note[], options: ExportOptions = {
             ));
             drawings += pictures.length;
         }
-        if (!options.includeAudio) continue;
-        const present = await presentAudioFiles(await noteAudioPaths(note, options.userId));
-        if (present.length === 0) continue;
-        // Recordings sit next to their note's text: "Call.md" and recordings/"Call.m4a".
-        const payloads: string[] = [];
-        for (const file of present) {
-            try {
-                payloads.push(await AudioService.readAudioBase64(file.path));
-            } catch (error) {
-                console.warn('[NotesTransfer] Could not read a recording', error);
+        // Recordings sit next to their note's text: "Call.md" and recordings/"Call.m4a";
+        // the text's audio cards link to them instead of this phone's paths.
+        const linked: Array<{ path: string; entry: string }> = [];
+        if (options.includeAudio) {
+            const present = await presentAudioFiles(await noteAudioPaths(note, options.userId));
+            const read: Array<{ path: string; plain: string }> = [];
+            for (const file of present) {
+                try {
+                    read.push({ path: file.path, plain: await AudioService.readAudioBase64(file.path) });
+                } catch (error) {
+                    console.warn('[NotesTransfer] Could not read a recording', error);
+                }
+            }
+            if (read.length > 0) {
+                const names = audioEntryNames(
+                    stem || audioFileBaseName('', note.created_at),
+                    read.map(({ plain }) => audioExtension(plain)),
+                    usedAudio,
+                );
+                read.forEach(({ path, plain }, index) => {
+                    const entry = `recordings/${names[index]}`;
+                    zip.file(entry, plain, { base64: true, compression: 'STORE' });
+                    linked.push({ path, entry });
+                });
+                audioFiles += read.length;
             }
         }
-        if (payloads.length === 0) continue;
-        const names = audioEntryNames(
-            stem || audioFileBaseName('', note.created_at),
-            payloads.map((plain) => audioExtension(plain)),
-            usedAudio,
-        );
-        payloads.forEach((plain, index) => zip.file(`recordings/${names[index]}`, plain, { base64: true, compression: 'STORE' }));
-        audioFiles += payloads.length;
+        if (mdName) zip.file(mdName, noteToMarkdownFile(title, linked.length > 0 ? withAudio(linked) : markdown, note.created_at));
     }
     if (exported === 0 && audioFiles === 0 && drawings === 0) return { exported, skippedProtected, audioFiles, drawings };
 

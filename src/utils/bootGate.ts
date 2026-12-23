@@ -37,3 +37,21 @@ export const isBootReady = (s: BootState): boolean => {
         && (!s.listAwaitsKey || s.bootTimedOut)
         && (s.hasUserId || s.bootTimedOut);
 };
+
+/**
+ * The detail of the "[Startup] notes_hydrated" mark (logged once per launch),
+ * or null while it is not due. The notes "hydrate" twice at a cold start:
+ * first at once with no user (the stored session is still being read: an empty
+ * list), then with the account's notes. Marking the first one logged
+ * notes=0 on every launch, so only the read made once the session is known counts.
+ */
+export const notesHydratedMark = (s: {
+    authLoading: boolean;
+    isHydrated: boolean;
+    hasUserId: boolean;
+    notes: number;
+    locked: number;
+}): string | null => {
+    if (s.authLoading || !s.isHydrated) return null;
+    return `notes=${s.notes} locked=${s.locked}${s.hasUserId ? '' : ' signed_out'}`;
+};
