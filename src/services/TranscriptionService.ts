@@ -39,7 +39,7 @@ import { getLocales } from 'expo-localization';
 import { clearAiLimit, isLlmLimitReason, markAiLimitReached } from '../utils/aiLimitState';
 import { cleanChecklistMarkdown } from '../utils/checklistCleanup';
 import { AUDIO_TOO_LONG_FOR_CLOUD, exceedsCloudAudioLimit, isTooLongForCloud } from '../utils/cloudAudioLimit';
-import { AUDIO_UNREADABLE } from '../utils/audioRejected';
+import { AUDIO_UNREADABLE, CUSTOM_PROVIDER_REFUSED } from '../utils/audioRejected';
 import { isServerUnavailable } from '../utils/transportFailure';
 
 const MAX_RETRIES = 3;
@@ -891,11 +891,13 @@ async function transcribeAudioOnce(
                 return tooLongForCloud();
             }
             if (response.status === 400 || response.status === 415 || response.status === 422) {
-                // The provider refused the file itself (e.g. "Invalid file format"): the
-                // same answer on every attempt, so not repeated (utils/audioRejected).
+                // The provider refused the request: the same answer on every attempt, so
+                // not repeated three times. Usually a wrong key, model or address rather
+                // than the audio, so it stays a plain failure the user can retry after
+                // fixing Settings, not 'rejected' (utils/audioRejected).
                 const errorText = await response.text().catch(() => '');
-                console.warn('[Transcription] custom provider refused the audio', response.status);
-                return { text: '', success: false, error: `API error: ${response.status} - ${errorText}`, httpStatus: response.status };
+                console.warn('[Transcription] custom provider refused the request', response.status);
+                return { text: '', success: false, error: `API error: ${response.status} - ${errorText}`, errorCode: CUSTOM_PROVIDER_REFUSED };
             }
             if (!response.ok) {
                 const errorText = await response.text();

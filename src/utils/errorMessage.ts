@@ -273,6 +273,28 @@ const describeKnownFailure = (error: unknown): string | null => {
     return null;
 };
 
+/** A custom provider's refused transcription request (TranscriptionService): "API error: 400 - …". */
+const CUSTOM_PROVIDER_REFUSAL = /^API error: (?:400|415|422)\b\s*-?\s*([\s\S]*)$/;
+
+/** The provider's own short reason from its error body (OpenAI style or plain), if any. */
+const providerDetail = (body: string): string => {
+    let text = body.trim();
+    try {
+        const parsed = JSON.parse(text);
+        const message = parsed?.error?.message ?? parsed?.message ?? parsed?.detail ?? (typeof parsed?.error === 'string' ? parsed.error : '');
+        text = typeof message === 'string' ? message.trim() : '';
+    } catch {
+        // Not JSON: an HTML page says nothing useful; short plain text does.
+        if (/^</.test(text)) text = '';
+    }
+    // Some providers quote the key or a token back: never show anything key-like.
+    text = text
+        .replace(/\b(?:sk|pk|rk|gsk|xai|key|api[_-]?key)[-_][A-Za-z0-9_\-*.]{6,}/gi, '…')
+        .replace(/\bBearer\s+\S+/gi, 'Bearer …')
+        .replace(/[A-Za-z0-9_\-]{32,}/g, '…');
+    return text.length > 160 ? `${text.slice(0, 157)}…` : text;
+};
+
 export const getErrorMessage = (error: unknown, fallback = 'Something went wrong'): string => {
     const known = describeKnownFailure(error);
     if (known) return known;
@@ -281,6 +303,14 @@ export const getErrorMessage = (error: unknown, fallback = 'Something went wrong
     }
     if (messageOf(error) === AUDIO_UNREADABLE) {
         return translate('errors.audioUnreadable', 'This file can’t be read as audio, so it can’t be transcribed. The recording is kept; tap Retry to try again.');
+    }
+    const customRefusal = CUSTOM_PROVIDER_REFUSAL.exec(messageOf(error));
+    if (customRefusal) {
+        // A custom (own-key) provider refused the request: usually its key, model or
+        // address, which only the user can fix. Its own words help them find which.
+        const detail = providerDetail(customRefusal[1]);
+        const base = translate('errors.customProviderRefused', 'Your AI provider refused the request. Check the API key, model and server address in Settings, then tap Retry.');
+        return detail ? `${base} (${detail})` : base;
     }
     if (messageOf(error) === 'transcription_provider_error') {
         return translate('errors.transcriptionProvider', 'Could not transcribe the audio. Please try again.');

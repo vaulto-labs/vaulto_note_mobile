@@ -1381,7 +1381,8 @@
     "resetArchiveChoice": "First choose in Settings what to do with the notes kept after the encryption reset, then turn on sync.",
     "previousKeyNeeded": "Some notes on this phone are still locked with your previous passphrase. Unlock them first, then turn on sync.",
     "audioTooLongForCloud": "This recording is too long for cloud transcription (over 30 minutes or 25 MB). Download the speech model to transcribe it on your phone.",
-    "audioUnreadable": "This file can’t be read as audio, so it can’t be transcribed. The recording is kept; tap Retry to try again."
+    "audioUnreadable": "This file can’t be read as audio, so it can’t be transcribed. The recording is kept; tap Retry to try again.",
+    "customProviderRefused": "Your AI provider refused the request. Check the API key, model and server address in Settings, then tap Retry."
   },
   "alerts": {
     "shareUnavailable": "Sharing is not available on this device.",
