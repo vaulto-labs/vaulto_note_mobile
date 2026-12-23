@@ -129,8 +129,12 @@ const skipped = new Set<string>();
 let wakeTimer: ReturnType<typeof setTimeout> | null = null;
 /** How many queue polls ran since something new was queued or the app came back (utils/pendingRetryPlan queuePollDelay). */
 let pollStep = 0;
-/** Recordings already seen in the queue: a new one starts the poll over. */
-const knownQueued = new Set<string>();
+/**
+ * Recordings already seen in the queue, with their note: a new one starts the
+ * poll over, and so does one that moved to another note (restored from the
+ * trash: what was left while its note was deleted is looked at again).
+ */
+const knownQueued = new Map<string, string>();
 
 /** Read anew each time: the app can leave the screen during a pass. */
 const inBackground = (): boolean => AppState.currentState === 'background';
@@ -432,6 +436,8 @@ const runPass = async () => {
     if (await storage.getUserId() !== owner) return;
     let all = await getPendingTranscriptions(owner);
     if (!all.length) return;
+    // What this pass looks at is known with its note from here (see knownQueued).
+    for (const job of all) if (!knownQueued.has(job.recordingId)) knownQueued.set(job.recordingId, job.noteId);
     try {
         const settings = await readRouteSettings();
         // Cloud AI is on (the default) or the model is ready: what waited for it goes now,
@@ -544,8 +550,13 @@ export const usePendingTranscriptionRetry = (): void => {
             if (!ctx || owner !== currentLocalOwner(ctx.userId)) return;
             let added = false;
             for (const item of items) {
-                if (!knownQueued.has(item.recordingId)) {
-                    knownQueued.add(item.recordingId);
+                const knownNote = knownQueued.get(item.recordingId);
+                if (knownNote !== item.noteId) {
+                    if (knownNote !== undefined) {
+                        skipped.delete(item.recordingId);
+                        backoff.delete(item.recordingId);
+                    }
+                    knownQueued.set(item.recordingId, item.noteId);
                     added = true;
                 }
             }
