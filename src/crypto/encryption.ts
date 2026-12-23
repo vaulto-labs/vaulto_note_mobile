@@ -137,24 +137,40 @@ export const isV2Ciphertext = (ciphertext: string): boolean => {
     return ciphertext.startsWith(V2_MASTER_PREFIX) || ciphertext.startsWith(V2_DEVICE_PREFIX) || ciphertext.startsWith(V2_COMPAT_PREFIX);
 };
 
+/**
+ * The key and prefix encrypt() uses now. Audio files are encrypted natively
+ * (nativeAudioFile.ts) into the same text encrypt() would write.
+ */
+export async function currentEncryptionKey(): Promise<{ key: Uint8Array; prefix: string }> {
+    if (cryptoMode === 'e2ee' && hasMasterKey()) {
+        const masterKey = getMasterKey();
+        if (!masterKey) throw new Error('Master key missing');
+        return { key: masterKey, prefix: V3_MASTER_PREFIX };
+    }
+    // Local mode, or E2EE locked: device encryption is better than plaintext.
+    return { key: await getOrCreateDeviceKey(), prefix: V3_DEVICE_PREFIX };
+}
+
+/**
+ * The AES-GCM key decrypt() uses for a ciphertext that starts with `head`;
+ * null for what only the JS code reads (v2, plaintext). Throws 'E2EE locked'
+ * as decrypt() does.
+ */
+export async function v3DecryptionKey(head: string): Promise<Uint8Array | null> {
+    if (head.startsWith(V3_MASTER_PREFIX) || head.startsWith(V3_COMPAT_PREFIX)) {
+        const masterKey = getMasterKey();
+        if (!masterKey) throw new Error('E2EE locked');
+        return masterKey;
+    }
+    if (head.startsWith(V3_DEVICE_PREFIX)) return getOrCreateDeviceKey();
+    return null;
+}
+
 export async function encrypt(plaintext: string): Promise<string> {
     if (!plaintext) return '';
     try {
-        if (cryptoMode === 'e2ee') {
-            if (!hasMasterKey()) {
-                // If locked, we fall back to device encryption for safety, 
-                // OR we could throw. But for local DB, device encryption is better than plaintext.
-                const deviceKey = await getOrCreateDeviceKey();
-                return await encryptWithKey(plaintext, deviceKey, V3_DEVICE_PREFIX);
-            }
-            const masterKey = getMasterKey();
-            if (!masterKey) throw new Error('Master key missing');
-            return await encryptWithKey(plaintext, masterKey, V3_MASTER_PREFIX);
-        }
-
-        // Default: Device-local encryption
-        const deviceKey = await getOrCreateDeviceKey();
-        return await encryptWithKey(plaintext, deviceKey, V3_DEVICE_PREFIX);
+        const { key, prefix } = await currentEncryptionKey();
+        return await encryptWithKey(plaintext, key, prefix);
     } catch (error) {
         console.error('[encrypt] Encryption failed:', error);
         throw error;

@@ -1328,6 +1328,8 @@
     "guestSessionUnavailable": "暂时无法连接到 Vaulto。音频已保存，请稍后重试。",
     "sessionExpired": "登录已过期。请重新登录以继续。",
     "tooLong": "内容太长，无法一次发送。请尝试较短的部分。",
+    "audioTooLarge": "此音频文件太大，无法在这台手机上保存到 Vaulto。请尝试较短的文件，或将其拆分成几部分。",
+    "outOfMemory": "这台手机内存不足，无法处理此音频文件。请尝试较短的文件。",
     "tooManyRequests": "当前请求过多。请一分钟后再试。",
     "requestFailed": "出了点问题。请重试。",
     "forbidden": "你的账户无法使用此功能。请确认已登录，或稍后再试。",
@@ -1703,7 +1705,8 @@
   "shareIntake": {
     "failedTitle": "无法打开分享的文件",
     "unreadableFile": "Vaulto 无法读取此文件。请先将其保存到设备，然后重新分享。",
-    "emptyFile": "文件为空。请在分享来源的应用中检查后重试。"
+    "emptyFile": "文件为空。请在分享来源的应用中检查后重试。",
+    "tooLarge": "此音频文件（{{size}} MB）太大，无法在这台手机上保存到 Vaulto：上限为 {{limit}} MB。请分享较短的文件，或将其拆分成几部分。"
   },
   "recovery": {
     "title": "发现未完成的录音",

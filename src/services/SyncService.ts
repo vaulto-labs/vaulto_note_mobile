@@ -1,7 +1,6 @@
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Crypto from 'expo-crypto';
 import { generateUUID } from '../utils/uuid';
 import * as FileSystem from 'expo-file-system/legacy';
 
@@ -53,8 +52,6 @@ import {
     getCryptoMode,
     isMasterCiphertext,
     isDeviceCiphertext,
-    encryptAudioBase64ForSync,
-    decryptAudioBase64FromSync,
 } from '../crypto/encryption';
 import { hasMasterKey, subscribeMasterKey } from '../crypto/e2ee';
 import { storage, hasPendingDecryptSync, clearPendingDecryptSync } from '../utils/storage';
@@ -1257,51 +1254,54 @@ class SyncService {
 
     private async uploadNoteAudio(userId: string, note: NoteSyncMeta): Promise<void> {
         const scheme: 'none' | 'e2ee' = getCryptoMode() === 'e2ee' ? 'e2ee' : 'none';
-        const plainBase64 = await AudioService.readAudioBase64(note.audio_file_path!);
-        const mimeType = scheme === 'e2ee' ? 'application/octet-stream' : audioSyncMimeType(plainBase64);
-        const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
-
-        // Same bytes already on the server (e.g. re-login re-marked everything):
-        // just record the fact instead of re-uploading.
-        if (
-            !this.currentTransitionToken
-            && note.audio_remote
-            && note.audio_sha256
-            && note.audio_sha256 === sha256
-        ) {
-            await setNoteAudioSyncState(userId, note.id, { audio_synced: 1, audio_sha256: sha256 });
-            return;
-        }
-
-        const target = await audioApi.getUploadUrl(
-            note.id,
-            mimeType,
-            undefined,
-            this.currentVaultGeneration,
-            this.currentTransitionToken,
-        );
-        const audioEncryptionStateChanged = await this.reconcileEncryptionState(
-            target.required_enc_scheme === 'e2ee' ? 'e2ee' : 'off',
-            target.key_epoch,
-            target.vault_generation,
-        );
-        if (audioEncryptionStateChanged) {
-            return;
-        }
-        if (target.required_enc_scheme !== scheme) {
-            // Account encryption state changed under us; the text sync conflict
-            // path reconciles the mode, we just skip this round.
-            console.warn(`[SyncService] Audio upload skipped for note ${note.id}: server requires enc_scheme=${target.required_enc_scheme}`);
-            return;
-        }
-
-        const uploadBase64 = scheme === 'e2ee' ? await encryptAudioBase64ForSync(plainBase64) : plainBase64;
-
         const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
         if (!cacheDir) throw new Error('No cache directory for audio upload');
         const tempUri = `${cacheDir}audioup_${note.id}.bin`;
+        let sha256: string;
+        let mimeType: string;
+        let uploadId: string | undefined;
         try {
-            await FileSystem.writeAsStringAsync(tempUri, uploadBase64, { encoding: 'base64' });
+            // The bytes to upload, written natively from file to file (VAE1 for E2EE):
+            // a long recording is never held in JS (AudioService.prepareAudioUpload).
+            const prepared = await AudioService.prepareAudioUpload(note.audio_file_path!, tempUri, scheme);
+            sha256 = prepared.sha256;
+            mimeType = scheme === 'e2ee' ? 'application/octet-stream' : audioSyncMimeType(prepared.head);
+
+            // Same bytes already on the server (e.g. re-login re-marked everything):
+            // just record the fact instead of re-uploading.
+            if (
+                !this.currentTransitionToken
+                && note.audio_remote
+                && note.audio_sha256
+                && note.audio_sha256 === sha256
+            ) {
+                await setNoteAudioSyncState(userId, note.id, { audio_synced: 1, audio_sha256: sha256 });
+                return;
+            }
+
+            const target = await audioApi.getUploadUrl(
+                note.id,
+                mimeType,
+                undefined,
+                this.currentVaultGeneration,
+                this.currentTransitionToken,
+            );
+            const audioEncryptionStateChanged = await this.reconcileEncryptionState(
+                target.required_enc_scheme === 'e2ee' ? 'e2ee' : 'off',
+                target.key_epoch,
+                target.vault_generation,
+            );
+            if (audioEncryptionStateChanged) {
+                return;
+            }
+            if (target.required_enc_scheme !== scheme) {
+                // Account encryption state changed under us; the text sync conflict
+                // path reconciles the mode, we just skip this round.
+                console.warn(`[SyncService] Audio upload skipped for note ${note.id}: server requires enc_scheme=${target.required_enc_scheme}`);
+                return;
+            }
+
+            uploadId = target.upload_id;
             const result = await FileSystem.uploadAsync(target.url, tempUri, {
                 httpMethod: 'PUT',
                 headers: target.headers,
@@ -1314,7 +1314,7 @@ class SyncService {
         }
 
         await audioApi.commit(note.id, {
-            upload_id: target.upload_id,
+            upload_id: uploadId,
             enc_scheme: scheme,
             enc_epoch: scheme === 'e2ee' ? this.currentKeyEpoch : 0,
             mime_type: mimeType,
@@ -1352,29 +1352,23 @@ class SyncService {
         const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
         if (!cacheDir) throw new Error('No cache directory for audio download');
         const tempUri = `${cacheDir}audiodl_${note.id}.bin`;
-        let payloadBase64: string;
+        let filePath: string;
         try {
             const result = await FileSystem.downloadAsync(target.url, tempUri);
             if (result.status < 200 || result.status >= 300) {
                 throw new Error(`Audio download failed with HTTP ${result.status}`);
             }
-            payloadBase64 = await FileSystem.readAsStringAsync(tempUri, { encoding: 'base64' });
+            // Decrypted and stored natively from file to file (AudioService.storeDownloadedAudio).
+            const stored = await AudioService.storeDownloadedAudio(tempUri, target.enc_scheme === 'e2ee' ? 'e2ee' : 'none');
+            filePath = stored.filePath;
+            if (target.sha256 && stored.sha256 !== target.sha256) {
+                await AudioService.deleteAudioFile(filePath).catch(() => undefined);
+                throw new Error(`Audio checksum mismatch for note ${note.id}`);
+            }
         } finally {
             await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
         }
 
-        const plainBase64 = target.enc_scheme === 'e2ee'
-            ? await decryptAudioBase64FromSync(payloadBase64)
-            : payloadBase64;
-
-        if (target.sha256) {
-            const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
-            if (sha256 !== target.sha256) {
-                throw new Error(`Audio checksum mismatch for note ${note.id}`);
-            }
-        }
-
-        const filePath = await AudioService.writeAudioBase64(plainBase64);
         await setNoteAudioSyncState(userId, note.id, {
             audio_file_path: filePath,
             audio_synced: 1,

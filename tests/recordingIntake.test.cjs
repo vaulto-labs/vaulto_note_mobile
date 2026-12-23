@@ -9,6 +9,7 @@ const {
     intakeRecoverySteps,
     intakesToRecover,
     staleIncomingFiles,
+    MAX_RECOVERY_SAVE_ATTEMPTS,
 } = require('../.test-build/pendingRetry/recordingIntake.js');
 
 const root = path.resolve(__dirname, '..');
@@ -51,6 +52,7 @@ test('the journal survives a restart and drops what it cannot read', () => {
         recordingId: undefined,
         storageScope: undefined,
         isProtected: undefined,
+        saveAttempts: undefined,
     }]);
     // A patch for an unknown source without a kind adds nothing.
     assert.equal(withIntake(entries, { sourceUri: 'file:///other', noteId: 'x' }).length, 1);
@@ -245,4 +247,35 @@ test('a note is never deleted as empty while its recordings are in the database'
     before(write, 'noteHasVoiceRecordings(userId, id)', 'await deleteNoteNow(id)', 'the write queue asks the database before deleting');
     const back = bodyOf(screen, 'const handleBack = async', 'const handleDelete = async');
     before(back, 'noteHasVoiceRecordings(userId, localNoteId)', 'shouldAutoCleanEmptyNote(', 'Back asks the database before cleaning an empty draft');
+});
+
+test('storing a file is tried once at a start: one that failed or killed the app is not tried at every launch', () => {
+    assert.equal(MAX_RECOVERY_SAVE_ATTEMPTS, 1);
+    // The count survives the restart (it is written before the attempt starts).
+    const [parsed] = parseIntakeJournal(JSON.stringify(withIntake([shared()], { sourceUri: shared().sourceUri, saveAttempts: 1 })));
+    assert.equal(parsed.saveAttempts, 1);
+    assert.equal(parseIntakeJournal(JSON.stringify([{ ...shared(), saveAttempts: 'x' }]))[0].saveAttempts, undefined);
+    assert.equal(parseIntakeJournal(JSON.stringify([{ ...shared(), saveAttempts: -2 }]))[0].saveAttempts, undefined);
+    // Not stored after that attempt: the entry goes (a recording is offered back at start).
+    assert.deepEqual(intakeRecoverySteps(parsed, facts()), { kind: 'drop', reason: 'failed' });
+    // An old journal without the count: tried once.
+    assert.deepEqual(intakeRecoverySteps(shared(), facts()).steps[0], 'save');
+    // Stored after all (the copy is there): the rest is finished, the count does not matter.
+    const stored = { ...parsed, savedPath: 'file:///files/audio/a.wav' };
+    assert.deepEqual(intakeRecoverySteps(stored, facts({ savedExists: true })), { kind: 'finish', steps: ['createNote', 'saveRecording', 'enqueue'] });
+    // The source gone: lost, as before.
+    assert.deepEqual(intakeRecoverySteps(parsed, facts({ sourceExists: false })), { kind: 'drop', reason: 'lost' });
+});
+
+test('recovery: the attempt is counted before the slow save; a file too large is given up in words, never retried', () => {
+    const service = read('src/services/recordingIntake.ts');
+    const recover = bodyOf(service, 'const recoverOne = async', 'const markTooLongForCloud');
+    before(recover, 'saveAttempts: (entry.saveAttempts ?? 0) + 1', 'AudioService.saveAudioFile(', 'counted before the save starts');
+    before(recover, 'queuedNow = true;', 'await markTooLongForCloud(', 'a recording too long for the cloud says so once it is queued');
+    const loop = bodyOf(service, 'export const recoverInterruptedIntakes', 'let recoveredFor');
+    assert.match(loop, /isAudioTooLarge\(error\)[\s\S]*giveUpTooLarge\(entry, error\)/);
+    const share = read('src/services/shareIntake.ts');
+    before(share, 'takeInSharedAudio(payload.path', 'checkAudioSize(', 'journalled, then checked');
+    before(share, 'checkAudioSize(', 'holdSharedAudioKeepAlive(audioPath)', 'refused before the keep-alive starts');
+    before(share, 'checkAudioSize(', "StackActions.push('NoteEdit'", 'refused before the note screen opens');
 });

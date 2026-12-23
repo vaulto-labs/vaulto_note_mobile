@@ -238,6 +238,13 @@ const describeKnownFailure = (error: unknown): string | null => {
     if (name === 'GuestSessionUnavailableError' || message === 'guest_session_unavailable') {
         return translate('errors.guestSessionUnavailable', "Couldn't connect to Vaulto yet. The audio is saved; try again in a moment.");
     }
+    // A file over utils/audioSizeLimit, or a Java OutOfMemoryError that reached JS: never the raw text.
+    if (message === 'audio_too_large') {
+        return translate('errors.audioTooLarge', 'This audio file is too large for Vaulto to keep on this phone. Try a shorter file or split it into parts.');
+    }
+    if (/OutOfMemoryError|Failed to allocate a \d+ byte allocation/.test(message)) {
+        return translate('errors.outOfMemory', 'There isn’t enough memory on this phone to process this audio file. Try a shorter file.');
+    }
     if (name === 'ServerUnreachableError' || message === 'server_unreachable') {
         return translate('errors.unreachable', 'Could not reach the server. Try again in a moment.');
     }
