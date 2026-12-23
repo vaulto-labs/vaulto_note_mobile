@@ -18,7 +18,7 @@ export type PendingTranscription = {
     transcript?: string;
 };
 const PREFIX = 'vaulto_pending_transcriptions_v1:';
-const FAILURES: ReadonlySet<unknown> = new Set<RecordingFailure>(['offline', 'network', 'limit', 'model', 'error', 'awaitingNote', 'declined', 'consent']);
+const FAILURES: ReadonlySet<unknown> = new Set<RecordingFailure>(['offline', 'network', 'limit', 'model', 'error', 'rejected', 'awaitingNote', 'declined', 'consent']);
 
 // The notes list and the open note show what waits for text; they follow every
 // change to the queue here instead of reading AsyncStorage on each render.

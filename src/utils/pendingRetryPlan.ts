@@ -5,7 +5,9 @@
  *
  * Only recordings that waited for the network (or were never tried / were
  * interrupted) go automatically. Used-up minutes and a missing speech model
- * need the person to do something, a server error gets a Retry button: those
+ * need the person to do something, a server error gets a Retry button (and
+ * audio the server refused, 'rejected', is not sent again even when the note
+ * is opened: retriedOnNoteOpen): those
  * stay for the note, and so does one kept while "Cloud AI" was off in Settings
  * ('consent', until it is on again or the model is ready). Meetings (many parts, each its own upload or Whisper run,
  * partial results and the minutes made from them) are left to the note, and
@@ -321,6 +323,8 @@ export const classifyAttempt = (result: {
     limitOrAuth: boolean;
     /** 429: the service asks to slow down, the recording goes again after a pause. */
     rateLimited?: boolean;
+    /** The server refused the audio itself (utils/audioRejected): the same answer every time. */
+    rejected?: boolean;
 }): AttemptOutcome => {
     if (result.success) return { kind: 'done' };
     // The same for every recording headed for the cloud: the pass ends.
@@ -330,8 +334,19 @@ export const classifyAttempt = (result: {
     if (result.limitOrAuth) return { kind: 'failed', failure: 'limit', stopPass: true };
     if (result.offline) return { kind: 'later', failure: 'offline', stopPass: true };
     if (result.networkError || result.rateLimited) return { kind: 'later', failure: 'network', stopPass: true };
+    // About this file only: the rest of the pass goes on; it is never sent on its own again.
+    if (result.rejected) return { kind: 'failed', failure: 'rejected', stopPass: false };
     return { kind: 'failed', failure: 'error', stopPass: false };
 };
+
+/**
+ * Whether opening the note sends this recording again on its own: every one
+ * but a recording whose audio the server refused ('rejected', the same answer
+ * every time; Retry in the note still sends it). Words already got (kept for
+ * the note, or in the recording) still go in or leave the queue.
+ */
+export const retriedOnNoteOpen = (entry: { failure?: RecordingFailure; transcriptKept: boolean; recordingHasText: boolean }): boolean =>
+    entry.failure !== 'rejected' || entry.transcriptKept || entry.recordingHasText;
 
 /** What the background does with a queue entry it is about to look at. */
 export type PendingEntryAction =

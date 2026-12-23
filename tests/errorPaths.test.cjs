@@ -38,6 +38,8 @@ test('statuses of our own services map to calm copy, never the body', () => {
     // A shared file over the cloud's limit says which limit and what to do.
     assert.match(getErrorMessage('audio_too_long_for_cloud'), /30 minutes or 25 MB.*speech model/);
     assert.match(getErrorMessage(new Error('Transcription request failed (422)')), /Something went wrong/);
+    // A file the server cannot read as audio says so, not "try again later".
+    assert.match(getErrorMessage('audio_unreadable'), /can’t be read as audio/);
     assert.match(getErrorMessage('Session expired. Please sign in again.'), /Sign in again to continue/);
     assert.match(getErrorMessage(new Error('LLM returned empty response')), /sent back nothing/);
     assert.match(describeServerStatus(503), /temporarily unavailable/);

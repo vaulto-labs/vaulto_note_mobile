@@ -83,6 +83,7 @@ import { resolveVoiceAgentRoute } from './voiceAgent';
 import { currentLocalOwner } from '../utils/localOwner';
 import { isDeviceOffline } from '../utils/connectivity';
 import { isNetworkError } from '../utils/errorMessage';
+import { isAudioRejected } from '../utils/audioRejected';
 import { getAIProvider, getDictationCleanupEnabled, getOnDeviceTranscription, storage } from '../utils/storage';
 import { cleanDictation } from '../utils/dictationCleanup';
 import { contentWithDictation } from '../utils/dictationInsert';
@@ -336,6 +337,8 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
             limitOrAuth: !result.success && isLimitOrAuthFailure(result),
             // The same request still runs on the server (an earlier attempt): later.
             rateLimited: !result.success && (isRateLimited(result) || result.errorCode === 'idempotency_request_in_progress'),
+            // Not readable as audio, empty, a format it does not take: never sent again on its own.
+            rejected: !result.success && !networkError && isAudioRejected(result),
         });
         if (outcome.kind !== 'done') {
             if (outcome.failure === 'consent') console.log('[Transcription] Cloud AI was switched off; the recording waits as audio only');

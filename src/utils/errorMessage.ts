@@ -1,4 +1,5 @@
 import { AUDIO_TOO_LONG_FOR_CLOUD } from './cloudAudioLimit';
+import { AUDIO_UNREADABLE } from './audioRejected';
 
 type Translate = (key: string, fallback: string) => string;
 let translate: Translate = (_key, fallback) => fallback;
@@ -270,6 +271,9 @@ export const getErrorMessage = (error: unknown, fallback = 'Something went wrong
     if (known) return known;
     if (messageOf(error) === AUDIO_TOO_LONG_FOR_CLOUD) {
         return translate('errors.audioTooLongForCloud', 'This recording is too long for cloud transcription (over 30 minutes or 25 MB). Download the speech model to transcribe it on your phone.');
+    }
+    if (messageOf(error) === AUDIO_UNREADABLE) {
+        return translate('errors.audioUnreadable', 'This file can’t be read as audio, so it can’t be transcribed. The recording is kept; tap Retry to try again.');
     }
     if (messageOf(error) === 'transcription_provider_error') {
         return translate('errors.transcriptionProvider', 'Could not transcribe the audio. Please try again.');

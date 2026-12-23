@@ -5,6 +5,7 @@
 ### Fixed
 - A long recording sent for cloud transcription on a slow connection is no longer cut off after 90 s and uploaded again: the wait grows with the file size.
 - A shared audio file longer than the cloud takes at once (30 minutes or 25 MB) is transcribed on the phone when the speech model is downloaded; otherwise the note says why and offers the model, instead of a vague error. Such a file is not uploaded again.
+- A recording the server cannot read as audio (a damaged or empty file, a format it does not take) is no longer uploaded again every time its note is opened. The note says why and keeps the recording; Retry still sends it.
 
 ## [1.0.128] - 2026-12-22
 

@@ -62,6 +62,7 @@ function transcriptionService(state) {
     '../utils/guestSession': guestSession,
     '../utils/connectivity': { isDeviceOffline: async () => state.offline },
     '../utils/limitEvents': { onLimitReached: { emit: () => {} } },
+    '../utils/audioRejected': load('src/utils/audioRejected.ts'),
     '../utils/aiLimitState': { clearAiLimit: () => {}, isLlmLimitReason: () => false, markAiLimitReached: () => {} },
     './cloudAIConsent': {
       CloudAIDisabled: class extends Error {},
