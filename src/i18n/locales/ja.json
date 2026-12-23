@@ -1370,8 +1370,8 @@
     "llmDeleteFailed": "AI モデルを削除できませんでした。",
     "localLlmUnavailableTitle": "端末上の AI は利用できません",
     "localLlmUnavailableText": "このバージョンのアプリは端末上でAIを実行できません。アプリを更新するか、設定で「この端末のみ」をオフにしてください。",
-    "aiLockedTitle": "AI を使うにはサインイン",
-    "aiLockedText": "クラウド AI はサインイン後に使えます。端末上の AI はアカウントなしで使えます。",
+    "aiLockedTitle": "AI を使うにはサインイン（無料）",
+    "aiLockedText": "Vaulto AI は無料アカウントで使えます。端末上の AI はアカウントなしで使えます。",
     "deletePromptTitle": "このアクションを削除しますか？",
     "deletePromptText": "リストから削除されます。",
     "recordingsEmpty": "まだ録音はありません。",
@@ -1464,7 +1464,9 @@
       "network": "接続がありません",
       "model": "端末に音声モデルがありません",
       "error": "文字起こしに失敗しました"
-    }
+    },
+    "signInTitle": "会議メモを受け取るにはサインイン",
+    "signInText": "文字起こしはすでにノートにあります。会議メモは無料アカウントで Vaulto AI が作成します。サインインするとすぐに作成されます。端末上の AI はアカウントなしで使えます。"
   },
   "paywall": {
     "headline": "クラウドでもっと文字起こし",
@@ -1912,12 +1914,16 @@
     "settingTitle": "毎日のリマインダー",
     "settingDesc": "毎日 {{time}} · タップで変更",
     "settingPaused": "一時停止中：3件続けて開かれませんでした",
-    "settingOff": "気になっていることを話すきっかけ"
+    "settingOff": "気になっていることを話すきっかけ",
+    "bodyNoSummary": "思っていることを話すための短いリマインダー。声で 30 秒あれば十分です。"
   },
   "dayRecap": {
     "title": "今日のノート",
     "body": "今日の要点と未完了のタスク。",
     "settingTitle": "今日のまとめ",
-    "settingDesc": "夜に、ノートがある日だけ"
+    "settingDesc": "夜に、ノートがある日だけ",
+    "signInTitle": "今日のまとめを受け取るにはサインイン",
+    "signInText": "今日のまとめは無料アカウントで Vaulto AI が作成します。サインインするとすぐに作成されます。または端末上の AI を設定 — オフラインで、プライベートに。",
+    "settingNeedsAccount": "サインイン（無料）後、または端末上の AI で届きます"
   }
 }

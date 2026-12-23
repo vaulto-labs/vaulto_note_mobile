@@ -323,6 +323,25 @@ test('other answers pass through untouched', async () => {
 
 // --- a guest and cloud AI: "needs an account", not "session expired" -------------------
 
+test('no session yet (first seconds after install) offers the sign-in instead of a bare error', async () => {
+    let account = 0;
+    let sent = 0;
+    const fetchWithSession = createSessionFetch({
+        getToken: async () => null,
+        refresh: async () => ({ kind: 'invalid_refresh' }),
+        send: async () => { sent += 1; return { status: 200 }; },
+        onExpired: () => { throw new Error('not expired'); },
+        onAccountRequired: () => { account += 1; },
+    });
+    const build = (token) => ({ headers: { Authorization: `Bearer ${token}` } });
+    await assert.rejects(fetchWithSession('https://api.invalid/ai/improve', build), (error) => isAccountRequiredError(error));
+    assert.equal(account, 1, 'the sign-in prompt is offered');
+    assert.equal(sent, 0, 'nothing is sent without a token');
+    // A widget refreshing itself: no dialog, just a failure.
+    await assert.rejects(fetchWithSession('https://api.invalid/widgets/data', build, { background: true }), /Sign in required/);
+    assert.equal(account, 1);
+});
+
 const jsonResponse = (status, body) => ({ status, clone: () => ({ json: async () => body }) });
 
 test('the gateway refusal of a guest is told from an expired token', () => {

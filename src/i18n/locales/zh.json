@@ -1370,8 +1370,8 @@
     "llmDeleteFailed": "无法移除 AI 模型。",
     "localLlmUnavailableTitle": "设备上的 AI 不可用",
     "localLlmUnavailableText": "此版本的应用无法在设备上运行 AI。请更新应用，或在设置中关闭“仅在本机”。",
-    "aiLockedTitle": "登录后即可使用 AI",
-    "aiLockedText": "登录后可使用云端 AI。设备上的 AI 无需账号。",
+    "aiLockedTitle": "登录即可使用 AI（免费）",
+    "aiLockedText": "Vaulto AI 使用免费账号即可。设备上的 AI 无需账号。",
     "deletePromptTitle": "删除此操作？",
     "deletePromptText": "它将从列表中移除。",
     "recordingsEmpty": "还没有录音。",
@@ -1464,7 +1464,9 @@
       "network": "无网络连接",
       "model": "手机上没有语音模型",
       "error": "转写失败"
-    }
+    },
+    "signInTitle": "登录以获取会议纪要",
+    "signInText": "转写已在笔记中。会议纪要由 Vaulto AI 在免费账号下撰写；登录后会立即生成。设备上的 AI 无需账号。"
   },
   "paywall": {
     "headline": "在云端转写更多",
@@ -1912,12 +1914,16 @@
     "settingTitle": "每日提醒",
     "settingDesc": "每天 {{time}} · 点按更改",
     "settingPaused": "已暂停：连续 3 条提醒未打开",
-    "settingOff": "提醒你说说在想什么"
+    "settingOff": "提醒你说说在想什么",
+    "bodyNoSummary": "一个简短的提醒，说说你在想什么：30 秒语音就够了。"
   },
   "dayRecap": {
     "title": "你今天的笔记",
     "body": "今天的要点和未完成的任务。",
     "settingTitle": "今日总结",
-    "settingDesc": "晚上，仅在有笔记的日子"
+    "settingDesc": "晚上，仅在有笔记的日子",
+    "signInTitle": "登录以获取今日总结",
+    "signInText": "今日总结由 Vaulto AI 在免费账号下撰写；登录后会立即生成。或设置设备上的 AI —— 离线且私密。",
+    "settingNeedsAccount": "登录（免费）后或使用设备上的 AI 时送达"
   }
 }

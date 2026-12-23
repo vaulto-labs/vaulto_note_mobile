@@ -244,6 +244,8 @@ import { cancelTaskReminder, getNoteReminderTitles, scheduleTaskReminder } from 
 import { appAlert } from '../components/AppAlert';
 import { showMicPermissionDenied } from '../utils/micPermission';
 import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionErrors';
+import { needsSignInForAI, type SignInPromptSource } from '../utils/aiSignInPrompt';
+import { recordSignInPrompt } from '../services/aiSignInPromptCounts';
 import { isUsageLimitError } from '../utils/usageLimitError';
 import { linkRecordingAsNoteAudio } from '../utils/noteAudioLink';
 
@@ -860,7 +862,7 @@ export const NoteEditScreen = () => {
         setActiveVariant,
         updateNoteProtection,
     } = useNotesContext();
-    const { isAuthenticated, isGuest, userId, refreshProfile, user } = useAuth();
+    const { isAuthenticated, isGuest, isLoading: authLoading, userId, refreshProfile, user } = useAuth();
     // Read from timers that outlive the render they were set in.
     const userRef = useRef(user);
     userRef.current = user;
@@ -1602,6 +1604,8 @@ export const NoteEditScreen = () => {
     const [currentAIProvider, setCurrentAIProvider] = useState<AIProvider>('vaulto_ai');
     const [showTranscriptionAuthModal, setShowTranscriptionAuthModal] = useState(false);
     const [showAiAuthModal, setShowAiAuthModal] = useState(false);
+    // What asked for the sign-in: the meeting summary says what it waits for.
+    const [aiAuthSource, setAiAuthSource] = useState<SignInPromptSource>('improve');
     const [activeImprovementTask, setActiveImprovementTask] = useState<AIActiveTask | null>(null);
     // Manual AI results wait here for Accept / Try again / Discard. Nothing is
     // persisted and no variant is created until the user accepts.
@@ -1767,16 +1771,11 @@ export const NoteEditScreen = () => {
         [t]
     );
 
-    const handleAiAccess = async (callback: () => void) => {
+    const handleAiAccess = async (callback: () => void, source: SignInPromptSource = 'improve') => {
         // Decided now, not from the last focus: a model downloaded or a sign-in
         // finished meanwhile changes who answers.
         const provider = await getEffectiveAIProvider().catch(() => currentAIProvider);
         if (provider !== currentAIProvider) setCurrentAIProvider(provider);
-        const isLocalAiProvider =
-            provider === 'local_llm' ||
-            provider === 'local_whisper' ||
-            provider === 'local';
-
         const needsLocalLLMRuntime =
             provider === 'local_llm' ||
             provider === 'local';
@@ -1814,7 +1813,9 @@ export const NoteEditScreen = () => {
             }
         }
 
-        if (isGuest && !isLocalAiProvider) {
+        // No session at all counts too (the first seconds after install, before
+        // the guest session exists): a request then fails with no way to sign in.
+        if (needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading })) {
             // A guest's downloaded model answers by itself (effectiveProvider). Only
             // when the downloaded models were switched off is one tap left: turn
             // them back on, and the tapped action goes on.
@@ -1830,7 +1831,7 @@ export const NoteEditScreen = () => {
                             onPress: () => {
                                 void (async () => {
                                     await setLocalModelsEnabled(true);
-                                    void handleAiAccessRef.current(callback);
+                                    void handleAiAccessRef.current(callback, source);
                                 })();
                             },
                         },
@@ -1840,7 +1841,9 @@ export const NoteEditScreen = () => {
             }
             // After the sign-in the editor comes back and the tapped action goes on.
             pendingAiActionRef.current = callback;
+            setAiAuthSource(source);
             setShowAiAuthModal(true);
+            recordSignInPrompt(source);
             return;
         }
         // The allowance is known to be used up: the limit sheet (with its reset
@@ -1860,6 +1863,8 @@ export const NoteEditScreen = () => {
     const pendingAiActionRef = useRef<(() => void) | null>(null);
     const handleAiAccessRef = useRef(handleAiAccess);
     handleAiAccessRef.current = handleAiAccess;
+    const aiAuthSourceRef = useRef(aiAuthSource);
+    aiAuthSourceRef.current = aiAuthSource;
     useFocusEffect(
         useCallback(() => {
             const pending = pendingAiActionRef.current;
@@ -1873,7 +1878,7 @@ export const NoteEditScreen = () => {
                     : provider === 'vaulto_ai' && isAuthenticated && !isGuest;
                 if (!active || pendingAiActionRef.current !== pending) return;
                 pendingAiActionRef.current = null;
-                if (ready) void handleAiAccessRef.current(pending);
+                if (ready) void handleAiAccessRef.current(pending, aiAuthSourceRef.current);
                 else clearAuthReturn();
             })();
             return () => { active = false; };
@@ -4418,7 +4423,7 @@ export const NoteEditScreen = () => {
 
     const handleFindTasks = () => {
         setShowMenu(false);
-        void handleAiAccess(() => { void runFindTasks(); });
+        void handleAiAccess(() => { void runFindTasks(); }, 'tasks');
     };
 
     const formatTaskDue = useCallback((task: ExtractedTask): string => {
@@ -6191,6 +6196,16 @@ export const NoteEditScreen = () => {
         const option = aiOptions.find((item) => item.id === 'meeting')
             || DEFAULT_IMPROVEMENT_OPTIONS.find((item) => item.id === 'meeting');
         if (!option || !transcript.trim()) return;
+        // A guest without AI on this device: the server can only refuse, so no
+        // request. The transcript is already in the note; the sign-in prompt says
+        // the notes come with a free account, and after the sign-in they are
+        // written (handleAiAccess resumes the action when the editor is back).
+        const provider = await getEffectiveAIProvider().catch(() => currentAIProvider);
+        if (provider === 'vaulto_ai' && needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading })) {
+            if (!allowPrompt) return;
+            await handleAiAccess(() => { void runMeetingSummaryRef.current(transcript, true); }, 'meeting');
+            return;
+        }
         if (!(await noteAllowsCloudAI())) return;
         setTrackedIsAIProcessing(true);
         setActiveImprovementTask({
@@ -10158,8 +10173,12 @@ export const NoteEditScreen = () => {
 
             <SignInRequiredModal
                 visible={showAiAuthModal}
-                title={t('alerts.aiLockedTitle', 'Sign in to use AI')}
-                message={t('alerts.aiLockedText', 'Cloud AI features are available after signing in. On-device AI works without an account.')}
+                title={aiAuthSource === 'meeting'
+                    ? t('meeting.signInTitle', 'Sign in to get the meeting notes')
+                    : t('alerts.aiLockedTitle', 'Sign in to use AI — it’s free')}
+                message={aiAuthSource === 'meeting'
+                    ? t('meeting.signInText', 'The transcript is already in the note. Meeting notes are written by Vaulto AI with a free account; sign in and they are written right away. AI on this device works without an account.')
+                    : t('alerts.aiLockedText', 'Vaulto AI works with a free account. AI on this device works without one.')}
                 onClose={() => {
                     setShowAiAuthModal(false);
                     pendingAiActionRef.current = null;
