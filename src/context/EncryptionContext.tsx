@@ -2469,8 +2469,17 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             syncService.releaseEncryptionHold();
             return;
         }
-        // "Turn on" is running: its end (a new mode, or the retry timer) decides.
-        if (enableInFlightRef.current) return;
+        // "Turn on" is running: its end decides. A new mode re-runs this; if it
+        // failed before switching (the mode is unchanged), look again shortly.
+        if (enableInFlightRef.current) {
+            if (!autoEncryptionTimerRef.current) {
+                autoEncryptionTimerRef.current = setTimeout(() => {
+                    autoEncryptionTimerRef.current = null;
+                    setAutoEncryptionRetryTick((n) => n + 1);
+                }, 5_000);
+            }
+            return;
+        }
         if (autoEncryptionAttemptRef.current === userId) {
             // Decided earlier for this account (a reload set the hold again).
             syncService.releaseEncryptionHold();
@@ -2504,11 +2513,20 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             } finally {
                 autoEncryptionRunningRef.current = false;
                 setAutoEncrypting(false);
-                if (outcome === 'done') {
+                // The hold is one for the whole service: an attempt that ended
+                // after another account (or a reload) took over must not release
+                // the hold that account's load set. The effect looks again for
+                // whoever is loaded (it skipped while this attempt ran).
+                const stillCurrent = loadedForUserRef.current === forUser;
+                if (outcome === 'done' && stillCurrent) {
                     autoEncryptionFailuresRef.current = 0;
                     setAutoEncryptionWaiting(false);
                     syncService.releaseEncryptionHold();
-                } else if (outcome === 'retry' && loadedForUserRef.current === forUser) {
+                } else if (outcome === 'done') {
+                    // Decided for forUser (kept in autoEncryptionAttemptRef): a reload
+                    // of the same account releases once it is loaded again.
+                    setAutoEncryptionRetryTick((n) => n + 1);
+                } else if (outcome === 'retry' && stillCurrent) {
                     // Uploads stay held. Asked again after a growing wait, or
                     // sooner on reconnect / coming back (the effect below).
                     autoEncryptionAttemptRef.current = null;
@@ -2518,9 +2536,11 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                         autoEncryptionTimerRef.current = null;
                         setAutoEncryptionRetryTick((n) => n + 1);
                     }, autoEncryptionRetryDelayMs(autoEncryptionFailuresRef.current));
-                } else if (outcome === 'stale' && autoEncryptionAttemptRef.current === forUser) {
-                    // Another account is loaded now: its own load holds or not.
-                    autoEncryptionAttemptRef.current = null;
+                } else {
+                    // Another account is loaded now (or a reload is running): its
+                    // own load holds or not, and its own attempt decides.
+                    if (autoEncryptionAttemptRef.current === forUser) autoEncryptionAttemptRef.current = null;
+                    setAutoEncryptionRetryTick((n) => n + 1);
                 }
             }
         })();
