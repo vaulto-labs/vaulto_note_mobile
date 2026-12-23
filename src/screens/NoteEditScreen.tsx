@@ -8114,7 +8114,7 @@ export const NoteEditScreen = () => {
         const failureOwner = userId ? currentLocalOwner(userId) : null;
         const rememberFailure = async (error?: string, httpStatus?: number, cloudOff = false, errorKind?: string, rejected = false) => {
             if (!failureOwner) return;
-            const networkError = isTranscriptionTransportFailure({ error, errorKind });
+            const networkError = isTranscriptionTransportFailure({ error, errorKind, httpStatus });
             await markPendingTranscriptionFailed(failureOwner, targetRecording.note_id, targetRecording.id, recordingFailureFor({
                 cloudOff,
                 offline: networkError && await isDeviceOffline(),
