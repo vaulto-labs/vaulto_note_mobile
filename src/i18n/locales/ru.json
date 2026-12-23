@@ -891,6 +891,15 @@
     },
     "reloadEditor": "Перезагрузить редактор"
   },
+  "firstAiCard": {
+    "title": "Vaulto заметил",
+    "remind": "Напомнить {{when}}",
+    "reminded": "Напоминание поставлено",
+    "continueTomorrow": "Напомнить завтра продолжить?",
+    "madeBy": "Сделано облачным ИИ по этой заметке",
+    "hide": "Скрыть",
+    "addHint": "Добавляет задачу в заметку"
+  },
   "voice": {
     "modelNotDownloaded": "Модель речи не скачана · см. настройки",
     "recordingInterrupted": "Запись прервана",

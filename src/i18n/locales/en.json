@@ -885,6 +885,15 @@
     },
     "reloadEditor": "Reload editor"
   },
+  "firstAiCard": {
+    "title": "Vaulto noticed",
+    "remind": "Remind me {{when}}",
+    "reminded": "Reminder set",
+    "continueTomorrow": "Remind me tomorrow to continue?",
+    "madeBy": "Made by cloud AI from this note",
+    "hide": "Hide",
+    "addHint": "Adds this task to the note"
+  },
   "voice": {
     "modelNotDownloaded": "Speech model not downloaded · see Settings",
     "recordingInterrupted": "Recording interrupted",

@@ -10,6 +10,7 @@ import { spacing } from '../theme/spacing';
 import { createStyles } from '../theme/createStyles';
 import { STATUS_PILL_ENTERING, STATUS_PILL_EXITING } from './statusPill';
 import { transcriptionSuccesses } from '../services/returnPrompts';
+import { FIRST_AI_CARD } from '../utils/featureFlags';
 import {
     finishFirstTextActions,
     firstTextActionsDecision,
@@ -82,6 +83,16 @@ const saveState = (state: FirstTextActionsState) => {
     void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)).catch(() => undefined);
 };
 
+/**
+ * The offer is over from elsewhere: the "Vaulto noticed" card (FIRST_AI_CARD)
+ * already showed what the AI does with this text. A strip on screen hides at
+ * its next render.
+ */
+export const endFirstTextActions = async (): Promise<void> => {
+    const state = await loadState().catch(() => null);
+    if (state && !state.done) saveState(finishFirstTextActions(state));
+};
+
 interface FirstTextActionsProps {
     noteId: string | null | undefined;
     /** The note's plain text, as shown. */
@@ -108,13 +119,15 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, reserveEnd, onF
         return () => { active = false; };
     }, [state]);
 
-    const decision = state ? firstTextActionsDecision(state, { noteId, ready, busy: busy || keyboardUp }) : null;
+    // Ended elsewhere (endFirstTextActions) while this strip was mounted.
+    const current = FIRST_AI_CARD && cached?.done && state && !state.done ? cached : state;
+    const decision = current ? firstTextActionsDecision(current, { noteId, ready, busy: busy || keyboardUp }) : null;
     const next = decision?.next;
     useEffect(() => {
-        if (!next || next === state) return;
+        if (!next || next === state || next === current) return;
         saveState(next);
         setState(next);
-    }, [next, state]);
+    }, [current, next, state]);
 
     const finish = useCallback(() => {
         const base = cached ?? state;
