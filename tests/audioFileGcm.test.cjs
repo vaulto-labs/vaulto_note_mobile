@@ -232,6 +232,57 @@ test('a long file round-trips (the 29 MB WAV of the report, scaled down)', { ski
     assert.ok(fs.readFileSync(plain).equals(raw));
 });
 
+test('GCM itself matches OpenSSL for any piece sizes and nonces (NIST vector included)', { skip: !javac }, () => {
+    setup();
+    // NIST SP 800-38D / McGrew-Viega test case 14: AES-256, zero key and IV, one zero block.
+    const nist = run('gcm', '00'.repeat(32), '00'.repeat(12), '00'.repeat(16), '');
+    assert.equal(nist.sealed, 'cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919');
+    assert.equal(nist.opened, true);
+    const cases = [];
+    const nonces = [crypto.randomBytes(12), Buffer.alloc(12, 0xff), Buffer.alloc(12, 0)];
+    for (const nonce of nonces) {
+        for (const size of [0, 1, 15, 16, 17, 31, 33, 100, 1000]) {
+            const k = crypto.randomBytes(32);
+            const plain = crypto.randomBytes(size);
+            for (const pieces of ['', '1', '7,9,1', '15,1,16', '3,30,5,100']) cases.push({ k, nonce, plain, pieces });
+        }
+    }
+    const results = runAll(cases.map((c) => ['gcm', c.k.toString('hex'), c.nonce.toString('hex'), c.plain.toString('hex'), c.pieces]));
+    cases.forEach((c, i) => {
+        assert.equal(results[i].sealed, gcmEncrypt(c.k, c.nonce, c.plain).toString('hex'), `${c.plain.length} ${c.pieces}`);
+        assert.equal(results[i].opened, true);
+    });
+    assert.deepEqual(run('gcmlimit', '', ''), { refused: true });
+});
+
+test('a damaged or cut synced file, or a flipped last tag byte, leaves no output', { skip: !javac }, () => {
+    setup();
+    const raw = crypto.randomBytes(1000);
+    const framed = jsSync(raw, master);
+    const lastFlip = Buffer.from(framed);
+    lastFlip[lastFlip.length - 1] ^= 1;
+    const local = jsLocal(raw, key);
+    const localFlip = local.slice(0, -1) + (local.at(-1) === '0' ? '1' : '0');
+    const outs = [file(), file(), file()];
+    const results = runAll([
+        ['download', file(undefined, lastFlip), outs[0], master.toString('hex'), key.toString('hex'), 'v3m.'],
+        ['download', file(undefined, framed.subarray(0, framed.length - 5)), outs[1], master.toString('hex'), key.toString('hex'), 'v3m.'],
+        ['decrypt', file(undefined, localFlip), outs[2], key.toString('hex')],
+    ]);
+    assert.deepEqual(results, [{ error: 'tag' }, { error: 'tag' }, { error: 'tag' }]);
+    for (const out of outs) assert.ok(!fs.existsSync(out) && !fs.existsSync(`${out}.part`));
+});
+
+test('upper-case hex is read too (the tag still decides)', { skip: !javac }, () => {
+    setup();
+    const raw = crypto.randomBytes(500);
+    const text = jsLocal(raw, key);
+    const upper = text.slice(0, 4) + text.slice(4).toUpperCase();
+    const out = file();
+    expectResult(run('decrypt', file(undefined, upper), out, key.toString('hex')), raw);
+    assert.ok(fs.readFileSync(out).equals(raw));
+});
+
 test.after(() => {
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 });

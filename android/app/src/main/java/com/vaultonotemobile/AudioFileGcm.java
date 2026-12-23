@@ -31,7 +31,7 @@ import javax.crypto.spec.SecretKeySpec;
  * file of any length needs a few hundred kilobytes. GCM is one stream: AES-CTR
  * from the platform (counter block nonce || 2, as GCM starts it) and GHASH over
  * the ciphertext here. The counter is 32 bits in GCM and 128 in Java's CTR; they
- * differ only past 2^32 blocks (64 GB), refused below.
+ * differ only past 2^32 - 2 blocks (64 GB of ciphertext), refused in Gcm.update.
  *
  * Every operation also gives what the JS side used to compute from the whole
  * base64 string: its SHA-256 (hex, the `audio_sha256` of sync), the audio's
@@ -48,6 +48,8 @@ public final class AudioFileGcm {
     private static final byte[] VAE1 = {'V', 'A', 'E', '1'};
     private static final int CHUNK = 3 * 64 * 1024; // a multiple of 3: whole base64 quads
     private static final long MAX_BYTES = 1L << 36;
+    /** The most one GCM message may hold: 2^32 - 2 blocks (NIST SP 800-38D). */
+    static final long MAX_GCM_BYTES = ((1L << 32) - 2) * 16;
 
     /** A file this code does not read (another format or an unusual one): the JS side decides. */
     public static final class UnsupportedFormatException extends IOException {
@@ -137,17 +139,41 @@ public final class AudioFileGcm {
         Result run(OutputStream out) throws IOException, GeneralSecurityException;
     }
 
-    /** Written next to the target and renamed over it at the end: never half a file under its name. */
+    /** One operation at a time per target (striped): two writers of one `.part` would interleave. */
+    private static final Object[] TARGET_LOCKS = new Object[64];
+
+    static {
+        for (int i = 0; i < TARGET_LOCKS.length; i++) TARGET_LOCKS[i] = new Object();
+    }
+
+    /**
+     * Written next to the target, synced, and renamed over it at the end: never
+     * half a file under its name, and the old file stays until the new one is
+     * whole on disk (rename replaces it atomically; deleting first would leave a
+     * moment with neither, fatal for an in-place re-encryption).
+     */
     private static Result atomically(File dst, Body body) throws IOException, GeneralSecurityException {
+        Object lock = TARGET_LOCKS[(dst.getAbsolutePath().hashCode() & 0x7fffffff) % TARGET_LOCKS.length];
+        synchronized (lock) {
+            return writeAtomically(dst, body);
+        }
+    }
+
+    private static Result writeAtomically(File dst, Body body) throws IOException, GeneralSecurityException {
         File part = new File(dst.getPath() + ".part");
         boolean done = false;
         try {
             Result result;
-            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 256 * 1024)) {
+            try (FileOutputStream file = new FileOutputStream(part)) {
+                OutputStream out = new BufferedOutputStream(file, 256 * 1024);
                 result = body.run(out);
+                out.flush();
+                file.getFD().sync();
             }
-            if (dst.exists() && !dst.delete()) throw new IOException("Cannot replace " + dst);
-            if (!part.renameTo(dst)) throw new IOException("Cannot rename to " + dst);
+            if (!part.renameTo(dst)) {
+                if (dst.exists() && !dst.delete()) throw new IOException("Cannot replace the target file");
+                if (!part.renameTo(dst)) throw new IOException("Cannot rename to the target file");
+            }
             done = true;
             return result;
         } finally {
@@ -446,6 +472,9 @@ public final class AudioFileGcm {
 
         /** Output may lag the input by under a block; out must hold len + 16 bytes. */
         int update(byte[] in, int off, int len, byte[] out) throws GeneralSecurityException {
+            // GCM's counter is the low 32 bits of J0 + 1 onwards (here from 2); Java's
+            // CTR carries into the nonce bytes after 2^32 - 2 blocks, where GCM stops.
+            if (length + len > MAX_GCM_BYTES) throw new GeneralSecurityException("GCM message too long");
             if (!encrypt) ghash.update(in, off, len);
             int n = ctr.update(in, off, len, out, 0);
             if (encrypt) ghash.update(out, 0, n);
