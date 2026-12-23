@@ -57,7 +57,8 @@ function app(options = {}) {
             digestStringAsync: async () => '0'.repeat(64),
         },
         'expo-sqlite': { openDatabaseAsync: async () => sqlite },
-        'expo-file-system/legacy': {},
+        // The upload's temporary file (written by AudioService.prepareAudioUpload) lives here.
+        'expo-file-system/legacy': { cacheDirectory: 'file:///cache/', deleteAsync: async () => {} },
         '@react-native-async-storage/async-storage': {
             getItem: async (key) => values.get(key) ?? null,
             setItem: async (key, value) => { values.set(key, value); },
@@ -71,7 +72,11 @@ function app(options = {}) {
             clearPendingDecryptSync: async () => {},
         },
         [path.join(root, 'src/services/AudioService.ts')]: {
-            AudioService: { deleteAudioFile: async () => {}, readAudioBase64: async () => 'AAAA' },
+            AudioService: {
+                deleteAudioFile: async () => {},
+                readAudioBase64: async () => 'AAAA',
+                prepareAudioUpload: async () => ({ sha256: '0'.repeat(64), head: 'AAAA' }),
+            },
         },
         [path.join(root, 'src/api/notes.ts')]: {
             notesApi: {

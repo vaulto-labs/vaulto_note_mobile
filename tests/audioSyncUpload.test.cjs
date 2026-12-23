@@ -86,9 +86,17 @@ function download(target, stored, decrypt) {
   hasMasterKey:()=>true,
   audioApi:{getDownloadUrl:async()=>({url:'https://qa.invalid',duration:3,...target})},
   FileSystem:{cacheDirectory:'cache/',downloadAsync:async()=>({status:200}),readAsStringAsync:async()=>stored,deleteAsync:async()=>{}},
-  decryptAudioBase64FromSync:async(...args)=>{calls.decrypts.push(args);return decrypt(...args);},
-  Crypto:{CryptoDigestAlgorithm:{SHA256:'SHA256'},digestStringAsync:async(_a,b)=>'h:'+b},
-  AudioService:{writeAudioBase64:async b=>{calls.written.push(b);return 'file:///dl.m4a';}},
+  // storeDownloadedAudio decrypts (VAE1 required when asked) and stores file to file;
+  // here it stands for the JS fallback: decrypt, hash the plain base64, write.
+  AudioService:{
+   storeDownloadedAudio:async(uri,scheme,options={})=>{
+    assert.equal(uri,'cache/audiodl_n.bin');
+    const plain=scheme==='e2ee'?await (async(...args)=>{calls.decrypts.push(args);return decrypt(...args);})(stored,{requireEncrypted:!!options.requireEncrypted}):stored;
+    calls.written.push(plain);
+    return {filePath:'file:///dl.m4a',sha256:'h:'+plain};
+   },
+   deleteAudioFile:async(file)=>{calls.deleted=(calls.deleted||[]).concat(file);},
+  },
   setNoteAudioSyncState:async(...args)=>calls.states.push(args),
  });
  return {service:new exports.Harness(),calls};
@@ -112,5 +120,5 @@ test('a legacy blob with a server hash is still verified against it',async()=>{
  assert.equal(ok.calls.written.length,1);
  const bad=download({enc_scheme:'none',sha256:'h:OTHER'},'PLAIN',async()=>{throw new Error('not called');});
  await assert.rejects(bad.service.downloadNoteAudio('own-qa',{id:'n'}),/checksum mismatch/);
- assert.deepEqual(bad.calls.decrypts,[]);assert.deepEqual(bad.calls.written,[]);
+ assert.deepEqual(bad.calls.decrypts,[]);assert.deepEqual(bad.calls.deleted,['file:///dl.m4a'],'the stored copy is removed again');assert.deepEqual(bad.calls.states,[]);
 });
