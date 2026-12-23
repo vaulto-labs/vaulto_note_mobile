@@ -34,6 +34,8 @@ test('statuses of our own services map to calm copy, never the body', () => {
     assert.match(getErrorMessage(new Error('LLM API error: 500 - {"detail":"Traceback ..."}')), /temporarily unavailable/);
     assert.match(getErrorMessage(new Error('LLM API error: 429')), /Too many requests/);
     assert.match(getErrorMessage(new Error('Agent request failed (413)')), /too long/);
+    // A shared file over the cloud's limit says which limit and what to do.
+    assert.match(getErrorMessage('audio_too_long_for_cloud'), /30 minutes or 25 MB.*speech model/);
     assert.match(getErrorMessage(new Error('Transcription request failed (422)')), /Something went wrong/);
     assert.match(getErrorMessage('Session expired. Please sign in again.'), /Sign in again to continue/);
     assert.match(getErrorMessage(new Error('LLM returned empty response')), /sent back nothing/);

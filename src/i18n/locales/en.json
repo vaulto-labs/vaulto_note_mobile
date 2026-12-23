@@ -997,7 +997,9 @@
       "thenModel": "then the phone model",
       "textOnPhone": "text on the phone",
       "savedNoText": "saved without text"
-    }
+    },
+    "tooLongForCloudTitle": "Too long for cloud transcription",
+    "tooLongForCloudDesc": "The recording is saved. Cloud transcription takes up to 30 minutes or 25 MB at once. Download the speech model to transcribe this recording on your phone."
   },
   "aux": {
     "emailVerified": "Email verified!",
@@ -1363,7 +1365,8 @@
     "wrongRecoveryKey": "This recovery key does not match your account. Check it and try again.",
     "unlockFailed": "Couldn’t unlock right now. Please try again.",
     "resetArchiveChoice": "First choose in Settings what to do with the notes kept after the encryption reset, then turn on sync.",
-    "previousKeyNeeded": "Some notes on this phone are still locked with your previous passphrase. Unlock them first, then turn on sync."
+    "previousKeyNeeded": "Some notes on this phone are still locked with your previous passphrase. Unlock them first, then turn on sync.",
+    "audioTooLongForCloud": "This recording is too long for cloud transcription (over 30 minutes or 25 MB). Download the speech model to transcribe it on your phone."
   },
   "alerts": {
     "shareUnavailable": "Sharing is not available on this device.",
@@ -1709,7 +1712,8 @@
       "needsModel": "The recording is saved. This note is transcribed only on this phone: download the speech model to get its text.",
       "queued": "The recording is saved. Its text isn’t ready yet.",
       "awaitingNote": "The text of the recording is ready but hasn’t been added yet. Tap Retry to add it.",
-      "cloudOff": "Cloud AI is off in Settings. The recording is saved on this phone without text."
+      "cloudOff": "Cloud AI is off in Settings. The recording is saved on this phone without text.",
+      "tooLongForCloud": "The recording is saved. It is too long for cloud transcription (over 30 minutes or 25 MB): download the speech model to transcribe it on this phone."
     },
     "retry": "Retry",
     "onDevice": "Transcribe on this phone"

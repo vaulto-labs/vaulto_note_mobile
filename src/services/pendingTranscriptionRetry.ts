@@ -74,7 +74,7 @@ import {
     tryLockRecording,
     type PendingTranscription,
 } from './pendingTranscriptions';
-import { isCloudTranscriptionAllowed, isLocalSpeechModelDownloaded, isLocalSpeechReady, ON_DEVICE_MODEL_REQUIRED, transcribeAudio } from './TranscriptionService';
+import { AUDIO_TOO_LONG_FOR_CLOUD, isCloudTranscriptionAllowed, isLocalSpeechModelDownloaded, isLocalSpeechReady, ON_DEVICE_MODEL_REQUIRED, transcribeAudio } from './TranscriptionService';
 import { abortBackgroundLocalWhisper, isLocalWhisperBusy, LOCAL_WHISPER_YIELDED, subscribeLocalWhisperModelDownloaded } from './LocalWhisperService';
 import { subscribeCloudAIEnabled } from './cloudAIConsent';
 import { holdTranscriptionKeepAlive, shouldKeepAliveForRecording } from './transcriptionForeground';
@@ -304,7 +304,7 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
         const result = await transcribeAudio(sourceUri, undefined, route === 'device'
             // The note's own path (conversion, Whisper), never an upload.
             ? { onDeviceOnly: true, background: true, idempotencyKey: recording.id }
-            : { cloudOnly: true, idempotencyKey: recording.id });
+            : { cloudOnly: true, idempotencyKey: recording.id, durationSeconds: recording.duration || undefined });
         if (result.error === LOCAL_WHISPER_YIELDED) {
             // Stopped by a sign-out or account switch: nothing to remember.
             if (context !== ctx) return 'stop';
@@ -315,6 +315,13 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
         if (result.error === ON_DEVICE_MODEL_REQUIRED) {
             skipped.add(job.recordingId);
             return 'stop';
+        }
+        if (result.error === AUDIO_TOO_LONG_FOR_CLOUD) {
+            // Over the cloud's 25 MB / 30 minutes: the same answer every time, so it
+            // waits for the speech model (the note offers it), never sent again.
+            await markPendingTranscriptionFailed(owner, job.noteId, job.recordingId, 'model').catch(() => undefined);
+            skipped.add(job.recordingId);
+            return 'skip';
         }
         const networkError = result.errorKind === 'network' || isNetworkError(result.error);
         const outcome = classifyAttempt({
