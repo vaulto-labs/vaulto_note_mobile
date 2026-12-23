@@ -132,9 +132,12 @@ function transcription(options = {}) {
     // The upload asks for a token renewed ahead of expiry; the account check is the real, dependency-free code.
     '../api/tokenRefresh': { freshAccessToken: async () => 'synthetic-token', REQUEST_REFRESH_MARGIN_MS: 60000 },
     '../utils/sessionErrors': sessionErrors,
+    '../utils/cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'),
     '../utils/guestSession': guestSession,
     '../utils/connectivity': { isDeviceOffline: async () => state.offline },
     '../utils/limitEvents': { onLimitReached: { emit: () => { calls.limit++; } } },
+    '../utils/audioRejected': load('src/utils/audioRejected.ts'),
+    '../utils/transportFailure': load('src/utils/transportFailure.ts', { './errorMessage': load('src/utils/errorMessage.ts', { './cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'), './audioRejected': load('src/utils/audioRejected.ts') }) }),
     '../utils/aiLimitState': { clearAiLimit: () => {}, isLlmLimitReason: () => false, markAiLimitReached: () => {} },
     './cloudAIConsent': {
       CloudAIDisabled,
@@ -340,12 +343,18 @@ test('transcription uploads preserve the materialized audio filename for every c
   assert.deepEqual(calls.uploads, ['legacy-retry.wav', 'native-recording.m4a', 'imported.mp3']);
 });
 test('an upstream rejection keeps the recording recoverable and has an actionable error', async () => {
-  const { service, calls } = transcription({ status: 502, detail: 'External provider error', downloaded: true });
+  // A 500 keeps its behaviour; a gateway down for a moment (502/503/504) is a
+  // lost connection, so a ready model on the phone takes over.
+  const { service, calls } = transcription({ status: 500, detail: 'External provider error', downloaded: true });
   const result = await service.transcribeAudio('file:///cache/recording.wav');
   assert.equal(result.success, false);
   assert.equal(result.error, 'transcription_provider_error');
   assert.equal(calls.cloud, 1);
   assert.equal(calls.local, 0);
+  const gateway = transcription({ status: 502, detail: 'External provider error', downloaded: true });
+  const fallback = await gateway.service.transcribeAudio('file:///cache/recording.wav');
+  assert.equal(fallback.success, true);
+  assert.equal(gateway.calls.local, 1);
 });
 test('protected audio never falls back to the cloud, including when no model is available', async () => {
   for (const downloaded of [false, true]) {

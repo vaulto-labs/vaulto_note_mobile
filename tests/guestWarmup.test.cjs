@@ -32,7 +32,7 @@ function load(file, imports = {}, globals = {}) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const sessionErrors = load('src/utils/sessionErrors.ts');
-const errorMessage = load('src/utils/errorMessage.ts');
+const errorMessage = load('src/utils/errorMessage.ts', { './cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'), './audioRejected': load('src/utils/audioRejected.ts') });
 
 /**
  * The real TranscriptionService with a fake device: `session` decides how the
@@ -89,9 +89,12 @@ function firstRecording({ session = { ms: 200, ok: true }, profile = null, token
         '../utils/deviceIdentity': {},
         '../api/tokenRefresh': { freshAccessToken: async () => store.token, refreshSession: async () => ({ kind: 'transient_failure' }), REQUEST_REFRESH_MARGIN_MS: 60000 },
         '../utils/sessionErrors': sessionErrors,
+        '../utils/cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'),
         '../utils/guestSession': guestSession,
         '../utils/connectivity': { isDeviceOffline: async () => false },
         '../utils/limitEvents': { onLimitReached: { emit: () => {} } },
+        '../utils/audioRejected': load('src/utils/audioRejected.ts'),
+        '../utils/transportFailure': load('src/utils/transportFailure.ts', { './errorMessage': load('src/utils/errorMessage.ts', { './cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'), './audioRejected': load('src/utils/audioRejected.ts') }) }),
         '../utils/aiLimitState': { clearAiLimit: () => {}, isLlmLimitReason: () => false, markAiLimitReached: () => {} },
         './cloudAIConsent': {
             CloudAIDisabled: class extends Error {},
