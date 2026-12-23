@@ -1453,7 +1453,22 @@
     "exportDrawingsCount": "الرسومات: {{count}}، كصور PNG في المجلد drawings.",
     "exportVoiceOnlyCount": "ملاحظات صوتية بلا نص: {{count}}. لا نص فيها للكتابة، لذا يمكن تصدير تسجيلاتها فقط عبر «مع التسجيلات».",
     "exportSkippedNoContentCount": "الملاحظات التي تم تخطيها بلا نص أو رسم أو تسجيل على هذا الجهاز: {{count}}.",
-    "exportNothingWritable": "لا يوجد ما يمكن تصديره بعد."
+    "exportNothingWritable": "لا يوجد ما يمكن تصديره بعد.",
+    "vaultTitle": "تصدير إلى Obsidian",
+    "vaultDesc": "كل الملاحظات كملفات Markdown: لـ Obsidian أو لأدوات الذكاء الاصطناعي الخاصة بك",
+    "vaultIntro": "تصبح كل ملاحظة ملف Markdown بخصائص (العنوان، التواريخ، الوسوم) داخل مجلد واحد في ملف ZIP. فك الضغط وافتح المجلد كخزنة في Obsidian، أو أعطه لأي تطبيق أو ذكاء اصطناعي على جهازك. لا يُرسل أي شيء إلى خادم.",
+    "vaultSummaryCount": "الملاحظات: {{count}}، مع النصوص المفرغة. الرسومات مرتبطة كصور من مجلد attachments.",
+    "vaultWithVersions": "مع نسخ الذكاء الاصطناعي",
+    "vaultAudioAsk": "التسجيلات على هذا الجهاز: {{count}}، نحو {{size}}. هل تريد نسخها إلى مجلد attachments مع روابط من ملاحظاتها؟",
+    "vaultWithoutAudio": "بدون تسجيلات",
+    "vaultRecording": "تسجيل",
+    "vaultDrawing": "رسم",
+    "vaultRecordingNotIncluded": "تسجيل (باقٍ في Vaulto)",
+    "vaultDrawingNotIncluded": "رسم (باقٍ في Vaulto)",
+    "vaultOriginal": "الأصل",
+    "vaultTranscript": "النص المفرغ",
+    "vaultVersions": "نسخ أخرى",
+    "vaultRecordings": "التسجيلات"
   },
   "notify": {
     "remindersChannel": "تذكيرات المهام",
