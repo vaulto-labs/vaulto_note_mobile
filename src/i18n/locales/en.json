@@ -1352,6 +1352,8 @@
     "guestSessionUnavailable": "Couldn't connect to Vaulto yet. The audio is saved; try again in a moment.",
     "sessionExpired": "Your session has expired. Sign in again to continue.",
     "tooLong": "This is too long to send at once. Try a shorter part.",
+    "audioTooLarge": "This audio file is too large for Vaulto to keep on this phone. Try a shorter file or split it into parts.",
+    "outOfMemory": "There isn’t enough memory on this phone to process this audio file. Try a shorter file.",
     "tooManyRequests": "Too many requests right now. Try again in a minute.",
     "requestFailed": "Something went wrong. Please try again.",
     "forbidden": "This isn't available for your account. Check that you're signed in, or try again later.",
@@ -1756,7 +1758,8 @@
   "shareIntake": {
     "failedTitle": "Couldn’t open the shared file",
     "unreadableFile": "Vaulto couldn’t read this file. Save it to your device first, then share it again.",
-    "emptyFile": "The file is empty. Check it in the app you shared from and try again."
+    "emptyFile": "The file is empty. Check it in the app you shared from and try again.",
+    "tooLarge": "This audio file ({{size}} MB) is too large for Vaulto to keep on this phone: the limit is {{limit}} MB. Share a shorter file or split it into parts."
   },
   "recovery": {
     "title": "Unfinished recording found",

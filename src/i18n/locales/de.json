@@ -1336,6 +1336,8 @@
     "guestSessionUnavailable": "Noch keine Verbindung zu Vaulto. Die Aufnahme ist gespeichert; versuche es gleich noch einmal.",
     "sessionExpired": "Deine Sitzung ist abgelaufen. Melde dich erneut an, um weiterzumachen.",
     "tooLong": "Das ist zu lang für eine Anfrage. Versuche einen kürzeren Teil.",
+    "audioTooLarge": "Diese Audiodatei ist zu groß, um sie in Vaulto auf diesem Telefon zu speichern. Versuche eine kürzere Datei oder teile sie in mehrere Teile auf.",
+    "outOfMemory": "Auf diesem Telefon reicht der Speicher nicht, um diese Audiodatei zu verarbeiten. Versuche eine kürzere Datei.",
     "tooManyRequests": "Gerade zu viele Anfragen. Versuche es in einer Minute erneut.",
     "requestFailed": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
     "forbidden": "Das ist für dein Konto nicht verfügbar. Prüfe, ob du angemeldet bist, oder versuche es später erneut.",
@@ -1737,7 +1739,8 @@
   "shareIntake": {
     "failedTitle": "Datei konnte nicht geöffnet werden",
     "unreadableFile": "Vaulto kann diese Datei nicht lesen. Speichere sie zuerst auf dem Gerät und teile sie dann erneut.",
-    "emptyFile": "Die Datei ist leer. Prüfe sie in der App, aus der du teilst, und versuche es erneut."
+    "emptyFile": "Die Datei ist leer. Prüfe sie in der App, aus der du teilst, und versuche es erneut.",
+    "tooLarge": "Diese Audiodatei ({{size}} MB) ist zu groß, um sie in Vaulto auf diesem Telefon zu speichern: Die Grenze liegt bei {{limit}} MB. Teile eine kürzere Datei oder teile sie in mehrere Teile auf."
   },
   "recovery": {
     "title": "Unvollständige Aufnahme gefunden",

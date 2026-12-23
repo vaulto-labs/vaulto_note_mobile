@@ -1339,6 +1339,8 @@
     "guestSessionUnavailable": "Connexion à Vaulto pas encore établie. L’audio est enregistré ; réessayez dans un instant.",
     "sessionExpired": "Votre session a expiré. Reconnectez-vous pour continuer.",
     "tooLong": "C’est trop long pour un seul envoi. Essayez avec une partie plus courte.",
+    "audioTooLarge": "Ce fichier audio est trop volumineux pour être conservé dans Vaulto sur ce téléphone. Essayez un fichier plus court ou découpez-le en plusieurs parties.",
+    "outOfMemory": "Ce téléphone n’a pas assez de mémoire pour traiter ce fichier audio. Essayez un fichier plus court.",
     "tooManyRequests": "Trop de demandes en ce moment. Réessayez dans une minute.",
     "requestFailed": "Un problème est survenu. Veuillez réessayer.",
     "forbidden": "Ce n'est pas disponible pour votre compte. Vérifiez que vous êtes connecté ou réessayez plus tard.",
@@ -1745,7 +1747,8 @@
   "shareIntake": {
     "failedTitle": "Impossible d’ouvrir le fichier",
     "unreadableFile": "Vaulto ne peut pas lire ce fichier. Enregistrez-le sur l’appareil, puis partagez-le à nouveau.",
-    "emptyFile": "Le fichier est vide. Vérifiez-le dans l’app d’origine et réessayez."
+    "emptyFile": "Le fichier est vide. Vérifiez-le dans l’app d’origine et réessayez.",
+    "tooLarge": "Ce fichier audio ({{size}} Mo) est trop volumineux pour être conservé dans Vaulto sur ce téléphone : la limite est de {{limit}} Mo. Partagez un fichier plus court ou découpez-le en plusieurs parties."
   },
   "recovery": {
     "title": "Enregistrement inachevé trouvé",

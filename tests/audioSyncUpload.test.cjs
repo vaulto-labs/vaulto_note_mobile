@@ -27,11 +27,10 @@ function harness(payload, mode, status=200) {
  vm.runInNewContext(methodCode,{
   exports, ...formatExports, console:{log:()=>{},warn:()=>{}},
   getCryptoMode:()=>mode,
-  AudioService:{readAudioBase64:async()=>payload},
-  Crypto:{CryptoDigestAlgorithm:{SHA256:'SHA256'},digestStringAsync:async(_a,bytes)=>{assert.equal(bytes,payload);return 'f'.repeat(64);}},
-  encryptAudioBase64ForSync:async bytes=>Buffer.from('encrypted:'+bytes).toString('base64'),
+  // Writes the upload bytes natively (VAE1 for E2EE) and gives the hash of the audio's base64.
+  AudioService:{prepareAudioUpload:async(stored,uri,scheme)=>{assert.equal(stored,'private/stored');assert.equal(scheme,mode==='e2ee'?'e2ee':'none');calls.writes.push([uri,scheme==='e2ee'?Buffer.from('encrypted:'+payload).toString('base64'):payload]);return {sha256:'f'.repeat(64),head:payload.slice(0,64)};}},
   audioApi:{getUploadUrl:async(...args)=>{calls.targets.push(args);assert.ok(allowed.has(args[1]),'backend rejects '+args[1]);return {url:'https://qa.invalid',headers:{'Content-Type':args[1]},required_enc_scheme:mode==='e2ee'?'e2ee':'none',key_epoch:7,vault_generation:3,upload_id:'upload'};},commit:async(...args)=>{calls.commits.push(args);}},
-  FileSystem:{cacheDirectory:'cache/',writeAsStringAsync:async(...args)=>calls.writes.push(args),uploadAsync:async(...args)=>{calls.uploads.push(args);return {status};},deleteAsync:async(...args)=>calls.deletes.push(args)},
+  FileSystem:{cacheDirectory:'cache/',uploadAsync:async(...args)=>{calls.uploads.push(args);return {status};},deleteAsync:async(...args)=>calls.deletes.push(args)},
   setNoteAudioSyncState:async(...args)=>calls.states.push(args),
  });
  const service=new exports.Harness();
@@ -50,10 +49,10 @@ for(const [container,bytes] of Object.entries(fixtures)) for(const mode of ['off
  assert.equal(calls.uploads[0][2].headers['Content-Type'],commit.mime_type);
  assert.equal(calls.deletes[0][0],calls.writes[0][0]);assert.equal(calls.states[0][2].audio_synced,1);
 });
-test('failed PUT deletes decoded temporary audio and does not commit or mark synced',async()=>{
+test('failed PUT deletes the temporary upload file and does not commit or mark synced',async()=>{
  const {service,calls}=harness(fixtures.wav.toString('base64'),'off',503);
  await assert.rejects(service.uploadNoteAudio('own-qa',{id:'n',audio_file_path:'private/stored'}),/HTTP 503/);
- assert.equal(calls.deletes.length,1);assert.equal(calls.commits.length,0);assert.equal(calls.states.length,0);
+ assert.equal(calls.deletes.length,1);assert.equal(calls.deletes[0][0],calls.writes[0][0]);assert.equal(calls.commits.length,0);assert.equal(calls.states.length,0);
 });
 
 // Privacy: under E2EE the plaintext hash would let the server match a recording

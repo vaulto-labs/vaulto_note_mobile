@@ -5,7 +5,9 @@ import * as FileSystem from 'expo-file-system/legacy';
 import i18n from 'i18next';
 import { appAlert } from '../components/AppAlert';
 import { navigationRef } from '../navigation/deepLinks';
-import { journaledIntakeSources, readAudioDuration, recordIntake, releaseIntake, takeInSharedAudio } from './recordingIntake';
+import { finishIntake, journaledIntakeSources, readAudioDuration, recordIntake, releaseIntake, takeInSharedAudio, tooLargeMessage } from './recordingIntake';
+import { nativeAudioFiles } from '../crypto/nativeAudioFile';
+import { AudioTooLargeError, checkAudioSize } from '../utils/audioSizeLimit';
 import { haptics } from '../utils/haptics';
 import { createShareDrain, planOrphanedShares, sharedAudioMimeType, type OrphanedShare } from '../utils/shareDrain';
 import { holdSharedAudioKeepAlive, releaseSharedAudioKeepAlive, settleSharedAudioKeepAlive } from './transcriptionForeground';
@@ -66,6 +68,24 @@ const importShare = async (payload: SharedPayload) => {
             // so a killed app finishes the import at the next start
             // (services/recordingIntake) instead of losing the file.
             audioPath = await takeInSharedAudio(payload.path, payload.mimeType);
+            // Too large to keep: said now, before minutes of work end in an error.
+            const info = await FileSystem.getInfoAsync(audioPath).catch(() => null);
+            try {
+                checkAudioSize(info?.exists && 'size' in info ? info.size : undefined, !!(await nativeAudioFiles()));
+            } catch (error) {
+                if (!(error instanceof AudioTooLargeError)) throw error;
+                console.warn('[ShareIntake] Shared audio is too large to keep', { sizeBytes: error.sizeBytes, limitBytes: error.limitBytes });
+                await finishIntake(audioPath);
+                // The original is still in the app it was shared from.
+                await FileSystem.deleteAsync(audioPath, { idempotent: true }).catch(() => undefined);
+                audioPath = null;
+                for (let attempt = 0; attempt < 30 && !navigationRef.isReady(); attempt += 1) {
+                    await new Promise((resolve) => setTimeout(resolve, 100));
+                }
+                haptics.warning();
+                appAlert(i18n.t('shareIntake.failedTitle', 'Couldn’t open the shared file'), tooLargeMessage(error));
+                return;
+            }
             // Copying, converting and transcribing a shared file takes a minute or
             // more, and users often leave right after sharing. Android lets the
             // foreground service start only now, while Vaulto is in front.

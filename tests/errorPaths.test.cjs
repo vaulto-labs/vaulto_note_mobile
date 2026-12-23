@@ -839,3 +839,24 @@ test('a 403 that is not a limit reads as plain words, not "Something went wrong"
     assert.match(getErrorMessage(new Error('LLM API error: 403')), /available for your account/);
     assert.match(describeServerStatus(403), /signed in/);
 });
+
+test('an audio file too large to keep, or a Java OutOfMemoryError, is said in words in every language', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const dir = path.join(__dirname, '../src/i18n/locales');
+    const en = JSON.parse(fs.readFileSync(path.join(dir, 'en.json'), 'utf8'));
+    // The dialog of the report: the raw native rejection, never shown as it is.
+    const report = "Call to function 'ExponentFileSystem.writeAsStringAsync' has been rejected.\n→ Caused by: java.lang.OutOfMemoryError: Failed to allocate a 153600376 byte allocation with 25165824 free bytes";
+    assert.equal(getErrorMessage(new Error(report)), en.errors.outOfMemory);
+    assert.equal(getErrorMessage({ code: 'audio_too_large', message: 'audio_too_large' }), en.errors.audioTooLarge);
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+        const locale = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        for (const copy of [locale.errors?.audioTooLarge, locale.errors?.outOfMemory, locale.shareIntake?.tooLarge]) {
+            assert.ok(typeof copy === 'string' && copy.trim().length > 0, `${file} lacks the copy`);
+            assert.doesNotMatch(copy, /OutOfMemory|audio_too_large/);
+            if (file === 'ar.json') assert.match(copy, /^[\u0600-\u06FF]/);
+        }
+        assert.match(locale.shareIntake.tooLarge, /\{\{size\}\}[\s\S]*\{\{limit\}\}/, `${file} shareIntake.tooLarge keeps the sizes`);
+        if (file !== 'en.json') assert.notEqual(locale.errors.audioTooLarge, en.errors.audioTooLarge, `${file} is not translated`);
+    }
+});

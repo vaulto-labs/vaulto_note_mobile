@@ -37,9 +37,35 @@ test('audio bytes take precedence over stale or misleading filename extensions',
   assert.equal(format.audioExtension(Buffer.from('RIFFxxxxAVI ').toString('base64')), 'm4a');
   assert.equal(format.audioExtension('', 'file:///speech.WAV?download=1'), 'wav');
 });
-function audioStore() {
+const sizeLimit = load('src/utils/audioSizeLimit.ts');
+/**
+ * The native file crypto (crypto/nativeAudioFile), played here: it seals as
+ * `v3d.` + base64 so the tests can tell its files from the JS `sealed:` ones.
+ */
+function fakeNative(files, calls) {
+  return {
+    encryptFile: async (src, dst, keyHex, prefix) => {
+      calls.push(['encryptFile', src, dst, prefix]);
+      const raw = files.get(src);
+      files.set(dst, Buffer.from(`${prefix}${raw.toString('base64')}`));
+      return { sha256: 'x', size: raw.length, head: raw.subarray(0, 48).toString('base64') };
+    },
+    decryptFile: async (src, dst) => {
+      calls.push(['decryptFile', src, dst]);
+      const text = files.get(src).toString();
+      if (!text.startsWith('v3d.')) throw Object.assign(new Error('unsupported'), { code: 'UNSUPPORTED' });
+      const raw = Buffer.from(text.slice(4), 'base64');
+      files.set(dst, raw);
+      return { sha256: 'x', size: raw.length, head: raw.subarray(0, 48).toString('base64') };
+    },
+  };
+}
+function audioStore({ native = null } = {}) {
   const files = new Map();
   const writes = [];
+  const fullReads = [];
+  const calls = [];
+  const nativeModule = native ? fakeNative(files, calls) : null;
   const service = load('src/services/AudioService.ts', {
     'expo-audio': {},
     'react-native': { Platform: { OS: 'android' }, NativeModules: {} },
@@ -58,13 +84,27 @@ function audioStore() {
     '../crypto/encryption': {
       encrypt: async value => `sealed:${value}`,
       decrypt: async value => { assert.ok(value.startsWith('sealed:')); return value.slice(7); },
+      currentEncryptionKey: async () => ({ key: new Uint8Array(32), prefix: 'v3d.' }),
+      v3DecryptionKey: async head => (head.startsWith('v3') ? new Uint8Array(32) : null),
     },
+    '../crypto/e2ee': { getMasterKey: () => null },
+    '../crypto/nativeAudioFile': {
+      nativeAudioFiles: async () => nativeModule,
+      isUnsupportedAudioFile: error => error?.code === 'UNSUPPORTED',
+      keyHex: () => '00'.repeat(32),
+      readStoredHead: async uri => files.get(uri).subarray(0, 8).toString('latin1'),
+      readPlainHead: async uri => files.get(uri).subarray(0, 48).toString('base64'),
+    },
+    '../utils/audioSizeLimit': sizeLimit,
+    'expo-crypto': {},
     'expo-file-system/legacy': {
       documentDirectory: 'file:///private/', cacheDirectory: 'file:///cache/',
-      getInfoAsync: async () => ({ exists: true }),
+      getInfoAsync: async uri => ({ exists: true, ...(files.has(uri) ? { size: files.get(uri).length } : {}) }),
+      moveAsync: async ({ from, to }) => { files.set(to, files.get(from)); files.delete(from); },
       readDirectoryAsync: async dir => [...files.keys()].filter(uri => uri.startsWith(dir)).map(uri => uri.slice(dir.length)),
       readAsStringAsync: async (uri, { encoding }) => {
         assert.ok(files.has(uri), `Missing ${uri}`);
+        fullReads.push(uri);
         return files.get(uri).toString(encoding === 'base64' ? 'base64' : 'utf8');
       },
       writeAsStringAsync: async (uri, value, { encoding }) => {
@@ -73,7 +113,7 @@ function audioStore() {
       deleteAsync: async uri => files.delete(uri),
     },
   }).AudioService;
-  return { files, writes, service };
+  return { files, writes, fullReads, calls, service };
 }
 test('offline save and decrypted retry preserve WAV bytes and a correct upload extension', async () => {
   const { files, service } = audioStore();
@@ -124,4 +164,49 @@ test('temporary decoded WAVs are cleaned up without deleting saved audio or unre
   assert.equal(files.has('file:///cache/temp_speech.m4a'), false);
   assert.equal(files.has('file:///cache/unrelated.wav'), true);
   assert.equal(files.has('file:///private/audio_saved.wav'), true);
+});
+
+test('natively the file goes from file to file: never read whole into JS, same extension, same bytes back', async () => {
+  const { files, service, fullReads, calls } = audioStore({ native: true });
+  files.set('file:///shared.wav', wav);
+  const saved = await service.saveAudioFile('file:///shared.wav');
+  assert.match(saved, /\.wav$/);
+  assert.ok(files.get(saved).toString().startsWith('v3d.'));
+  const retry = await service.readAudioFile(saved, 'retry');
+  assert.match(retry, /\.wav$/);
+  assert.deepEqual(files.get(retry), wav);
+  assert.deepEqual(fullReads, [], 'no whole-file read in JS');
+  assert.deepEqual(calls.map(([name]) => name), ['encryptFile', 'decryptFile']);
+  // A file stored by an older version (the JS format) still plays, through JS.
+  files.set('file:///old/audio.m4a', Buffer.from(`sealed:${wav.toString('base64')}`));
+  assert.deepEqual(files.get(await service.readAudioFile('file:///old/audio.m4a')), wav);
+});
+
+test('the 28.8 MB WAV of the report: stored natively; without the native module refused in words before any read', async () => {
+  const big = Buffer.alloc(28_800_044);
+  wav.copy(big);
+  const natively = audioStore({ native: true });
+  natively.files.set('file:///incoming/big.wav', big);
+  const saved = await natively.service.saveAudioFile('file:///incoming/big.wav', false);
+  assert.match(saved, /\.wav$/);
+  assert.deepEqual(natively.fullReads, []);
+
+  const inJs = audioStore();
+  inJs.files.set('file:///incoming/big.wav', big);
+  await assert.rejects(inJs.service.saveAudioFile('file:///incoming/big.wav', false), (error) => {
+    assert.ok(sizeLimit.isAudioTooLarge(error));
+    assert.equal(error.sizeBytes, 28_800_044);
+    return true;
+  });
+  assert.deepEqual(inJs.fullReads, [], 'refused before the whole file was read');
+  assert.ok(inJs.files.has('file:///incoming/big.wav'), 'the source is kept');
+});
+
+test('a raw OutOfMemoryError from the JS path becomes the too-large error, never the raw text', async () => {
+  const { files, service } = audioStore();
+  files.set('file:///rec.m4a', m4a);
+  const original = service.encryptAudioPayload;
+  service.encryptAudioPayload = async () => { throw new Error('java.lang.OutOfMemoryError: Failed to allocate a 153600376 byte allocation'); };
+  await assert.rejects(service.saveAudioFile('file:///rec.m4a', false), (error) => sizeLimit.isAudioTooLarge(error));
+  service.encryptAudioPayload = original;
 });

@@ -1339,6 +1339,8 @@
     "guestSessionUnavailable": "Aún no se pudo conectar con Vaulto. El audio está guardado; inténtalo de nuevo en un momento.",
     "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.",
     "tooLong": "Es demasiado largo para enviarlo de una vez. Prueba con una parte más corta.",
+    "audioTooLarge": "Este archivo de audio es demasiado grande para guardarlo en Vaulto en este teléfono. Prueba con un archivo más corto o divídelo en partes.",
+    "outOfMemory": "Este teléfono no tiene memoria suficiente para procesar este archivo de audio. Prueba con un archivo más corto.",
     "tooManyRequests": "Demasiadas solicitudes ahora mismo. Inténtalo de nuevo en un minuto.",
     "requestFailed": "Algo salió mal. Inténtalo de nuevo.",
     "forbidden": "Esto no está disponible para tu cuenta. Comprueba que has iniciado sesión o inténtalo más tarde.",
@@ -1745,7 +1747,8 @@
   "shareIntake": {
     "failedTitle": "No se pudo abrir el archivo",
     "unreadableFile": "Vaulto no puede leer este archivo. Guárdalo en el dispositivo y vuelve a compartirlo.",
-    "emptyFile": "El archivo está vacío. Revísalo en la app desde la que lo compartes e inténtalo de nuevo."
+    "emptyFile": "El archivo está vacío. Revísalo en la app desde la que lo compartes e inténtalo de nuevo.",
+    "tooLarge": "Este archivo de audio ({{size}} MB) es demasiado grande para guardarlo en Vaulto en este teléfono: el límite es de {{limit}} MB. Comparte un archivo más corto o divídelo en partes."
   },
   "recovery": {
     "title": "Grabación sin terminar",
