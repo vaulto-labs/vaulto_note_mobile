@@ -7,6 +7,10 @@
 - A shared audio file longer than the cloud takes at once (30 minutes or 25 MB) is transcribed on the phone when the speech model is downloaded; otherwise the note says why and offers the model, instead of a vague error. Such a file is not uploaded again.
 - A recording the server cannot read as audio (a damaged or empty file, a format it does not take) is no longer uploaded again every time its note is opened. The note says why and keeps the recording; Retry still sends it.
 - With your own AI provider key, a refused transcription request (a wrong key, model or address) is not taken for unreadable audio: opening the note tries it again, and the message says to check the provider settings, with the provider's reason.
+- Exported notes no longer contain the phone's internal file paths of recordings: with recordings included, the text links to them inside the ZIP (recordings/…); otherwise the audio card is left out. Importing a ZIP (old or new) takes the text without audio cards.
+- Sharing a large audio file (for example a 30 MB WAV) no longer runs out of memory and crashes the app at every launch: recordings are encrypted, decrypted and synced from file to file instead of whole in memory.
+- After a fresh sign-in, the unlock result no longer reports fewer readable notes than the account has while the notes are still being downloaded.
+- A recording in "Text and audio" whose file was lost plays the note's re-downloaded audio again, and only when its length matches the note's.
 
 ## [1.0.128] - 2026-12-22
 
@@ -18,7 +22,6 @@
 - The text of a shared or recorded audio always appears in the open note. On a busy phone the page could miss it: the note looked empty, Back saved it empty and typing replaced the transcript.
 - A delayed editor update no longer reloads older text over newer typing. Empty notes report readiness on open.
 - When sync retries conflicting text edits and receives the other device’s newer text, it keeps a local copy marked ↔ before retrying.
-- Exported notes no longer contain the phone's internal file paths of recordings: with recordings included, the text links to them inside the ZIP (recordings/…); otherwise the audio card is left out. Importing a ZIP (old or new) takes the text without audio cards.
 - A voice note synced from another device plays on this one: its recording button and player use the downloaded audio.
 - An open note shows audio that sync downloads while it is open, without restarting the app.
 - A recording that lands in a note the editor had already created (for example a second share soon after launch) keeps its audio and uploads it; notes affected earlier get their audio linked back and uploaded at the next launch.
