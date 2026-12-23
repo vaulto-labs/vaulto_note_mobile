@@ -80,3 +80,59 @@ export const repairsForUnlinkedAudio = (
     }
     return repairs;
 };
+
+export type NoteRecordingPath = {
+    id: string;
+    file_path: string | null;
+    duration?: number | null;
+    created_at?: string | null;
+};
+
+/**
+ * The recording whose file was replaced by the note's own audio downloaded
+ * again (the local file was lost, the sync fetched the blob into a new file):
+ * notes.audio_file_path moved, the recording row still names the old, missing
+ * file, and the phrase player said "Could not play this recording".
+ *
+ * Only a recording whose file is gone can be it, and only while no recording
+ * already plays the note's audio, and only one of the note's length (within
+ * 10%, at least 2 s) when both lengths are known. Of several such recordings
+ * the closest length wins; without a length, the earliest one, which is the
+ * one a new note takes as its audio.
+ */
+export const recordingForNoteAudio = <R extends NoteRecordingPath>(
+    rows: readonly R[],
+    note: { audio_file_path?: string | null; audio_duration?: number | null } | null | undefined,
+    fileExists: (path: string) => boolean,
+): R | null => {
+    const notePath = (note?.audio_file_path || '').trim();
+    if (!notePath || rows.length === 0) return null;
+    if (rows.some((row) => (row.file_path || '').trim() === notePath)) return null;
+    if (!fileExists(notePath)) return null;
+    const missing = rows.filter((row) => {
+        const path = (row.file_path || '').trim();
+        return !path || !fileExists(path);
+    });
+    const noteDuration = Number(note?.audio_duration);
+    const noteLength = Number.isFinite(noteDuration) && noteDuration > 0 ? noteDuration : null;
+    const lengthOf = (row: R) => {
+        const duration = Number(row.duration);
+        return Number.isFinite(duration) && duration > 0 ? duration : null;
+    };
+    // A recording of another length is not the note's audio (a second recording
+    // whose file was lost, the note's own one deleted earlier): it keeps its
+    // missing file rather than playing, and taking the timings of, other audio.
+    const tolerance = noteLength == null ? 0 : Math.max(2, noteLength * 0.1);
+    const candidates = missing.filter((row) => {
+        const length = lengthOf(row);
+        return noteLength == null || length == null || Math.abs(length - noteLength) <= tolerance;
+    });
+    if (candidates.length <= 1) return candidates[0] ?? null;
+    const byAge = [...candidates].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+    if (noteLength == null) return byAge[0];
+    const gap = (row: R) => {
+        const length = lengthOf(row);
+        return length == null ? Infinity : Math.abs(length - noteLength);
+    };
+    return byAge.reduce((best, row) => (gap(row) < gap(best) ? row : best), byAge[0]);
+};
