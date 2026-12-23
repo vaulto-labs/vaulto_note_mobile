@@ -660,45 +660,6 @@ class SyncService {
         }
     }
 
-    /**
-     * Keeps another device's version of an AI version, which a retry is about
-     * to replace, as a separate note on this phone only: a version cannot be
-     * kept on the phone alone, and a new one would go up with its note.
-     * Nothing to keep when it says the same, or cannot be read.
-     */
-    private async keepServerImprovement(
-        server: ServerImprovement,
-        local: NoteImprovement,
-        parent: NoteSyncMeta | undefined,
-    ): Promise<void> {
-        if (!this.currentUserId) return;
-        let content: string;
-        let title: string;
-        try {
-            content = await decryptFromSync(server.content_ciphertext);
-            title = server.encrypted_title ? await decryptFromSync(server.encrypted_title) : '';
-        } catch (error) {
-            console.warn(`[SyncService] Could not read the server revision of version ${server.id}; no copy kept`, getErrorMessage(error));
-            return;
-        }
-        if (content === (local.content ?? '') && title === (local.title ?? '')) return;
-        const now = new Date().toISOString();
-        const saved = await saveNoteLocal(this.currentUserId, {
-            id: await generateUUID(),
-            title: conflictCopyTitle({
-                title, localTitle: local.title || local.label, savedAt: server.updated_at,
-                language: i18n.language,
-                translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
-            }),
-            content, encrypted_content: await encrypt(content),
-            created_at: now, updated_at: now, is_active: true,
-            is_protected: !!parent?.is_protected,
-            privacy: parent?.privacy, storage_scope: 'local_only',
-            dirty: false, synced: 0, version: 0,
-        }, { throwOnError: true });
-        if (!saved) throw new Error('Could not preserve conflicting version');
-    }
-
     public async syncNow(
         reason: SyncReason,
         throwOnError = false,
@@ -1305,6 +1266,45 @@ class SyncService {
         if (passCompleted && uploadsHeldForSetup && throwOnError) {
             throw syncError('encryption_setup_in_progress', 'EncryptionSetupInProgressError');
         }
+    }
+
+    /**
+     * Keeps another device's version of an AI version, which a retry is about
+     * to replace, as a separate note on this phone only: a version cannot be
+     * kept on the phone alone, and a new one would go up with its note.
+     * Nothing to keep when it says the same, or cannot be read.
+     */
+    private async keepServerImprovement(
+        server: ServerImprovement,
+        local: NoteImprovement,
+        parent: NoteSyncMeta | undefined,
+    ): Promise<void> {
+        if (!this.currentUserId) return;
+        let content: string;
+        let title: string;
+        try {
+            content = await decryptFromSync(server.content_ciphertext);
+            title = server.encrypted_title ? await decryptFromSync(server.encrypted_title) : '';
+        } catch (error) {
+            console.warn(`[SyncService] Could not read the server revision of version ${server.id}; no copy kept`, getErrorMessage(error));
+            return;
+        }
+        if (content === (local.content ?? '') && title === (local.title ?? '')) return;
+        const now = new Date().toISOString();
+        const saved = await saveNoteLocal(this.currentUserId, {
+            id: await generateUUID(),
+            title: conflictCopyTitle({
+                title, localTitle: local.title || local.label, savedAt: server.updated_at,
+                language: i18n.language,
+                translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
+            }),
+            content, encrypted_content: await encrypt(content),
+            created_at: now, updated_at: now, is_active: true,
+            is_protected: !!parent?.is_protected,
+            privacy: parent?.privacy, storage_scope: 'local_only',
+            dirty: false, synced: 0, version: 0,
+        }, { throwOnError: true });
+        if (!saved) throw new Error('Could not preserve conflicting version');
     }
 
     // -----------------------------------------------------------------------

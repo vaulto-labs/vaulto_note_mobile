@@ -95,6 +95,7 @@ function firstRecording({ session = { ms: 200, ok: true }, profile = null, token
         '../utils/connectivity': { isDeviceOffline: async () => false },
         '../utils/limitEvents': { onLimitReached: { emit: () => {} } },
         '../utils/audioRejected': load('src/utils/audioRejected.ts'),
+        '../utils/transportFailure': load('src/utils/transportFailure.ts', { './errorMessage': load('src/utils/errorMessage.ts', { './cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'), './audioRejected': load('src/utils/audioRejected.ts') }) }),
         '../utils/aiLimitState': { clearAiLimit: () => {}, isLlmLimitReason: () => false, markAiLimitReached: () => {} },
         './cloudAIConsent': {
             CloudAIDisabled: class extends Error {},
