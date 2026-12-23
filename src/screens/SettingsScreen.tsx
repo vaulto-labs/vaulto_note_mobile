@@ -2056,7 +2056,9 @@ export const SettingsScreen = () => {
                     <Divider />
                     <Row
                         title={t('dayRecap.settingTitle', 'Summary of the day')}
-                        detail={t('dayRecap.settingDesc', 'In the evening, only on days with notes')}
+                        detail={daily && !daily.recapAvailable
+                            ? t('dayRecap.settingNeedsAccount', 'Comes after you sign in (free) or set up AI on this device')
+                            : t('dayRecap.settingDesc', 'In the evening, only on days with notes')}
                         onPress={() => { void toggleDayRecap(!daily?.recapEnabled); }}
                         accessory={(
                             <Toggle

@@ -13,6 +13,7 @@ const {
     recapStep,
     roundToQuarter,
     samePlan,
+    canWriteDaySummary,
 } = require('../.test-build/returnPrompts/dailyNudges.js');
 
 const at = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute);
@@ -119,4 +120,17 @@ test('yesterday’s summary does not count for today', () => {
     const step = recapStep(at(20, 9), { day: '2026-12-19', at: at(19, 20, 30).toISOString() });
     assert.equal(step.action, 'schedule');
     assert.deepEqual(hm(step.at), [20, 20, 30]);
+});
+
+test('the summary of the day is set only when it can be written', () => {
+    // A guest without AI on the phone: Vaulto AI refuses guests, so no promise at 20:30.
+    assert.equal(canWriteDaySummary({ provider: 'vaulto_ai', onDeviceReady: false, hasAccount: false }), false);
+    assert.equal(canWriteDaySummary({ provider: null, onDeviceReady: false, hasAccount: false }), false);
+    // Signed in (also right after a guest signs in): as for anyone.
+    assert.equal(canWriteDaySummary({ provider: 'vaulto_ai', onDeviceReady: false, hasAccount: true }), true);
+    // A guest with the model on the phone: written there.
+    assert.equal(canWriteDaySummary({ provider: 'local', onDeviceReady: true, hasAccount: false }), true);
+    assert.equal(canWriteDaySummary({ provider: 'local_llm', onDeviceReady: false, hasAccount: true }), false);
+    // An own AI key needs no account of ours.
+    assert.equal(canWriteDaySummary({ provider: 'openai', onDeviceReady: false, hasAccount: false }), true);
 });

@@ -30,8 +30,8 @@ const showSessionExpired = () => {
  */
 const showAccountRequired = () => {
     appAlert(
-        i18n.t('alerts.aiLockedTitle', { defaultValue: 'Sign in to use AI' }),
-        i18n.t('alerts.aiLockedText', { defaultValue: 'Cloud AI features are available after signing in. On-device AI works without an account.' }),
+        i18n.t('alerts.aiLockedTitle', { defaultValue: 'Sign in to use AI — it’s free' }),
+        i18n.t('alerts.aiLockedText', { defaultValue: 'Vaulto AI works with a free account. AI on this device works without one.' }),
         [
             { text: i18n.t('common.notNow', { defaultValue: 'Not now' }), style: 'cancel' },
             {

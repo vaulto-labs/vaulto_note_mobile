@@ -1381,8 +1381,8 @@
     "llmDeleteFailed": "No se pudo eliminar el modelo de IA.",
     "localLlmUnavailableTitle": "La IA en el dispositivo no está disponible",
     "localLlmUnavailableText": "Esta versión de la app no puede ejecutar IA en el dispositivo. Actualiza la app o desactiva «Solo en este dispositivo» en Ajustes.",
-    "aiLockedTitle": "Inicia sesión para usar la IA",
-    "aiLockedText": "La IA en la nube está disponible tras iniciar sesión. La IA en el dispositivo funciona sin cuenta.",
+    "aiLockedTitle": "Inicia sesión para usar la IA: es gratis",
+    "aiLockedText": "Vaulto AI funciona con una cuenta gratuita. La IA en el dispositivo funciona sin ella.",
     "deletePromptTitle": "¿Eliminar esta acción?",
     "deletePromptText": "Se quitará de tu lista.",
     "recordingsEmpty": "Aún no hay grabaciones.",
@@ -1492,7 +1492,9 @@
       "network": "sin conexión",
       "model": "sin modelo de voz en el teléfono",
       "error": "falló la transcripción"
-    }
+    },
+    "signInTitle": "Inicia sesión para obtener las notas de la reunión",
+    "signInText": "La transcripción ya está en la nota. Las notas de la reunión las escribe Vaulto AI con una cuenta gratuita; inicia sesión y se escriben al momento. La IA en el dispositivo funciona sin cuenta."
   },
   "paywall": {
     "headline": "Transcribe más en la nube",
@@ -1954,12 +1956,16 @@
     "settingTitle": "Recordatorio diario",
     "settingDesc": "Cada día a las {{time}} · toca para cambiar",
     "settingPaused": "En pausa: 3 recordatorios seguidos sin abrir",
-    "settingOff": "Un aviso para decir lo que tienes en mente"
+    "settingOff": "Un aviso para decir lo que tienes en mente",
+    "bodyNoSummary": "Un breve recordatorio para decir lo que tienes en mente: bastan 30 segundos de voz."
   },
   "dayRecap": {
     "title": "Tu día en notas",
     "body": "Lo principal y las tareas pendientes de hoy.",
     "settingTitle": "Resumen del día",
-    "settingDesc": "Por la tarde, solo los días con notas"
+    "settingDesc": "Por la tarde, solo los días con notas",
+    "signInTitle": "Inicia sesión para tu resumen del día",
+    "signInText": "El resumen del día lo escribe Vaulto AI con una cuenta gratuita; inicia sesión y se escribe al momento. O configura la IA en el dispositivo: sin conexión y privada.",
+    "settingNeedsAccount": "Llega tras iniciar sesión (gratis) o con IA en el dispositivo"
   }
 }

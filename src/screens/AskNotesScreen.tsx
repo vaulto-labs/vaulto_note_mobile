@@ -21,6 +21,7 @@ import { ScreenContainer } from '../components/ScreenContainer';
 import { MarkdownPreview } from '../components/MarkdownPreview';
 import { LimitModal } from '../components/LimitModal';
 import { SignInRequiredModal } from '../components/SignInRequiredModal';
+import { recordSignInPrompt } from '../services/aiSignInPromptCounts';
 import { clearAuthReturn, rememberAuthReturn, takeAuthReturnDraft } from '../utils/authReturn';
 import { useNotesContext } from '../contexts/NotesContext';
 import { answerFromNotes, answerFromNotesOnDevice, isOnDeviceAI } from '../services/AIService';
@@ -109,6 +110,11 @@ export const AskNotesScreen = () => {
     const gateShownRef = useRef(false);
     const scrollRef = useRef<ScrollView>(null);
     const initialAskedRef = useRef(false);
+    // A question from a link (the summary of the day) held back by the sign-in:
+    // asked once the person has signed in, with its period, as for anyone signed in.
+    const lockedLinkRef = useRef<{ question: string; recentDays?: number } | null>(null);
+    // Opened from the evening summary or the widget's "summary of the day".
+    const fromDaySummary = route.params?.recentDays === 1 && !!route.params?.question;
     const isGuestUser = !isAuthenticated || isGuest;
     const canSetUpOnDevice = LOCAL_MODELS_ENABLED && isLocalLLMRuntimeAvailable();
 
@@ -267,10 +273,11 @@ export const AskNotesScreen = () => {
         }
     }, [i18n, t]);
 
-    const ask = useCallback(async (raw: string, options: { recentDays?: number } = {}) => {
+    const ask = useCallback(async (raw: string, options: { recentDays?: number; fromLink?: boolean } = {}) => {
         const question = raw.trim();
         if (!question || busy) return;
         if (await checkAILocked()) {
+            if (options.fromLink) lockedLinkRef.current = { question, recentDays: options.recentDays };
             setAiLocked(true);
             setShowGate(true);
             // Keep the question (also one passed from the library) for after sign-in.
@@ -351,9 +358,22 @@ export const AskNotesScreen = () => {
         // Wait for the local notes to load, or the question would find nothing.
         if (initial && !initialAskedRef.current && (isHydrated || allSearchable.length > 0)) {
             initialAskedRef.current = true;
-            void ask(initial, { recentDays: route.params?.recentDays });
+            void ask(initial, { recentDays: route.params?.recentDays, fromLink: true });
         }
     }, [allSearchable.length, ask, isHydrated, route.params?.question, route.params?.recentDays]);
+
+    // Signed in (back here from the sign-in): the held question goes now.
+    useEffect(() => {
+        const pending = lockedLinkRef.current;
+        if (!pending || isGuestUser) return;
+        lockedLinkRef.current = null;
+        void ask(pending.question, { recentDays: pending.recentDays });
+    }, [ask, isGuestUser]);
+
+    // Counted on this phone only (services/aiSignInPromptCounts).
+    useEffect(() => {
+        if (showGate) recordSignInPrompt(fromDaySummary ? 'daily-summary' : 'ask');
+    }, [fromDaySummary, showGate]);
 
     useEffect(() => {
         const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
@@ -628,8 +648,12 @@ export const AskNotesScreen = () => {
             </KeyboardAvoidingView>
             <SignInRequiredModal
                 visible={showGate}
-                title={t('alerts.aiLockedTitle', 'Sign in to use AI')}
-                message={t('ask.gateText', 'Ask your notes works with a free account, or with AI that runs on this device — offline and private.')}
+                title={fromDaySummary
+                    ? t('dayRecap.signInTitle', 'Sign in for your summary of the day')
+                    : t('alerts.aiLockedTitle', 'Sign in to use AI — it’s free')}
+                message={fromDaySummary
+                    ? t('dayRecap.signInText', 'The summary of the day is written by Vaulto AI with a free account; sign in and it is written right away. Or set up AI on this device — offline and private.')
+                    : t('ask.gateText', 'Ask your notes works with a free account, or with AI that runs on this device — offline and private.')}
                 onClose={() => setShowGate(false)}
                 onSignIn={() => {
                     setShowGate(false);

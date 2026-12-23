@@ -1381,8 +1381,8 @@
     "llmDeleteFailed": "Impossible de supprimer le modèle d’IA.",
     "localLlmUnavailableTitle": "IA sur l’appareil indisponible",
     "localLlmUnavailableText": "Cette version de l’app ne peut pas exécuter l’IA sur l’appareil. Mettez l’app à jour ou désactivez « Uniquement sur cet appareil » dans les réglages.",
-    "aiLockedTitle": "Connectez-vous pour utiliser l’IA",
-    "aiLockedText": "L’IA dans le cloud est disponible après connexion. L’IA sur l’appareil fonctionne sans compte.",
+    "aiLockedTitle": "Connectez-vous pour utiliser l’IA — c’est gratuit",
+    "aiLockedText": "Vaulto AI fonctionne avec un compte gratuit. L’IA sur l’appareil fonctionne sans compte.",
     "deletePromptTitle": "Supprimer cette action ?",
     "deletePromptText": "Il sera retiré de votre liste.",
     "recordingsEmpty": "Aucun enregistrement pour l’instant.",
@@ -1492,7 +1492,9 @@
       "network": "pas de connexion",
       "model": "pas de modèle vocal sur le téléphone",
       "error": "échec de la transcription"
-    }
+    },
+    "signInTitle": "Connectez-vous pour obtenir le compte rendu",
+    "signInText": "La transcription est déjà dans la note. Le compte rendu est rédigé par Vaulto AI avec un compte gratuit ; connectez-vous et il est rédigé aussitôt. L’IA sur l’appareil fonctionne sans compte."
   },
   "paywall": {
     "headline": "Transcrivez plus dans le cloud",
@@ -1955,12 +1957,16 @@
     "settingTitle": "Rappel quotidien",
     "settingDesc": "Chaque jour à {{time}} · touchez pour modifier",
     "settingPaused": "En pause : 3 rappels de suite non ouverts",
-    "settingOff": "Un petit rappel pour dire ce que vous avez en tête"
+    "settingOff": "Un petit rappel pour dire ce que vous avez en tête",
+    "bodyNoSummary": "Un petit rappel pour dire ce qui vous occupe : 30 secondes de voix suffisent."
   },
   "dayRecap": {
     "title": "Votre journée en notes",
     "body": "L’essentiel et les tâches en cours d’aujourd’hui.",
     "settingTitle": "Résumé du jour",
-    "settingDesc": "Le soir, seulement les jours avec des notes"
+    "settingDesc": "Le soir, seulement les jours avec des notes",
+    "signInTitle": "Connectez-vous pour le résumé de la journée",
+    "signInText": "Le résumé de la journée est rédigé par Vaulto AI avec un compte gratuit ; connectez-vous et il est rédigé aussitôt. Ou configurez l’IA sur l’appareil — hors ligne et privée.",
+    "settingNeedsAccount": "Arrive après connexion (gratuite) ou avec l’IA sur l’appareil"
   }
 }

@@ -1378,8 +1378,8 @@
     "llmDeleteFailed": "Das KI-Modell konnte nicht entfernt werden.",
     "localLlmUnavailableTitle": "KI auf dem Gerät nicht verfügbar",
     "localLlmUnavailableText": "Diese App-Version kann keine KI auf dem Gerät ausführen. Aktualisiere die App oder schalte „Nur auf diesem Gerät“ in den Einstellungen aus.",
-    "aiLockedTitle": "Melde dich an, um KI zu nutzen",
-    "aiLockedText": "Cloud-KI ist nach der Anmeldung verfügbar. KI auf dem Gerät funktioniert ohne Konto.",
+    "aiLockedTitle": "Melde dich an, um KI zu nutzen – kostenlos",
+    "aiLockedText": "Vaulto AI funktioniert mit einem kostenlosen Konto. KI auf dem Gerät funktioniert ohne.",
     "deletePromptTitle": "Diese Aktion löschen?",
     "deletePromptText": "Er wird aus deiner Liste entfernt.",
     "recordingsEmpty": "Noch keine Aufnahmen.",
@@ -1488,7 +1488,9 @@
       "network": "keine Verbindung",
       "model": "kein Sprachmodell auf dem Handy",
       "error": "Transkription fehlgeschlagen"
-    }
+    },
+    "signInTitle": "Melde dich an für die Besprechungsnotizen",
+    "signInText": "Das Transkript ist schon in der Notiz. Besprechungsnotizen schreibt Vaulto AI mit einem kostenlosen Konto; nach der Anmeldung werden sie sofort geschrieben. KI auf dem Gerät funktioniert ohne Konto."
   },
   "paywall": {
     "headline": "Mehr Transkription in der Cloud",
@@ -1946,12 +1948,16 @@
     "settingTitle": "Tägliche Erinnerung",
     "settingDesc": "Täglich um {{time}} · tippen zum Ändern",
     "settingPaused": "Pausiert: 3 Erinnerungen in Folge ungeöffnet",
-    "settingOff": "Ein Anstoß, zu sagen, was dich beschäftigt"
+    "settingOff": "Ein Anstoß, zu sagen, was dich beschäftigt",
+    "bodyNoSummary": "Eine kurze Erinnerung, zu sagen, was dich beschäftigt: 30 Sekunden Sprache reichen."
   },
   "dayRecap": {
     "title": "Dein Tag in Notizen",
     "body": "Das Wichtigste und offene Aufgaben von heute.",
     "settingTitle": "Tagesrückblick",
-    "settingDesc": "Abends, nur an Tagen mit Notizen"
+    "settingDesc": "Abends, nur an Tagen mit Notizen",
+    "signInTitle": "Melde dich an für deine Tageszusammenfassung",
+    "signInText": "Die Tageszusammenfassung schreibt Vaulto AI mit einem kostenlosen Konto; nach der Anmeldung sofort. Oder richte KI auf dem Gerät ein – offline und privat.",
+    "settingNeedsAccount": "Kommt nach der Anmeldung (kostenlos) oder mit KI auf dem Gerät"
   }
 }

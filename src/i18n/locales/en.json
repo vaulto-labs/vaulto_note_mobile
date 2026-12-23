@@ -1396,8 +1396,8 @@
     "llmDeleteFailed": "Could not remove the AI model.",
     "localLlmUnavailableTitle": "On-device AI is unavailable",
     "localLlmUnavailableText": "This version of the app cannot run AI on the device. Update the app or turn off \"Only on this device\" in Settings.",
-    "aiLockedTitle": "Sign in to use AI",
-    "aiLockedText": "Cloud AI features are available after signing in. On-device AI works without an account.",
+    "aiLockedTitle": "Sign in to use AI — it’s free",
+    "aiLockedText": "Vaulto AI works with a free account. AI on this device works without one.",
     "deletePromptTitle": "Delete this action?",
     "deletePromptText": "It will be removed from your list.",
     "recordingsEmpty": "No recordings yet.",
@@ -1505,7 +1505,9 @@
       "network": "no connection",
       "model": "no speech model on the phone",
       "error": "transcription failed"
-    }
+    },
+    "signInTitle": "Sign in to get the meeting notes",
+    "signInText": "The transcript is already in the note. Meeting notes are written by Vaulto AI with a free account; sign in and they are written right away. AI on this device works without an account."
   },
   "paywall": {
     "headline": "Transcribe more in the cloud",
@@ -1965,12 +1967,16 @@
     "settingTitle": "Daily reminder",
     "settingDesc": "Every day at {{time}} · tap to change",
     "settingPaused": "Paused: 3 reminders in a row went unopened",
-    "settingOff": "A nudge to say what’s on your mind"
+    "settingOff": "A nudge to say what’s on your mind",
+    "bodyNoSummary": "A short reminder to say what’s on your mind: 30 seconds of voice is enough."
   },
   "dayRecap": {
     "title": "Your day in notes",
     "body": "Main points and open tasks from today.",
     "settingTitle": "Summary of the day",
-    "settingDesc": "In the evening, only on days with notes"
+    "settingDesc": "In the evening, only on days with notes",
+    "signInTitle": "Sign in for your summary of the day",
+    "signInText": "The summary of the day is written by Vaulto AI with a free account; sign in and it is written right away. Or set up AI on this device — offline and private.",
+    "settingNeedsAccount": "Comes after you sign in (free) or set up AI on this device"
   }
 }
