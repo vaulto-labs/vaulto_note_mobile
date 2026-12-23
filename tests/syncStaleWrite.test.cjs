@@ -502,3 +502,23 @@ test('a pending version that cannot be decrypted is not counted, as it is never 
         assert.deepEqual(sent, ['ok'], 'the unreadable version is not sent either');
     } finally { await a.close(); }
 });
+
+test('automatic encryption setup hold: nothing goes up until it is released, a shorter hold does not cut it', async () => {
+    const a = app();
+    try {
+        await a.db.saveNoteLocal(USER, { id: 'n1', title: '', content: 'Private text', version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true });
+        a.server.respond = async () => response({ updated: [serverNote('n1', 2, 'Private text')] });
+        a.syncService.holdForEncryptionSetup(Number.POSITIVE_INFINITY);
+        // A bounded hold (the sign-in's) arriving after the launch set the
+        // open-ended one, and running out: the open-ended one still holds.
+        a.syncService.holdForEncryptionSetup(1);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncNow('resume');
+        assert.equal(a.server.requests.length, 0, 'no plain-text upload while the setup is undecided');
+        await assert.rejects(a.syncService.syncNow('manual', true), (e) => e.message === 'encryption_setup_in_progress');
+        a.syncService.releaseEncryptionHold();
+        for (let i = 0; i < 50 && a.server.requests.length === 0; i++) await new Promise(setImmediate);
+        assert.equal(a.server.requests.length, 1, 'released: the pass runs');
+    } finally { await a.close(); }
+});

@@ -126,6 +126,7 @@
       "e2eeTitle": "Ende-zu-Ende-Verschlüsselung",
       "e2eeOffDesc": "Niemand außer dir kann deine Notizen lesen",
       "e2eeTurningOn": "Wird eingeschaltet…",
+      "e2eeWaiting": "Die Synchronisierung wartet auf die Verschlüsselung. Neuer Versuch folgt…",
       "turnOn": "Einschalten",
       "keyDesc": "Öffnet deine Notizen auf einem neuen Gerät",
       "turnOffE2ee": "Ende-zu-Ende-Verschlüsselung ausschalten",

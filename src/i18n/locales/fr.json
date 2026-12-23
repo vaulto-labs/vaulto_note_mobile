@@ -126,6 +126,7 @@
       "e2eeTitle": "Chiffrement de bout en bout",
       "e2eeOffDesc": "Vous seul pourrez lire vos notes",
       "e2eeTurningOn": "Activation…",
+      "e2eeWaiting": "La synchronisation attend le chiffrement. Nouvel essai bientôt…",
       "turnOn": "Activer",
       "keyDesc": "Ouvre vos notes sur un nouvel appareil",
       "turnOffE2ee": "Désactiver le chiffrement de bout en bout",

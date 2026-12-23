@@ -476,13 +476,15 @@ class SyncService {
         this.notifyListeners();
     }
 
-    // A new sign-in waits for automatic end-to-end setup before its first upload,
-    // so notes reach the server already encrypted. Bounded, so it can never stall
-    // sync for long; the encryption migration itself is never held.
+    // Uploads wait for automatic end-to-end setup, so notes reach the server
+    // already encrypted. A new sign-in holds for a bounded time; the encryption
+    // load holds without a limit (Infinity) for an account that should be
+    // encrypted, until the setup decides. A shorter hold never cuts a longer one.
+    // The encryption migration itself is never held.
     private encryptionHoldUntil = 0;
 
     public holdForEncryptionSetup(ms = 120_000) {
-        this.encryptionHoldUntil = Date.now() + ms;
+        this.encryptionHoldUntil = Math.max(this.encryptionHoldUntil, Date.now() + ms);
     }
 
     // Encryption state loads that opened the notes with the key kept on this

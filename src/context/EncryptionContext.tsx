@@ -23,7 +23,7 @@ import {
 } from '../crypto/e2ee';
 import '../crypto/nativeKdf';
 import '../utils/appStateBreath';
-import { setCryptoMode, isMasterCiphertext } from '../crypto/encryption';
+import { getCryptoMode, setCryptoMode, isMasterCiphertext } from '../crypto/encryption';
 import { e2eeApi, E2EEEnableConflictError } from '../api/e2ee';
 import { notesApi } from '../api/notes';
 import { 
@@ -46,6 +46,7 @@ import { clearWidgetSnapshots } from '../widgets/widgetBridge';
 import { settleWithin } from '../utils/requestDeadline';
 import { startupMark } from '../utils/startupTrace';
 import { resetLaunchKey, settleLaunchKey } from '../utils/launchKeyGate';
+import { attemptAutoEncryption, autoEncryptionRetryDelayMs, shouldHoldUploadsForAutoEncryption } from '../services/autoEncryption';
 
 export type EncryptionStatus = 'loading' | 'uninitialized' | 'locked' | 'ready';
 export type ResetEncryptionResult = { purged: boolean; syncSucceeded: boolean };
@@ -74,6 +75,8 @@ interface EncryptionContextType {
     confirmRecoveryKeySaved: () => Promise<void>;
     /** Automatic encryption setup is running in the background. */
     autoEncrypting: boolean;
+    /** Automatic setup did not complete yet: uploads wait, it is tried again. */
+    autoEncryptionWaiting: boolean;
     /** Where the key is kept by the platform (Google / iCloud); null while unknown or unsaved. */
     keyBackup: { cloud: boolean } | null;
     /** The platform backup of the current key was attempted (keyBackup is final). */
@@ -664,6 +667,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             storedTransitionTokenRead,
             storedTransitionKind,
             storedSyncResetBlocked,
+            autoEncryptionOptedOut,
         ] = await Promise.all([
             storage.getSyncEnabled(userId),
             storage.getCryptoMode(userId),
@@ -675,6 +679,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             isAuthReady ? storage.getEncryptionTransitionToken(userId) : Promise.resolve(null),
             isAuthReady ? storage.getEncryptionTransitionKind(userId) : Promise.resolve(null),
             isAuthReady ? storage.getSyncResetBlocked(userId) : Promise.resolve(false),
+            isAuthReady ? storage.getAutoEncryptionOptOut(userId) : Promise.resolve(false),
         ]);
         setResetRecoveryPending(storedResetRecoveryPending);
         let storedTransitionToken = storedTransitionTokenRead;
@@ -685,6 +690,20 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             && !remoteDisableRescuePending
             && (pendingMigrationState ? true : storedSyncEnabled !== false);
 
+        // An account that should be encrypted by default uploads nothing until
+        // automatic setup has decided (see the effect that runs it): a setup that
+        // fails on the way must never leave the notes going up in plain text. Set
+        // before sync is turned on; only that setup releases it.
+        if (shouldHoldUploadsForAutoEncryption({
+            signedIn: isAuthReady,
+            syncOn: shouldEnableSync,
+            cryptoMode: storedCryptoMode,
+            migrationPending: !!pendingMigrationState,
+            resetRecoveryPending: storedResetRecoveryPending,
+            optedOut: !!autoEncryptionOptedOut,
+        })) {
+            syncService.holdForEncryptionSetup(Number.POSITIVE_INFINITY);
+        }
         setMode(storedCryptoMode);
         setCryptoMode(storedCryptoMode);
         setSyncEnabled(shouldEnableSync);
@@ -1990,6 +2009,18 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         if (enabled && await storage.getRemoteDisableRescuePending(userId)) {
             throw encryptionError('previous_key_needed', 'PreviousKeyNeededError');
         }
+        // Turned on for an account that should be encrypted by default: nothing
+        // goes up until automatic setup has decided (as at launch).
+        if (enabled && shouldHoldUploadsForAutoEncryption({
+            signedIn: true,
+            syncOn: true,
+            cryptoMode: getCryptoMode(),
+            migrationPending: !!(await storage.getEncryptionMigrationState(userId)),
+            resetRecoveryPending: false,
+            optedOut: await storage.getAutoEncryptionOptOut(userId),
+        })) {
+            syncService.holdForEncryptionSetup(Number.POSITIVE_INFINITY);
+        }
         await storage.setSyncEnabled(enabled, userId);
         setSyncEnabled(enabled);
         syncService.setSyncEnabled(enabled);
@@ -2420,52 +2451,117 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     // Signed in, syncing, and the account was never end-to-end encrypted: encrypt
     // with a generated recovery key, once per account and launch. An account that
     // had encryption before (turned off or reset, on any device) is left alone.
+    // Note uploads stay held until this decides (the load sets the hold): a failed
+    // attempt (offline, a server or key store error) keeps it and is tried again
+    // later, on reconnect or on coming back to the app, so a failed setup never
+    // turns into plain-text sync. Settings shows that sync waits meanwhile.
+    const [autoEncryptionWaiting, setAutoEncryptionWaiting] = useState(false);
+    const [autoEncryptionRetryTick, setAutoEncryptionRetryTick] = useState(0);
+    const autoEncryptionRunningRef = useRef(false);
+    const autoEncryptionFailuresRef = useRef(0);
+    const autoEncryptionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     useEffect(() => {
         if (!isAuthenticated || isGuest || !userId) return;
         if (status === 'loading' || loadedForUser !== userId) return;
+        if (autoEncryptionRunningRef.current) return; // the running attempt decides
         if (status !== 'ready' || mode !== 'local' || !syncEnabled || resetRecoveryPending) {
+            setAutoEncryptionWaiting(false);
             syncService.releaseEncryptionHold();
             return;
         }
-        if (autoEncryptionAttemptRef.current === userId || enableInFlightRef.current) {
+        // "Turn on" is running: its end (a new mode, or the retry timer) decides.
+        if (enableInFlightRef.current) return;
+        if (autoEncryptionAttemptRef.current === userId) {
+            // Decided earlier for this account (a reload set the hold again).
             syncService.releaseEncryptionHold();
             return;
         }
         autoEncryptionAttemptRef.current = userId;
+        autoEncryptionRunningRef.current = true;
+        if (autoEncryptionTimerRef.current) {
+            clearTimeout(autoEncryptionTimerRef.current);
+            autoEncryptionTimerRef.current = null;
+        }
         const forUser = userId;
         setAutoEncrypting(true);
         void (async () => {
+            let outcome: 'done' | 'retry' | 'stale' = 'retry';
             try {
-                if (await storage.getAutoEncryptionOptOut(forUser)) return;
-                if (await storage.getEncryptionMigrationState(forUser)) return;
-                const net = await NetInfo.fetch().catch(() => null);
-                if (net?.isConnected === false || net?.isInternetReachable === false) {
-                    autoEncryptionAttemptRef.current = null; // try again on a later state change
-                    return;
-                }
-                const serverState = await e2eeApi.fetchState();
-                const neverEncrypted = !!serverState
-                    && serverState.enc_mode === 'off'
-                    && !serverState.transition_state
-                    && Number(serverState.key_epoch ?? 0) === 0
-                    && Number(serverState.vault_generation ?? 0) === 0;
-                if (!neverEncrypted) {
-                    // Encrypted before and turned off: respect it on this device too.
-                    if (serverState && serverState.enc_mode === 'off') {
-                        await storage.setAutoEncryptionOptOut(forUser, true);
-                    }
-                    return;
-                }
-                if (loadedForUserRef.current !== forUser) return; // the user changed meanwhile
-                await enableE2EEWithRecoveryKey();
-            } catch (error) {
-                console.warn('[Encryption] Automatic end-to-end setup did not complete', error);
+                outcome = await attemptAutoEncryption({
+                    optedOut: () => storage.getAutoEncryptionOptOut(forUser),
+                    migrationPending: async () => !!(await storage.getEncryptionMigrationState(forUser)),
+                    online: async () => {
+                        const net = await NetInfo.fetch().catch(() => null);
+                        return !(net?.isConnected === false || net?.isInternetReachable === false);
+                    },
+                    fetchState: () => e2eeApi.fetchState(),
+                    stillCurrent: () => loadedForUserRef.current === forUser,
+                    enable: () => enableE2EEWithRecoveryKey(),
+                    markOptedOut: () => storage.setAutoEncryptionOptOut(forUser, true),
+                    encryptedNow: () => getCryptoMode() === 'e2ee',
+                    onError: (error) => console.warn('[Encryption] Automatic end-to-end setup did not complete', error),
+                });
             } finally {
+                autoEncryptionRunningRef.current = false;
                 setAutoEncrypting(false);
-                syncService.releaseEncryptionHold();
+                if (outcome === 'done') {
+                    autoEncryptionFailuresRef.current = 0;
+                    setAutoEncryptionWaiting(false);
+                    syncService.releaseEncryptionHold();
+                } else if (outcome === 'retry' && loadedForUserRef.current === forUser) {
+                    // Uploads stay held. Asked again after a growing wait, or
+                    // sooner on reconnect / coming back (the effect below).
+                    autoEncryptionAttemptRef.current = null;
+                    autoEncryptionFailuresRef.current += 1;
+                    setAutoEncryptionWaiting(true);
+                    autoEncryptionTimerRef.current = setTimeout(() => {
+                        autoEncryptionTimerRef.current = null;
+                        setAutoEncryptionRetryTick((n) => n + 1);
+                    }, autoEncryptionRetryDelayMs(autoEncryptionFailuresRef.current));
+                } else if (outcome === 'stale' && autoEncryptionAttemptRef.current === forUser) {
+                    // Another account is loaded now: its own load holds or not.
+                    autoEncryptionAttemptRef.current = null;
+                }
             }
         })();
-    }, [isAuthenticated, isGuest, userId, loadedForUser, status, mode, syncEnabled, resetRecoveryPending, enableE2EEWithRecoveryKey]);
+    }, [isAuthenticated, isGuest, userId, loadedForUser, status, mode, syncEnabled, resetRecoveryPending, enableE2EEWithRecoveryKey, autoEncryptionRetryTick]);
+
+    // While automatic setup waits to be tried again: try at once on reconnect or
+    // on coming back to the app. No timer outlives the provider.
+    useEffect(() => {
+        if (!autoEncryptionWaiting) return;
+        const retryNow = () => {
+            if (autoEncryptionRunningRef.current) return;
+            if (autoEncryptionTimerRef.current) {
+                clearTimeout(autoEncryptionTimerRef.current);
+                autoEncryptionTimerRef.current = null;
+            }
+            setAutoEncryptionRetryTick((n) => n + 1);
+        };
+        const appStateSubscription = AppState.addEventListener('change', (nextState) => {
+            if (nextState === 'active') retryNow();
+        });
+        let unsubscribeNetInfo: (() => void) | undefined;
+        try {
+            unsubscribeNetInfo = NetInfo.addEventListener((state) => {
+                if (state.isConnected && state.isInternetReachable !== false) retryNow();
+            });
+        } catch {
+            // No NetInfo: the timer and the app coming back still retry.
+        }
+        return () => {
+            appStateSubscription.remove();
+            unsubscribeNetInfo?.();
+        };
+    }, [autoEncryptionWaiting]);
+    useEffect(() => () => {
+        if (autoEncryptionTimerRef.current) clearTimeout(autoEncryptionTimerRef.current);
+    }, []);
+    useEffect(() => {
+        // Another account: its failures start over.
+        autoEncryptionFailuresRef.current = 0;
+        setAutoEncryptionWaiting(false);
+    }, [userId]);
 
     // A recovery key shown after automatic setup but not yet confirmed comes back.
     useEffect(() => {
@@ -2563,6 +2659,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         recoveryKeyNeedsSaving,
         confirmRecoveryKeySaved,
         autoEncrypting,
+        autoEncryptionWaiting,
         keyBackup,
         keyBackupChecked,
         setupWithRecoveryCode,
@@ -2575,7 +2672,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         keepResetArchiveLocal,
         resumeStandardSyncAfterReset,
         lock,
-    }), [status, statusKey, stateKey, localReadyKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetSync, resetEncryption, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
+    }), [status, statusKey, stateKey, localReadyKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, autoEncryptionWaiting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetSync, resetEncryption, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
 
     return (
         <EncryptionContext.Provider value={value}>
