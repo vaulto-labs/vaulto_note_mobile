@@ -15,7 +15,7 @@ import { compareByContentDateDesc } from '../utils/contentDate';
 import { clearPendingTranscriptions, movePendingTranscriptions } from './pendingTranscriptions';
 import { clearMeetingPartials } from './meetingPartialStore';
 import { startupMark, startupMarked } from '../utils/startupTrace';
-import { repairsForUnlinkedAudio } from '../utils/noteAudioLink';
+import { recordingForNoteAudio, repairsForUnlinkedAudio } from '../utils/noteAudioLink';
 
 const STORAGE_KEY_PREFIX = 'vaulto_notes_local_store_';
 
@@ -1806,14 +1806,50 @@ export const markAllDirty = async (userId: string): Promise<void> => {
     } catch (e) {}
 };
 
+/**
+ * The note's audio was downloaded again into a new file (utils/noteAudioLink):
+ * its recording row follows, so the phrase player plays it. The rows are
+ * updated in place; files are checked only when no row names the note's audio.
+ */
+const repointRecordingToNoteAudio = async (
+    userId: string,
+    rows: Array<StoredRecording & { note_audio_path?: string | null; note_audio_duration?: number | null }>,
+): Promise<void> => {
+    const notePath = (rows[0]?.note_audio_path || '').trim();
+    if (!notePath || rows.some((row) => (row.file_path || '').trim() === notePath)) return;
+    try {
+        const paths = [notePath, ...rows.map((row) => (row.file_path || '').trim()).filter(Boolean)];
+        const present = new Set<string>();
+        for (const path of new Set(paths)) {
+            if (await AudioService.getFileSize(path).catch(() => 0) > 0) present.add(path);
+        }
+        const row = recordingForNoteAudio(
+            rows,
+            { audio_file_path: notePath, audio_duration: rows[0].note_audio_duration },
+            (path) => present.has(path),
+        );
+        if (!row) return;
+        const previous = row.file_path ?? null;
+        await withDbRetry('repoint voice audio', (database) => database.runAsync(
+            'UPDATE voice_recordings SET file_path = ? WHERE id = ? AND user_id = ? AND file_path IS ?',
+            [notePath, row.id, userId, previous],
+        ));
+        row.file_path = notePath;
+        console.log(`[DatabaseService] Recording ${row.id} now plays the note's downloaded audio`);
+    } catch (e) {
+        console.warn('[DatabaseService] Failed to repoint recording audio', e);
+    }
+};
+
 export const getVoiceRecordingsLocal = async (userId: string, noteId: string): Promise<VoiceRecording[]> => {
     userId = currentLocalOwner(userId);
     if (Platform.OS === 'web') return [];
     try {
         const rows = await withDbRetry('get voice', (database) => (
-            database.getAllAsync<StoredRecording>('SELECT vr.*, n.encrypted_content AS note_ciphertext, n.encrypted_title AS note_title_ciphertext, n.encrypted_transcription AS note_transcript_ciphertext FROM voice_recordings vr JOIN notes n ON n.id = vr.note_id AND n.user_id = vr.user_id WHERE vr.note_id = ? AND vr.user_id = ? ORDER BY vr.created_at DESC', [noteId, userId])
+            database.getAllAsync<StoredRecording & { note_audio_path?: string | null; note_audio_duration?: number | null }>('SELECT vr.*, n.encrypted_content AS note_ciphertext, n.encrypted_title AS note_title_ciphertext, n.encrypted_transcription AS note_transcript_ciphertext, n.audio_file_path AS note_audio_path, n.audio_duration AS note_audio_duration FROM voice_recordings vr JOIN notes n ON n.id = vr.note_id AND n.user_id = vr.user_id WHERE vr.note_id = ? AND vr.user_id = ? ORDER BY vr.created_at DESC', [noteId, userId])
         ));
-        return await decodeRecordings(rows);
+        await repointRecordingToNoteAudio(userId, rows);
+        return await decodeRecordings(rows.map(({ note_audio_path, note_audio_duration, ...row }) => row));
     } catch (e) { return []; }
 };
 

@@ -80,3 +80,45 @@ export const repairsForUnlinkedAudio = (
     }
     return repairs;
 };
+
+export type NoteRecordingPath = {
+    id: string;
+    file_path: string | null;
+    duration?: number | null;
+    created_at?: string | null;
+};
+
+/**
+ * The recording whose file was replaced by the note's own audio downloaded
+ * again (the local file was lost, the sync fetched the blob into a new file):
+ * notes.audio_file_path moved, the recording row still names the old, missing
+ * file, and the phrase player said "Could not play this recording".
+ *
+ * Only a recording whose file is gone can be it, and only while no recording
+ * already plays the note's audio. Of several such recordings the one with the
+ * note's length wins (the note's audio is one of them); without a length, the
+ * earliest one, which is the one a new note takes as its audio.
+ */
+export const recordingForNoteAudio = <R extends NoteRecordingPath>(
+    rows: readonly R[],
+    note: { audio_file_path?: string | null; audio_duration?: number | null } | null | undefined,
+    fileExists: (path: string) => boolean,
+): R | null => {
+    const notePath = (note?.audio_file_path || '').trim();
+    if (!notePath || rows.length === 0) return null;
+    if (rows.some((row) => (row.file_path || '').trim() === notePath)) return null;
+    if (!fileExists(notePath)) return null;
+    const missing = rows.filter((row) => {
+        const path = (row.file_path || '').trim();
+        return !path || !fileExists(path);
+    });
+    if (missing.length <= 1) return missing[0] ?? null;
+    const noteDuration = Number(note?.audio_duration);
+    const byAge = [...missing].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+    if (!Number.isFinite(noteDuration) || noteDuration <= 0) return byAge[0];
+    const gap = (row: R) => {
+        const duration = Number(row.duration);
+        return Number.isFinite(duration) && duration > 0 ? Math.abs(duration - noteDuration) : Infinity;
+    };
+    return byAge.reduce((best, row) => (gap(row) < gap(best) ? row : best), byAge[0]);
+};

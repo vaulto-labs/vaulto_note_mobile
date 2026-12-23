@@ -56,3 +56,37 @@ test('repair: the latest recording still on the phone, one per note', () => {
 test('repair: nothing to do without rows', () => {
     assert.deepEqual(repairsForUnlinkedAudio([], () => true), []);
 });
+
+const { recordingForNoteAudio } = require('../.test-build/noteAudioLink/noteAudioLink');
+
+const onDisk = (...paths) => (path) => paths.includes(path);
+
+test('a recording whose file was replaced by the downloaded note audio plays the new file', () => {
+    const rows = [{ id: 'r1', file_path: 'file:///audio_old.wav', duration: 11, created_at: '2026-12-23T10:00:00Z' }];
+    const note = { audio_file_path: 'file:///audio_new.wav', audio_duration: 11 };
+    assert.equal(recordingForNoteAudio(rows, note, onDisk('file:///audio_new.wav'))?.id, 'r1');
+});
+
+test('recordings that still play are left alone', () => {
+    const note = { audio_file_path: 'file:///n.wav', audio_duration: 11 };
+    // One already plays the note audio.
+    assert.equal(recordingForNoteAudio([
+        { id: 'a', file_path: 'file:///n.wav' }, { id: 'b', file_path: 'file:///gone.wav' },
+    ], note, onDisk('file:///n.wav')), null);
+    // Every file is there: a second recording, not a lost one.
+    assert.equal(recordingForNoteAudio([{ id: 'a', file_path: 'file:///a.wav' }], note, onDisk('file:///a.wav', 'file:///n.wav')), null);
+    // No note audio, or its file is missing too: nothing to point at.
+    assert.equal(recordingForNoteAudio([{ id: 'a', file_path: 'file:///gone.wav' }], { audio_file_path: '' }, onDisk()), null);
+    assert.equal(recordingForNoteAudio([{ id: 'a', file_path: 'file:///gone.wav' }], note, onDisk()), null);
+    assert.equal(recordingForNoteAudio([], note, onDisk('file:///n.wav')), null);
+});
+
+test('of several lost recordings the one with the note length, else the earliest, takes the audio', () => {
+    const rows = [
+        { id: 'late', file_path: 'file:///x.wav', duration: 4, created_at: '2026-12-23T11:00:00Z' },
+        { id: 'early', file_path: 'file:///y.wav', duration: 30, created_at: '2026-12-23T10:00:00Z' },
+    ];
+    const present = onDisk('file:///n.wav');
+    assert.equal(recordingForNoteAudio(rows, { audio_file_path: 'file:///n.wav', audio_duration: 4.2 }, present)?.id, 'late');
+    assert.equal(recordingForNoteAudio(rows, { audio_file_path: 'file:///n.wav', audio_duration: 0 }, present)?.id, 'early');
+});
