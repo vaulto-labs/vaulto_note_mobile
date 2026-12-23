@@ -127,6 +127,7 @@
       "e2eeTitle": "Cifrado de extremo a extremo",
       "e2eeOffDesc": "Solo tú podrás leer tus notas",
       "e2eeTurningOn": "Activando…",
+      "e2eeWaiting": "La sincronización espera al cifrado. Se reintentará…",
       "turnOn": "Activar",
       "keyDesc": "Abre tus notas en un dispositivo nuevo",
       "turnOffE2ee": "Desactivar el cifrado de extremo a extremo",

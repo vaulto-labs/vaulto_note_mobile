@@ -59,6 +59,7 @@ function app() {
         getRemoteDisableRescuePending: async (user) => values.get(`rescue:${user}`) ?? false,
         setRemoteDisableRescuePending: async (user, pending) => { values.set(`rescue:${user}`, pending); },
         getKeepLocalNotes: async () => false,
+        getAutoEncryptionOptOut: async (user) => values.get(`optout:${user}`) ?? false,
     };
     // Anything else the code asks for: nothing stored, writes accepted.
     const storage = new Proxy(known, {
@@ -74,11 +75,12 @@ function app() {
             let released = false;
             return () => { if (!released) { released = true; sync.holds--; } };
         },
-        setSyncEnabled: (enabled) => { values.set('syncEnabled', enabled); },
+        setSyncEnabled: (enabled) => { values.set('syncEnabled', enabled); syncLog.push(`enabled:${enabled}`); },
         setEncryptionTransitionToken: () => {},
         setKeyEpoch: () => {}, setVaultGeneration: () => {},
         registerEncryptionConflictHandler: () => {},
-        releaseEncryptionHold: () => {},
+        holdForEncryptionSetup: (ms) => { syncLog.push(`setup-hold:${ms}`); },
+        releaseEncryptionHold: () => { syncLog.push('setup-release'); },
         pullAllFromServer: async () => { syncLog.push('pull'); },
     };
     const server = {
@@ -539,5 +541,38 @@ test('an account in local mode is not touched', async () => {
         a.server.state.reject(offline());
         a.server.bundle.reject(offline());
         await ui.finished();
+    } finally { a.close(); }
+});
+
+// Signed in, syncing, never encrypted: automatic end-to-end setup runs after the
+// load. Until it decides, uploads are held without a time limit: before, the
+// launch let note text and audio go up in plain text if the setup failed.
+test('an unencrypted syncing account holds uploads for automatic setup before sync is turned on', async () => {
+    const a = app();
+    try {
+        a.values.set(`mode:${USER}`, 'local');
+        const ui = a.launch();
+        for (let i = 0; i < 20; i++) await tick();
+        const hold = a.syncLog.indexOf('setup-hold:Infinity');
+        assert.ok(hold >= 0, `uploads are held for automatic setup: ${a.syncLog.join(', ')}`);
+        assert.ok(hold < a.syncLog.indexOf('enabled:true'), 'held before sync is turned on');
+        assert.equal(a.syncLog.includes('setup-release'), false, 'the load itself never releases it');
+        a.server.state.reject(offline());
+        a.server.bundle.reject(offline());
+        await ui.finished();
+        assert.equal(a.syncLog.includes('setup-release'), false, 'a failed state request keeps it');
+    } finally { a.close(); }
+});
+
+test('an account that turned encryption off is not held', async () => {
+    const a = app();
+    try {
+        a.values.set(`mode:${USER}`, 'local');
+        a.values.set(`optout:${USER}`, true);
+        const ui = a.launch();
+        a.server.state.resolve({ enc_mode: 'off', key_epoch: 2, vault_generation: 1, transition_state: null });
+        a.server.bundle.resolve(null);
+        await ui.finished();
+        assert.equal(a.syncLog.some((e) => e.startsWith('setup-hold')), false);
     } finally { a.close(); }
 });

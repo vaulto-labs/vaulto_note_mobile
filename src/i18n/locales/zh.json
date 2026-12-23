@@ -126,6 +126,7 @@
       "e2eeTitle": "端到端加密",
       "e2eeOffDesc": "只有你能读取笔记",
       "e2eeTurningOn": "正在开启…",
+      "e2eeWaiting": "同步正在等待加密开启。稍后重试…",
       "turnOn": "开启",
       "keyDesc": "在新设备上打开你的笔记",
       "turnOffE2ee": "关闭端到端加密",

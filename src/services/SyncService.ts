@@ -479,13 +479,48 @@ class SyncService {
         this.notifyListeners();
     }
 
-    // A new sign-in waits for automatic end-to-end setup before its first upload,
-    // so notes reach the server already encrypted. Bounded, so it can never stall
-    // sync for long; the encryption migration itself is never held.
+    // Uploads wait for automatic end-to-end setup, so notes reach the server
+    // already encrypted. A new sign-in holds for a bounded time; the encryption
+    // load holds without a limit (Infinity) for an account that should be
+    // encrypted, until the setup decides. A shorter hold never cuts a longer one.
+    // The encryption migration itself is never held.
+    // While held, passes only pull (see syncNow): notes from other devices
+    // still arrive, nothing is written to the server. A pass that left local
+    // changes behind for the hold sets uploadsHeld; when the hold ends (the
+    // setup releases it, or a bounded hold runs out) a full pass runs at once.
     private encryptionHoldUntil = 0;
+    private encryptionHoldTimer: ReturnType<typeof setTimeout> | null = null;
+    private uploadsHeld = false;
+
+    private encryptionSetupHeld() {
+        return Date.now() < this.encryptionHoldUntil;
+    }
 
     public holdForEncryptionSetup(ms = 120_000) {
-        this.encryptionHoldUntil = Date.now() + ms;
+        this.encryptionHoldUntil = Math.max(this.encryptionHoldUntil, Date.now() + ms);
+        if (this.encryptionHoldTimer) clearTimeout(this.encryptionHoldTimer);
+        this.encryptionHoldTimer = null;
+        if (!Number.isFinite(this.encryptionHoldUntil)) return;
+        const timer = setTimeout(() => {
+            this.encryptionHoldTimer = null;
+            if (this.encryptionSetupHeld()) return;
+            this.encryptionHoldUntil = 0;
+            this.runHeldUploads();
+        }, Math.max(0, this.encryptionHoldUntil - Date.now()) + 10);
+        (timer as { unref?: () => void }).unref?.();
+        this.encryptionHoldTimer = timer;
+    }
+
+    /** The hold has ended: send what it kept back now, not at the next poll. */
+    private runHeldUploads() {
+        if (!this.uploadsHeld) return;
+        if (this.isSyncing) {
+            // The running pass read the notes under the hold; one full pass
+            // right after it (see the end of syncNow).
+            this.followUpRequested = true;
+            return;
+        }
+        void this.syncNow('auto');
     }
 
     // Encryption state loads that opened the notes with the key kept on this
@@ -510,8 +545,15 @@ class SyncService {
     }
 
     public releaseEncryptionHold() {
+        if (this.encryptionHoldTimer) clearTimeout(this.encryptionHoldTimer);
+        this.encryptionHoldTimer = null;
         if (this.encryptionHoldUntil === 0) return;
         this.encryptionHoldUntil = 0;
+        if (this.isSyncing) {
+            this.followUpRequested = true;
+            this.uploadsHeld = true;
+            return;
+        }
         void this.syncNow('auto');
     }
 
@@ -689,15 +731,19 @@ class SyncService {
             if (throwOnError) throw syncError('encryption_locked', 'EncryptionLockedError');
             return;
         }
+        // Automatic encryption setup undecided: this pass only pulls. Nothing
+        // is read to go up and no audio is uploaded, so no note can reach the
+        // server in plain text; the encryption state of every response is
+        // still checked before anything is applied.
+        const uploadsHeldForSetup = uploadLocalChanges && reason !== 'e2ee_migration' && this.encryptionSetupHeld();
+        if (uploadsHeldForSetup) {
+            console.log('[SyncService] Waiting for automatic encryption setup. Pulling only.');
+            uploadLocalChanges = false;
+        }
         if (this.keyCheckHolds > 0 && uploadLocalChanges && reason !== 'e2ee_migration') {
             console.log('[SyncService] Checking the encryption state. Skipping sync.');
             this.skippedForKeyCheck = true;
             if (throwOnError) throw syncError('encryption_check_in_progress', 'EncryptionCheckInProgressError');
-            return;
-        }
-        if (Date.now() < this.encryptionHoldUntil && reason !== 'e2ee_migration') {
-            console.log('[SyncService] Waiting for automatic encryption setup. Skipping sync.');
-            if (throwOnError) throw syncError('encryption_setup_in_progress', 'EncryptionSetupInProgressError');
             return;
         }
         // Claimed before the first await: two calls in the same tick (a poll
@@ -723,6 +769,10 @@ class SyncService {
 
         console.log(`[SyncService] Starting sync for user ${this.currentUserId}. Reason: ${reason}`);
         this.passesStarted++;
+        // A full pass sends everything the hold kept back.
+        if (uploadsHeldForSetup) this.uploadsHeld = true;
+        else if (uploadLocalChanges) this.uploadsHeld = false;
+        let passCompleted = false;
         this.followUpRequested = false;
         let changedDuringSync = false;
         // Stamp the generation the ciphertext was produced under. Plaintext
@@ -1209,6 +1259,7 @@ class SyncService {
                     await storage.clearEncryptionMigrationState(this.currentUserId);
                 }
             }
+            passCompleted = true;
 
         } catch (e) {
             if (isNetworkError(e)) {
@@ -1225,9 +1276,14 @@ class SyncService {
             this.endListeners.forEach((l) => { try { l(); } catch { /* a listener must not break sync */ } });
         }
 
+        // The hold ended while this pull ran: the full pass goes right away.
+        const heldUploadsReleased = this.uploadsHeld && !this.encryptionSetupHeld();
         // An edit made during the pass asked for a sync that was ignored as
         // "already in progress"; send it now instead of waiting for the poll.
-        if (changedDuringSync || this.followUpRequested) {
+        if (heldUploadsReleased) {
+            this.followUpRequested = false;
+            void this.syncNow('auto');
+        } else if (changedDuringSync || this.followUpRequested) {
             this.followUpRequested = false;
             this.scheduleAutoSync();
         }
@@ -1236,9 +1292,19 @@ class SyncService {
         // section so slow transfers never block the next text sync. Retries are
         // driven by the per-note state flags, so a failed pass self-heals on the
         // following sync.
-        void this.syncAudioBlobs(uploadLocalChanges).catch((audioError) => {
-            console.warn('[SyncService] Audio blob sync failed', audioError);
-        });
+        // Not when the full pass was just started: it moves the audio both
+        // ways, and a download-only pass still running would make it skip
+        // the recordings the hold kept back.
+        if (!heldUploadsReleased) {
+            void this.syncAudioBlobs(uploadLocalChanges).catch((audioError) => {
+                console.warn('[SyncService] Audio blob sync failed', audioError);
+            });
+        }
+
+        // "Sync now" pulled; its upload part waits for the setup.
+        if (passCompleted && uploadsHeldForSetup && throwOnError) {
+            throw syncError('encryption_setup_in_progress', 'EncryptionSetupInProgressError');
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1301,6 +1367,10 @@ class SyncService {
         if (this.audioSyncInProgress) return;
         const mode = getCryptoMode();
         if (mode === 'e2ee' && !hasMasterKey()) return; // locked: retry next sync
+        // Whoever asks: no recording goes up unencrypted while the automatic
+        // setup may still turn encryption on (the migration itself uploads
+        // under e2ee and is not affected).
+        if (mode !== 'e2ee' && this.encryptionSetupHeld()) allowUploads = false;
 
         this.audioSyncInProgress = true;
         const userId = this.currentUserId;
@@ -1394,7 +1464,11 @@ class SyncService {
             enc_scheme: scheme,
             enc_epoch: scheme === 'e2ee' ? this.currentKeyEpoch : 0,
             mime_type: mimeType,
-            sha256,
+            // The hash is of the plaintext: under E2EE it would let the server
+            // match a recording against a known file and link copies across
+            // accounts. It stays on this device for the re-upload check; the
+            // AES-GCM tag protects the encrypted blob on download.
+            ...(scheme === 'e2ee' ? {} : { sha256 }),
             duration: note.audio_duration ?? null,
             vault_generation: this.currentVaultGeneration,
             transition_token: this.currentTransitionToken ?? undefined,
@@ -1439,15 +1513,17 @@ class SyncService {
             await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
         }
 
+        // E2EE blobs from current clients carry no server checksum: then the
+        // payload must be VAE1 and its AES-GCM tag is the integrity check.
+        // Older uploads still have one and are verified against it as before.
         const plainBase64 = target.enc_scheme === 'e2ee'
-            ? await decryptAudioBase64FromSync(payloadBase64)
+            ? await decryptAudioBase64FromSync(payloadBase64, { requireEncrypted: !target.sha256 })
             : payloadBase64;
 
-        if (target.sha256) {
-            const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
-            if (sha256 !== target.sha256) {
-                throw new Error(`Audio checksum mismatch for note ${note.id}`);
-            }
+        // Kept locally only, so a later pass does not upload the same bytes again.
+        const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
+        if (target.sha256 && sha256 !== target.sha256) {
+            throw new Error(`Audio checksum mismatch for note ${note.id}`);
         }
 
         const filePath = await AudioService.writeAudioBase64(plainBase64);
@@ -1455,7 +1531,7 @@ class SyncService {
             audio_file_path: filePath,
             audio_synced: 1,
             audio_remote: 1,
-            audio_sha256: target.sha256 ?? null,
+            audio_sha256: sha256,
             has_audio: true,
             audio_duration: target.duration ?? note.audio_duration ?? null,
         });
@@ -1646,6 +1722,11 @@ class SyncService {
             if (serverNote.server_seq != null) deferredSeqs.push(serverNote.server_seq);
         };
 
+        // Under E2EE the server's audio hash is not ours to trust (current
+        // clients send none; one left from an old upload says nothing about
+        // the local file): the local hash is computed on upload and download.
+        const trustServerAudioHash = getCryptoMode() !== 'e2ee';
+
         for (const serverNote of serverNotes) {
             const existing = localMap.get(serverNote.id);
 
@@ -1661,7 +1742,7 @@ class SyncService {
                     version: Math.max(existing.version ?? 0, serverNote.version ?? 0),
                     server_updated_at: serverNote.updated_at,
                     audio_remote: serverHasAudio ? 1 : 0,
-                    audio_sha256: serverHasAudio
+                    audio_sha256: serverHasAudio && trustServerAudioHash
                         ? serverNote.audio_sha256 ?? existing.audio_sha256 ?? null
                         : existing.audio_sha256 ?? null,
                     audio_duration: serverNote.audio_duration ?? existing.audio_duration,
@@ -1865,7 +1946,9 @@ class SyncService {
                 has_audio: mergedHasAudio,
                 audio_remote: serverNote.audio_available ? 1 : 0,
                 audio_synced: serverRemovedAudio ? 0 : existing?.audio_synced ?? 0,
-                audio_sha256: serverRemovedAudio ? null : serverNote.audio_sha256 ?? existing?.audio_sha256 ?? null,
+                audio_sha256: serverRemovedAudio
+                    ? null
+                    : (trustServerAudioHash ? serverNote.audio_sha256 : null) ?? existing?.audio_sha256 ?? null,
                 is_pinned: serverNote.is_pinned ?? existing?.is_pinned ?? false,
                 is_protected: serverNote.is_protected ?? existing?.is_protected ?? false,
                 synced: 1,

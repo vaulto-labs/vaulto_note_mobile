@@ -377,3 +377,17 @@ test('VAE1 decryption keeps the previous outcomes for plaintext, locked, foreign
     await assert.rejects(locked.encryptAudioBase64ForSync(plainAudio), { message: 'E2EE locked' });
     await assert.rejects(enc.encryptAudioBase64ForSync('QR=='), /base64/);
 });
+
+test('a blob the server labels e2ee without a checksum must be VAE1: a plaintext substitute is refused', async () => {
+    const masterKey = new Uint8Array(crypto.randomBytes(32));
+    const enc = encryption({ masterKey, native: nativeAes() });
+    const audio = audioBase64(30 * 1024);
+    const sealed = await enc.encryptAudioBase64ForSync(audio);
+    assert.equal(await enc.decryptAudioBase64FromSync(sealed, { requireEncrypted: true }), audio);
+    for (const plain of [audio, '', Buffer.from('VAE1' + 'x'.repeat(27)).toString('base64')]) {
+        await assert.rejects(enc.decryptAudioBase64FromSync(plain, { requireEncrypted: true }), { message: 'Audio is not encrypted' });
+    }
+    const tampered = Buffer.from(sealed, 'base64');
+    tampered[tampered.length - 1] ^= 1;
+    await assert.rejects(enc.decryptAudioBase64FromSync(tampered.toString('base64'), { requireEncrypted: true }), /ghash tag/);
+});

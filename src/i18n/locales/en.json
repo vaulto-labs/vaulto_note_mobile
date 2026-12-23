@@ -138,6 +138,7 @@
       "e2eeTitle": "End-to-end encryption",
       "e2eeOffDesc": "No one but you can read your notes",
       "e2eeTurningOn": "Turning on…",
+      "e2eeWaiting": "Sync waits until encryption is on. Trying again…",
       "turnOn": "Turn on",
       "keyDesc": "Opens your notes on a new device",
       "turnOffE2ee": "Turn off end-to-end encryption",

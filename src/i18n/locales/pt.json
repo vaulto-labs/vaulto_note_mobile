@@ -127,6 +127,7 @@
       "e2eeTitle": "Criptografia de ponta a ponta",
       "e2eeOffDesc": "Só você poderá ler suas notas",
       "e2eeTurningOn": "Ativando…",
+      "e2eeWaiting": "A sincronização aguarda a criptografia. Tentando de novo…",
       "turnOn": "Ativar",
       "keyDesc": "Abre suas notas em um dispositivo novo",
       "turnOffE2ee": "Desativar a criptografia de ponta a ponta",

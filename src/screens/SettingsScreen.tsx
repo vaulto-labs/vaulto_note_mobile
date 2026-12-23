@@ -553,6 +553,7 @@ export const SettingsScreen = () => {
         resumeStandardSyncAfterReset,
         enableE2EEWithRecoveryKey,
         autoEncrypting,
+        autoEncryptionWaiting,
         keyBackup,
     } = useEncryption();
 
@@ -1872,7 +1873,9 @@ export const SettingsScreen = () => {
                                     title={t('settings.sync.e2eeTitle', 'End-to-end encryption')}
                                     detail={autoEncrypting
                                         ? t('settings.sync.e2eeTurningOn', 'Turning on…')
-                                        : t('settings.sync.e2eeOffDesc', 'No one but you can read your notes')}
+                                        : autoEncryptionWaiting
+                                            ? t('settings.sync.e2eeWaiting', 'Sync waits until encryption is on. Trying again…')
+                                            : t('settings.sync.e2eeOffDesc', 'No one but you can read your notes')}
                                     disabled={autoEncrypting}
                                     onPress={() => {
                                         if (isGuestOrAnonymous) {
