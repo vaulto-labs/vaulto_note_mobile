@@ -7,6 +7,7 @@
 - Sync is lighter: each pass and the "not synced" counter read flags in the local database instead of decrypting every note, so syncing no longer slows the app down with many notes.
 
 ### Fixed
+- A long recording sent for cloud transcription on a slow connection is no longer cut off after 90 s and uploaded again: the wait grows with the file size.
 - The text of a shared or recorded audio always appears in the open note. On a busy phone the page could miss it: the note looked empty, Back saved it empty and typing replaced the transcript.
 - A delayed editor update no longer reloads older text over newer typing. Empty notes report readiness on open.
 - When sync retries conflicting text edits and receives the other device’s newer text, it keeps a local copy marked ↔ before retrying.
