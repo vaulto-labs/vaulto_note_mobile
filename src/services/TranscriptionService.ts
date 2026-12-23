@@ -38,6 +38,7 @@ import { getLocales } from 'expo-localization';
 import { clearAiLimit, isLlmLimitReason, markAiLimitReached } from '../utils/aiLimitState';
 import { cleanChecklistMarkdown } from '../utils/checklistCleanup';
 import { AUDIO_TOO_LONG_FOR_CLOUD, exceedsCloudAudioLimit, isTooLongForCloud } from '../utils/cloudAudioLimit';
+import { AUDIO_UNREADABLE } from '../utils/audioRejected';
 
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000; // 2 seconds
@@ -879,6 +880,13 @@ async function transcribeAudioOnce(
                 console.warn('[Transcription] custom provider refused the file as too large (413)');
                 return tooLongForCloud();
             }
+            if (response.status === 400 || response.status === 415 || response.status === 422) {
+                // The provider refused the file itself (e.g. "Invalid file format"): the
+                // same answer on every attempt, so not repeated (utils/audioRejected).
+                const errorText = await response.text().catch(() => '');
+                console.warn('[Transcription] custom provider refused the audio', response.status);
+                return { text: '', success: false, error: `API error: ${response.status} - ${errorText}`, httpStatus: response.status };
+            }
             if (!response.ok) {
                 const errorText = await response.text();
                 throw new Error(`API error: ${response.status} - ${errorText}`);
@@ -1040,7 +1048,11 @@ async function transcribeViaBackend(
         let sizeBytes = 0;
         if (Platform.OS !== 'web') {
             const fileInfo = await FileSystem.getInfoAsync(audioUri);
-            if (!fileInfo.exists || fileInfo.size === 0) {
+            // Zero bytes: nothing to send, now or later (utils/audioRejected).
+            if (fileInfo.exists && fileInfo.size === 0) {
+                return { text: '', success: false, error: AUDIO_UNREADABLE, errorCode: 'audio_empty' };
+            }
+            if (!fileInfo.exists) {
                 return {
                     text: '',
                     success: false,
@@ -1101,6 +1113,9 @@ async function transcribeViaBackend(
             const error =
                 response.status === 401
                     ? 'Session expired. Please sign in again.'
+                    // The gateway could not read the file as audio (audio_probe).
+                    : code === 'invalid_audio' || code === 'audio_duration_mismatch'
+                        ? AUDIO_UNREADABLE
                     : /^external provider error\.?$/i.test(detail?.trim() ?? '')
                         ? 'transcription_provider_error'
                         // The server's own words stay in the log; the user gets plain

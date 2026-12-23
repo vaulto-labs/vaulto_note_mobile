@@ -15,6 +15,7 @@
 - A recording that lands in a note the editor had already created (for example a second share soon after launch) keeps its audio and uploads it; notes affected earlier get their audio linked back and uploaded at the next launch.
 - A version that cannot be decrypted is no longer counted as waiting to sync, so the counter does not stay at "still pending".
 - A shared audio file longer than the cloud takes at once (30 minutes or 25 MB) is transcribed on the phone when the speech model is downloaded; otherwise the note says why and offers the model, instead of a vague error. Such a file is not uploaded again.
+- A recording the server cannot read as audio (a damaged or empty file, a format it does not take) is no longer uploaded again every time its note is opened. The note says why and keeps the recording; Retry still sends it.
 
 ## [1.0.127] - 2026-12-21
 

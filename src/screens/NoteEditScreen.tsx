@@ -90,7 +90,8 @@ import { currentLocalOwner } from '../utils/localOwner';
 import { isUnreadableNote } from '../utils/unreadableNote';
 import { beginTranscription, enqueuePendingTranscription, getPendingTranscriptions, getRestoredTranscripts, handOffTranscript, hasHandedOffTranscript, isRecordingLocked, markNoteOpen, markPendingTranscriptionFailed, markTranscriptRestored, removePendingTranscription, subscribeHandedOffTranscripts, tryLockRecording } from '../services/pendingTranscriptions';
 import { deliverTranscriptAfterLeaving, takeTranscriptForNote } from '../services/handedOffTranscripts';
-import { bodyHasTranscript, isBackgroundRetryable, isLimitOrAuthFailure, mayPostponeNoteRetry, pendingEntryAction, queuePollDelay, transcriptsToRestore } from '../utils/pendingRetryPlan';
+import { bodyHasTranscript, isBackgroundRetryable, isLimitOrAuthFailure, mayPostponeNoteRetry, pendingEntryAction, queuePollDelay, retriedOnNoteOpen, transcriptsToRestore } from '../utils/pendingRetryPlan';
+import { isAudioRejected } from '../utils/audioRejected';
 import { usePendingTranscriptions } from '../hooks/useRecordingStatus';
 import { initialRecordingFailure, noteRecordingStatuses, recordingFailureFor } from '../utils/recordingStatus';
 import { useSettledVisibility } from '../components/statusPill';
@@ -6852,6 +6853,8 @@ export const NoteEditScreen = () => {
                         limitOrAuth: isAuthOrQuotaError,
                         // Too long for the cloud: waits for the model, never sent again.
                         modelRequired: transcription.error === ON_DEVICE_MODEL_REQUIRED || transcription.error === AUDIO_TOO_LONG_FOR_CLOUD,
+                        // Not readable as audio (or empty, a format it does not take): only Retry sends it.
+                        rejected: !transportFailure && isAudioRejected(transcription),
                     })).catch(() => undefined);
                 }
                 if (yieldedToUser) {
@@ -8109,7 +8112,7 @@ export const NoteEditScreen = () => {
         setRecordingOutcomeStatus(targetRecording.id, 'Transcribing...');
         const endActiveTranscription = beginTranscription(targetRecording.id);
         const failureOwner = userId ? currentLocalOwner(userId) : null;
-        const rememberFailure = async (error?: string, httpStatus?: number, cloudOff = false, errorKind?: string) => {
+        const rememberFailure = async (error?: string, httpStatus?: number, cloudOff = false, errorKind?: string, rejected = false) => {
             if (!failureOwner) return;
             const networkError = isTranscriptionTransportFailure({ error, errorKind });
             await markPendingTranscriptionFailed(failureOwner, targetRecording.note_id, targetRecording.id, recordingFailureFor({
@@ -8118,6 +8121,8 @@ export const NoteEditScreen = () => {
                 networkError,
                 limitOrAuth: isLimitOrAuthFailure({ error, httpStatus }),
                 modelRequired: error === ON_DEVICE_MODEL_REQUIRED || error === AUDIO_TOO_LONG_FOR_CLOUD,
+                // The server refused the audio itself: opening the note does not send it again.
+                rejected: rejected && !networkError,
             })).catch(() => undefined);
         };
         let sourceUri: string | undefined;
@@ -8155,7 +8160,9 @@ export const NoteEditScreen = () => {
                         .catch((error) => console.warn('[Meeting] Partial text not added', error));
                 }
                 const cloudOff = isCloudOff(transcription);
-                await rememberFailure(transcription.error, transcription.httpStatus, cloudOff, transcription.errorKind);
+                // A meeting's parts fail one by one (one refused part is no reason to stop
+                // retrying the rest): only a single recording is marked as refused.
+                await rememberFailure(transcription.error, transcription.httpStatus, cloudOff, transcription.errorKind, !options.segments?.length && isAudioRejected(transcription));
                 if (cloudOff) {
                     // Cloud AI is off in Settings: kept as audio only, the note says
                     // what can still be done. Never "Error".
@@ -8407,6 +8414,12 @@ export const NoteEditScreen = () => {
                 // the cloud): on the phone once its file is there, else nothing is sent.
                 const modelRoute = job.failure === 'model' && !recording.transcription?.trim() && !job.transcript && !hasHandedOffTranscript(job.recordingId);
                 if (modelRoute && !(await isLocalSpeechModelDownloaded())) continue;
+                // The server refused its audio (the same answer every time): only Retry sends it.
+                if (!retriedOnNoteOpen({
+                    failure: job.failure,
+                    recordingHasText: !!recording.transcription?.trim(),
+                    transcriptKept: !!job.transcript || hasHandedOffTranscript(job.recordingId),
+                })) continue;
                 // A crash after saving the transcript must not insert or bill it twice;
                 // a transcript kept for the note (it was left before the words went in)
                 // still goes in, also when the recording holds the words too.
@@ -8898,7 +8911,10 @@ export const NoteEditScreen = () => {
         icon: ({ waitingNetwork: 'cloud-off', failed: 'error-outline', needsModel: 'smartphone', awaitingNote: 'notes', audioOnly: 'mic-none', queued: 'schedule' } as const)[pendingBannerStatus],
         text: {
             waitingNetwork: t('recordingStatus.note.waitingNetwork', 'Waiting for network. The recording is saved on this phone; its text will appear once you’re online.'),
-            failed: t('recordingStatus.note.failed', 'Couldn’t transcribe. The recording is saved on this phone; nothing is lost.'),
+            failed: bannerJob?.failure === 'rejected'
+                // Refused for its audio: not tried again on its own, so said why.
+                ? t('recordingStatus.note.rejected', 'Couldn’t transcribe: this file can’t be read as audio. The recording is kept on this phone; it isn’t sent again unless you tap Retry.')
+                : t('recordingStatus.note.failed', 'Couldn’t transcribe. The recording is saved on this phone; nothing is lost.'),
             needsModel: isProtected
                 ? t('recordingStatus.note.needsModel', 'The recording is saved. This note is transcribed only on this phone: download the speech model to get its text.')
                 // Not protected: only a file too long for the cloud waits for the model.
