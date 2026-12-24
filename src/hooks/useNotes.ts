@@ -47,6 +47,7 @@ import { noteWritten } from '../services/noteActivity';
 import { createKeyedQueue, updateFromLatest } from '../utils/noteWriteQueue';
 import { waitForLaunchKey } from '../utils/launchKeyGate';
 import { afterFirstScreen } from '../utils/firstScreen';
+import { startupMark } from '../utils/startupTrace';
 
 /** Longest the first read of the notes waits for the key kept on this device. */
 const LAUNCH_KEY_WAIT_MS = 2500;
@@ -126,6 +127,7 @@ export const useNotes = () => {
     // What the list on screen was read from: an unchanged database needs no
     // new read (localReadReuse.ts).
     const lastReadStateRef = useRef<LocalReadState | null>(null);
+    const cancelReminderCheckRef = useRef<(() => void) | null>(null);
 
     const markHydrated = useCallback(() => {
         if (hydratedRef.current) return;
@@ -170,7 +172,7 @@ export const useNotes = () => {
 
     // Initialize DB on mount
     useEffect(() => {
-        initDatabase().catch(err => console.error('[useNotes] Failed to init DB:', err));
+        initDatabase().then(() => startupMark('db_open')).catch(err => console.error('[useNotes] Failed to init DB:', err));
     }, []);
 
     useEffect(() => {
@@ -200,17 +202,6 @@ export const useNotes = () => {
         return !note.is_protected || getCryptoMode() === 'e2ee';
     }, [normalizeStorageScope]);
 
-    const isEmptyNote = useCallback(
-        (note: Partial<Note>) => {
-            const plainTitle = (note.title || '').trim();
-            const hasContent = hasMeaningfulRichContent(note.content || '');
-            const hasAudio = !!note.has_audio || !!note.audio_file_path;
-            const hasImprovements = note.improvements && note.improvements.length > 0;
-            return !plainTitle && !hasContent && !hasAudio && !hasImprovements;
-        },
-        [],
-    );
-
     const filterAndCleanupNotes = useCallback(
         async (source: Note[]) => {
             const main: Note[] = [];
@@ -229,10 +220,9 @@ export const useNotes = () => {
                     privacy,
                 };
 
-                if (isEmptyNote(note)) {
-                    // Do not automatically delete empty notes here as it can lead to data loss during sync/encryption transitions.
-                    // Just skip them in the main list if desired, but for now we keep them to be safe.
-                }
+                // Empty notes stay in the list: removing them here can lose data
+                // during sync/encryption transitions. (Not checked either: that
+                // parsed the text of every note on every read.)
 
                 // Hidden mode is reserved; keep it out of default list.
                 if (privacy === 'hidden') {
@@ -242,7 +232,7 @@ export const useNotes = () => {
             }
             return main;
         },
-        [isEmptyNote, normalizePrivacy, normalizeStorageScope, userId],
+        [normalizePrivacy, normalizeStorageScope],
     );
 
     const buildLocalNote = useCallback(
@@ -416,7 +406,12 @@ export const useNotes = () => {
         lastReadKeyRef.current = readState.key as Uint8Array | null;
         const localNotes = await getNotesLocal(userId);
         // A reminder ends with its task: deleted note, ticked or removed checkbox.
-        void reconcileReminders(userId, reminderNoteStates(localNotes)).catch(() => undefined);
+        // At launch once the list is on screen (it reads the reminders' storage and
+        // the text of their notes); the latest read is the one checked.
+        cancelReminderCheckRef.current?.();
+        cancelReminderCheckRef.current = afterFirstScreen(() => {
+            void reconcileReminders(userId, reminderNoteStates(localNotes)).catch(() => undefined);
+        });
         // Unchanged notes keep their objects: their cards are not drawn again.
         const visibleMain = reuseUnchangedNotes(allNotesRef.current, await filterAndCleanupNotes(localNotes));
         // Reads overlap (key restored, sync finished): an older read must not
@@ -502,6 +497,7 @@ export const useNotes = () => {
                     waitForLaunchKey(userId, LAUNCH_KEY_WAIT_MS),
                 ]);
                 if (cancelled) return;
+                startupMark('read_gate_open');
             }
             firstReadPendingRef.current = false;
             await refreshFromLocal();

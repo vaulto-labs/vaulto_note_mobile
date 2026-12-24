@@ -1,15 +1,7 @@
-// First: starts the launch clock (startupTrace) before the other modules load.
-// Metro inlines requires (metro.config.js): a named import loads its module at
-// first use. The bare imports below stay eager, in this order: the clock, the
-// native gesture/animation setup, and the reads the first screen waits for
-// (texts, theme, home-screen settings), started before the rest is loaded.
-import './src/utils/startupTrace';
-import 'react-native-gesture-handler';
-import 'react-native-reanimated';
-import './src/i18n';
-import './src/theme/ThemeContext';
-import './src/utils/launchPrefs';
-import './src/utils/screenReader';
+// First: the launch clock, the native setup and the reads the first screen waits
+// for. Nothing else is imported bare here: Metro inlines requires (metro.config.js),
+// and a bare import next to a named one of the same module is not eager.
+import './src/launchSetup';
 import { startupMark } from './src/utils/startupTrace';
 import { i18nReady } from './src/i18n';
 import React, { useEffect, useRef, useState } from 'react';
@@ -194,6 +186,9 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
         </View>
     );
 };
+
+// The app's code is loaded: before it is work of the bundle and the native setup.
+startupMark('app_loaded');
 
 export default function App() {
     return (

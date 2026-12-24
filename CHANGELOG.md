@@ -7,6 +7,7 @@
 - "Text and audio": playback speed 1×, 1.25×, 1.5× or 2× (remembered on this phone) and buttons for 10 seconds back and forward.
 
 ### Changed
+- Less work at launch: notes are not read and decrypted a second time once the server confirms the encryption key, and the reminder and day-summary upkeep waits until the list is on screen.
 - Without an account, the AI buttons say that signing in is free and offer it at once, or AI on this device, instead of ending in an error. The evening summary of the day is set only when it can be written, and a meeting recorded before signing in gets its notes after the sign-in.
 - When the server is briefly unavailable, a recording gets one more quick cloud try before the phone's speech model takes over or it waits for a background retry. It is not charged twice.
 
