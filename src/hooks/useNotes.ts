@@ -17,6 +17,7 @@ import {
     saveVoiceRecordingLocal,
     noteHasVoiceRecordings,
     getNoteAudioMark,
+    updateSyncStateLocal,
     sanitizeLocalImprovementLabels,
     repairUnlinkedNoteAudio,
     saveTrashEntry,
@@ -728,6 +729,54 @@ export const useNotes = () => {
     };
 
     /**
+     * Changes a note's marks (pinned, protected, where it is stored, its dates)
+     * in its write queue. Only those columns are written: saving the whole note
+     * from the list's copy put its text back over newer words (a transcript
+     * just inserted, a sync). `change` gets the note as saved right now.
+     */
+    const writeNoteMarks = async (
+        id: string,
+        change: (existing: Note) => Omit<Parameters<typeof updateSyncStateLocal>[3], 'version' | 'deleted' | 'updated_at' | 'synced'> & { dirty: boolean },
+    ): Promise<{ dirty: boolean }> => {
+        if (!userId) throw new Error('No user');
+        const owner = userId;
+        return noteWrites.enqueue(id, async () => {
+            const existing = await readNoteForWrite(id);
+            if (!existing) throw new Error('Note not found');
+            const marks = change(existing);
+            let stored = false;
+            try {
+                stored = await updateSyncStateLocal(owner, 'notes', id, { ...marks, updated_at: new Date().toISOString(), synced: 0 });
+            } catch (error) {
+                throw new LocalSaveError(error);
+            }
+            if (!stored) throw new Error('Note not found');
+            return { dirty: marks.dirty };
+        });
+    };
+
+    const setNotePinned = (id: string, pinned: boolean) => writeNoteMarks(id, (existing) => ({
+        is_pinned: pinned,
+        dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
+    }));
+
+    /**
+     * The note of a version that was just written: it goes up with the next
+     * sync, and `contentChanged` moves its place in the list. The version is
+     * stored already, so a failure here is not the caller's.
+     */
+    const touchNoteOfVersion = async (noteId: string, contentChanged: boolean) => {
+        try {
+            await writeNoteMarks(noteId, (existing) => ({
+                ...(contentChanged ? { content_updated_at: new Date().toISOString() } : {}),
+                dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
+            }));
+        } catch (error) {
+            console.warn('[useNotes] Could not update the note of a version', error);
+        }
+    };
+
+    /**
      * Inside the note's write queue only (it does not queue itself): saves the
      * update, without reloading the list or scheduling a sync (afterNoteWrite).
      * `base`: the copy the updates were built from (updateNoteWith); otherwise the one in memory.
@@ -1081,22 +1130,8 @@ export const useNotes = () => {
 
             if (!improvement) throw new Error('Failed to build local improvement');
 
-            // Always base parent update on the freshest DB state to avoid clobbering
-            // fields like title during concurrent note/improvement updates.
-            const refreshedParent = await getNoteById(userId, noteId);
-            const parentBase = refreshedParent || note;
-
-            const parentNow = new Date().toISOString();
-            const parentUpdate: Note = {
-                ...parentBase,
-                encrypted_content: parentBase.encrypted_content || '', // Fallback to avoid constraint viol
-                updated_at: parentNow,
-                // A new version is new text in the note.
-                content_updated_at: parentNow,
-                synced: 0,
-                dirty: shouldSyncNote(parentBase) || !!parentBase.pending_server_delete,
-            };
-            await saveNoteLocal(userId, parentUpdate);
+            // A new version is new text in the note.
+            await touchNoteOfVersion(noteId, true);
 
             await refreshFromLocal();
             syncService.scheduleAutoSync();
@@ -1119,85 +1154,74 @@ export const useNotes = () => {
                 updates: { ...updates, content: updates.content ? '<hidden>' : undefined }
             });
 
-            let note = notesRef.current.find(n => n.id === noteId);
-            if (!note) {
-                const dbNote = await getNoteById(userId, noteId);
-                if (dbNote) note = dbNote;
-            }
+            // In the note's write queue, on the version as saved right now: the
+            // list's copy may hold older text, and a rename or delete saves it all.
+            const { updated, versionTextChanged } = await noteWrites.enqueue(noteId, async () => {
+                const note = (await getNoteById(userId, noteId)) || notesRef.current.find(n => n.id === noteId);
 
-            if (!note) {
-                console.error('[useNotes] Parent note not found:', noteId);
-                throw new Error('Note not found');
-            }
+                if (!note) {
+                    console.error('[useNotes] Parent note not found:', noteId);
+                    throw new Error('Note not found');
+                }
 
-            console.log('[useNotes] Parent note found, improvements count:', note.improvements?.length || 0);
+                console.log('[useNotes] Parent note found, improvements count:', note.improvements?.length || 0);
 
-            const improvement = note.improvements?.find(imp => imp.id === improvementId);
-            if (!improvement) {
-                console.error('[useNotes] Improvement not found:', {
-                    improvementId,
-                    availableImprovements: note.improvements?.map(i => ({ id: i.id, label: i.label }))
+                const improvement = note.improvements?.find(imp => imp.id === improvementId);
+                if (!improvement) {
+                    console.error('[useNotes] Improvement not found:', {
+                        improvementId,
+                        availableImprovements: note.improvements?.map(i => ({ id: i.id, label: i.label }))
+                    });
+                    throw new Error('Improvement not found');
+                }
+
+                console.log('[useNotes] Found improvement to update:', {
+                    id: improvement.id,
+                    currentLabel: improvement.label,
+                    newLabel: updates.label,
+                    newOptionId: updates.optionId
                 });
-                throw new Error('Improvement not found');
-            }
 
-            console.log('[useNotes] Found improvement to update:', {
-                id: improvement.id,
-                currentLabel: improvement.label,
-                newLabel: updates.label,
-                newOptionId: updates.optionId
+                let encryptedContent = improvement.encrypted_content;
+                let plainContent = improvement.content ?? '';
+                if (typeof updates.content === 'string') {
+                    encryptedContent = await encrypt(updates.content);
+                    plainContent = updates.content;
+                }
+
+                let encryptedTitle = improvement.encrypted_title;
+                if (typeof updates.title === 'string') {
+                    encryptedTitle = await encrypt(updates.title);
+                } else if (updates.title === null) {
+                    // If it were nullable
+                }
+
+                const updated: NoteImprovement = {
+                    ...improvement,
+                    note_id: noteId, // Ensure parent ID is preserved
+                    encrypted_content: encryptedContent,
+                    encrypted_title: encryptedTitle,
+                    title: typeof updates.title === 'string' ? updates.title : improvement.title,
+                    content: plainContent,
+                    label: sanitizeStepLabel(updates.label ?? improvement.label, updates.optionId ?? improvement.option_id),
+                    option_id: updates.optionId ?? improvement.option_id,
+                    deleted: updates.deleted ?? improvement.deleted ?? false,
+                    updated_at: new Date().toISOString(),
+                    synced: 0,
+                    dirty: shouldSyncNote(note) && !note.pending_server_delete,
+                };
+
+                await storeImprovement(userId, updated);
+
+                // Editing a version's text or title is a content edit; renaming its
+                // step label or deleting it is not.
+                const versionTextChanged = !updated.deleted && (
+                    (updated.content ?? '') !== (improvement.content ?? '')
+                    || (updated.title ?? '') !== (improvement.title ?? '')
+                );
+                return { updated, versionTextChanged };
             });
-
-            let encryptedContent = improvement.encrypted_content;
-            let plainContent = improvement.content ?? '';
-            if (typeof updates.content === 'string') {
-                encryptedContent = await encrypt(updates.content);
-                plainContent = updates.content;
-            }
-
-            let encryptedTitle = improvement.encrypted_title;
-            if (typeof updates.title === 'string') {
-                encryptedTitle = await encrypt(updates.title);
-            } else if (updates.title === null) {
-                // If it were nullable
-            }
-
-            const updated: NoteImprovement = {
-                ...improvement,
-                note_id: noteId, // Ensure parent ID is preserved
-                encrypted_content: encryptedContent,
-                encrypted_title: encryptedTitle,
-                title: typeof updates.title === 'string' ? updates.title : improvement.title,
-                content: plainContent,
-                label: sanitizeStepLabel(updates.label ?? improvement.label, updates.optionId ?? improvement.option_id),
-                option_id: updates.optionId ?? improvement.option_id,
-                deleted: updates.deleted ?? improvement.deleted ?? false,
-                updated_at: new Date().toISOString(),
-                synced: 0,
-                dirty: shouldSyncNote(note) && !note.pending_server_delete,
-            };
-
-            await storeImprovement(userId, updated);
-
-            // Use freshest parent from DB to avoid overwriting recently changed title/content.
-            const refreshedParent = await getNoteById(userId, noteId);
-            const parentBase = refreshedParent || note;
-
-            // Editing a version's text or title is a content edit; renaming its
-            // step label or deleting it is not.
-            const versionTextChanged = !updated.deleted && (
-                (updated.content ?? '') !== (improvement.content ?? '')
-                || (updated.title ?? '') !== (improvement.title ?? '')
-            );
-            const parentNow = new Date().toISOString();
-            const parentUpdate: Note = {
-                ...parentBase,
-                updated_at: parentNow,
-                ...(versionTextChanged ? { content_updated_at: parentNow } : {}),
-                synced: 0,
-                dirty: shouldSyncNote(parentBase) || !!parentBase.pending_server_delete,
-            };
-            await saveNoteLocal(userId, parentUpdate);
+            await touchNoteOfVersion(noteId, versionTextChanged);
 
             await refreshFromLocal();
             syncService.scheduleAutoSync();
@@ -1241,17 +1265,7 @@ export const useNotes = () => {
         async (id: string) => {
             if (!userId) return;
             try {
-                const existing = notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
-                if (!existing) throw new Error('Note not found');
-
-                const updated: Note = {
-                    ...existing,
-                    is_pinned: true,
-                    updated_at: new Date().toISOString(),
-                    synced: 0,
-                    dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
-                };
-                await saveNoteLocal(userId, updated);
+                await setNotePinned(id, true);
                 await refreshFromLocal();
                 syncService.scheduleAutoSync();
             } catch (error) {
@@ -1266,17 +1280,7 @@ export const useNotes = () => {
         async (id: string) => {
             if (!userId) return;
             try {
-                const existing = notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
-                if (!existing) throw new Error('Note not found');
-
-                const updated: Note = {
-                    ...existing,
-                    is_pinned: false,
-                    updated_at: new Date().toISOString(),
-                    synced: 0,
-                    dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
-                };
-                await saveNoteLocal(userId, updated);
+                await setNotePinned(id, false);
                 await refreshFromLocal();
                 syncService.scheduleAutoSync();
             } catch (error) {
@@ -1292,17 +1296,7 @@ export const useNotes = () => {
             if (!userId) return;
             try {
                 for (const id of ids) {
-                    const existing = notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
-                    if (existing) {
-                        const updated: Note = {
-                            ...existing,
-                            is_pinned: true,
-                            updated_at: new Date().toISOString(),
-                            synced: 0,
-                            dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
-                        };
-                        await saveNoteLocal(userId, updated);
-                    }
+                    if (allNotesRef.current.some(n => n.id === id)) await setNotePinned(id, true);
                 }
                 await refreshFromLocal();
                 syncService.scheduleAutoSync();
@@ -1319,17 +1313,7 @@ export const useNotes = () => {
             if (!userId) return;
             try {
                 for (const id of ids) {
-                    const existing = notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
-                    if (existing) {
-                        const updated: Note = {
-                            ...existing,
-                            is_pinned: false,
-                            updated_at: new Date().toISOString(),
-                            synced: 0,
-                            dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
-                        };
-                        await saveNoteLocal(userId, updated);
-                    }
+                    if (allNotesRef.current.some(n => n.id === id)) await setNotePinned(id, false);
                 }
                 await refreshFromLocal();
                 syncService.scheduleAutoSync();
@@ -1345,22 +1329,8 @@ export const useNotes = () => {
         async (ids: string[]) => {
             if (!userId) return;
             try {
-                for (const id of ids) {
-                    const existing = notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
-                    if (existing) {
-                        const marked: Note = {
-                            ...existing,
-                            deleted: true,
-                            has_audio: false,
-                            audio_file_path: undefined,
-                            audio_duration: undefined,
-                            synced: 0,
-                            dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
-                            updated_at: new Date().toISOString(),
-                        };
-                        await moveToTrash(existing, () => storeNote(userId, marked));
-                    }
-                }
+                // Each from the note as saved right now, as a single delete.
+                for (const id of ids) await noteWrites.enqueue(id, () => deleteNoteNow(id));
                 await refreshFromLocal();
                 syncService.scheduleAutoSync();
             } catch (error) {
@@ -1374,37 +1344,16 @@ export const useNotes = () => {
     const updateNoteStorageScope = useCallback(
         async (id: string, storageScope: StorageScope) => {
             if (!userId) return;
-            // In the note's write queue, from the note as saved right now: a
-            // copy from memory could carry text older than a write that just
-            // left the queue (words the background put in) and save it back.
-            const updated = await noteWrites.enqueue(id, async () => {
-                const existing = await readNoteForWrite(id);
-                if (!existing) {
-                    throw new Error('Note not found');
-                }
-
-                const currentPrivacy = normalizePrivacy(existing.privacy);
+            const updated = await writeNoteMarks(id, (existing) => {
                 const nextScope = normalizeStorageScope(storageScope);
                 const wasSync = normalizeStorageScope(existing.storage_scope) === 'sync';
                 const hasServerVersion = (existing.synced === 1) || (existing.version ?? 0) > 0;
                 const pendingServerDelete = nextScope === 'local_only' && wasSync && hasServerVersion;
-                const nextDirty = shouldSyncNote({
+                return {
                     storage_scope: nextScope,
-                    privacy: currentPrivacy,
-                }) || pendingServerDelete;
-
-                const updated: Note = {
-                    ...existing,
-                    storage_scope: nextScope,
-                    privacy: currentPrivacy,
                     pending_server_delete: pendingServerDelete,
-                    updated_at: new Date().toISOString(),
-                    synced: 0,
-                    dirty: nextDirty,
+                    dirty: shouldSyncNote({ storage_scope: nextScope }) || pendingServerDelete,
                 };
-
-                await saveNoteLocal(userId, updated);
-                return updated;
             });
             await afterNoteWrite(!!updated.dirty);
         },
@@ -1420,14 +1369,7 @@ export const useNotes = () => {
     const updateNoteProtection = useCallback(
         async (id: string, next: { isProtected: boolean; sync: boolean }) => {
             if (!userId) return;
-            // In the note's write queue, from the note as saved right now: a
-            // copy from memory could carry text older than a write that just
-            // left the queue (words the background put in) and save it back.
-            const updated = await noteWrites.enqueue(id, async () => {
-                const existing = await readNoteForWrite(id);
-                if (!existing) {
-                    throw new Error('Note not found');
-                }
+            const updated = await writeNoteMarks(id, (existing) => {
                 const candidate: Note = {
                     ...existing,
                     is_protected: next.isProtected,
@@ -1437,19 +1379,13 @@ export const useNotes = () => {
                 const willSync = shouldSyncNote(candidate);
                 const hasServerVersion = (existing.synced === 1) || (existing.version ?? 0) > 0;
                 const pendingServerDelete = wasSyncable && !willSync && hasServerVersion;
-
-                const saved: Note = {
-                    ...candidate,
-                    privacy: normalizePrivacy(existing.privacy),
+                return {
+                    is_protected: next.isProtected,
+                    storage_scope: candidate.storage_scope,
                     // Turning sync back on cancels a server delete that has not gone out yet.
                     pending_server_delete: willSync ? false : (pendingServerDelete || !!existing.pending_server_delete),
-                    updated_at: new Date().toISOString(),
-                    synced: 0,
                     dirty: willSync || pendingServerDelete,
                 };
-
-                await saveNoteLocal(userId, saved);
-                return saved;
             });
             await afterNoteWrite(!!updated.dirty);
         },
@@ -1459,62 +1395,21 @@ export const useNotes = () => {
     const updateNotePrivacy = useCallback(
         async (id: string, privacy: NotePrivacy) => {
             if (!userId) return;
-            // In the note's write queue, from the note as saved right now: a
-            // copy from memory could carry text older than a write that just
-            // left the queue (words the background put in) and save it back.
-            const updated = await noteWrites.enqueue(id, async () => {
-                const existing = await readNoteForWrite(id);
-                if (!existing) {
-                    throw new Error('Note not found');
-                }
-
-                const nextPrivacy = normalizePrivacy(privacy);
-                const currentScope = normalizeStorageScope(existing.storage_scope);
-                const nextScope: StorageScope = currentScope;
-                const hasServerVersion = (existing.synced === 1) || (existing.version ?? 0) > 0;
-                const pendingServerDelete = nextScope === 'local_only' && currentScope === 'sync' && hasServerVersion;
-
-                const nextDirty = shouldSyncNote({
-                    storage_scope: nextScope,
-                    privacy: nextPrivacy,
-                }) || pendingServerDelete;
-
-                const saved: Note = {
-                    ...existing,
-                    storage_scope: nextScope,
-                    privacy: nextPrivacy,
-                    pending_server_delete: pendingServerDelete,
-                    updated_at: new Date().toISOString(),
-                    synced: 0,
-                    dirty: nextDirty,
+            let versionIds: string[] = [];
+            const updated = await writeNoteMarks(id, (existing) => {
+                versionIds = (existing.improvements ?? []).map((imp) => imp.id);
+                return {
+                    privacy: normalizePrivacy(privacy),
+                    pending_server_delete: false,
+                    dirty: shouldSyncNote({ storage_scope: existing.storage_scope }),
                 };
-                await saveNoteLocal(userId, saved);
-
-                if (existing.improvements?.length) {
-                    for (const imp of existing.improvements) {
-                        await saveImprovementLocal(userId, {
-                            id: imp.id,
-                            note_id: existing.id,
-                            encrypted_content: imp.encrypted_content,
-                            encrypted_title: imp.encrypted_title,
-                            content_nonce: imp.content_nonce,
-                            label: imp.label,
-                            option_id: imp.option_id,
-                            created_at: imp.created_at,
-                            updated_at: new Date().toISOString(),
-                            synced: 0,
-                            dirty: nextDirty,
-                            deleted: imp.deleted ?? false,
-                            version: imp.version ?? 0,
-                            is_active: imp.is_active ?? false,
-                            storage_scope: nextScope,
-                            privacy: nextPrivacy,
-                            pending_server_delete: pendingServerDelete,
-                        } as any);
-                    }
-                }
-                return saved;
             });
+            // The versions go up with it; their texts are not written either.
+            for (const versionId of versionIds) {
+                await updateSyncStateLocal(userId, 'note_improvements', versionId, {
+                    dirty: updated.dirty, synced: 0, updated_at: new Date().toISOString(),
+                });
+            }
             await afterNoteWrite(!!updated.dirty);
         },
         [normalizePrivacy, normalizeStorageScope, refreshFromLocal, shouldSyncNote, userId]

@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { currentLocalOwner, localOwnerAliases } from '../utils/localOwner';
 import * as SQLite from 'expo-sqlite';
-import { Note, NoteImprovement, VoiceRecording } from '../api/notes';
+import { Note, NoteImprovement, NotePrivacy, StorageScope, VoiceRecording } from '../api/notes';
 import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext } from '../crypto/encryption';
 // Bare: installs the native batch decryption before the first read (Android).
 import '../crypto/nativeTextGcm';
@@ -912,8 +912,9 @@ export const getSyncStampLocal = async (
 };
 
 /**
- * Writes only sync bookkeeping (version, flags, the retry timestamp) and never
- * the text, so a sync pass cannot put back an older copy of a row it read
+ * Writes only sync bookkeeping (version, flags, the retry timestamp) and a
+ * note's marks (pinned, protected, scope), never the text or the audio, so
+ * neither a sync pass nor a pin can put back an older copy of a row read
  * before a local edit. With expectedUpdatedAt the write is a compare-and-set:
  * it applies only if no local edit landed since that stamp was read.
  * Returns whether a row was updated.
@@ -929,6 +930,12 @@ export const updateSyncStateLocal = async (
         synced?: number;
         deleted?: boolean;
         pending_server_delete?: boolean;
+        // Notes only: the marks a person sets beside the text.
+        is_pinned?: boolean;
+        is_protected?: boolean;
+        storage_scope?: StorageScope;
+        privacy?: NotePrivacy;
+        content_updated_at?: string;
     },
     expectedUpdatedAt?: string | null,
 ): Promise<boolean> => {
@@ -959,6 +966,13 @@ export const updateSyncStateLocal = async (
     if (state.pending_server_delete !== undefined && table === 'notes') {
         assignments.push('pending_server_delete = ?');
         params.push(state.pending_server_delete ? 1 : 0);
+    }
+    if (table === 'notes') {
+        if (state.is_pinned !== undefined) { assignments.push('is_pinned = ?'); params.push(state.is_pinned ? 1 : 0); }
+        if (state.is_protected !== undefined) { assignments.push('is_protected = ?'); params.push(state.is_protected ? 1 : 0); }
+        if (state.storage_scope !== undefined) { assignments.push('storage_scope = ?'); params.push(state.storage_scope); }
+        if (state.privacy !== undefined) { assignments.push('privacy = ?'); params.push(state.privacy); }
+        if (state.content_updated_at !== undefined) { assignments.push('content_updated_at = ?'); params.push(state.content_updated_at); }
     }
     if (assignments.length === 0) return false;
     let where = 'id = ? AND user_id = ?';

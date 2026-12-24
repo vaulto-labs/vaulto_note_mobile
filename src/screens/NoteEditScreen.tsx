@@ -1934,14 +1934,26 @@ export const NoteEditScreen = () => {
 
     // After the protection change the local note is re-read; mirror it now so the
     // menu and the AI gates do not wait for that round trip.
-    const applyProtection = useCallback(async (next: { isProtected: boolean; sync: boolean }) => {
+    // Not stored: the menu goes back to what the note really is, and says so.
+    const applyProtection = useCallback(async (next: { isProtected: boolean; sync: boolean }): Promise<boolean> => {
+        const before = { isProtected: isProtectedRef.current, scope: storageScope };
         setIsProtected(next.isProtected);
         isProtectedRef.current = next.isProtected;
         setStorageScope(next.sync ? 'sync' : 'local_only');
         if (localNoteId) {
-            await updateNoteProtection(localNoteId, next);
+            try {
+                await updateNoteProtection(localNoteId, next);
+            } catch (error) {
+                console.error('Failed to change the protection of a note', error);
+                setIsProtected(before.isProtected);
+                isProtectedRef.current = before.isProtected;
+                setStorageScope(before.scope);
+                appAlert(t('edit.saveFailed.title', 'Not saved'), getErrorMessage(error, ''));
+                return false;
+            }
         }
-    }, [localNoteId, updateNoteProtection]);
+        return true;
+    }, [localNoteId, storageScope, t, updateNoteProtection]);
 
     const confirm = useCallback((title: string, message: string, action: string, destructive = false) =>
         new Promise<boolean>((resolve) => {
@@ -1984,7 +1996,7 @@ export const NoteEditScreen = () => {
             if (ok) await applyProtection({ isProtected: true, sync: false });
             return;
         }
-        await applyProtection({ isProtected: true, sync: true });
+        if (!(await applyProtection({ isProtected: true, sync: true }))) return;
         if (!accountEncrypted) {
             appAlert(
                 t('edit.protected.syncWaitsTitle', 'Sync waits for encryption'),
