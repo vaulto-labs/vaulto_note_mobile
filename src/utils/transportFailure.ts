@@ -70,3 +70,59 @@ export const isServerUnavailable = (result: { error?: unknown; errorKind?: strin
     if (status !== undefined) return UNAVAILABLE_STATUSES.has(status);
     return UNAVAILABLE_TEXT.test(text);
 };
+
+/**
+ * One quick second try of a Vaulto cloud transcription, before a ready model on
+ * the phone takes over or the recording waits for the background queue. A
+ * gateway restart answers 502/503/504 (or drops the connection) for 1–3 s; the
+ * phone's tiny/base model would spend minutes and battery on a long recording
+ * and write it worse.
+ */
+export const CLOUD_RETRY_PAUSE_MS = 2500;
+/** The longest pause, whatever Retry-After asks for: the person is waiting. */
+export const CLOUD_RETRY_MAX_PAUSE_MS = 5000;
+/**
+ * A failure that came back this fast is retried whatever the size: nothing (or
+ * little) was uploaded, e.g. a refused connection or a provider check that failed.
+ */
+export const CLOUD_RETRY_FAST_FAILURE_MS = 5000;
+/**
+ * Up to this size the file goes again even after a slow failure. nginx buffers
+ * the whole body before it asks the gateway, so its 502 comes after the full
+ * upload and a second try costs another one. 10 MB is ~20 min at the 64 kbit/s
+ * we record: on mobile data 10–60 s, still far less than the phone's model on
+ * such a recording; anything larger is a meeting-sized upload that is not
+ * repeated on a guess.
+ */
+export const CLOUD_RETRY_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Retry-After in milliseconds (delay-seconds or an HTTP date), if readable. */
+export const retryAfterMs = (header: string | null | undefined, now = Date.now()): number | undefined => {
+    const value = header?.trim();
+    if (!value) return undefined;
+    if (/^\d+$/.test(value)) return Number(value) * 1000;
+    const at = Date.parse(value);
+    return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
+};
+
+/**
+ * The pause before the one second try, or null for none. `transient`: the
+ * gateway was unavailable for a moment (502/503/504, its proxy's error page, a
+ * dropped connection, the provider check unreachable), never a timeout, a 500,
+ * refused audio, a limit or a 413.
+ */
+export const cloudRetryPause = (attempt: {
+    transient: boolean;
+    sizeBytes: number;
+    elapsedMs: number;
+    retryAfter?: string | null;
+    now?: number;
+}): number | null => {
+    if (!attempt.transient) return null;
+    if (attempt.sizeBytes > CLOUD_RETRY_MAX_BYTES && attempt.elapsedMs >= CLOUD_RETRY_FAST_FAILURE_MS) return null;
+    const asked = retryAfterMs(attempt.retryAfter, attempt.now);
+    return Math.min(CLOUD_RETRY_MAX_PAUSE_MS, asked ?? CLOUD_RETRY_PAUSE_MS);
+};
+
+/** The pause itself (a seam for tests). */
+export const pauseBeforeCloudRetry = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

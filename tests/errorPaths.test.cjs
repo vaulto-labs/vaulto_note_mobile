@@ -817,6 +817,29 @@ test('"Could not verify the cloud AI provider" offline follows errorKind into th
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'insufficient_quota' }), false);
 });
 
+// --- a gateway restarting gets one quick second try (2026-12-24) -------------------
+
+const { cloudRetryPause, retryAfterMs, CLOUD_RETRY_MAX_BYTES } = require(`${build}/transportFailure.js`);
+
+test('a gateway unavailable for a moment is tried once more after a short pause', () => {
+    const small = { transient: true, sizeBytes: 2e6, elapsedMs: 40000 };
+    assert.equal(cloudRetryPause(small), 2500);
+    // Retry-After is respected, never past 5 s; a date works too.
+    assert.equal(cloudRetryPause({ ...small, retryAfter: '1' }), 1000);
+    assert.equal(cloudRetryPause({ ...small, retryAfter: '0' }), 0);
+    assert.equal(cloudRetryPause({ ...small, retryAfter: '120' }), 5000);
+    const now = Date.parse('2026-12-24T10:00:00Z');
+    assert.equal(cloudRetryPause({ ...small, retryAfter: 'Thu, 24 Dec 2026 10:00:03 GMT', now }), 3000);
+    assert.equal(retryAfterMs('soon'), undefined);
+    assert.equal(cloudRetryPause({ ...small, retryAfter: 'soon' }), 2500);
+    // A huge upload that failed slowly is not repeated on a guess; one that failed fast is.
+    const huge = CLOUD_RETRY_MAX_BYTES + 1;
+    assert.equal(cloudRetryPause({ transient: true, sizeBytes: huge, elapsedMs: 30000 }), null);
+    assert.equal(cloudRetryPause({ transient: true, sizeBytes: huge, elapsedMs: 800 }), 2500);
+    // A 500, refused audio, a limit, a 413, a timeout: not transient, no second try.
+    assert.equal(cloudRetryPause({ transient: false, sizeBytes: 100, elapsedMs: 10 }), null);
+});
+
 // --- "longer than the minutes left" is not "minutes used up" (2026-12-19) ---------
 
 const { limitDetailOfBody, recordingOverBalance } = require(`${build}/transcriptionLimit.js`);
