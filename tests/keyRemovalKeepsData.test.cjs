@@ -1538,6 +1538,8 @@ test('a version is left alone unless its note is certainly deleted, everywhere',
             await assert.rejects(a.encryption.resetEncryption(), undefined, name);
             assert.equal(p.server.improvements.get('dv1').content_ciphertext, text, name);
             assert.ok(!p.server.improvements.get('dv1').deleted, name);
+            // Not deleted and put back: not touched at all, unless something changed after the check.
+            assert.deepEqual(versionDeletionsSent(p), name.startsWith('another device') ? ['dv1'] : [], name);
             assert.equal(p.server.mode, 'e2ee', name);
             assert.equal(secretOf(p, 'master_key').length, 1, name);
         } finally { p.close(); }
