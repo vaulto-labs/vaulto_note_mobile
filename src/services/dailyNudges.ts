@@ -13,6 +13,7 @@ import {
 import { onNoteWritten } from './noteActivity';
 import { getEffectiveAIProvider, isLocalLLMReady } from './effectiveProvider';
 import { storage } from '../utils/storage';
+import { afterFirstScreen } from '../utils/firstScreen';
 import { appAlert } from '../components/AppAlert';
 import {
     NUDGE_EVENING,
@@ -391,9 +392,10 @@ const openedFromNudge = async (ids: Set<string>): Promise<boolean> => {
 export const useDailyNudgeUpkeep = (accountKey: string | null = null) => {
     // Signed in or out (a guest who signs in, an account that leaves): the
     // summary of the day is set, or taken back, for a note already made today.
-    useEffect(() => {
+    // At launch once the list is on screen: it asks the keystore and the AI settings.
+    useEffect(() => afterFirstScreen(() => {
         void serial(scheduleRecapForToday).catch(() => undefined);
-    }, [accountKey]);
+    }), [accountKey]);
     useEffect(() => {
         const refresh = () => {
             void serial(async () => {

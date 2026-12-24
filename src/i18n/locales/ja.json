@@ -846,6 +846,7 @@
     "playRecording": "録音を再生",
     "listenWithText": "テキストと一緒に聴く",
     "listenTip": "文をタップして再生",
+    "audioTooLargeToSync": "この録音は大きすぎて同期できません（{{size}} MB、上限 {{limit}} MB）。録音はこのスマートフォンに残り、メモのテキストは同期されます。",
     "saveFailed": {
       "title": "保存されていません",
       "message": "最新の変更を保存できませんでした。変更はまだここにあります。もう一度試すか、このままテキストをコピーしてください。",
@@ -873,7 +874,13 @@
       "image": "画像で送信…",
       "audio": "録音を送信…",
       "audioMissing": "この録音はまだこの端末にありません。一度開いてダウンロードしてから、もう一度お試しください。",
-      "audioFailed": "録音を準備できませんでした。"
+      "audioFailed": "録音を準備できませんでした。",
+      "audioPreparing": "録音を準備しています…",
+      "audioNoSpace": "この端末には録音を準備するための空き容量が足りません。空き容量を増やしてから、もう一度お試しください。",
+      "audioLocked": "この録音の鍵は現在利用できません。暗号化がロックされている場合は、設定でロックを解除してから、もう一度お試しください。",
+      "audioUnreadable": "録音を読み取れませんでした。ファイルが破損しているか、別の鍵で暗号化されています。",
+      "audioTooLarge": "この録音は大きすぎるため、この端末から送信できません。",
+      "audioSkippedCount": "送信されなかった録音：{{count}}。読み取れなかったか、大きすぎてこの端末から送信できません。"
     },
     "firstActions": {
       "findTasks": "タスクを探す",
@@ -1457,7 +1464,22 @@
     "vaultOriginal": "オリジナル",
     "vaultTranscript": "文字起こし",
     "vaultVersions": "その他のバージョン",
-    "vaultRecordings": "録音"
+    "vaultRecordings": "録音",
+    "exportAudioSkippedCount": "エクスポートに含まれなかった録音：{{count}}。このデバイスの Vaulto に残っています。",
+    "exportAudioSkippedNote": "「{{note}}」",
+    "exportAudioSkippedNoteCount": "「{{note}}」（録音：{{count}}）",
+    "exportAudioSkippedTooLarge": "大きすぎてこのデバイスではエクスポートできません",
+    "exportAudioSkippedTooLargeSize": "大きすぎてこのデバイスではエクスポートできません（{{size}}）",
+    "exportAudioSkippedUnreadable": "読み取れませんでした",
+    "exportAudioSkippedMore": "…ほか：{{count}}",
+    "exportNoSpace": "この端末にエクスポートするための空き容量が足りません。空き容量を増やすか、録音なしでエクスポートしてください。",
+    "importZipTooLarge": "「{{name}}」はこの端末でインポートするには大きすぎます。",
+    "importEntriesTooLarge": "大きすぎるファイルをスキップしました: {{count}}件。",
+    "importZipTruncated": "「{{name}}」は一部だけインポートされました。一度にインポートできる数より多くのメモが含まれています。",
+    "exportAudioSkippedNotOnDevice": "このデバイスにファイルがありません（未ダウンロードまたは消失）",
+    "exportAudioSkippedTotal": "エクスポートに含まれなかった録音: {{count}}。",
+    "importUnreadable": "「{{name}}」を読み取れませんでした。",
+    "importNotImported": "インポートされなかったメモまたはファイル: {{count}}。"
   },
   "notify": {
     "remindersChannel": "タスクのリマインダー",

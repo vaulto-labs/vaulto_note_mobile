@@ -90,6 +90,15 @@ export const splitFrontMatter = (text: string): { data: Record<string, string>; 
 // ---------------------------------------------------------------------------
 // File names
 
+/**
+ * `value` cut to `max` UTF-16 units with no half of an emoji left (at the cut
+ * or already in the text): encodeURI throws on one, and a single such title
+ * failed the whole export.
+ */
+export const cutFileText = (value: string, max: number): string => value
+    .slice(0, max)
+    .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '');
+
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
 
 /**
@@ -97,11 +106,10 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
  * Windows or Obsidian links refuse. Attachments are named from it too.
  */
 export const vaultFileStem = (title: string, fallback = 'Untitled'): string => {
-    let base = (title || '')
+    let base = cutFileText((title || '')
         .replace(/[\\/:*?"<>|#^[\]\u0000-\u001f\u007f]+/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 80)
+        .trim(), 80)
         .replace(/^[. ]+/, '')
         .replace(/[. ]+$/, '');
     if (!base) base = fallback;
@@ -209,7 +217,8 @@ export const rewriteVaultLinks = (markdown: string, links: VaultLinks): { markdo
         return [line];
     });
     const text = lines.join('\n')
-        .replace(/!\[audio\]\(([^)]*)\)/gi, (_match, path: string) => {
+        // A stored file name may hold balanced brackets ("Audio (1).opus").
+        .replace(/!\[audio\]\(((?:[^()\n]|\([^()\n]*\))*)\)/gi, (_match, path: string) => {
             const target = path.trim() ? lookupAudio(links, path) : undefined;
             if (target) {
                 linkedAudio.push(path.trim());

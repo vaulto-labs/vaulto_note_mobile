@@ -71,8 +71,11 @@ function audioStore({ native = null } = {}) {
     'react-native': { Platform: { OS: 'android' }, NativeModules: {} },
     '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
     '../utils/audioFormat': format,
+    './syncSelection': load('src/services/syncSelection.ts'),
     '../utils/recordingClock': load('src/utils/recordingClock.ts'),
     '../utils/recordingRecovery': load('src/utils/recordingRecovery.ts'),
+    './exportTemp': { clearExportTemp: async () => undefined },
+    './audioShareFiles': { sweepSharedAudio: async () => 0 },
     './recordingJournal': {
       loadRecoveryState: async () => ({ sessions: [], handled: {}, joins: {} }),
       noteRecordingHandled: async () => {},

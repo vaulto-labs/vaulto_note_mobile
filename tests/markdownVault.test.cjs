@@ -141,3 +141,14 @@ test('attachment names are one safe path segment, whatever the title', () => {
     assert.strictEqual(v.vaultFileStem('Call 2026/12/23: plan'), 'Call 2026 12 23 plan');
     assert.strictEqual(v.vaultFileStem('..'), 'Untitled');
 });
+
+test('a title cut in the middle of an emoji still gives a name a link can be made of', () => {
+    const stem = v.vaultFileStem(`${'x'.repeat(79)}🎙️`);
+    assert.strictEqual(stem, 'x'.repeat(79));
+    assert.doesNotThrow(() => v.vaultLinkPath(`attachments/${stem}.m4a`));
+});
+
+test('a stored recording with brackets in its name is linked whole', () => {
+    const audio = new Map([['/d/Audio (1).opus', 'attachments/Call.ogg']]);
+    assert.strictEqual(v.rewriteVaultLinks('![audio](/d/Audio (1).opus)', { audio }).markdown, '![Recording](attachments/Call.ogg)');
+});

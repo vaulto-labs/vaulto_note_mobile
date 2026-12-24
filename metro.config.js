@@ -5,7 +5,8 @@
 //
 // Modules whose import does something by itself (registers a listener, a
 // handler or a polyfill) must be imported bare (`import './x'`), which stays
-// eager: see the top of App.tsx and RootNavigator.tsx.
+// eager unless the same file also imports names from that module (the two are
+// folded into one inlined require): see src/launchSetup.ts.
 const { getDefaultConfig } = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);

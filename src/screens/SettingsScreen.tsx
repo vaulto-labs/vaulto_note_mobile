@@ -85,7 +85,7 @@ import { isWeeklyDigestEnabled, setWeeklyDigestEnabled } from '../services/notif
 import { disableDailyNudge, enableDailyNudge, formatClockTime, getDailyNudgeSettings, pickDailyNudgeTime, setDayRecapEnabled, type DailyNudgeSettings } from '../services/dailyNudges';
 import { NUDGE_EVENING, type ClockTime } from '../utils/dailyNudges';
 import { exportNotesAsVault, exportNotesAsZip, pickNotesToImport, planNotesAudio, planNotesExport } from '../services/notesTransfer';
-import { exportChoice, formatApproxSize } from '../utils/noteTransferFormat';
+import { exportChoice, formatApproxSize, formatImportProblems, formatSkippedRecordings, isNoSpaceError, skippedRecordingsNotice } from '../utils/noteTransferFormat';
 import { appAlert } from '../components/AppAlert';
 
 const formatSubscriptionDate = (isoDate: string | null) => {
@@ -411,15 +411,31 @@ export const SettingsScreen = () => {
         }
     };
 
+    /**
+     * After an export: what it could not include (recordings that could not be
+     * read on this device), so a ZIP kept as a backup is never silently short.
+     */
+    const reportExportResult = (title: string, result: { skippedAudio?: Parameters<typeof skippedRecordingsNotice>[0] }, nothing: boolean) => {
+        const notice = skippedRecordingsNotice(result.skippedAudio);
+        const lines = [
+            ...(nothing ? [t('data.exportNothing', 'There are no notes to export.')] : []),
+            ...(notice ? [formatSkippedRecordings(notice, (key, fallback, values) => t(key, fallback, values) as string)] : []),
+        ];
+        if (lines.length > 0) appAlert(title, lines.join('\n\n'));
+    };
+
+    /** A failed export in words: a full disk says so (and how to get round it), not "could not be read". */
+    const exportErrorMessage = (error: unknown): string => (isNoSpaceError(error)
+        ? t('data.exportNoSpace', 'Not enough free space on this phone for the export. Free up some space, or export without recordings.')
+        : getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
+
     const runExport = async (includeAudio = false) => {
         setTransferBusy('export');
         try {
             const result = await exportNotesAsZip(getAllNotes(), { includeAudio, userId: userId ?? user?.id ?? null });
-            if (result.exported === 0 && !result.audioFiles && !result.drawings) {
-                appAlert(t('data.exportTitle', 'Export notes'), t('data.exportNothing', 'There are no notes to export.'));
-            }
+            reportExportResult(t('data.exportTitle', 'Export notes'), result, result.exported === 0 && !result.audioFiles && !result.drawings);
         } catch (error) {
-            appAlert(t('data.exportTitle', 'Export notes'), getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
+            appAlert(t('data.exportTitle', 'Export notes'), exportErrorMessage(error));
         } finally {
             setTransferBusy(null);
         }
@@ -431,7 +447,7 @@ export const SettingsScreen = () => {
         const notes = getAllNotes();
         // Recordings are opt-in: they make the ZIP much larger.
         setTransferBusy('export');
-        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, noteIds: [] as string[] }));
+        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, missing: 0, noteIds: [] as string[] }));
         setTransferBusy(null);
         const plan = planNotesExport(notes, audio.noteIds);
         const choice = exportChoice(plan, audio.files);
@@ -502,9 +518,9 @@ export const SettingsScreen = () => {
         setTransferBusy('vault');
         try {
             const result = await exportNotesAsVault(getAllNotes(), { includeAudio, includeVersions, userId: userId ?? user?.id ?? null, t });
-            if (result.exported === 0) appAlert(title, t('data.exportNothing', 'There are no notes to export.'));
+            reportExportResult(title, result, result.exported === 0);
         } catch (error) {
-            appAlert(title, getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
+            appAlert(title, exportErrorMessage(error));
         } finally {
             setTransferBusy(null);
         }
@@ -517,7 +533,7 @@ export const SettingsScreen = () => {
         const title = t('data.vaultTitle', 'Export for Obsidian');
         const notes = getAllNotes();
         setTransferBusy('vault');
-        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, noteIds: [] as string[] }));
+        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, missing: 0, noteIds: [] as string[] }));
         setTransferBusy(null);
         const plan = planNotesExport(notes, audio.noteIds);
         const choice = exportChoice(plan, audio.files);
@@ -529,7 +545,8 @@ export const SettingsScreen = () => {
         const audioSize = formatApproxSize(audio.bytes);
         const askAudio = (includeVersions: boolean) => {
             if (audio.files === 0) {
-                void runVaultExport(includeVersions, false);
+                // Recordings that are not on this device are named after the export.
+                void runVaultExport(includeVersions, audio.missing > 0);
                 return;
             }
             appAlert(
@@ -561,10 +578,16 @@ export const SettingsScreen = () => {
     const handleImport = async () => {
         setTransferBusy('import');
         try {
-            const found = await pickNotesToImport();
-            if (!found) return;
+            const picked = await pickNotesToImport();
+            if (!picked) return;
+            const found = picked.notes;
+            const importProblems = () => formatImportProblems(picked.problems, (key, fallback, values) => t(key, fallback, values) as string);
             if (found.length === 0) {
-                appAlert(t('data.importTitle', 'Import notes'), t('data.importNothing', 'No notes found in these files. Supported: .md, .txt, .zip and Google Keep (Takeout).'));
+                const problems = importProblems();
+                appAlert(t('data.importTitle', 'Import notes'), [
+                    ...problems,
+                    ...(problems.length === 0 ? [t('data.importNothing', 'No notes found in these files. Supported: .md, .txt, .zip and Google Keep (Takeout).')] : []),
+                ].join('\n\n'));
                 return;
             }
             let created = 0;
@@ -572,12 +595,13 @@ export const SettingsScreen = () => {
                 try {
                     await createNote({ title: note.title, content: note.content });
                     created += 1;
-                } catch {
-                    // Empty notes are rejected by createNote; skip them.
+                } catch (error) {
+                    // Empty notes are rejected by createNote: nothing is lost with them. Any other failure is told.
+                    if (!(error instanceof Error && error.message === 'Cannot create empty note')) picked.problems.notImported += 1;
                 }
             }
             haptics.success();
-            appAlert(t('data.importTitle', 'Import notes'), t('data.importDone', 'Imported notes: {{count}}', { count: created }));
+            appAlert(t('data.importTitle', 'Import notes'), [t('data.importDone', 'Imported notes: {{count}}', { count: created }), ...importProblems()].join('\n\n'));
         } catch (error) {
             appAlert(t('data.importTitle', 'Import notes'), getErrorMessage(error, t('data.importFailed', 'Could not import the notes.')));
         } finally {
@@ -1328,7 +1352,9 @@ export const SettingsScreen = () => {
             const status = await import('../services/SyncService').then(m =>
                 m.syncService.getSyncStatus(userId ?? user.id)
             );
-            setUnsyncedCount(status.unsyncedCount);
+            // Recordings the server refused for their size exist only here:
+            // deleting this device's data on sign-out loses them too.
+            setUnsyncedCount(status.unsyncedCount + (status.audioKeptLocalCount ?? 0));
         } catch (error) {
             console.error('[Settings] Failed to check sync status', error);
         }

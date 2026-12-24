@@ -61,6 +61,15 @@ public final class AudioFileGcm {
         public BadTagException() { super("Invalid ciphertext"); }
     }
 
+    /**
+     * An E2EE download (master key given) without the VAE1 frame. This app always
+     * uploads E2EE audio framed: plain audio there was put in place of the
+     * person's recording and is not stored as theirs (decryptAudioBase64FromSync).
+     */
+    public static final class NotEncryptedException extends GeneralSecurityException {
+        public NotEncryptedException() { super("Audio is not end-to-end encrypted"); }
+    }
+
     public static final class Result {
         /** SHA-256 (lowercase hex) of the audio's base64 text, as Crypto.digestStringAsync gave it. */
         public final String sha256;
@@ -97,6 +106,22 @@ public final class AudioFileGcm {
         });
     }
 
+    /**
+     * The phone's format -> plain audio written to `out`, which is left open:
+     * the notes export streams a recording straight into its ZIP entry
+     * (ZipWriter), with no decrypted copy on disk.
+     *
+     * The plain bytes reach `out` before the tag at the end of the file is
+     * checked. On any exception (BadTagException: a wrong key or a damaged
+     * file) everything written is unauthenticated and the caller must discard
+     * all of it; ZipWriter drops the whole unfinished archive.
+     */
+    public static Result decryptTo(File src, byte[] key, OutputStream out) throws IOException, GeneralSecurityException {
+        try (InputStream in = open(src)) {
+            return readLocal(in, src.length(), key, new PlainWriter(out));
+        }
+    }
+
     /** The phone's format -> the bytes to upload: VAE1 with the master key, else plain audio. */
     public static Result toUpload(File src, File dst, byte[] localKey, byte[] masterKey) throws IOException, GeneralSecurityException {
         return atomically(dst, (out) -> {
@@ -109,8 +134,8 @@ public final class AudioFileGcm {
 
     /**
      * Downloaded bytes -> the phone's format. With the master key (an E2EE blob)
-     * VAE1, or plain audio without the magic; without it (a blob stored without
-     * E2EE) the bytes are the audio, as SyncService stored them.
+     * only VAE1 (anything else is NotEncryptedException); without it (a blob
+     * stored without E2EE) the bytes are the audio, as SyncService stored them.
      */
     public static Result fromDownload(File src, File dst, byte[] masterKey, byte[] localKey, String prefix) throws IOException, GeneralSecurityException {
         checkPrefix(prefix);
@@ -408,13 +433,14 @@ public final class AudioFileGcm {
         return sink.finish();
     }
 
-    /** Downloaded: VAE1, or (no magic, too short for it, or no key) plain audio, as decryptAudioBase64FromSync reads it. */
+    /** Downloaded: VAE1 with the master key; without one (enc_scheme 'none') plain audio, whatever its first bytes. */
     private static Result readSync(InputStream in, long fileLength, byte[] masterKey, AudioSink sink) throws IOException, GeneralSecurityException {
         byte[] head = new byte[VAE1.length + NONCE_BYTES];
         int got = readFully(in, head, 0, head.length);
         boolean framed = fileLength >= VAE1.length + NONCE_BYTES + TAG_BYTES && got == head.length
                 && head[0] == VAE1[0] && head[1] == VAE1[1] && head[2] == VAE1[2] && head[3] == VAE1[3];
-        if (!framed || masterKey == null) {
+        if (masterKey != null && !framed) throw new NotEncryptedException();
+        if (masterKey == null) {
             sink.write(head, 0, got);
             byte[] buf = new byte[CHUNK];
             int n;

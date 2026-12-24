@@ -136,3 +136,50 @@ export const recordingForNoteAudio = <R extends NoteRecordingPath>(
     };
     return byAge.reduce((best, row) => (gap(row) < gap(best) ? row : best), byAge[0]);
 };
+
+export type NoteAudioAfterDelete = { has_audio: boolean; audio_file_path: string; audio_duration: number };
+
+const samePath = (a: string | null | undefined, b: string | null | undefined): boolean => {
+    const clean = (value: string | null | undefined) => (value || '').trim().replace(/^file:\/\/\/?/, '/').replace(/\/+/g, '/');
+    return !!clean(a) && clean(a) === clean(b);
+};
+
+/**
+ * What the note's own audio becomes once the person deleted one of its
+ * recordings (`remaining`: the recordings left whose files are still on this
+ * phone, any order). Null: the note's audio stays as it is.
+ *
+ * The deleted recording was the note's audio (or the note had none of its own):
+ * the latest recording left becomes it. Its upload replaces the deleted one on
+ * the server (the commit removes the old blob) and other phones download the new
+ * one. Only clearing the path left the server copy in place, and with
+ * audio_remote still set the sync downloaded the deleted recording back.
+ * Nothing left: the note has no audio, and the push of has_audio=false makes the
+ * server drop its copy (sync_service orphaned_audio_keys).
+ *
+ * Deleting another recording leaves the note's audio alone (it used to clear
+ * the path, so the sync downloaded the same audio again as a second file).
+ */
+export const noteAudioAfterRecordingDeleted = (
+    note: NoteAudioSlot | null | undefined,
+    deletedPath: string,
+    remaining: Array<{ file_path: string | null | undefined; duration?: number | null; created_at?: string | null }>,
+): NoteAudioAfterDelete | null => {
+    if (!note || note.deleted || note.pending_server_delete) return null;
+    const ownPath = (note.audio_file_path || '').trim();
+    const deletedOwn = samePath(ownPath, deletedPath);
+    if (!deletedOwn && (ownPath || note.audio_remote)) return null;
+    let latest: (typeof remaining)[number] | null = null;
+    for (const row of remaining) {
+        const path = (row.file_path || '').trim();
+        if (!path || samePath(path, deletedPath)) continue;
+        if (!latest || (row.created_at || '') > (latest.created_at || '')) latest = row;
+    }
+    if (!latest) return { has_audio: false, audio_file_path: '', audio_duration: 0 };
+    const duration = Number(latest.duration);
+    return {
+        has_audio: true,
+        audio_file_path: (latest.file_path || '').trim(),
+        audio_duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    };
+};

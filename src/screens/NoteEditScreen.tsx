@@ -42,6 +42,9 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
 import { RootStackParamList } from '../navigation/types';
 import { useNotesContext } from '../contexts/NotesContext';
+import { syncService } from '../services/SyncService';
+import { audioSyncRefused } from '../services/syncSelection';
+import { megabytes } from '../utils/audioSizeLimit';
 import { useAuth } from '../hooks/useAuth';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { colors, isDarkScheme } from '../theme/colors';
@@ -108,7 +111,7 @@ import { watchTranscriptionForResume } from '../services/transcriptionResume';
 import { getCryptoMode } from '../crypto/encryption';
 import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
 import { shareNoteAudio } from '../services/notesTransfer';
-import { pickNoteAudioFiles } from '../utils/noteTransferFormat';
+import { pickNoteAudioFiles, shareAudioProblem } from '../utils/noteTransferFormat';
 import { pickPlayableRecording } from '../utils/playableRecording';
 import { getLocalLLMModelStatus, isLocalLLMRuntimeAvailable } from '../services/LocalLLMService';
 import { Note, NotePrivacy, StorageScope, VoiceRecording } from '../api/notes';
@@ -253,7 +256,7 @@ import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionE
 import { needsSignInForAI, type SignInPromptSource } from '../utils/aiSignInPrompt';
 import { recordSignInPrompt } from '../services/aiSignInPromptCounts';
 import { isUsageLimitError } from '../utils/usageLimitError';
-import { linkRecordingAsNoteAudio } from '../utils/noteAudioLink';
+import { linkRecordingAsNoteAudio, noteAudioAfterRecordingDeleted } from '../utils/noteAudioLink';
 
 // Chips stay 40dp tall to keep the row compact; the slop makes the target 48dp.
 
@@ -1071,6 +1074,8 @@ export const NoteEditScreen = () => {
     // One transient bottom slot is shared with Undo, the slow-device hint and
     // agent notices. A newer toast replaces the older one and restarts its timer.
     const [toastMessage, setToastMessage] = useState<string | null>(null);
+    // "Send recording…" is decrypting a long recording (handleShareAudio).
+    const [preparingAudioShare, setPreparingAudioShare] = useState(false);
     const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const dismissToast = useCallback(() => {
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -1279,14 +1284,42 @@ export const NoteEditScreen = () => {
     const handleShareAudio = async () => {
         setShowMenu(false);
         if (!ensurePrivateShareAllowed()) return;
+        const title = t('edit.share.audio', 'Send recording…');
+        const missing = () => t('edit.share.audioMissing', 'The recording is not on this device yet. Open it once to download it, then try again.');
+        // A short recording is ready at once: no progress flashing by.
+        const progressTimer = setTimeout(() => setPreparingAudioShare(true), 300);
+        const endProgress = () => {
+            clearTimeout(progressTimer);
+            setPreparingAudioShare(false);
+        };
         try {
-            const result = await shareNoteAudio({ title: exportTitle, createdAt: existingNote?.created_at, paths: noteAudioFiles() });
-            if (result === 'missing') {
-                appAlert(t('edit.share.audio', 'Send recording…'), t('edit.share.audioMissing', 'The recording is not on this device yet. Open it once to download it, then try again.'));
+            const result = await shareNoteAudio({
+                title: exportTitle,
+                createdAt: existingNote?.created_at,
+                paths: noteAudioFiles(),
+                onPrepared: endProgress,
+            });
+            if (result.status === 'missing') {
+                appAlert(title, missing());
+            } else if (result.status === 'busy') {
+                // Started from here before the note was reopened, or from another note.
+                showToast(t('edit.share.audioPreparing', 'Preparing the recording…'));
+            } else if (result.skipped > 0) {
+                appAlert(title, t('edit.share.audioSkippedCount', 'Recordings not sent: {{count}}. They could not be read or are too large to send from this device.', { count: result.skipped }));
             }
         } catch (error) {
             console.error('Error sharing audio:', error);
-            appAlert(t('common.errorTitle', 'Error'), t('edit.share.audioFailed', 'Could not prepare the recording.'));
+            const messages = {
+                noSpace: () => t('edit.share.audioNoSpace', 'Not enough free space on this device to prepare the recording. Free up some space and try again.'),
+                locked: () => t('edit.share.audioLocked', 'The key for this recording is not available right now. If encryption is locked, unlock it in Settings, then try again.'),
+                missing,
+                tooLarge: () => t('edit.share.audioTooLarge', 'This recording is too large to send from this device.'),
+                unreadable: () => t('edit.share.audioUnreadable', 'The recording could not be read: its file is damaged or encrypted with another key.'),
+                failed: () => t('edit.share.audioFailed', 'Could not prepare the recording.'),
+            };
+            appAlert(t('common.errorTitle', 'Error'), messages[shareAudioProblem(error)]());
+        } finally {
+            endProgress();
         }
     };
 
@@ -8047,6 +8080,7 @@ export const NoteEditScreen = () => {
         inlineNoticeMessage: agentNotice?.message ?? null,
         blockingModalVisible,
     });
+    const audioShareNoticeVisible = preparingAudioShare && !blockingModalVisible && transientResultSurface === null;
 
     // Handle initial recording passed from navigation
     useEffect(() => {
@@ -8705,11 +8739,14 @@ export const NoteEditScreen = () => {
 
         // 3. Update DB state if no recordings left
         if (remaining.length === 0 && localNoteId) {
-            await updateNote(localNoteId, {
-                has_audio: false,
-                audio_file_path: '',
-                audio_duration: 0,
-            });
+            // The last row is not always the note's audio: audio synced from
+            // another phone has no row, so deleting a recording made here
+            // must not clear it (has_audio=false drops it on the server too).
+            const note = userId ? await getNoteById(userId, localNoteId).catch(() => null) : null;
+            const nextAudio = note
+                ? noteAudioAfterRecordingDeleted(note, path, [])
+                : { has_audio: false, audio_file_path: '', audio_duration: 0 };
+            if (nextAudio) await updateNote(localNoteId, nextAudio);
 
             // 4. Auto-delete check (Deferred to handleBack)
             const latestContent = currentContentRef.current;
@@ -8718,12 +8755,16 @@ export const NoteEditScreen = () => {
                 console.log('[AutoClean] Note came empty after deleting last audio. Will be auto-deleted on exit if left empty.');
             }
         } else {
-            if (localNoteId) {
-                await updateNote(localNoteId, {
-                    audio_file_path: '',
-                    audio_duration: 0,
-                    has_audio: true,
-                });
+            if (localNoteId && userId) {
+                // Only clearing the path left audio_remote set, so the sync
+                // downloaded the deleted recording back (utils/noteAudioLink).
+                const note = await getNoteById(userId, localNoteId).catch(() => null);
+                const present: VoiceRecording[] = [];
+                for (const recording of remaining) {
+                    if (await AudioService.getFileSize(recording.file_path).catch(() => 0) > 0) present.push(recording);
+                }
+                const nextAudio = noteAudioAfterRecordingDeleted(note, path, present);
+                if (nextAudio) await updateNote(localNoteId, nextAudio);
             }
             const latestContent = currentContentRef.current;
             updateHistory(title, latestContent);
@@ -9041,6 +9082,17 @@ export const NoteEditScreen = () => {
         allowCloud: pendingBannerStatus === 'audioOnly' && !onDeviceOnlyHere,
     } : null;
 
+    // The server would not store this recording (over its per-recording limit):
+    // said once on the note, instead of a silent upload at every sync pass.
+    const audioSyncLimitBytes = syncService.getAudioSyncLimitBytes();
+    const audioSyncNotice = existingNote?.has_audio && existingNote.audio_file_path
+        && audioSyncRefused(existingNote, audioSyncLimitBytes)
+        ? t('edit.audioTooLargeToSync', 'This recording is too large to sync ({{size}} MB, limit {{limit}} MB). It stays on this phone; the note’s text still syncs.', {
+            size: megabytes(existingNote.audio_too_large ?? 0),
+            limit: megabytes(audioSyncLimitBytes),
+        })
+        : null;
+
     const editorHeader = useMemo(() => (
         <View>
             <HeaderTitle
@@ -9172,6 +9224,14 @@ export const NoteEditScreen = () => {
                     )}
                 </View>
             )}
+            {audioSyncNotice && (
+                <View style={styles.noSpeech} accessibilityLiveRegion="polite">
+                    <View style={styles.noSpeechLine}>
+                        <MaterialIcons name="cloud-off" size={18} color={colors.textSecondary} />
+                        <Text style={[styles.noSpeechText, styles.pendingText]}>{audioSyncNotice}</Text>
+                    </View>
+                </View>
+            )}
             {topPlayer && (
                 <View style={styles.topPlayer}>
                     <AudioPlayer
@@ -9215,6 +9275,7 @@ export const NoteEditScreen = () => {
         closeTopPlayer,
         noSpeechPath,
         pendingBannerStatus,
+        audioSyncNotice,
         speechModel.ready,
         speechModel.activeNow,
         speechModel.onDeviceOnly,
@@ -9939,12 +10000,14 @@ export const NoteEditScreen = () => {
                                         { key: 'share', icon: 'share', label: t('edit.share.sendText', 'Send text…'), run: handleShareText, allowed: canShareOrExport },
                                         { key: 'md', icon: 'file-present', label: t('edit.share.markdownFile', 'Send as Markdown file…'), run: handleExportMarkdownFile, allowed: canShareOrExport },
                                         { key: 'image', icon: 'image', label: t('edit.share.image', 'Send as image…'), run: handleExportImage, allowed: canShareOrExport },
-                                        { key: 'audio', icon: 'audiotrack', label: t('edit.share.audio', 'Send recording…'), run: handleShareAudio, allowed: canShareOrExport && noteAudioFiles().length > 0 },
+                                        { key: 'audio', icon: 'audiotrack', label: preparingAudioShare ? t('edit.share.audioPreparing', 'Preparing the recording…') : t('edit.share.audio', 'Send recording…'), run: handleShareAudio, allowed: canShareOrExport && noteAudioFiles().length > 0, busy: preparingAudioShare },
                                     ].filter((item) => item.allowed).map((item) => (
                                         <TouchableOpacity
                                             key={item.key}
-                                            style={styles.menuItem}
+                                            style={[styles.menuItem, item.busy && { opacity: 0.5 }]}
                                             accessibilityRole="button"
+                                            disabled={!!item.busy}
+                                            accessibilityState={{ disabled: !!item.busy, busy: !!item.busy }}
                                             onPress={() => {
                                                 setShowShareSheet(false);
                                                 void item.run();
@@ -10279,11 +10342,13 @@ export const NoteEditScreen = () => {
                             dismissible={transientResultSurface === 'inlineNotice' && agentNoticeActions.length > 0}
                             onDismiss={transientResultSurface === 'toast' ? dismissToast : dismissAgentNotice}
                         />
+                    ) : audioShareNoticeVisible ? (
+                        <InlineNotice docked busy message={t('edit.share.audioPreparing', 'Preparing the recording…')} />
                     ) : null}
                     {/* Always mounted: a toast over a long transcription hides it
                         for a moment without restarting its clock. */}
                     <AIProcessingIndicator
-                        suppressed={blockingModalVisible || transientResultSurface !== null}
+                        suppressed={blockingModalVisible || transientResultSurface !== null || audioShareNoticeVisible}
                         visible={aiIndicatorVisible}
                         tasks={[...(activeImprovementTask ? [activeImprovementTask] : []), ...activeAITasks]}
                         transcribing={isTranscribing}
