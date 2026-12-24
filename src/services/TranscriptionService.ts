@@ -26,6 +26,7 @@ import { onUnauthorized } from '../utils/authEvents';
 import { freshAccessToken, refreshSession, renewGuestToken, REQUEST_REFRESH_MARGIN_MS } from '../api/tokenRefresh';
 import { isAccountRequiredResponse } from '../utils/sessionErrors';
 import { GuestSessionUnavailableError, isGuestSessionUnavailable, waitForGuestSession } from '../utils/guestSession';
+import { holdFile } from '../utils/filesInUse';
 import { getLocalWhisperModelStatus, prepareAudioForLocalWhisper, transcribeWithLocalWhisperTimed } from './LocalWhisperService';
 import type { TimedSegment, TimingSource } from '../utils/phraseTiming';
 import { isDeviceOffline } from '../utils/connectivity';
@@ -702,6 +703,20 @@ async function misheardRetryLanguage(text: string, context: Promise<MisheardCont
  * remembers the language it was spoken in, for the next live text.
  */
 export async function transcribeAudio(
+    audioUri: string,
+    language?: string,
+    options: Parameters<typeof transcribeAudioOnce>[2] = {},
+): Promise<TranscriptionResult> {
+    // The decrypted copy being sent or read by the model is not swept meanwhile.
+    const release = holdFile(audioUri);
+    try {
+        return await transcribeAudioChecked(audioUri, language, options);
+    } finally {
+        release();
+    }
+}
+
+async function transcribeAudioChecked(
     audioUri: string,
     language?: string,
     options: Parameters<typeof transcribeAudioOnce>[2] = {},

@@ -205,6 +205,7 @@ import {
     type VariantHistory,
 } from '../utils/editHistory';
 import { getLocalizedPresetDescription, getLocalizedPresetLabel } from '../i18n/presetLabels';
+import { deleteSharedFileLater } from '../services/temporaryFiles';
 import { getMicHintSeen, getVersionSwipeHintSeen, setListenTipSeen, setMicHintSeen, setVersionSwipeHintSeen } from '../utils/storage';
 import {
     agentOptionIdForMode,
@@ -1238,6 +1239,7 @@ export const NoteEditScreen = () => {
     const handleExportMarkdownFile = async () => {
         setShowMenu(false);
         if (!ensurePrivateShareAllowed()) return;
+        let sharedUri: string | null = null;
         try {
             const dateStr = existingNote?.created_at
                 ? new Date(existingNote.created_at).toISOString().split('T')[0]
@@ -1255,6 +1257,7 @@ export const NoteEditScreen = () => {
                 .trim();
             const fullText = `${exportTitle ? '# ' + exportTitle + '\n\n' : ''}${exportBody}\n`;
 
+            sharedUri = fileUri;
             await FileSystem.writeAsStringAsync(fileUri, fullText, {
                 encoding: 'utf8',
             });
@@ -1271,6 +1274,9 @@ export const NoteEditScreen = () => {
         } catch (error) {
             console.error('Error exporting markdown:', error);
             appAlert(t("common.errorTitle"), t("edit.exportMarkdownFailed", "Failed to export markdown file"));
+        } finally {
+            // The note's plain text never stays around.
+            if (sharedUri) deleteSharedFileLater(sharedUri);
         }
     };
 
@@ -1333,6 +1339,7 @@ export const NoteEditScreen = () => {
                     quality: 0.9,
                     result: 'tmpfile',
                 });
+                deleteSharedFileLater(uri);
 
                 if (await Sharing.isAvailableAsync()) {
                     await Sharing.shareAsync(uri, {

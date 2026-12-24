@@ -77,7 +77,7 @@ function app() {
             getAllKeys: async () => [...values.keys()],
         },
         [path.join(root, 'src/utils/storage.ts')]: { storage, clearSyncLockBannerDismissed: async () => {} },
-        [path.join(root, 'src/services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {} } },
+        [path.join(root, 'src/services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, eraseLeftovers: async () => {} } },
         [path.join(root, 'src/services/SyncService.ts')]: { syncService: sync },
         [path.join(root, 'src/utils/deviceIdentity.ts')]: { getDeviceId: async () => 'test-device', getPlatformName: () => 'android' },
         [path.join(root, 'src/utils/authEvents.ts')]: { onUnauthorized: { subscribe: () => () => {} } },
@@ -333,6 +333,40 @@ test('deleting one account leaves the other account notes, versions and trash in
         assert.equal((await db.getNotesLocal('bob'))[0].content, 'Note for bob');
         assert.equal((await db.getAllImprovementsLocal('bob'))[0].content, 'Version for bob');
         assert.equal((await db.getTrashEntries('bob'))[0].title, 'bob');
+    } finally { a.database.close(); }
+});
+
+test('deleting from the device also erases recordings no row names, unless another account has data here', async () => {
+    const a = app();
+    try {
+        const erased = [];
+        a.overrides[path.join(root, 'src/services/AudioService.ts')].AudioService.eraseLeftovers = async (options) => {
+            erased.push([options.storedRecordings, [...options.keepIncoming]]);
+        };
+        const db = a.load('src/services/DatabaseService.ts');
+        const journal = 'vaulto_recording_intake_v1';
+        const intake = (name, owner) => ({ sourceUri: `file:///files/incoming/${name}`, kind: 'shared', receivedAt: 1, ...(owner ? { owner } : {}) });
+        const seed = async () => {
+            await db.saveNoteLocal('alice', { id: 'an', content: 'A', audio_file_path: 'file:///files/audio/a.m4a' });
+            // Her trash no longer decrypts: the file is named only inside it.
+            a.database.prepare('INSERT OR REPLACE INTO trash (id, user_id, payload, deleted_at) VALUES (?, ?, ?, ?)').run('at', 'alice', 'v3m.unreadable', '2026-12-23');
+            a.values.set(journal, JSON.stringify([intake('nobody.wav'), intake('alice.wav', 'alice')]));
+        };
+        await seed();
+        await db.wipeLocalDatabase('alice');
+        assert.deepEqual(erased.pop(), [true, []]);
+        assert.equal(a.values.has(journal), false, 'no shared file of hers becomes the next account\'s note');
+
+        await seed();
+        await db.saveNoteLocal('bob', { id: 'bn', content: 'B' });
+        await db.wipeLocalDatabase('alice');
+        assert.deepEqual(erased.pop(), [false, []]);
+
+        await seed();
+        a.database.prepare('DELETE FROM notes').run();
+        a.values.set(journal, JSON.stringify([intake('alice.wav', 'alice'), intake('bob.wav', 'bob')]));
+        await db.wipeLocalDatabase('alice');
+        assert.deepEqual(erased.pop(), [false, ['bob.wav']]);
     } finally { a.database.close(); }
 });
 

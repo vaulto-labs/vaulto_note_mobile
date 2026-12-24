@@ -30,6 +30,9 @@ const watch = () => {
     (timer as unknown as { unref?: () => void }).unref?.();
 };
 
+/** When this run of the app began (the JS bundle started). */
+export const startupStartedAt = (): number => startedAt;
+
 export const startupElapsedMs = (): number => Date.now() - startedAt;
 
 export const startupMark = (name: string, detail?: string): void => {

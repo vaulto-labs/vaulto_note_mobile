@@ -24,6 +24,7 @@ const MiB=1024*1024;
 const selectionExports = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(root+'/src/services/syncSelection.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,{exports:selectionExports});
 const source = fs.readFileSync(root+'/src/services/SyncService.ts','utf8');
+class AudioTransferError extends Error { constructor(message,sentAll=false){super(message);this.sentAll=sentAll;} }
 const method = source.slice(source.indexOf('    private async uploadNoteAudio('),source.indexOf('    private async downloadNoteAudio('));
 const methodCode = ts.transpileModule('class Harness {\n'+method+'\n}\nexports.Harness=Harness;', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
 // opts: storedUpload (the size known from the stored file, null: another format),
@@ -38,12 +39,13 @@ function harness(payload, mode, status=200, opts={}) {
   getCryptoMode:()=>mode,
   // Writes the upload bytes natively (VAE1 for E2EE) and gives the hash of the audio's base64.
   AudioService:{syncUploadBytes:async(stored,scheme)=>{calls.sizes.push([stored,scheme]);return opts.storedUpload ?? null;},getFileSize:async(uri)=>opts.uploadBytes ?? 1000,prepareAudioUpload:async(stored,uri,scheme)=>{assert.equal(stored,'private/stored');assert.equal(scheme,mode==='e2ee'?'e2ee':'none');calls.writes.push([uri,scheme==='e2ee'?Buffer.from('encrypted:'+payload).toString('base64'):payload]);return {sha256:'f'.repeat(64),head:payload.slice(0,64),size:Buffer.from(payload,'base64').length};}},
-  audioApi:{getUploadUrl:async(...args)=>{calls.targets.push(args);assert.ok(allowed.has(args[1]),'backend rejects '+args[1]);if(opts.urlError)throw opts.urlError;return {url:'https://qa.invalid',headers:{'Content-Type':args[1]},max_size_bytes:opts.maxSize ?? 64*MiB,required_enc_scheme:mode==='e2ee'?'e2ee':'none',key_epoch:7,vault_generation:3,upload_id:'upload'};},commit:async(...args)=>{calls.commits.push(args);if(opts.commitError)throw opts.commitError;return calls.commitReply;}},
-  FileSystem:{cacheDirectory:'cache/',uploadAsync:async(...args)=>{calls.uploads.push(args);return {status};},deleteAsync:async(...args)=>calls.deletes.push(args)},
+  audioApi:{getUploadUrl:async(...args)=>{calls.targets.push(args);assert.ok(allowed.has(args[1]),'backend rejects '+args[1]);if(opts.urlError)throw opts.urlError;return {url:'https://qa.invalid',headers:{'Content-Type':args[1]},max_size_bytes:opts.maxSize ?? 64*MiB,required_enc_scheme:mode==='e2ee'?'e2ee':'none',key_epoch:7,vault_generation:3,upload_id:'upload'};},commit:async(...args)=>{calls.commits.push(args);if(calls.commitError)throw calls.commitError;if(opts.commitError)throw opts.commitError;return calls.commitReply;}},
+  AudioTransferError,uploadAudio:async(url,file,headers)=>{calls.uploads.push([url,file,{headers}]);if(calls.putError)throw calls.putError;return {status};},
+  FileSystem:{cacheDirectory:'cache/',deleteAsync:async(...args)=>calls.deletes.push(args)},
   setNoteAudioSyncState:async(...args)=>calls.states.push(args),
  });
  const service=new exports.Harness();
- Object.assign(service,{audioSyncLimitBytes:opts.limit ?? sizeExports.AUDIO_SYNC_MAX_BYTES,audioSyncLimitKnown:opts.known ?? true,audioRefusedThisRun:new Map(),currentKeyEpoch:7,currentVaultGeneration:3,currentTransitionToken:null,reconcileEncryptionState:async()=>false});
+ Object.assign(service,{currentUserId:'own-qa',audioSyncLimitBytes:opts.limit ?? sizeExports.AUDIO_SYNC_MAX_BYTES,audioSyncLimitKnown:opts.known ?? true,audioRefusedThisRun:new Map(),sentAudio:new Map(),currentKeyEpoch:7,currentVaultGeneration:3,currentTransitionToken:null,reconcileEncryptionState:async()=>false});
  return {service,calls};
 }
 const fixtures={wav:Buffer.from('RIFFxxxxWAVEfmt '),m4a:Buffer.from('\0\0\0\x18ftypM4A '),mp3:Buffer.from('ID3'),aac:Buffer.from([255,241,80,128]),ogg:Buffer.from('OggS\0OpusHead'),flac:Buffer.from('fLaC\0'),webm:Buffer.from([26,69,223,163]),amr:Buffer.from('#!AMR\n')};
@@ -107,13 +109,14 @@ function download(target, stored, decrypt, opts={}) {
   AUDIO_NOT_E2EE_ERROR:'Audio is not end-to-end encrypted',
   getErrorMessage:(error)=>error?.message ?? String(error),
   audioApi:{getDownloadUrl:async()=>{calls.urls+=1;return {url:'https://qa.invalid',duration:3,...target};}},
-  FileSystem:{cacheDirectory:'cache/',downloadAsync:async(...args)=>{calls.fetched.push(args);return {status:200};},readAsStringAsync:async()=>stored,deleteAsync:async()=>{}},
+  downloadAudio:async(...args)=>{calls.fetched.push(args);return {status:200};},
+  FileSystem:{cacheDirectory:'cache/',readAsStringAsync:async()=>stored,deleteAsync:async()=>{}},
   // storeDownloadedAudio decrypts (an E2EE blob must be VAE1) and stores file to file;
   // here it stands for the JS fallback: decrypt, hash the plain base64, write.
   AudioService:{
    canStoreAudio:async(size)=>size<=(opts.canStore ?? Infinity),
    storeDownloadedAudio:async(uri,scheme,...rest)=>{
-    assert.equal(uri,'cache/audiodl_n.bin');assert.equal(rest.length,0);
+    assert.match(uri,/^cache\/audiodl_n_\d+\.bin$/);assert.equal(rest.length,0);
     const plain=scheme==='e2ee'?await (async(...args)=>{calls.decrypts.push(args);return decrypt(...args);})(stored):stored;
     calls.written.push(plain);
     return {filePath:'file:///dl.m4a',sha256:'h:'+plain,size:plain.length};
@@ -123,7 +126,7 @@ function download(target, stored, decrypt, opts={}) {
   isAudioFileReferenced:async(_user,file)=>(opts.referenced||[]).includes(file),
   setNoteAudioSyncState:async(...args)=>{calls.states.push(args);return opts.applied ?? true;},
  });
- return {service:new exports.Harness(),calls};
+ return {service:Object.assign(new exports.Harness(),{currentUserId:'own-qa'}),calls};
 }
 test('an E2EE download without a server hash is checked by decryption and hashed locally',async()=>{
  const {service,calls}=download({enc_scheme:'e2ee',sha256:null},'CIPHER',async()=>'PLAIN');
@@ -284,4 +287,43 @@ test('an upload records the plaintext size of the audio it sent and of what the 
   assert.equal(state.audio_local_size,12);assert.equal(state.audio_server_size,expected);
   assert.equal(expectPath,'private/stored','only while the note still holds the uploaded file');
  }
+});
+
+// "Without sending again what was taken": the bytes are in storage, only the
+// answer was lost. The next attempt repeats the commit, not the upload.
+const lost=()=>Object.assign(new Error('Network Error'),{code:'ERR_NETWORK'});
+const status=(code)=>Object.assign(new Error('HTTP '+code),{response:{status:code}});
+const uploader=(mode='e2ee')=>{const h=harness(fixtures.m4a.toString('base64'),mode);return h;};
+const voice={id:'n',audio_file_path:'private/stored'};
+test('a commit whose answer was lost is repeated without a second upload',async()=>{
+ const {service,calls}=uploader();
+ calls.commitError=lost();
+ await assert.rejects(service.uploadNoteAudio('own-qa',voice),/Network Error/);
+ calls.commitError=null;
+ assert.equal(await service.uploadNoteAudio('own-qa',voice),'uploaded');
+ assert.equal(calls.uploads.length,1);assert.equal(calls.writes.length,1,'nor encrypted again');
+ assert.equal(calls.commits.length,2);assert.deepEqual(calls.commits[1],calls.commits[0]);
+ assert.equal(calls.states.at(-1)[2].audio_synced,1);assert.equal(service.sentAudio.size,0);
+});
+test('a PUT that lost only its answer is committed; if the object is not there it goes up again',async()=>{
+ for(const there of [true,false]){
+  const {service,calls}=uploader();
+  calls.putError=new AudioTransferError('stalled',true);
+  await assert.rejects(service.uploadNoteAudio('own-qa',voice),/stalled/);
+  assert.equal(calls.commits.length,0);calls.putError=null;
+  if(there){ assert.equal(await service.uploadNoteAudio('own-qa',voice),'uploaded');assert.equal(calls.uploads.length,1);continue; }
+  const audioCommits=calls.commits;const push=audioCommits.push.bind(audioCommits);
+  audioCommits.push=(...a)=>{calls.commitError=audioCommits.length===0?status(400):null;return push(...a);};
+  assert.equal(await service.uploadNoteAudio('own-qa',voice),'uploaded');
+  assert.equal(calls.uploads.length,2);assert.equal(calls.commits.length,2);
+ }
+});
+test('a PUT cut off half-way, another file or another key never reuses the sent object',async()=>{
+ const half=uploader();half.calls.putError=new AudioTransferError('stalled',false);
+ await assert.rejects(half.service.uploadNoteAudio('own-qa',voice),/stalled/);assert.equal(half.service.sentAudio.size,0);
+ const {service,calls}=uploader();calls.commitError=lost();
+ await assert.rejects(service.uploadNoteAudio('own-qa',voice));calls.commitError=null;
+ service.currentKeyEpoch=8;
+ await service.uploadNoteAudio('own-qa',voice);
+ assert.equal(calls.uploads.length,2,'the old object is under the old key');assert.equal(calls.commits.at(-1)[1].enc_epoch,8);
 });

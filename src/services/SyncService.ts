@@ -53,6 +53,9 @@ import { AudioService } from './AudioService';
 import { audioSyncMimeType } from '../utils/audioFormat';
 import { incomingContentUpdatedAt } from '../utils/contentDate';
 import { audioApi } from '../api/audio';
+import { AudioTransferError, cancelAudioTransfers, downloadAudio, uploadAudio } from './audioTransfer';
+import { AudioRetryPlan } from '../utils/audioRetryPlan';
+import { isTransportFailure } from '../utils/transportFailure';
 import { AUDIO_SYNC_MAX_BYTES, audioSyncLimitFrom } from '../utils/audioSizeLimit';
 
 import {
@@ -131,6 +134,19 @@ const syncError = (code: string, name: string): Error => {
     return error;
 };
 
+/** A recording whose bytes were sent, but the server's record of it was not confirmed. */
+type SentAudio = {
+    path: string;
+    scheme: 'none' | 'e2ee';
+    epoch: number;
+    generation: number;
+    uploadId: string;
+    mimeType: string;
+    sha256: string;
+    uploadBytes: number;
+    plainSize: number;
+};
+
 class SyncService {
     private isSyncing = false;
     /** A sync was asked for while one was running; one more pass follows it. */
@@ -197,6 +213,10 @@ class SyncService {
         }
 
         if (userId !== lastKnown) {
+            // The previous account's recordings stop here; nothing of theirs
+            // waits (or is left half-sent) under the next one.
+            this.resetAudioRetries();
+            this.sentAudio.clear();
             this.lastSyncSeq = null;
             this.currentTransitionToken = null;
             if (userId) {
@@ -205,6 +225,8 @@ class SyncService {
             } else {
                 this.currentUserId = null;
             }
+            // After the switch: the running pass sees it and ends.
+            cancelAudioTransfers();
         }
     }
 
@@ -470,6 +492,8 @@ class SyncService {
         this.lastNetworkState = isConnected;
 
         if (!isConnected || !wasOffline) return;
+        const audioWaited = this.audioRetryTimer !== null;
+        this.resetAudioRetries();
         if (!this.currentUserId || !this.syncEnabled || !this.isAuthenticated) return;
 
         // Check if there's a pending decrypt sync (DISABLE E2EE failed due to no network)
@@ -478,6 +502,8 @@ class SyncService {
             console.log('[SyncService] Network restored — completing pending decrypt sync');
             await clearPendingDecryptSync(this.currentUserId);
             await this.syncNowAndWait('manual');
+        } else if (audioWaited) {
+            this.scheduleAutoSync();
         }
     };
 
@@ -1296,6 +1322,8 @@ class SyncService {
         // ways, and a download-only pass still running would make it skip
         // the recordings the hold kept back.
         if (!heldUploadsReleased) {
+            // "Sync now": recordings that wait after a failure go at once.
+            if (reason === 'manual') this.resetAudioRetries();
             void this.syncAudioBlobs(uploadLocalChanges).catch((audioError) => {
                 console.warn('[SyncService] Audio blob sync failed', audioError);
             });
@@ -1371,6 +1399,36 @@ class SyncService {
      */
     private audioRefusedThisRun = new Map<string, string>();
     private audioLeftoversSwept = false;
+    /** Pauses after failed transfers (utils/audioRetryPlan). */
+    private audioRetries = new AudioRetryPlan();
+    private audioRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Note id -> its recording already in storage, waiting only for the commit. */
+    private sentAudio = new Map<string, SentAudio>();
+
+    private resetAudioRetries(): void {
+        this.audioRetries.reset();
+        if (this.audioRetryTimer) clearTimeout(this.audioRetryTimer);
+        this.audioRetryTimer = null;
+    }
+
+    /**
+     * What failed is tried again by itself: with every text already sent, the
+     * regular poll starts no sync, and so no audio pass. A whole sync, not just
+     * the audio: its checks (key, encryption setup, account) come first.
+     */
+    private scheduleAudioRetry(): void {
+        if (this.audioRetryTimer) clearTimeout(this.audioRetryTimer);
+        this.audioRetryTimer = null;
+        const now = Date.now();
+        const at = this.audioRetries.nextAt(now);
+        if (at === null) return;
+        const timer = setTimeout(() => {
+            this.audioRetryTimer = null;
+            void this.syncNow('auto').catch(() => undefined);
+        }, at - now + 50);
+        (timer as { unref?: () => void }).unref?.();
+        this.audioRetryTimer = timer;
+    }
 
     /** The largest recording the server stores, as known now (for the note's "too large to sync"). */
     public getAudioSyncLimitBytes(): number {
@@ -1385,7 +1443,7 @@ class SyncService {
         if (this.audioSyncInProgress) {
             throw syncError('sync_timeout', 'SyncTimeoutError');
         }
-        await this.syncAudioBlobs(allowUploads);
+        await this.syncAudioBlobs(allowUploads, true);
     }
 
     /** Ensure no server audio would be stranded by a key/mode transition. */
@@ -1540,10 +1598,15 @@ class SyncService {
         return localAudioStale(note);
     }
 
-    private async syncAudioBlobs(allowUploads = true): Promise<void> {
+    /** `everything`: an encryption change needs all audio now, whatever failed before. */
+    private async syncAudioBlobs(allowUploads = true, everything = false): Promise<void> {
         if (Platform.OS === 'web') return;
         if (!this.currentUserId || !this.syncEnabled || !this.isAuthenticated) return;
         if (this.audioSyncInProgress) return;
+        if (!everything && this.audioRetries.paused(Date.now())) {
+            this.scheduleAudioRetry();
+            return;
+        }
         const mode = getCryptoMode();
         if (mode === 'e2ee' && !hasMasterKey()) return; // locked: retry next sync
         // Whoever asks: no recording goes up unencrypted while the automatic
@@ -1554,6 +1617,9 @@ class SyncService {
         this.audioSyncInProgress = true;
         const userId = this.currentUserId;
         let audioStateChanged = false;
+        this.audioRetries.passStarted();
+        // Another recording of the note, here or on the server, is a new try.
+        const versionOf = (note: NoteSyncMeta) => `${note.audio_file_path ?? ''}|${note.audio_server_size ?? ''}`;
         try {
             if (!this.audioLeftoversSwept) {
                 // Copies a killed transfer left in cache (100 MB for a 100 MB
@@ -1576,6 +1642,7 @@ class SyncService {
             for (const listed of notes) {
                 if (!wantsUpload(listed) && !wantsDownload(listed)) continue;
                 if (userId !== this.currentUserId) return; // user switched mid-pass
+                if (!everything && this.audioRetries.waits(listed.id, versionOf(listed), Date.now())) continue;
                 try {
                     // The list is as old as this pass, and a pass with long
                     // recordings takes minutes: a text sync may have learned
@@ -1587,13 +1654,24 @@ class SyncService {
                         if (await this.uploadNoteAudio(userId, note) === 'too_large') audioStateChanged = true;
                     } else if (wantsDownload(note)) {
                         if (await this.downloadNoteAudio(userId, note)) audioStateChanged = true;
+                    } else {
+                        continue;
                     }
+                    this.audioRetries.succeeded(listed.id);
                 } catch (error) {
                     console.warn(`[SyncService] Audio sync failed for note ${listed.id}:`, getErrorMessage(error));
+                    if (userId !== this.currentUserId) return; // stopped by the switch: not a failure
+                    const transport = error instanceof AudioTransferError || isTransportFailure(error);
+                    const networkDown = this.audioRetries.failed(listed.id, versionOf(listed), transport, Date.now());
+                    if (networkDown && !everything) {
+                        console.warn('[SyncService] Audio sync paused: the network does not answer');
+                        break;
+                    }
                 }
             }
         } finally {
             this.audioSyncInProgress = false;
+            if (userId === this.currentUserId) this.scheduleAudioRetry();
             if (audioStateChanged) {
                 this.notifyListeners();
             }
@@ -1638,6 +1716,66 @@ class SyncService {
             return audioSyncLimitFrom(typeof detail === 'string' ? detail : detail?.message);
         };
 
+        /**
+         * Records the uploaded object on the note. 'gone' (only for one sent
+         * `earlier`): the server cannot use it (the object is not there, the key
+         * changed), so the recording has to go up again.
+         */
+        const commit = async (sent: SentAudio, earlier: boolean): Promise<'uploaded' | 'too_large' | 'gone'> => {
+            let committed: ServerNote | undefined;
+            try {
+                committed = await audioApi.commit(note.id, {
+                    upload_id: sent.uploadId,
+                    enc_scheme: scheme,
+                    enc_epoch: sent.epoch,
+                    mime_type: sent.mimeType,
+                    // The hash is of the plaintext: under E2EE it would let the server
+                    // match a recording against a known file and link copies across
+                    // accounts. It stays on this device for the re-upload check; the
+                    // AES-GCM tag protects the encrypted blob on download.
+                    ...(scheme === 'e2ee' ? {} : { sha256: sent.sha256 }),
+                    duration: note.audio_duration ?? null,
+                    vault_generation: this.currentVaultGeneration,
+                    transition_token: this.currentTransitionToken ?? undefined,
+                });
+            } catch (error: any) {
+                // The server measured the object and deleted it: never send it again as is.
+                if (tooLargeStatus(error)) {
+                    this.sentAudio.delete(note.id);
+                    return refuse(sent.uploadBytes || 1, limitInError(error));
+                }
+                if ([400, 404, 409, 410, 422].includes(error?.response?.status)) {
+                    this.sentAudio.delete(note.id);
+                    if (earlier) return 'gone';
+                }
+                throw error; // no answer, or not now: the object stays, only the commit is repeated
+            }
+            this.sentAudio.delete(note.id);
+            const committedSize = serverAudioPlainSize(committed?.audio_size_bytes, committed?.audio_enc_scheme ?? scheme);
+            await setNoteAudioSyncState(userId, note.id, {
+                audio_synced: 1,
+                audio_remote: 1,
+                audio_sha256: sent.sha256,
+                audio_too_large: 0,
+                audio_local_size: sent.plainSize,
+                audio_server_size: committedSize ?? sent.plainSize,
+            }, note.audio_file_path);
+            console.log(`[SyncService] Uploaded audio for note ${note.id} (${scheme})`);
+            return 'uploaded';
+        };
+        const epoch = () => (scheme === 'e2ee' ? this.currentKeyEpoch : 0);
+        // An earlier attempt sent every byte and lost only the answer: the
+        // recording is not sent again.
+        const earlier = this.sentAudio.get(note.id);
+        if (
+            earlier && earlier.path === note.audio_file_path && earlier.scheme === scheme
+            && earlier.epoch === epoch() && earlier.generation === this.currentVaultGeneration
+        ) {
+            const outcome = await commit(earlier, true);
+            if (outcome !== 'gone') return outcome;
+        }
+        this.sentAudio.delete(note.id);
+
         // Before any work: a 100 MB recording took minutes to encrypt and upload
         // only for the commit to answer 413, at every pass.
         const atLeast = await AudioService.syncUploadBytes(note.audio_file_path!, scheme);
@@ -1664,23 +1802,20 @@ class SyncService {
 
         const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
         if (!cacheDir) throw new Error('No cache directory for audio upload');
-        const tempUri = `${cacheDir}audioup_${note.id}.bin`;
-        let sha256: string;
-        let mimeType: string;
-        let uploadId: string | undefined;
-        let uploadBytes = 0;
-        let plainSize: number;
+        // Named per attempt: a cancelled transfer may hold its file a moment longer.
+        const tempUri = `${cacheDir}audioup_${note.id}_${Date.now()}.bin`;
+        let sent: SentAudio;
         try {
             // The bytes to upload, written natively from file to file (VAE1 for E2EE):
             // a long recording is never held in JS (AudioService.prepareAudioUpload).
             const prepared = await AudioService.prepareAudioUpload(note.audio_file_path!, tempUri, scheme);
-            sha256 = prepared.sha256;
+            const sha256 = prepared.sha256;
             // The audio's own bytes, counted while it was copied (no file read again).
-            plainSize = prepared.size;
-            mimeType = scheme === 'e2ee' ? 'application/octet-stream' : audioSyncMimeType(prepared.head);
+            const plainSize = prepared.size;
+            const mimeType = scheme === 'e2ee' ? 'application/octet-stream' : audioSyncMimeType(prepared.head);
             // Exact: what the server will measure (a file in another format had no
             // estimate). upload-url checks it, and answers with the limit it has now.
-            uploadBytes = await AudioService.getFileSize(tempUri);
+            const uploadBytes = await AudioService.getFileSize(tempUri);
 
             // Same bytes already on the server (e.g. re-login re-marked everything):
             // just record the fact instead of re-uploading.
@@ -1733,51 +1868,35 @@ class SyncService {
                 return 'skipped';
             }
 
-            uploadId = target.upload_id;
-            const result = await FileSystem.uploadAsync(target.url, tempUri, {
-                httpMethod: 'PUT',
-                headers: target.headers,
-            });
-            if (result.status < 200 || result.status >= 300) {
-                throw new Error(`Audio upload failed with HTTP ${result.status}`);
+            if (userId !== this.currentUserId) return 'skipped'; // signed out while it was prepared
+            sent = {
+                path: note.audio_file_path!,
+                scheme,
+                epoch: epoch(),
+                generation: this.currentVaultGeneration,
+                uploadId: target.upload_id!,
+                mimeType,
+                sha256,
+                uploadBytes,
+                plainSize,
+            };
+            // Without its own object name (an old server) nothing says which upload a commit is about.
+            const remember = () => { if (sent.uploadId && userId === this.currentUserId) this.sentAudio.set(note.id, sent); };
+            try {
+                const result = await uploadAudio(target.url, tempUri, target.headers);
+                if (result.status < 200 || result.status >= 300) {
+                    throw new Error(`Audio upload failed with HTTP ${result.status}`);
+                }
+            } catch (error) {
+                if (error instanceof AudioTransferError && error.sentAll) remember();
+                throw error;
             }
+            remember();
         } finally {
             await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
         }
 
-        let committed: ServerNote | undefined;
-        try {
-            committed = await audioApi.commit(note.id, {
-                upload_id: uploadId,
-                enc_scheme: scheme,
-                enc_epoch: scheme === 'e2ee' ? this.currentKeyEpoch : 0,
-                mime_type: mimeType,
-                // The hash is of the plaintext: under E2EE it would let the server
-                // match a recording against a known file and link copies across
-                // accounts. It stays on this device for the re-upload check; the
-                // AES-GCM tag protects the encrypted blob on download.
-                ...(scheme === 'e2ee' ? {} : { sha256 }),
-                duration: note.audio_duration ?? null,
-                vault_generation: this.currentVaultGeneration,
-                transition_token: this.currentTransitionToken ?? undefined,
-            });
-        } catch (error) {
-            // The server measured the object and deleted it: never send it again as is.
-            if (tooLargeStatus(error)) return refuse(uploadBytes || atLeast || 1, limitInError(error));
-            throw error;
-        }
-
-        const committedSize = serverAudioPlainSize(committed?.audio_size_bytes, committed?.audio_enc_scheme ?? scheme);
-        await setNoteAudioSyncState(userId, note.id, {
-            audio_synced: 1,
-            audio_remote: 1,
-            audio_sha256: sha256,
-            audio_too_large: 0,
-            audio_local_size: plainSize,
-            audio_server_size: committedSize ?? plainSize,
-        }, note.audio_file_path);
-        console.log(`[SyncService] Uploaded audio for note ${note.id} (${scheme})`);
-        return 'uploaded';
+        return await commit(sent, false) === 'too_large' ? 'too_large' : 'uploaded';
     }
 
     /** True when the note's audio changed here (false: this phone cannot take the file in). */
@@ -1811,14 +1930,16 @@ class SyncService {
             return false; // locked: retry once unlocked
         }
 
+        if (userId !== this.currentUserId) return false; // signed out meanwhile
+
         const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
         if (!cacheDir) throw new Error('No cache directory for audio download');
-        const tempUri = `${cacheDir}audiodl_${note.id}.bin`;
+        const tempUri = `${cacheDir}audiodl_${note.id}_${Date.now()}.bin`;
         let filePath: string;
         let sha256: string;
         let plainSize: number;
         try {
-            const result = await FileSystem.downloadAsync(target.url, tempUri);
+            const result = await downloadAudio(target.url, tempUri);
             if (result.status < 200 || result.status >= 300) {
                 throw new Error(`Audio download failed with HTTP ${result.status}`);
             }
