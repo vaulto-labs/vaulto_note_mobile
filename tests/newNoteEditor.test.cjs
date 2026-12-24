@@ -166,6 +166,8 @@ test('a transcript loaded before the page is up is shown and kept', async (t) =>
     await app.type('note \nx');
     await app.run(600);
     const before = app.reports.length;
+    // The page has started, its editor is not up yet.
+    app.page.start();
     await app.load('<p>note </p><p>x</p><p>said aloud</p>');
     await app.run(500);
     await app.ready();
