@@ -2354,7 +2354,8 @@ export const NoteEditScreen = () => {
     /** An empty note is only deleted when its stored original is the one this screen knows. */
     const holdsOnlyWhatIsOpen = useCallback((stored: Note): boolean => {
         const open = openTextFor('original');
-        return isSameText(open.text, stripAudioEmbedsFromRichContent(stored.content || ''))
+        // A stored text this phone has no key for reads as empty.
+        return !stored.locked && isSameText(open.text, stripAudioEmbedsFromRichContent(stored.content || ''))
             && isSameTitle(open.title || '', stored.title || '');
     }, [openTextFor]);
 

@@ -294,6 +294,14 @@ test('Back does not delete a note a drawing has just arrived in', async (t) => {
     assert.equal(await app.stored(id), DRAWING);
 });
 
+test('Back does not delete a note whose stored text this phone has no key for', async (t) => {
+    const { app, id, back } = await openEmptied(t, { e2ee: true });
+    await syncBrings(app, id, { content: 'words from the other phone' });
+    app.device.load('src/crypto/e2ee.ts').clearMasterKey();
+    assert.equal((await app.device.db.getNoteById('alice', id)).locked, true);
+    assert.equal(await back(), 0);
+});
+
 test('a drawing made in a plain text note stays when words arrive from another phone', async (t) => {
     const { app, id, screen } = await openNote(t, 'buy bread');
     await syncBrings(app, id, { content: '<p>buy bread</p><p>and milk</p>' });
