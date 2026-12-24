@@ -554,18 +554,24 @@ test('a kept key that does not belong to the kept bundle is never opened early',
     } finally { a.close(); }
 });
 
-test('an account in local mode is not touched', async () => {
+// A key kept in local mode: moving everything off it was cut short. It opens what
+// is still under it, and changes nothing else.
+test('an account in local mode stays local: a kept key only reads', async () => {
     const a = app();
     try {
         await a.seedDevice();
         a.values.set(`mode:${USER}`, 'local');
         const ui = a.launch();
         for (let i = 0; i < 20; i++) await tick();
-        assert.equal(a.e2ee.hasMasterKey(), false);
-        assert.equal(a.sync.holds, 0);
+        assert.equal(a.e2ee.hasMasterKey(), true, 'what is still under the key opens without the server');
+        assert.equal(a.crypto.getCryptoMode(), 'local');
+        assert.equal(a.crypto.isMasterCiphertext(await a.crypto.encrypt('new')), false, 'nothing new goes under it');
         a.server.state.reject(offline());
         a.server.bundle.reject(offline());
         await ui.finished();
+        assert.equal(a.sync.holds, 0, 'uploads are not left on hold');
+        assert.equal(a.values.get(`mode:${USER}`), 'local');
+        assert.equal(a.crypto.getCryptoMode(), 'local');
     } finally { a.close(); }
 });
 
