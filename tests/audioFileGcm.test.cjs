@@ -127,6 +127,18 @@ test('a file the JS side encrypted is decrypted here, every prefix', { skip: !ja
     });
 });
 
+test('a target that cannot be replaced is never deleted to make room', { skip: !javac }, () => {
+    setup();
+    const dst = file();
+    fs.mkdirSync(dst);
+    const src = file(undefined, jsLocal(crypto.randomBytes(100), key));
+    assert.throws(() => execFileSync(java, ['-cp', outDir, 'com.vaultonotemobile.AudioFileGcmCli'], {
+        input: ['reencrypt', src, dst, key.toString('hex'), master.toString('hex'), 'v3d.'].join('\t'), stdio: ['pipe', 'ignore', 'pipe'],
+    }), /Cannot rename to the target file/);
+    assert.ok(fs.existsSync(dst));
+    assert.ok(!fs.existsSync(`${dst}.part`));
+});
+
 test('a wrong key or a damaged file leaves no output', { skip: !javac }, () => {
     setup();
     const raw = crypto.randomBytes(5000);
