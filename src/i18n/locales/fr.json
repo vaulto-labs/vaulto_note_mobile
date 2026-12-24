@@ -848,6 +848,7 @@
     "playRecording": "Lire l'enregistrement",
     "listenWithText": "Écouter avec le texte",
     "listenTip": "Touchez une phrase pour l’écouter",
+    "audioTooLargeToSync": "Cet enregistrement est trop volumineux pour être synchronisé ({{size}} Mo, limite {{limit}} Mo). Il reste sur ce téléphone ; le texte de la note, lui, est synchronisé.",
     "saveFailed": {
       "title": "Non enregistré",
       "message": "Vos dernières modifications n'ont pas pu être enregistrées. Elles sont toujours là : réessayez, ou restez et copiez le texte.",

@@ -844,6 +844,7 @@
     "playRecording": "播放录音",
     "listenWithText": "边听边看文字",
     "listenTip": "点按句子即可收听",
+    "audioTooLargeToSync": "此录音太大，无法同步（{{size}} MB，上限 {{limit}} MB）。录音保留在这部手机上；笔记的文字仍会同步。",
     "saveFailed": {
       "title": "未保存",
       "message": "无法保存你最近的更改。更改仍在这里：请重试，或留在此处复制文本。",

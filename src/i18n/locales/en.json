@@ -847,6 +847,7 @@
     "playRecording": "Play recording",
     "listenWithText": "Listen with the text",
     "listenTip": "Tap a sentence to hear it",
+    "audioTooLargeToSync": "This recording is too large to sync ({{size}} MB, limit {{limit}} MB). It stays on this phone; the note’s text still syncs.",
     "saveFailed": {
       "title": "Not saved",
       "message": "Your latest changes could not be saved. They are still here: try again, or stay and copy the text.",

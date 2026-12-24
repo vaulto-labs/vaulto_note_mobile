@@ -14,7 +14,7 @@ import { encrypt, decrypt, currentEncryptionKey, encryptAudioBase64ForSync, decr
 import { getMasterKey } from '../crypto/e2ee';
 import { isUnsupportedAudioFile, keyHex, nativeAudioFiles, readPlainHead, readStoredHead, type AudioFileResult } from '../crypto/nativeAudioFile';
 import { audioExtension } from '../utils/audioFormat';
-import { AudioTooLargeError, checkAudioSize, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes } from '../utils/audioSizeLimit';
+import { AudioTooLargeError, checkAudioSize, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
 import * as Crypto from 'expo-crypto';
 import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
 import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
@@ -708,6 +708,41 @@ class AudioServiceClass {
         const uploadBase64 = scheme === 'e2ee' ? await encryptAudioBase64ForSync(plainBase64) : plainBase64;
         await FileSystem.writeAsStringAsync(uploadUri, uploadBase64, { encoding: 'base64' });
         return { sha256, head: plainBase64.slice(0, 64) };
+    }
+
+    /**
+     * The bytes prepareAudioUpload would write for a stored recording, from the
+     * file's length and prefix alone (no decryption): the least it can be, exact
+     * up to base64 padding (utils/audioSizeLimit.storedAudioUploadBytes). Sync
+     * checks it against the server's limit before any of that work. null when
+     * the file is missing or in another format.
+     */
+    async syncUploadBytes(uri: string, scheme: 'none' | 'e2ee'): Promise<number | null> {
+        if (Platform.OS === 'web') return null;
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        const size = await this.getFileSize(sourceUri);
+        if (!size) return null;
+        const head = await readStoredHead(sourceUri, 4).catch(() => '');
+        return storedAudioUploadBytes(size, head, scheme === 'e2ee');
+    }
+
+    /**
+     * Upload and download copies (cache/audioup_*.bin, audiodl_*.bin) left by
+     * a sync the app was killed in: a 100 MB recording leaves 100 MB. Sync runs
+     * this before its first audio pass, when no transfer of its own is running.
+     */
+    async sweepAudioTransferLeftovers(): Promise<number> {
+        if (Platform.OS === 'web') return 0;
+        const cacheDir = FileSystem.cacheDirectory;
+        if (!cacheDir) return 0;
+        const names = await FileSystem.readDirectoryAsync(cacheDir).catch(() => [] as string[]);
+        let removed = 0;
+        for (const name of names) {
+            if (!/^audio(up|dl)_.+\.bin$/.test(name)) continue;
+            await FileSystem.deleteAsync(`${cacheDir}${name}`, { idempotent: true }).catch(() => undefined);
+            removed += 1;
+        }
+        return removed;
     }
 
     /**
