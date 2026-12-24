@@ -469,6 +469,16 @@
       "shortCloud": "Cloud",
       "shortMixed": "Cloud + appareil",
       "shortSync": "Appareil + synchro"
+    },
+    "protectedOff": {
+      "title": "Notes protégées : {{count}}",
+      "intro": "Sans chiffrement de bout en bout, les notes protégées ne peuvent pas rester sur le serveur. Que faut-il en faire ?",
+      "unprotectDesc": "Retirer la protection : les notes seront stockées sur le serveur sans chiffrement de bout en bout et synchronisées comme les autres.",
+      "unprotect": "Retirer la protection et synchroniser",
+      "keepDesc": "Garder uniquement sur ce téléphone : les notes sont supprimées du serveur et peuvent disparaître de vos autres appareils. Si vous perdez ce téléphone ou supprimez l’app, il n’y aura pas d’autre copie.",
+      "keep": "Garder uniquement sur ce téléphone",
+      "waiting": "La désactivation du chiffrement attend votre réponse. D’ici là, rien n’est supprimé et ces notes ne sont pas synchronisées.",
+      "cancelNote": "Si vous annulez, le chiffrement reste activé et rien ne change."
     }
   },
   "languages": {
@@ -1391,7 +1401,8 @@
     "previousKeyNeeded": "Certaines notes de ce téléphone sont encore verrouillées avec votre ancienne phrase secrète. Déverrouillez-les d’abord, puis activez la synchronisation.",
     "audioTooLongForCloud": "Cet enregistrement est trop long pour la transcription dans le cloud (plus de 30 minutes ou 25 Mo). Téléchargez le modèle vocal pour le transcrire sur votre téléphone.",
     "audioUnreadable": "Ce fichier ne peut pas être lu comme de l’audio, il ne peut donc pas être transcrit. L’enregistrement est conservé ; touchez Réessayer pour recommencer.",
-    "customProviderRefused": "Votre fournisseur d’IA a refusé la requête. Vérifiez la clé API, le modèle et l’adresse du serveur dans les réglages, puis touchez Réessayer."
+    "customProviderRefused": "Votre fournisseur d’IA a refusé la requête. Vérifiez la clé API, le modèle et l’adresse du serveur dans les réglages, puis touchez Réessayer.",
+    "protectedCopyIncomplete": "Ce téléphone n’a pas encore la copie complète d’une note protégée : rien n’a été supprimé du serveur. Vérifiez la connexion et l’espace libre, puis réessayez."
   },
   "alerts": {
     "shareUnavailable": "Le partage n’est pas disponible sur cet appareil.",

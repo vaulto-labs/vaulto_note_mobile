@@ -50,7 +50,15 @@ const REMOTE_DISABLE_RESCUE_PENDING_PREFIX = 'vaulto_remote_disable_rescue_pendi
 const DESTRUCTIVE_RESET_MARKER_PREFIX = 'vaulto_destructive_reset_marker_v1';
 const ENCRYPTION_TRANSITION_TOKEN_PREFIX = 'vaulto_encryption_transition_token_v1';
 const ENCRYPTION_TRANSITION_KIND_PREFIX = 'vaulto_encryption_transition_kind_v1';
+const PROTECTED_NOTES_DECISION_PREFIX = 'vaulto_protected_notes_decision_v1';
 export type EncryptionTransitionKind = 'enable' | 'disable';
+
+/**
+ * What the person chose for the protected notes when turning encryption off:
+ * take the protection off (they go up as plain text) or keep them on this phone
+ * only (the server copy is deleted). For these notes only, never for others.
+ */
+export type ProtectedNotesDecision = { choice: 'unprotect' | 'keep_local'; ids: string[] };
 
 export type DestructiveResetMarker = {
     expectedVaultGeneration: number;
@@ -560,6 +568,23 @@ export const storage = {
     ): Promise<void> => {
         if (!userId) return;
         await AsyncStorage.setItem(`${ENCRYPTION_TRANSITION_KIND_PREFIX}_${userId}`, kind);
+    },
+    /** The decision of the disable under way, for finishing it after a restart. */
+    getProtectedNotesDecision: async (userId: string): Promise<ProtectedNotesDecision | null> => {
+        const raw = userId ? await AsyncStorage.getItem(`${PROTECTED_NOTES_DECISION_PREFIX}_${userId}`) : null;
+        if (!raw) return null;
+        try {
+            const { choice, ids } = JSON.parse(raw);
+            return (choice === 'unprotect' || choice === 'keep_local') && Array.isArray(ids) ? { choice, ids } : null;
+        } catch {
+            return null; // unreadable: asked again
+        }
+    },
+    setProtectedNotesDecision: async (userId: string, decision: ProtectedNotesDecision | null): Promise<void> => {
+        if (!userId) return;
+        const key = `${PROTECTED_NOTES_DECISION_PREFIX}_${userId}`;
+        if (decision) await AsyncStorage.setItem(key, JSON.stringify(decision));
+        else await AsyncStorage.removeItem(key);
     },
     clearEncryptionTransitionToken: async (userId: string): Promise<void> => {
         if (!userId) return;

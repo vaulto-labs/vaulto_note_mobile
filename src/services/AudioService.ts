@@ -808,6 +808,19 @@ class AudioServiceClass {
         ));
     }
 
+    /**
+     * storedAudioPlainSize, 0 when the recording cannot be played here: no file,
+     * an empty one, or one still under the master key when its key is not open or
+     * did not open it (after moveRecordingsToDeviceKey: a damaged one).
+     */
+    async readableAudioSize(uri: string): Promise<number | null> {
+        if (Platform.OS === 'web') return null;
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        if (!await this.getFileSize(sourceUri)) return 0;
+        if (isMasterCiphertext(await readStoredHead(sourceUri).catch(() => ''))) return 0;
+        return this.storedAudioPlainSize(uri);
+    }
+
     /** Whether storeDownloadedAudio can take in audio of this size (the JS fallback holds it whole in memory). */
     async canStoreAudio(sizeBytes: number): Promise<boolean> {
         return sizeBytes <= audioSizeLimit(!!await nativeAudioFiles());

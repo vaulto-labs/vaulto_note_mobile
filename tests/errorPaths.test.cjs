@@ -96,6 +96,7 @@ const SYNC_ERRORS = {
     encryption_setup_in_progress: ['EncryptionSetupInProgressError', 'encryptionSettingUp', /being set up.*start by itself/],
     encryption_migration_pending: ['EncryptionMigrationPendingError', 'encryptionMigrationPending', /still being encrypted.*by itself/],
     encryption_changed: ['EncryptionChangedError', 'encryptionChanged', /changed, perhaps on another device/],
+    protected_copy_incomplete: ['ProtectedCopyIncompleteError', 'protectedCopyIncomplete', /full copy of a protected note.*nothing was deleted/],
     audio_not_downloaded: ['AudioNotDownloadedError', 'audioNotDownloaded', /not downloaded to this phone yet/],
 };
 

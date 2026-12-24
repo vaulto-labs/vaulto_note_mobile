@@ -469,6 +469,16 @@
       "shortCloud": "Cloud",
       "shortMixed": "Cloud + Gerät",
       "shortSync": "Gerät + Sync"
+    },
+    "protectedOff": {
+      "title": "Geschützte Notizen: {{count}}",
+      "intro": "Ohne Ende-zu-Ende-Verschlüsselung können geschützte Notizen nicht auf dem Server bleiben. Was soll mit ihnen geschehen?",
+      "unprotectDesc": "Schutz entfernen: Die Notizen werden ohne Ende-zu-Ende-Verschlüsselung auf dem Server gespeichert und wie jede andere Notiz synchronisiert.",
+      "unprotect": "Schutz entfernen und synchronisieren",
+      "keepDesc": "Nur auf diesem Telefon behalten: Die Notizen werden vom Server gelöscht und können von deinen anderen Geräten verschwinden. Verlierst du das Telefon oder löschst die App, gibt es keine weitere Kopie.",
+      "keep": "Nur auf diesem Telefon behalten",
+      "waiting": "Das Ausschalten der Verschlüsselung wartet auf deine Antwort. Bis dahin wird nichts gelöscht und diese Notizen werden nicht synchronisiert.",
+      "cancelNote": "Wenn du abbrichst, bleibt die Verschlüsselung an und nichts ändert sich."
     }
   },
   "languages": {
@@ -1388,7 +1398,8 @@
     "previousKeyNeeded": "Einige Notizen auf diesem Telefon sind noch mit deiner früheren Passphrase gesperrt. Entsperre sie zuerst und schalte dann die Synchronisierung ein.",
     "audioTooLongForCloud": "Diese Aufnahme ist zu lang für die Cloud-Transkription (über 30 Minuten oder 25 MB). Lade das Sprachmodell herunter, um sie auf deinem Telefon zu transkribieren.",
     "audioUnreadable": "Diese Datei lässt sich nicht als Audio lesen und kann daher nicht transkribiert werden. Die Aufnahme bleibt erhalten; tippe auf „Erneut versuchen“, um es noch einmal zu probieren.",
-    "customProviderRefused": "Dein KI-Anbieter hat die Anfrage abgelehnt. Prüfe API-Schlüssel, Modell und Serveradresse in den Einstellungen und tippe dann auf „Erneut versuchen“."
+    "customProviderRefused": "Dein KI-Anbieter hat die Anfrage abgelehnt. Prüfe API-Schlüssel, Modell und Serveradresse in den Einstellungen und tippe dann auf „Erneut versuchen“.",
+    "protectedCopyIncomplete": "Auf diesem Telefon fehlt noch eine vollständige Kopie einer geschützten Notiz, deshalb wurde nichts vom Server gelöscht. Prüfe Verbindung und freien Speicher und versuche es erneut."
   },
   "alerts": {
     "shareUnavailable": "Teilen ist auf diesem Gerät nicht verfügbar.",

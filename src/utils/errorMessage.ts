@@ -145,6 +145,12 @@ const SYNC_FAILURES: { code: string; name: string; key: string; fallback: string
         key: 'errors.audioNotDownloaded',
         fallback: 'Some recordings have not downloaded to this phone yet. Stay online and try again.',
     },
+    {
+        code: 'protected_copy_incomplete',
+        name: 'ProtectedCopyIncompleteError',
+        key: 'errors.protectedCopyIncomplete',
+        fallback: 'This phone does not have a full copy of a protected note yet, so nothing was deleted from the server. Check your connection and free space, then try again.',
+    },
 ];
 
 /**

@@ -14,6 +14,7 @@ import { SubscriptionProvider } from './src/context/SubscriptionContext';
 import { EncryptionProvider } from './src/context/EncryptionContext';
 import { NotesProvider } from './src/contexts/NotesContext';
 import { RecoveryKeyPrompt } from './src/components/RecoveryKeyPrompt';
+import { ProtectedNotesPrompt } from './src/components/ProtectedNotesPrompt';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { EncryptionGate } from './src/components/EncryptionGate';
 import { AppAlertHost } from './src/components/AppAlert';
@@ -210,6 +211,7 @@ export default function App() {
                                         <EncryptionGate>
                                             <RootNavigator />
                                             <RecoveryKeyPrompt />
+                                            <ProtectedNotesPrompt />
                                         </EncryptionGate>
                                         <AppAlertHost />
                                     </ThemeProvider>

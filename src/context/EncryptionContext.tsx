@@ -3,7 +3,7 @@ import { AppState, InteractionManager } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { useAuth } from '../hooks/useAuth';
-import { storage, CryptoMode, setPendingDecryptSync, clearPendingDecryptSync } from '../utils/storage';
+import { storage, CryptoMode, ProtectedNotesDecision, setPendingDecryptSync, clearPendingDecryptSync } from '../utils/storage';
 import {
     KeyBundle,
     SecretMode,
@@ -37,6 +37,7 @@ import {
     purgeSyncedNotesForUser,
     moveRecordingsToDeviceKey,
     purgeUnreadableNotesForUser,
+    updateSyncStateLocal,
 } from '../services/DatabaseService';
 import { syncService } from '../services/SyncService';
 import { isSameKeyGeneration } from '../services/encryptionState';
@@ -51,6 +52,19 @@ import { attemptAutoEncryption, autoEncryptionRetryDelayMs, shouldHoldUploadsFor
 
 export type EncryptionStatus = 'loading' | 'uninitialized' | 'locked' | 'ready';
 export type ResetEncryptionResult = { purged: boolean; syncSucceeded: boolean };
+/** Protected notes the server holds, waiting for the person's decision before (or while) encryption is turned off. */
+export type ProtectedNotesQuestion = {
+    ids: string[];
+    /** The account already left encryption; only finishing it waits. false: nothing was changed yet. */
+    disableStarted: boolean;
+};
+/** resetEncryption needs an answer first: ask, and call it again with the decision. */
+export class ProtectedNotesDecisionNeededError extends Error {
+    constructor(readonly question: ProtectedNotesQuestion) {
+        super('protected_notes_decision_needed');
+        this.name = 'ProtectedNotesDecisionNeededError';
+    }
+}
 export type EncryptionProgressCallback = (progress: number) => void;
 
 interface EncryptionContextType {
@@ -86,8 +100,13 @@ interface EncryptionContextType {
     unlock: (secret: string, onProgress?: EncryptionProgressCallback) => Promise<void>;
     changePin: (secret: string, onProgress?: EncryptionProgressCallback) => Promise<void>;
     setSyncEnabledPreference: (enabled: boolean) => Promise<void>;
-    resetSync: () => Promise<ResetEncryptionResult>;
-    resetEncryption: () => Promise<ResetEncryptionResult>;
+    /**
+     * Turns end-to-end encryption off. Throws ProtectedNotesDecisionNeededError
+     * while the server holds protected notes `decision` does not cover.
+     */
+    resetEncryption: (decision?: ProtectedNotesDecision) => Promise<ResetEncryptionResult>;
+    /** Turning encryption off, resumed after a restart, waits for an answer about protected notes. */
+    protectedNotesQuestion: ProtectedNotesQuestion | null;
     forceResetEncryption: () => Promise<ResetEncryptionResult>;
     keepResetArchiveLocal: () => Promise<void>;
     resumeStandardSyncAfterReset: () => Promise<void>;
@@ -163,6 +182,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     const keyRestoreInFlightRef = useRef(false);
     const encryptionMigrationInFlightRef = useRef(false);
     const disableTransitionInFlightRef = useRef(false);
+    const [protectedNotesQuestion, setProtectedNotesQuestion] = useState<ProtectedNotesQuestion | null>(null);
     const encryptionReconciliationInFlightRef = useRef<Promise<void> | null>(null);
     // A launch check that got the server state but not its key bundle, on a
     // device that holds the key of that same generation (see loadStateInner):
@@ -2116,7 +2136,11 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         scheduleDatabaseInit(userId);
     }, [isAuthenticated, isGuest, userId, mode, scheduleDatabaseInit]);
 
-    const resetSync = useCallback(async (): Promise<{ purged: boolean; syncSucceeded: boolean }> => {
+    // `decision`: what to do with protected notes, as just answered (null: not
+    // asked yet); 'resume': go on with the one kept from before the restart.
+    const resetSync = useCallback(async (
+        decision: ProtectedNotesDecision | null | 'resume',
+    ): Promise<{ purged: boolean; syncSucceeded: boolean }> => {
         if (!isAuthenticated || isGuest) {
             throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
@@ -2141,7 +2165,13 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         }
         disableTransitionInFlightRef.current = true;
         let transitionToken: string;
+        let protectedDecision: ProtectedNotesDecision | null;
+        const previousSyncEnabled = await storage.getSyncEnabled(userId).catch(() => null);
         try {
+            // Kept before the token: a resumed disable never finds an answer
+            // given for an earlier one.
+            if (decision !== 'resume') await storage.setProtectedNotesDecision(userId, decision);
+            protectedDecision = decision === 'resume' ? await storage.getProtectedNotesDecision(userId) : decision;
             transitionToken = await ensureEncryptionTransitionToken(userId, 'disable');
         } catch (error) {
             disableTransitionInFlightRef.current = false;
@@ -2152,6 +2182,13 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         let syncSucceeded = false;
         let keyDeleted = false;
         let serverDisabled = false;
+        let decisionNeeded = false;
+        // Encryption is off on the server: widgets must not keep showing note
+        // text from before, and the platform's copy of the key goes.
+        const leaveEncryption = async (): Promise<void> => {
+            await clearWidgetSnapshots();
+            void removeKeyBackup(userId);
+        };
         const deleteKeyMaterial = async (): Promise<void> => {
             // Once more, right before the point of no return: whatever was still
             // being saved under the key while the notes went up.
@@ -2162,6 +2199,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 throw encryptionError('encryption_server_failed', 'EncryptionServerError');
             }
             await clearEncryptionTransitionToken(userId);
+            await storage.setProtectedNotesDecision(userId, null);
             await storage.removeKeyBundle(userId);
             await storage.removeStoredMasterKey(userId);
             clearMasterKey();
@@ -2191,6 +2229,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             // plaintext dataset and finish only the irreversible key cleanup.
             if (initialState.enc_mode === 'off' && !initialState.transition_state) {
                 serverDisabled = true;
+                await storage.setAutoEncryptionOptOut(userId, true);
+                await leaveEncryption();
                 setCryptoMode('local');
                 setMode('local');
                 await storage.setCryptoMode('local', userId);
@@ -2202,6 +2242,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 return { purged: true, syncSucceeded: true };
             }
 
+            // Resumed after the server switched: whatever stops this run, the
+            // account stays off encryption.
+            serverDisabled = initialState.enc_mode === 'off';
+
             // --- STEP 1: capture server-only notes while still E2EE + unlocked.
             syncService.setSyncEnabled(true);
             try {
@@ -2212,16 +2256,35 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 // If we cannot guarantee we have the whole account locally, abort
                 // rather than risk orphaning encrypted notes on the server.
                 console.warn('[Encryption] Pre-reset pull failed — aborting reset to avoid data loss', err);
+                // Says what is missing: a recording that lies only on the server.
+                if ((err as Error | null)?.name === 'AudioNotDownloadedError') throw err;
                 throw encryptionError('encryption_server_failed', 'EncryptionServerError');
+            }
+
+            // Protected notes never go up as plain text on their own, and the server
+            // cannot keep them encrypted. Asked with the whole account in hand and
+            // before anything irreversible; an answer covers the notes it was given for.
+            const protectedIds = await syncService.protectedNotesOnServer(userId);
+            if (protectedIds.some((id) => !protectedDecision?.ids.includes(id))) {
+                decisionNeeded = true;
+                await storage.setProtectedNotesDecision(userId, null);
+                // Not started: nothing may go on by itself after "Cancel".
+                if (!serverDisabled) await clearEncryptionTransitionToken(userId);
+                throw new ProtectedNotesDecisionNeededError({ ids: protectedIds, disableStarted: serverDisabled });
             }
 
             // The recordings first: they are what a full phone has no room for, and
             // the account is still encrypted if this stops here. Either key reads
             // them on this phone, so nothing changes for the notes meanwhile.
             await moveEverythingOffMasterKey(userId, { recordingsOnly: true });
+            // The server copy of a note kept here only is deleted below.
+            if (protectedDecision?.choice === 'keep_local') await syncService.ensureNotesCompleteHere(userId, protectedIds);
 
             // --- STEP 2: flip account encryption OFF (bumps key epoch). After
             // this the server rejects ciphertext writes and accepts plaintext.
+            // Written before it: automatic setup must not bring encryption back,
+            // also when the app is closed right after.
+            await storage.setAutoEncryptionOptOut(userId, true);
             try {
                 const currentState = await e2eeApi.fetchState(transitionToken);
                 const canResumeDisable = currentState?.enc_mode === 'off'
@@ -2245,11 +2308,22 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 console.warn('[Encryption] Failed to set account encryption off on server', err);
                 throw err;
             }
+            await leaveEncryption();
 
             // --- STEP 3: decrypt locally + push plaintext for the whole set.
             setCryptoMode('local');
             setMode('local');
             await storage.setCryptoMode('local', userId);
+            for (const id of protectedIds) {
+                await updateSyncStateLocal(userId, 'notes', id, {
+                    ...(protectedDecision?.choice === 'unprotect'
+                        ? { is_protected: false }
+                        : { storage_scope: 'local_only', pending_server_delete: true }),
+                    dirty: true,
+                    synced: 0,
+                    updated_at: new Date().toISOString(),
+                });
+            }
             await moveEverythingOffMasterKey(userId, { markDirty: true });
             await syncService.markAllLocalAudioForResync(userId);
             console.log('[Encryption] Everything on this phone is off the master key');
@@ -2299,11 +2373,14 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 setMode('e2ee');
                 await storage.setCryptoMode('e2ee', userId);
             }
-            await storage.setSyncEnabled(true, userId);
-            setSyncEnabled(true);
-            syncService.setSyncEnabled(true);
+            // Only asked, nothing changed: sync stays as it was too.
+            const syncOn = decisionNeeded && !serverDisabled ? previousSyncEnabled !== false : true;
+            await storage.setSyncEnabled(syncOn, userId);
+            setSyncEnabled(syncOn);
+            syncService.setSyncEnabled(syncOn);
         }
 
+        setProtectedNotesQuestion(null);
         return { purged: keyDeleted, syncSucceeded };
     }, [
         isAuthenticated,
@@ -2329,13 +2406,23 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             storage.getEncryptionTransitionKind(userId),
             storage.getEncryptionTransitionToken(userId),
         ]);
-        if (kind !== 'disable' || !token) return;
+        if (kind !== 'disable' || !token) {
+            setProtectedNotesQuestion(null);
+            return;
+        }
         try {
-            await resetSync();
+            await resetSync('resume');
         } catch (error) {
+            // Not begun on the server: encryption simply stays on, as after "Cancel".
+            if (error instanceof ProtectedNotesDecisionNeededError && error.question.disableStarted) {
+                setProtectedNotesQuestion(error.question);
+            }
             console.warn('[Encryption] Pending encryption disable remains paused:', error);
         }
     }, [userId, isAuthenticated, isGuest, status, resetSync]);
+
+    // The question of one account is never put to another.
+    useEffect(() => setProtectedNotesQuestion(null), [userId]);
 
     useEffect(() => {
         if (!userId || !isAuthenticated || isGuest) return;
@@ -2358,21 +2445,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         };
     }, [userId, isAuthenticated, isGuest, resumePendingDisable]);
 
-    const resetEncryption = useCallback(async (): Promise<{ purged: boolean; syncSucceeded: boolean }> => {
-        if (!isAuthenticated || isGuest) {
-            throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
-        }
-        // Home-screen widgets must not keep showing note text from before the reset.
-        await clearWidgetSnapshots();
-
-        if (userId) {
-            await storage.setAutoEncryptionOptOut(userId, true);
-            void removeKeyBackup(userId);
-        }
-        const result = await resetSync();
-        // resetSync already ran resetSyncState + syncNowAndWait — no extra call needed.
-        return result;
-    }, [isAuthenticated, isGuest, userId, resetSync]);
+    const resetEncryption = useCallback(
+        (decision?: ProtectedNotesDecision): Promise<ResetEncryptionResult> => resetSync(decision ?? null),
+        [resetSync],
+    );
 
     // Destructive "forgot passphrase" reset. Unlike resetSync() this must work
     // while the key is LOCKED: the passphrase is gone, so every note that is
@@ -2750,13 +2826,13 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         unlock,
         changePin,
         setSyncEnabledPreference,
-        resetSync,
         resetEncryption,
+        protectedNotesQuestion,
         forceResetEncryption,
         keepResetArchiveLocal,
         resumeStandardSyncAfterReset,
         lock,
-    }), [status, statusKey, stateKey, localReadyKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, autoEncryptionWaiting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetSync, resetEncryption, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
+    }), [status, statusKey, stateKey, localReadyKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, autoEncryptionWaiting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetEncryption, protectedNotesQuestion, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
 
     return (
         <EncryptionContext.Provider value={value}>

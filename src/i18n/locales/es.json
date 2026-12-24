@@ -469,6 +469,16 @@
       "shortCloud": "Nube",
       "shortMixed": "Nube + dispositivo",
       "shortSync": "Dispositivo + sincr."
+    },
+    "protectedOff": {
+      "title": "Notas protegidas: {{count}}",
+      "intro": "Sin cifrado de extremo a extremo, las notas protegidas no pueden quedarse en el servidor. ¿Qué hacemos con ellas?",
+      "unprotectDesc": "Quitar protección: las notas se guardarán en el servidor sin cifrado de extremo a extremo y se sincronizarán como cualquier otra.",
+      "unprotect": "Quitar protección y sincronizar",
+      "keepDesc": "Conservar solo en este teléfono: las notas se eliminan del servidor y pueden desaparecer de tus otros dispositivos. Si pierdes el teléfono o borras la app, no habrá otra copia.",
+      "keep": "Conservar solo en este teléfono",
+      "waiting": "La desactivación del cifrado espera tu respuesta. Hasta entonces no se elimina nada y estas notas no se sincronizan.",
+      "cancelNote": "Si cancelas, el cifrado sigue activado y nada cambia."
     }
   },
   "languages": {
@@ -1391,7 +1401,8 @@
     "previousKeyNeeded": "Algunas notas de este teléfono siguen bloqueadas con tu frase de contraseña anterior. Desbloquéalas primero y luego activa la sincronización.",
     "audioTooLongForCloud": "Esta grabación es demasiado larga para la transcripción en la nube (más de 30 minutos o 25 MB). Descarga el modelo de voz para transcribirla en tu teléfono.",
     "audioUnreadable": "Este archivo no se puede leer como audio, así que no se puede transcribir. La grabación se conserva; toca Reintentar para volver a intentarlo.",
-    "customProviderRefused": "Tu proveedor de IA rechazó la solicitud. Revisa la clave de API, el modelo y la dirección del servidor en Ajustes y luego toca Reintentar."
+    "customProviderRefused": "Tu proveedor de IA rechazó la solicitud. Revisa la clave de API, el modelo y la dirección del servidor en Ajustes y luego toca Reintentar.",
+    "protectedCopyIncomplete": "Este teléfono aún no tiene una copia completa de una nota protegida, así que no se eliminó nada del servidor. Comprueba la conexión y el espacio libre e inténtalo de nuevo."
   },
   "alerts": {
     "shareUnavailable": "No se puede compartir en este dispositivo.",

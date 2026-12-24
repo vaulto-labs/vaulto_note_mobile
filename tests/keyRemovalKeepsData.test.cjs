@@ -48,6 +48,9 @@ function phone() {
     };
 }
 
+/** End-to-end encrypted audio as it lies on the server. */
+const isSealedAudio = (data) => data?.subarray(0, 4).toString() === 'VAE1';
+
 /** The gateway's sync and encryption rules this flow depends on. */
 function gateway() {
     const s = {
@@ -60,13 +63,19 @@ function gateway() {
             };
         },
         sync(request) {
+            if (s.offline) throw new Error('Network Error');
             s.requests.push(request);
             const out = { updated: [], conflicts: [], improvement_updates: [], improvement_conflicts: [] };
             const apply = (store, change, echo, conflicts) => {
                 const before = store.get(change.id);
-                const texts = [change.content_ciphertext, change.title, change.encrypted_title].filter(Boolean);
+                const texts = [change.content_ciphertext, change.title, change.encrypted_title, change.transcription_ciphertext].filter(Boolean);
                 if (!change.deleted && texts.some((text) => /^v[23]m?\./.test(text)) !== (s.mode === 'e2ee')) {
                     conflicts.push({ id: change.id, note_id: change.note_id, error: s.mode === 'e2ee' ? 'encryption_required' : 'encryption_disabled', server_enc_mode: s.mode, server_key_epoch: s.epoch });
+                    return;
+                }
+                const guarded = change.note_id ? s.notes.get(change.note_id)?.is_protected : change.is_protected;
+                if (guarded && !change.deleted && texts.some((text) => !/^v[23]m?\./.test(text))) {
+                    conflicts.push({ id: change.id, note_id: change.note_id, error: 'protected_requires_encryption' });
                     return;
                 }
                 if (before && before.version !== change.base_version) {
@@ -78,18 +87,24 @@ function gateway() {
                     ...(change.deleted ? { content_ciphertext: '', title: null, encrypted_title: null } : {}),
                 };
                 store.set(change.id, row);
+                // Deleting a note drops its recording, but not its versions: they are rows of their own.
+                if (change.deleted) s.audio.delete(change.id);
                 echo.push(row);
             };
             for (const change of request.changes) apply(s.notes, change, out.updated, out.conflicts);
             for (const change of request.improvement_changes) apply(s.improvements, change, out.improvement_updates, out.improvement_conflicts);
             const since = (store) => [...store.values()].filter((row) => row.server_seq > (request.since_seq ?? 0));
             return {
-                ...out, server_changes: since(s.notes).map((n) => ({ ...n, audio_available: s.audio.has(n.id) })),
+                ...out, server_changes: since(s.notes).map((n) => ({
+                    ...n, audio_available: s.audio.has(n.id),
+                    ...(s.audio.has(n.id) ? { audio_size_bytes: s.audio.get(n.id).length, audio_enc_scheme: isSealedAudio(s.audio.get(n.id)) ? 'e2ee' : 'none' } : {}),
+                })),
                 improvement_changes: since(s.improvements), next_cursor: s.seq, ...s.state(request.transition_token),
             };
         },
         encryptedLeft: () => [...s.notes.values(), ...s.improvements.values()].filter((row) => !row.deleted
-            && [row.content_ciphertext, row.title, row.encrypted_title].some((text) => /^v[23]m?\./.test(text ?? ''))).map((row) => row.id),
+            && ([row.content_ciphertext, row.title, row.encrypted_title, row.transcription_ciphertext].some((text) => /^v[23]m?\./.test(text ?? ''))
+                || isSealedAudio(s.audio.get(row.id)))).map((row) => row.id),
     };
     return s;
 }
@@ -144,6 +159,15 @@ function launch(p, { user = USER, signedIn = true } = {}) {
             uploadAsync: async () => { await alive(); server.audio.set(url, fs.readFileSync(real(uri))); return { status: 200 }; },
             cancelAsync: async () => {},
         }),
+        createDownloadResumable: (url, uri) => ({
+            downloadAsync: async () => {
+                await alive();
+                if (server.offline || server.audioDown) throw new Error('Network Error');
+                fs.writeFileSync(real(uri), server.audio.get(url));
+                return { status: 200 };
+            },
+            cancelAsync: async () => {},
+        }),
     };
     // AudioFileGcm.java's contract (its own bytes: tests/audioFileGcm.test.cjs).
     const failure = (code, message) => Object.assign(new Error(message), { code });
@@ -171,6 +195,12 @@ function launch(p, { user = USER, signedIn = true } = {}) {
         return { sha256: crypto.createHash('sha256').update(base64).digest('hex'), size: raw.length, head: base64.slice(0, 64) };
     };
     const localText = (raw, keyHex, prefix) => seal(raw.toString('base64'), Buffer.from(keyHex, 'hex'), prefix);
+    const unseal = (data, master) => {
+        if (!master || !isSealedAudio(data)) return data;
+        const decipher = crypto.createDecipheriv('aes-256-gcm', Buffer.from(master, 'hex'), data.subarray(4, 16));
+        decipher.setAuthTag(data.subarray(-16));
+        return Buffer.concat([decipher.update(data.subarray(16, -16)), decipher.final()]);
+    };
     const nativeAudio = {
         encryptFile: async (src, dst, key, prefix) => { const raw = fs.readFileSync(real(src)); return writeFile(dst, localText(raw, key, prefix), raw, 'encrypt'); },
         decryptFile: async (src, dst, key) => { const raw = openFile(src, key); return writeFile(dst, raw, raw, 'decrypt'); },
@@ -179,7 +209,7 @@ function launch(p, { user = USER, signedIn = true } = {}) {
             const nonce = crypto.randomBytes(12);
             return writeFile(dst, master ? Buffer.concat([Buffer.from('VAE1'), nonce, nodeGcm(Buffer.from(master, 'hex'), nonce, raw)]) : raw, raw, 'upload');
         },
-        fromDownload: async (src, dst, _master, key, prefix) => { const raw = fs.readFileSync(real(src)); return writeFile(dst, localText(raw, key, prefix), raw, 'download'); },
+        fromDownload: async (src, dst, master, key, prefix) => { const raw = unseal(fs.readFileSync(real(src)), master); return writeFile(dst, localText(raw, key, prefix), raw, 'download'); },
         reencryptFile: async (src, dst, oldKey, newKey, prefix) => { const raw = openFile(src, oldKey); return writeFile(dst, localText(raw, newKey, prefix), raw, 'reencrypt'); },
     };
 
@@ -239,15 +269,22 @@ function launch(p, { user = USER, signedIn = true } = {}) {
             audioApi: {
                 getUploadUrl: async (id) => ({ url: id, upload_id: id, headers: {}, max_size_bytes: 64 * 1024 * 1024, required_enc_scheme: server.mode === 'e2ee' ? 'e2ee' : 'none', key_epoch: server.epoch, vault_generation: server.generation }),
                 commit: async () => ({}),
+                getDownloadUrl: async (id) => {
+                    if (server.offline || server.audioDown) throw new Error('Network Error');
+                    if (!server.audio.has(id)) throw Object.assign(new Error('404'), { response: { status: 404 } });
+                    const data = server.audio.get(id);
+                    return { url: id, size_bytes: data.length, enc_scheme: isSealedAudio(data) ? 'e2ee' : 'none' };
+                },
             },
         },
         [at('src/api/e2ee.ts')]: {
             E2EEEnableConflictError: class extends Error {},
             e2eeApi: {
-                fetchState: async (token) => { await alive(); return server.state(token); },
+                fetchState: async (token) => { await alive(); if (server.offline) throw new Error('Network Error'); return server.state(token); },
                 fetchKeyBundle: async () => server.bundle,
                 setConfig: async () => {},
-                disableAtSnapshot: async (_epoch, _seq, token) => {
+                disableAtSnapshot: async (_epoch, seq, token) => {
+                    if (server.mode === 'e2ee' && seq !== server.seq) throw new Error('server_changed');
                     server.log.push('disable');
                     if (server.mode === 'e2ee') Object.assign(server, { mode: 'off', epoch: server.epoch + 1, transition: 'disabling_e2ee', token });
                     return server.state(token);
@@ -728,4 +765,301 @@ test('signing out without deleting the notes does not delete the key that reads 
         await provider.signOut({ wipeLocal: false });
         assert.equal(secretOf(p, 'master_key').length, 1);
     } finally { p.close(); }
+});
+
+/** A protected note with a version, a recording and a transcript, all on the server; and an ordinary one. */
+async function withProtected(p, a) {
+    const files = { secret: await record(p, a, 'sound of secret') };
+    await a.db.saveNoteLocal(USER, { id: 'p1', title: 'Secret title', content: 'secret text', transcription: 'secret speech', is_protected: true, has_audio: true, audio_file_path: files.secret, synced: 0, dirty: true });
+    await a.db.saveImprovementLocal(USER, { id: 'pv1', note_id: 'p1', encrypted_content: await a.crypto.encrypt('secret summary'), synced: 0, dirty: true });
+    await a.db.saveNoteLocal(USER, { id: 'n1', content: 'synced text', synced: 0, dirty: true });
+    await a.syncService.syncNowAndWait('manual', true);
+    await a.syncService.syncAudioNowAndWait();
+    assert.ok(p.server.notes.get('p1').is_protected && isSealedAudio(p.server.audio.get('p1')));
+    p.server.requests.length = 0;
+    return files;
+}
+
+const secretWords = ['Secret title', 'secret text', 'secret speech', 'secret summary'];
+const assertSecretNeverSent = (p) => {
+    const sent = JSON.stringify(p.server.requests);
+    for (const text of secretWords) assert.ok(!sent.includes(text), text);
+    const audio = p.server.audio.get('p1');
+    assert.ok(!audio || isSealedAudio(audio), 'its recording neither');
+};
+/** The protected note as this phone shows it without the master key. */
+async function assertSecretHere(p, { isProtected, scope }) {
+    assert.deepEqual(secretOf(p, 'master_key'), [], 'the master key is gone');
+    const a = launch(p);
+    const note = await a.note('p1');
+    assert.equal(note.title, 'Secret title');
+    assert.equal(note.content, 'secret text');
+    assert.equal(note.transcription, 'secret speech');
+    assert.deepEqual(note.improvements.map((version) => version.content), ['secret summary']);
+    assert.equal(await a.played(note.audio_file_path), 'sound of secret');
+    assert.equal(note.is_protected, isProtected);
+    assert.equal(note.storage_scope, scope);
+    return a;
+}
+const needsDecision = (ids, disableStarted) => (error) => {
+    assert.equal(error.name, 'ProtectedNotesDecisionNeededError');
+    assert.deepEqual([error.question.ids, error.question.disableStarted], [ids, disableStarted]);
+    return true;
+};
+const until = async (check) => {
+    for (let i = 0; i < 1500 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(check(), 'it never happened');
+};
+
+test('protected notes on the server: turning encryption off asks first, and "Cancel" changes nothing', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const { storage } = a.load('src/utils/storage.ts');
+        const files = await withProtected(p, a);
+        await storage.setSyncEnabled(false, USER);
+        const before = JSON.stringify([...p.server.notes, ...p.server.improvements]);
+        const local = JSON.stringify(row(p, "SELECT * FROM notes WHERE id = 'p1'"));
+        await assert.rejects(a.encryption.resetEncryption(), needsDecision(['p1'], false));
+        assert.equal(JSON.stringify([...p.server.notes, ...p.server.improvements]), before);
+        assert.equal(JSON.stringify(row(p, "SELECT * FROM notes WHERE id = 'p1'")), local);
+        assert.equal(headOf(p, files.secret), 'v3m.');
+        assert.equal(p.server.mode, 'e2ee');
+        assert.deepEqual(p.server.log, []);
+        assert.equal(secretOf(p, 'master_key').length, 1);
+        assert.equal(a.crypto.getCryptoMode(), 'e2ee');
+        assert.equal(await storage.getSyncEnabled(USER), false, 'sync stays off');
+        assert.equal(await storage.getAutoEncryptionOptOut(USER), false);
+        assert.equal(await storage.getEncryptionTransitionToken(USER), null, 'nothing is left to resume');
+        a.kill();
+        const b = launch(p);
+        await b.open();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal(b.render().protectedNotesQuestion, null);
+        assert.equal(p.server.mode, 'e2ee');
+        assertSecretNeverSent(p);
+    } finally { p.close(); }
+});
+
+test('protected notes: with the protection taken off they go up as plain text and encryption goes off', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        assert.deepEqual(await a.encryption.resetEncryption({ choice: 'unprotect', ids: ['p1'] }), { purged: true, syncSucceeded: true });
+        const sent = p.server.notes.get('p1');
+        assert.equal(sent.content_ciphertext, 'secret text');
+        assert.equal(sent.is_protected, false);
+        assert.equal(p.server.improvements.get('pv1').content_ciphertext, 'secret summary');
+        assert.equal(p.server.audio.get('p1').toString(), 'sound of secret');
+        a.kill();
+        await assertSecretHere(p, { isProtected: false, scope: 'sync' });
+    } finally { p.close(); }
+});
+
+test('protected notes kept on this phone: the server copy goes with its versions, everything here stays', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const files = await withProtected(p, a);
+        await a.db.saveTrashEntry(USER, { id: 't1', title: 'Trashed', content: 'may come back', recordings: [], deleted_at: new Date().toISOString() });
+        // The recording lies only on the server, as after signing in on a new phone.
+        fs.rmSync(p.real(files.secret));
+        p.database.prepare("UPDATE notes SET audio_file_path = '', audio_synced = 0, audio_local_size = NULL WHERE id = 'p1'").run();
+        assert.deepEqual(await a.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] }), { purged: true, syncSucceeded: true });
+        assert.equal(p.server.notes.get('p1').deleted, true);
+        assert.equal(p.server.improvements.get('pv1').deleted, true);
+        assert.equal(p.server.audio.has('p1'), false);
+        assert.equal(p.server.notes.get('n1').content_ciphertext, 'synced text');
+        a.kill();
+        const b = await assertSecretHere(p, { isProtected: true, scope: 'local_only' });
+        assert.equal((await b.db.getTrashEntries(USER)).length, 1);
+        // Nor does a later full sync touch it.
+        b.syncService.syncEnabled = true;
+        await b.syncService.pullAllFromServer(USER);
+        await b.syncService.syncNowAndWait('manual', true);
+        assert.equal((await b.note('p1')).improvements.length, 1);
+        assertSecretNeverSent(p);
+    } finally { p.close(); }
+});
+
+test('a protected note whose copy here is not whole is not deleted from the server', async () => {
+    for (const problem of ['recording only on the server', 'damaged recording', 'unreadable version']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            const files = await withProtected(p, a);
+            p.server.audioDown = true;
+            if (problem === 'unreadable version') Object.assign(p.server.improvements.get('pv1'), { content_ciphertext: seal('x', crypto.randomBytes(32)), version: 2, server_seq: ++p.server.seq });
+            else if (problem === 'damaged recording') fs.writeFileSync(p.real(files.secret), fs.readFileSync(p.real(files.secret), 'utf8').slice(0, 61));
+            else p.database.prepare("UPDATE notes SET audio_file_path = '', audio_synced = 0, audio_local_size = NULL WHERE id = 'p1'").run();
+            const decision = { choice: 'keep_local', ids: ['p1'] };
+            const code = problem === 'recording only on the server' ? 'audio_not_downloaded' : 'protected_copy_incomplete';
+            await assert.rejects(a.encryption.resetEncryption(decision), { message: code }, problem);
+            assert.equal(p.server.mode, 'e2ee', problem);
+            assert.ok(!p.server.notes.get('p1').deleted && p.server.audio.has('p1'), problem);
+            assert.equal(secretOf(p, 'master_key').length, 1);
+            if (problem === 'unreadable version') continue;
+            p.server.audioDown = false;
+            assert.equal((await a.encryption.resetEncryption(decision)).purged, true, problem);
+            a.kill();
+            await assertSecretHere(p, { isProtected: true, scope: 'local_only' });
+        } finally { p.close(); }
+    }
+});
+
+test('the app killed after the answer about protected notes finishes with that answer', async () => {
+    const stages = {
+        'before the server switched': (p, die) => { p.hook.native = (op) => (op === 'reencrypt' ? die() : undefined); },
+        'before the notes were marked': (p, die) => { p.hook.sql = (sql) => (/^UPDATE notes SET .*(is_protected|storage_scope) = \?/.test(sql) ? die() : undefined); },
+        'before the server answered': (p, die) => {
+            const { sync } = p.server;
+            p.server.sync = (request) => {
+                if (!request.changes.some((change) => change.id === 'p1')) return sync(request);
+                p.server.sync = sync;
+                sync(request);
+                return die();
+            };
+        },
+    };
+    for (const choice of ['unprotect', 'keep_local']) {
+        for (const [stage, arrange] of Object.entries(stages)) {
+            const p = phone();
+            try {
+                const a = await encrypted(p);
+                await withProtected(p, a);
+                const died = new Promise((resolve) => arrange(p, () => { a.kill(); resolve(); return new Promise(() => {}); }));
+                await Promise.race([died, a.encryption.resetEncryption({ choice, ids: ['p1'] }).catch(() => {})]);
+                Object.assign(p.hook, { native: null, sql: null });
+                assert.equal(secretOf(p, 'master_key').length, 1, stage);
+                const b = launch(p);
+                await b.open();
+                await until(() => !secretOf(p, 'master_key').length || (b.render(), false));
+                assert.deepEqual(p.server.encryptedLeft(), [], `${choice}, ${stage}`);
+                assert.equal(!!p.server.notes.get('p1').deleted, choice === 'keep_local');
+                if (choice === 'keep_local') assertSecretNeverSent(p);
+                b.kill();
+                await assertSecretHere(p, choice === 'unprotect' ? { isProtected: false, scope: 'sync' } : { isProtected: true, scope: 'local_only' });
+            } finally { p.close(); }
+        }
+    }
+});
+
+test('a disable stuck on protected notes (1.0.129) asks after a restart, deletes nothing, and finishes with the answer', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const { storage } = a.load('src/utils/storage.ts');
+        await withProtected(p, a);
+        // Where the older version left it: switched on the server, waiting for ever.
+        await storage.setEncryptionTransitionToken(USER, 'token');
+        await storage.setEncryptionTransitionKind(USER, 'disable');
+        await storage.setCryptoMode('local', USER);
+        await storage.setAutoEncryptionOptOut(USER, true);
+        Object.assign(p.server, { mode: 'off', epoch: 2, transition: 'disabling_e2ee', token: 'token' });
+        a.kill();
+        const b = launch(p);
+        await b.open();
+        await until(() => b.render().protectedNotesQuestion);
+        assert.deepEqual(b.render().protectedNotesQuestion, { ids: ['p1'], disableStarted: true });
+        assert.ok(!p.server.notes.get('p1').deleted);
+        assertSecretNeverSent(p);
+        await b.syncService.syncNowAndWait('manual', true);
+        assertSecretNeverSent(p);
+        assert.equal(secretOf(p, 'master_key').length, 1);
+        await assert.rejects(b.encryption.resetEncryption(), needsDecision(['p1'], true));
+        assert.equal((await b.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] })).purged, true);
+        assert.equal(b.render().protectedNotesQuestion, null);
+        assertSecretNeverSent(p);
+        b.kill();
+        await assertSecretHere(p, { isProtected: true, scope: 'local_only' });
+    } finally { p.close(); }
+});
+
+test('an answer covers only the notes it was given for, also when another device protects one meanwhile', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        // Protected on another device; here it holds an edit from before, not sent yet.
+        Object.assign(p.server.notes.get('n1'), { is_protected: true, version: 2, server_seq: ++p.server.seq });
+        await a.db.saveNoteLocal(USER, { ...(await a.note('n1')), content: 'synced text, edited', synced: 0, dirty: true });
+        await assert.rejects(a.encryption.resetEncryption({ choice: 'unprotect', ids: ['p1'] }), (error) => {
+            assert.deepEqual([...error.question.ids].sort(), ['n1', 'p1']);
+            return true;
+        });
+        assert.equal(p.server.mode, 'e2ee');
+        assert.ok(!JSON.stringify(p.server.requests).includes('synced text'));
+        assertSecretNeverSent(p);
+    } finally { p.close(); }
+});
+
+test('no network after the answer: encryption stays on and nothing changes until it is back', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        for (const choice of ['unprotect', 'keep_local']) {
+            p.server.offline = true;
+            await assert.rejects(a.encryption.resetEncryption({ choice, ids: ['p1'] }));
+            assert.equal(p.server.mode, 'e2ee');
+            assert.equal(a.crypto.getCryptoMode(), 'e2ee');
+            const note = row(p, "SELECT is_protected, storage_scope, pending_server_delete FROM notes WHERE id = 'p1'");
+            assert.deepEqual({ ...note }, { is_protected: 1, storage_scope: 'sync', pending_server_delete: 0 });
+        }
+        p.server.offline = false;
+        assert.equal((await a.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] })).purged, true);
+        assertSecretNeverSent(p);
+    } finally { p.close(); }
+});
+
+test('encryption turned off elsewhere: a protected note here follows the lifted protection, a deletion does not remove it', async () => {
+    for (const choice of ['unprotect', 'keep_local']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            await withProtected(p, a);
+            a.kill();
+            const change = (store, id, values) => Object.assign(store.get(id), { version: store.get(id).version + 1, server_seq: ++p.server.seq, ...values });
+            change(p.server.notes, 'n1', { content_ciphertext: 'synced text', title: null });
+            if (choice === 'unprotect') {
+                change(p.server.notes, 'p1', { is_protected: false, title: 'Secret title', content_ciphertext: 'secret text, edited there', transcription_ciphertext: 'secret speech' });
+                change(p.server.improvements, 'pv1', { content_ciphertext: 'secret summary' });
+            } else {
+                change(p.server.notes, 'p1', { deleted: true, content_ciphertext: '', title: null, transcription_ciphertext: null });
+                change(p.server.improvements, 'pv1', { deleted: true, content_ciphertext: '' });
+            }
+            p.server.audio.delete('p1');
+            Object.assign(p.server, { mode: 'off', epoch: 2, bundle: null });
+            const b = launch(p);
+            await b.open();
+            await until(() => !b.syncService.isSyncing && b.syncService.getServerSeqSnapshot() === p.server.seq);
+            const note = await b.note('p1');
+            assert.equal(note.content, choice === 'unprotect' ? 'secret text, edited there' : 'secret text');
+            assert.equal(note.is_protected, choice !== 'unprotect');
+            assert.equal(note.improvements.length, 1);
+            assertSecretNeverSent(p);
+        } finally { p.close(); }
+    }
+});
+
+test('a deleted note takes its versions off the server, so encryption can go off', async () => {
+    for (const isProtected of [false, true]) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            await withProtected(p, a);
+            if (!isProtected) {
+                await a.db.saveNoteLocal(USER, { ...(await a.note('p1')), is_protected: false, synced: 0, dirty: true });
+                await a.syncService.syncNowAndWait('manual', true);
+            }
+            await a.db.saveNoteLocal(USER, { ...(await a.note('p1')), deleted: true, has_audio: false, audio_file_path: undefined, synced: 0, dirty: true });
+            // The protected one is still waiting to go up when encryption is turned off.
+            if (!isProtected) await a.syncService.syncNowAndWait('manual', true);
+            assert.equal((await a.encryption.resetEncryption()).purged, true);
+            assert.equal(p.server.notes.get('p1').deleted, true);
+            assert.equal(p.server.improvements.get('pv1').deleted, true);
+            assert.deepEqual(p.server.encryptedLeft(), []);
+        } finally { p.close(); }
+    }
 });
