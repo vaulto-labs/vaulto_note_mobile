@@ -201,6 +201,14 @@ export const primerTextToHtml = (text: string): string => {
         .join('');
 };
 
+/** The primer's text with a drawing under the line of the caret (null: at the end). */
+export const primerTextWithDrawing = (text: string, src: string, caret: number | null): string => {
+    const lineEnd = caret === null ? -1 : text.indexOf('\n', caret);
+    const above = lineEnd < 0 ? text : text.slice(0, lineEnd);
+    const below = lineEnd < 0 ? '' : text.slice(lineEnd + 1);
+    return `${above ? primerTextToHtml(above) : ''}<img src="${escapeHtml(src)}">${primerTextToHtml(below)}`;
+};
+
 const comparable = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /**

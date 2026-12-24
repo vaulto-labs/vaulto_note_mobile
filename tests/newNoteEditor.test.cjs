@@ -72,6 +72,50 @@ test('a page busy after the handover: focus waits until it caught up with the ke
     assert.equal(app.page.text(), 'one two three');
 });
 
+test('a drawing made before the page is up is in the note at once', async (t) => {
+    const app = await openNewNote(t);
+    await app.type('photo:');
+    app.ref.current.blur();
+    app.focus(null);
+    await app.run(500);
+    app.ref.current.applyDrawing({ id: 'd1', src: 'data:image/svg+xml,x#vaulto-drawing=1', atCaret: true });
+    await app.run(100);
+    // Back, or the app closed, before the page got ready.
+    assert.match(app.saved(), /^<p>photo:<\/p><img[^>]*vaulto-drawing=1"/);
+    assert.match(await app.ref.current.flushPendingChanges(), /vaulto-drawing=1/);
+    await app.ready();
+    await app.run(6000);
+    assert.equal(app.page.text().split('\n').slice(0, 2).join('|'), 'photo:|#');
+    assert.match(app.saved(), /vaulto-drawing=1/);
+});
+
+test('Enter in the title before the page is up: typing goes on in the text', async (t) => {
+    const app = await openNewNote(t);
+    await app.type('body');
+    app.focus(app.title);
+    await app.run(500);
+    app.ref.current.focusBlockAt(0, 0);
+    assert.equal(app.focused(), app.primer);
+    // A key that still went to the title is moved over by the screen.
+    app.ref.current.insertTextAtCaret('f');
+    await app.type('irst ');
+    await app.run(400);
+    assert.equal(plain(app.saved()), 'first body');
+    await app.ready();
+    await app.run(3000);
+    await app.type('and ');
+    await app.run(2000);
+    assert.equal(app.page.text(), 'first and body');
+    assert.equal(plain(app.saved()), 'first and body');
+});
+
+test('the primer reports its last keys when the screen is about to build on the text', async (t) => {
+    const app = await openNewNote(t);
+    await app.type('call Ann', 10);
+    app.ref.current.reportPrimerText();
+    assert.equal(plain(app.saved()), 'call Ann');
+});
+
 test('the page dies before it took the text: the primer keeps the note and the new keys', async (t) => {
     const app = await openNewNote(t, { lag: 900 });
     await app.ready();

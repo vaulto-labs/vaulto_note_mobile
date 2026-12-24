@@ -70,6 +70,7 @@ import {
     primerHandoverLanded,
     primerSettleWait,
     primerTextToHtml,
+    primerTextWithDrawing,
 } from '../utils/keyboardPrimer';
 import {
     countChecklistItems,
@@ -134,6 +135,8 @@ export interface RichTextEditorHandle {
      * the page yet): flushPendingChanges then waits for it to settle first.
      */
     holdsPrimerText?: () => boolean;
+    /** Reports the primer's last keys now (it waits for a gap in the typing), before the screen builds on the text. */
+    reportPrimerText?: () => void;
     /**
      * The last document the editor reported, at once, without asking the page.
      * In the background Android pauses the WebView and the timers, so anything
@@ -1322,8 +1325,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     };
 
     const flushPendingContent = async (): Promise<string> => {
-        if (primerOwnsContentRef.current !== null) {
-            if (primerForwardedRef.current === null) {
+        if (primerOwnsContentRef.current !== null || primerActive()) {
+            if (primerActive()) {
                 // Keys typed just before a back press can reach the primer
                 // after it: let its text settle first.
                 primerSettlingRef.current += 1;
@@ -1347,12 +1350,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             // The primer's text is the note: report it now, not the editor's
             // (still empty) page.
             primerMirrorFlushRef.current?.();
-            if (primerForwardedRef.current === null) {
+            if (primerActive()) {
                 return lastHtmlRef.current;
             }
         }
-        if (pageDownRef.current) {
-            // The page is gone or not back yet (it would never answer): the
+        if (pageDownRef.current || newNotePageLoading()) {
+            // The page is gone, or not up yet (it would never answer): the
             // note is what it last held, or a load it did not get to show.
             // A pushed copy is newer than a load it came after (a copy of the
             // text from before the load is never kept), as in contentForNewPage.
@@ -1479,6 +1482,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     primerLatestRef.current = { editor, editorApi, onChange, onPlainTextChange, onFocus, onBlur };
     /** The primer owns the note: its text has not gone to the page. */
     const primerActive = () => autoFocusPendingRef.current && primerForwardedRef.current === null;
+    /** A new note's first page has not started: it hears no command and answers nothing. */
+    const newNotePageLoading = () => startsWithPrimerRef.current && readyGenerationRef.current < 0;
 
     const clearPrimerTimer = (timerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | null>) => {
         if (timerRef.current) {
@@ -1638,7 +1643,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         // The title (or another field) was tapped meanwhile: leave it there.
         const focusedInput = TextInput.State.currentlyFocusedInput();
         const focusEditor = primerFocused || (!primerDismissedRef.current && !focusedInput);
-        const selection = primerSelectionRef.current;
+        const prefix = primerPrefixRef.current.length;
+        const selection = primerSelectionRef.current && {
+            start: primerSelectionRef.current.start + prefix,
+            end: primerSelectionRef.current.end + prefix,
+        };
 
         primerForwardedRef.current = typed;
         primerReportGateRef.current.before = typed ? normalizeEditorHtml(initialEditorHtmlRef.current) : null;
@@ -1722,7 +1731,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         return true;
     };
 
-    const handlePrimerText = useCallback((text: string) => {
+    const handlePrimerText = useCallback((typed: string) => {
+        const text = primerPrefixRef.current + typed;
         const forwarded = primerForwardedRef.current;
         primerTextRef.current = text;
         primerLastTypedAtRef.current = Date.now();
@@ -1744,6 +1754,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         tellPrimerFocus(true);
         mirrorPrimerText(text);
     }, [mirrorPrimerText, scheduleFocusMove, tellPrimerFocus]);
+
+    /** The field is there and the page is not: what is typed has to go to the field. */
+    const typingGoesToPrimer = () => primerActive() && primerReadyAtRef.current === null && !!keyboardPrimerRef.current;
 
     const handlePrimerSelection = useCallback((event: { nativeEvent: { selection: { start: number; end: number } } }) => {
         primerSelectionRef.current = event.nativeEvent.selection;
@@ -2348,7 +2361,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     useImperativeHandle(ref, () => ({
         handleFormat: applyFormat,
         focusBlockAt: (_lineIndex: number, ratio: number = 1) => {
-            if (primerActive() && primerReadyAtRef.current !== null) handOverPrimer('command');
+            if (typingGoesToPrimer()) {
+                primerDismissedRef.current = false;
+                keyboardPrimerRef.current?.focus();
+                if (ratio <= 0) keyboardPrimerRef.current?.setSelection(0, 0);
+                return;
+            }
+            if (primerActive()) handOverPrimer('command');
             // The caret is placed by the script, never on an audio/drawing block.
             editorApi.injectJS?.(buildTextCaretJs({ place: ratio <= 0 ? 'start' : 'end' }));
             // Native focus right away: tentap's focus() asks for it only 100 ms
@@ -2362,7 +2381,15 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             if (!text) {
                 return;
             }
-            if (primerActive() && primerReadyAtRef.current !== null) handOverPrimer('command');
+            if (typingGoesToPrimer()) {
+                const typed = primerTextRef.current.slice(primerPrefixRef.current.length);
+                primerPrefixRef.current += text;
+                handlePrimerText(typed);
+                // The field cannot show it: the page takes the note once it is up.
+                primerCommandsRef.current.push(() => undefined);
+                return;
+            }
+            if (primerActive()) handOverPrimer('command');
             editorApi.injectJS?.(buildTextCaretJs({ place: 'keep', text }));
         },
         setContent: (content: string) => {
@@ -2419,9 +2446,26 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             `);
         },
         applyDrawing: (command: { id: string; src: string | null; pos?: number; atCaret?: boolean }) => {
-            onHandedOverPage(() => editorApi.injectJS?.(buildDrawingCommandJs(command)));
+            if (!newNotePageLoading()) {
+                onHandedOverPage(() => editorApi.injectJS?.(buildDrawingCommandJs(command)));
+                return;
+            }
+            if (!command.src) {
+                return;
+            }
+            // Back before the page is up must not lose the drawing: it is in the
+            // note now, and the page gets the note.
+            const caret = command.atCaret ? primerPrefixRef.current.length + (primerSelectionRef.current?.end ?? 0) : null;
+            const html = primerActive()
+                ? primerTextWithDrawing(primerTextRef.current, command.src, caret)
+                : `${latestHtmlRef.current}${primerTextWithDrawing('', command.src, null)}`;
+            applyProgrammaticContent(html);
+            reportEdit(lastHtmlRef.current);
         },
         flushPendingChanges: () => flushPendingContent(),
+        reportPrimerText: () => {
+            if (primerActive()) flushPrimerMirror();
+        },
         holdsPrimerText: () => primerOwnsContentRef.current !== null && primerForwardedRef.current === null,
         latestReportedContent: () => snapshotHtmlRef.current ?? latestHtmlRef.current,
         getMarkdown: async () => (primerActive()

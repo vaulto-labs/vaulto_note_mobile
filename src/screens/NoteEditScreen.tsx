@@ -3216,6 +3216,10 @@ export const NoteEditScreen = () => {
                 // business. Nothing is persisted and no editor state is touched.
                 return false;
             }
+            if (variantId === activeVariantIdRef.current) {
+                // A transcript added to a new note while it is being typed.
+                editorRef.current?.reportPrimerText?.();
+            }
             const currentVariantContent = resolveVariantContent(variantId);
             const sanitizedText = stripAudioEmbedsFromRichContent(
                 typeof newText === 'function' ? newText(currentVariantContent) : newText

@@ -13,6 +13,7 @@
 
 ### Fixed
 - Words typed into a new note in its first seconds are no longer lost or put in the wrong order when the phone is busy.
+- In a new note, a drawing made or text typed after Enter in the title before the editor has finished loading is kept.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
 - After the connection drops in the middle of a recording's transfer, audio sync goes on by itself; it used to wait until the app was restarted. A slow transfer that is still moving is not cut off.
