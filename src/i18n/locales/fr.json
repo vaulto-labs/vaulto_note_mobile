@@ -273,7 +273,9 @@
       "unlockTimeUnknown": "Sur certains téléphones, cela peut prendre une minute.",
       "unlockTimeAlmost": "Presque terminé…",
       "unlockTimeSeconds": "Encore environ {{count}} s. Gardez Vaulto ouvert.",
-      "unlockTimeMinutes": "Encore environ {{count}} min. Gardez Vaulto ouvert."
+      "unlockTimeMinutes": "Encore environ {{count}} min. Gardez Vaulto ouvert.",
+      "signOutKeyLeftTitle": "La clé de chiffrement est toujours sur ce téléphone",
+      "signOutKeyLeft": "Vous êtes déconnecté et vos notes ont été supprimées de cet appareil, mais le stockage sécurisé du téléphone n’a pas permis de supprimer la clé de chiffrement. Vaulto réessaiera à la prochaine ouverture. Pour la supprimer maintenant, effacez les données de l’application dans les réglages du téléphone."
     },
     "recovery": {
       "title": "Code de récupération",

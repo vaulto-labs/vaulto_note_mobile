@@ -29,6 +29,8 @@ function app() {
         setDeviceKey: async (key) => { deviceKeyWrites++; secrets.set('device', key); },
         getStoredMasterKey: async (user) => secrets.get(`master:${user}`) ?? null,
         removeStoredMasterKey: async (user) => { secrets.delete(`master:${user}`); },
+        forgetMasterKey: async (user) => { secrets.delete(`master:${user}`); return true; },
+        getMasterKeyToForget: async () => null, setMasterKeyToForget: async () => {},
         getUserId: async () => values.get('userId') ?? null,
         setUserId: async (user) => { values.set('userId', user); },
         removeUserId: async () => { values.delete('userId'); },

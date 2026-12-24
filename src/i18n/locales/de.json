@@ -273,7 +273,9 @@
       "unlockTimeUnknown": "Auf manchen Telefonen dauert das etwa eine Minute.",
       "unlockTimeAlmost": "Fast fertig…",
       "unlockTimeSeconds": "Noch etwa {{count}} s. Lass Vaulto geöffnet.",
-      "unlockTimeMinutes": "Noch etwa {{count}} Min. Lass Vaulto geöffnet."
+      "unlockTimeMinutes": "Noch etwa {{count}} Min. Lass Vaulto geöffnet.",
+      "signOutKeyLeftTitle": "Der Schlüssel ist noch auf diesem Telefon",
+      "signOutKeyLeft": "Du bist abgemeldet und deine Notizen wurden von diesem Gerät gelöscht, aber der sichere Speicher des Telefons hat das Löschen des Schlüssels nicht zugelassen. Vaulto versucht es beim nächsten Start erneut. Um ihn sofort zu entfernen, lösche die App-Daten in den Telefoneinstellungen."
     },
     "recovery": {
       "title": "Wiederherstellungscode",

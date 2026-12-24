@@ -29,6 +29,8 @@ const SYNC_ENABLED_KEY = 'vaulto_sync_enabled';
 const DEVICE_KEY_KEY = 'vaulto_device_key_v1';
 const KEY_BUNDLE_PREFIX = 'vaulto_key_bundle_v1';
 const MASTER_KEY_PREFIX = 'vaulto_master_key_v1';
+// The account whose key the key store did not let go at sign-out (deleted later).
+const MASTER_KEY_TO_FORGET_KEY = 'vaulto_master_key_to_forget_v1';
 const SYNC_RESET_BLOCK_PREFIX = 'vaulto_sync_reset_block_v1';
 const SYNC_LOCK_BANNER_DISMISS_PREFIX = 'vaulto_sync_lock_banner_dismissed_v1';
 const ENCRYPTION_MIGRATION_PREFIX = 'vaulto_encryption_migration_v1';
@@ -344,9 +346,35 @@ export const storage = {
         if (!userId) return;
         try {
             await secureSet(`${MASTER_KEY_PREFIX}_${userId}`, wrappedKey);
+            // Signed in again: this key is in use, nothing deletes it later.
+            if (await storage.getMasterKeyToForget() === userId) await storage.setMasterKeyToForget(null);
         } catch (e) {
             console.error('Failed to set master key', e);
         }
+    },
+    /** The account signed out and erased here whose key the key store did not let go. */
+    getMasterKeyToForget: async (): Promise<string | null> => (
+        AsyncStorage.getItem(MASTER_KEY_TO_FORGET_KEY).catch(() => null)
+    ),
+    setMasterKeyToForget: async (userId: string | null): Promise<void> => {
+        await (userId
+            ? AsyncStorage.setItem(MASTER_KEY_TO_FORGET_KEY, userId)
+            : AsyncStorage.removeItem(MASTER_KEY_TO_FORGET_KEY)
+        ).catch(() => undefined);
+    },
+    /**
+     * Deletes the key of an account whose data here is erased, and looks whether
+     * it is gone: the key store can fail, or report a delete that did not happen.
+     * Tried again without a word; false when it is still there after that too.
+     */
+    forgetMasterKey: async (userId: string, waitsMs: number[] = [0, 300, 1500]): Promise<boolean> => {
+        for (const waitMs of waitsMs) {
+            if (waitMs) await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+            await storage.removeStoredMasterKey(userId);
+            const left = await storage.getStoredMasterKey(userId, true).then((key) => !!key, () => true);
+            if (!left) return true;
+        }
+        return false;
     },
     removeStoredMasterKey: async (userId: string): Promise<void> => {
         if (!userId) return;

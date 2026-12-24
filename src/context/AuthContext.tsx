@@ -5,6 +5,7 @@ import { clearSyncLockBannerDismissed, storage } from '../utils/storage';
 import { authApi, UserProfile } from '../api/auth';
 import { syncService } from '../services/SyncService';
 import { migrateGuestData, wipeLocalDatabase } from '../services/DatabaseService';
+import { finishForgettingMasterKey } from '../services/keyRemoval';
 import { generateUUID } from '../utils/uuid';
 import { noteLocalOwnerAdopted } from '../utils/localOwner';
 import { getDeviceId, getPlatformName } from '../utils/deviceIdentity';
@@ -25,7 +26,8 @@ interface AuthContextType {
     isGuest: boolean;
     isLoading: boolean;
     signIn: (accessToken: string, refreshToken: string) => Promise<void>;
-    signOut: (options?: { wipeLocal?: boolean; keepLocalNotes?: boolean }) => Promise<void>;
+    /** keyLeftBehind: the notes are erased here, the phone's key store kept the encryption key. */
+    signOut: (options?: { wipeLocal?: boolean; keepLocalNotes?: boolean }) => Promise<{ keyLeftBehind: boolean }>;
     refreshProfile: () => Promise<UserProfile | null>;
 }
 
@@ -37,7 +39,7 @@ export const AuthContext = createContext<AuthContextType>({
     isGuest: false,
     isLoading: true,
     signIn: async () => { },
-    signOut: async () => { },
+    signOut: async () => ({ keyLeftBehind: false }),
     refreshProfile: async () => null,
 });
 
@@ -275,6 +277,9 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         // not wait for it after "Stop" (cached; a failure is asked again later).
         // Once the list is on screen: the launch's own requests go first.
         const cancelPrefetch = afterFirstScreen(prefetchCloudAIProvider, 1000);
+        const cancelKeyRemoval = afterFirstScreen(() => {
+            finishForgettingMasterKey().catch((error) => console.warn('[AuthContext] The key of an erased account is still here:', error));
+        }, 2000);
         const loadSession = async () => {
             console.log('[AuthContext] Loading session...');
             // A move into the account that failed or was cut off at sign-in.
@@ -392,7 +397,10 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
             }
         };
         loadSession();
-        return cancelPrefetch;
+        return () => {
+            cancelPrefetch();
+            cancelKeyRemoval();
+        };
     }, []);
 
     const signIn = async (newAccessToken: string, newRefreshToken: string) => {
@@ -431,6 +439,8 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
             }
             await storage.setUserId(profile.id);
             await storage.setUserProfile(profile);
+            // Back in: a key left from the last sign-out is this account's again.
+            if (await storage.getMasterKeyToForget() === profile.id) await storage.setMasterKeyToForget(null);
             // All at once: nothing may see "signed in" with the guest's id.
             setToken(newAccessToken);
             setRefreshToken(newRefreshToken);
@@ -460,7 +470,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         }
     };
 
-    const signOut = async (options?: { wipeLocal?: boolean; keepLocalNotes?: boolean }) => {
+    const signOut = async (options?: { wipeLocal?: boolean; keepLocalNotes?: boolean }): Promise<{ keyLeftBehind: boolean }> => {
         const keepLocalNotes = options?.keepLocalNotes ?? false;
         const shouldWipeLocal = !keepLocalNotes && (options?.wipeLocal ?? true);
         const previousUserId = userId;
@@ -486,8 +496,13 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         // "Keep on Device" includes the key needed to read those notes (and
         // their versions/trash). It stays in SecureStore, scoped to this user,
         // and goes only with the data it opens.
+        let keyLeftBehind = false;
         if (previousUserId && shouldWipeLocal) {
-            await storage.removeStoredMasterKey(previousUserId);
+            // Tried again without a word; the person hears of it only if that fails too.
+            // Written down first: closed in the middle, the next launch finishes it.
+            await storage.setMasterKeyToForget(previousUserId);
+            keyLeftBehind = !await storage.forgetMasterKey(previousUserId);
+            if (!keyLeftBehind) await storage.setMasterKeyToForget(null);
         }
         if (previousUserId) {
             await clearSyncLockBannerDismissed(previousUserId);
@@ -517,6 +532,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         // Re-create guest session
         await createGuestSession({ preserveLocalUserId: keepLocalNotes });
         setIsLoading(false);
+        return { keyLeftBehind };
     };
 
     const refreshInFlight = useRef<Promise<UserProfile | null> | null>(null);

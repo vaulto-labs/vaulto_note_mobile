@@ -273,7 +273,9 @@
       "unlockTimeUnknown": "En algunos teléfonos puede tardar un minuto.",
       "unlockTimeAlmost": "Casi listo…",
       "unlockTimeSeconds": "Quedan unos {{count}} s. Mantén Vaulto abierta.",
-      "unlockTimeMinutes": "Quedan unos {{count}} min. Mantén Vaulto abierta."
+      "unlockTimeMinutes": "Quedan unos {{count}} min. Mantén Vaulto abierta.",
+      "signOutKeyLeftTitle": "La clave de cifrado sigue en este teléfono",
+      "signOutKeyLeft": "Has cerrado sesión y tus notas se han eliminado de este dispositivo, pero el almacenamiento seguro del teléfono no permitió eliminar la clave de cifrado. Vaulto lo intentará de nuevo la próxima vez que se abra. Para quitarla ahora, borra los datos de la aplicación en los ajustes del teléfono."
     },
     "recovery": {
       "title": "Código de recuperación",

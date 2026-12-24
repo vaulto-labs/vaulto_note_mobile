@@ -284,7 +284,9 @@
       "unlockTimeUnknown": "This can take a minute on some phones.",
       "unlockTimeAlmost": "Almost done…",
       "unlockTimeSeconds": "About {{count}} s left. Keep Vaulto open.",
-      "unlockTimeMinutes": "About {{count}} min left. Keep Vaulto open."
+      "unlockTimeMinutes": "About {{count}} min left. Keep Vaulto open.",
+      "signOutKeyLeftTitle": "The encryption key is still on this phone",
+      "signOutKeyLeft": "You are signed out and your notes are deleted from this device, but the phone’s secure storage didn’t let Vaulto delete the encryption key. Vaulto will try again the next time it opens. To remove it now, clear the app’s data in the phone’s settings."
     },
     "recovery": {
       "title": "Recovery code",

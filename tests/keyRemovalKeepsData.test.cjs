@@ -263,7 +263,7 @@ function launch(p, { user = USER, signedIn = true } = {}) {
             getItemAsync: async (key) => { hook.secret?.('get', key); return p.secrets.get(key) ?? null; },
             // Like the Android store: a write the disk did not take is not an error.
             setItemAsync: async (key, value) => { await alive(); if (hook.secret?.('set', key) !== 'dropped') p.secrets.set(key, value); },
-            deleteItemAsync: async (key) => { await alive(); p.secrets.delete(key); },
+            deleteItemAsync: async (key) => { await alive(); if (hook.secret?.('delete', key) !== 'dropped') p.secrets.delete(key); },
         },
         '@react-native-async-storage/async-storage': {
             getItem: async (key) => p.values.get(key) ?? null,
@@ -1694,6 +1694,51 @@ test('a recording made here, or one the key may still open, is not replaced by t
             assert.equal(row(p, "SELECT audio_file_path FROM notes WHERE id = 'n1'").audio_file_path, file, cause);
             assert.ok(fs.existsSync(p.real(file)));
             assert.ok(!p.nativeRuns.some((run) => run.startsWith('download')), cause);
+        } finally { p.close(); }
+    }
+});
+
+test('a key the key store does not delete at sign-out is tried again without a word, then reported', async () => {
+    const signOut = async (a) => {
+        const auth = a.load('src/context/AuthContext.tsx');
+        const session = ['token', 'refresh', USER, { id: USER, provider: 'google' }, false, false];
+        const provider = a.renderWith(session, () => auth.AuthProvider({ children: null }).props.value);
+        return provider.signOut({ wipeLocal: true });
+    };
+    for (const refusals of [1, Infinity]) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            p.values.set('vaulto_user_id', USER);
+            await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text', synced: 0, dirty: true });
+            let asked = 0;
+            p.hook.secret = (op, key) => (op === 'delete' && key.includes('master_key') && asked++ < refusals ? 'dropped' : undefined);
+            assert.deepEqual(await signOut(a), { keyLeftBehind: refusals > 1 });
+            assert.equal(secretOf(p, 'master_key').length, refusals > 1 ? 1 : 0);
+            assert.equal(row(p, 'SELECT COUNT(*) AS count FROM notes').count, 0);
+            a.kill();
+            if (refusals === 1) continue;
+
+            // The key store works again at the next launch; the account may be back by then.
+            p.hook.secret = null;
+            const back = launch(p);
+            const { finishForgettingMasterKey } = back.load('src/services/keyRemoval.ts');
+            const mark = [...p.values].find(([, value]) => value === USER);
+            const now = p.values.get('vaulto_user_id');
+            p.values.set('vaulto_user_id', USER);
+            await finishForgettingMasterKey();
+            assert.equal(secretOf(p, 'master_key').length, 1, 'its own again');
+            p.values.set(mark[0], mark[1]);
+            p.values.set('vaulto_user_id', now);
+            await back.db.saveNoteLocal(USER, { id: 'kept', content: 'x', synced: 1 });
+            p.database.prepare("UPDATE notes SET encrypted_content = ? WHERE id = 'kept'").run(seal('kept', a.key));
+            await finishForgettingMasterKey();
+            assert.equal(secretOf(p, 'master_key').length, 1, 'a note here still needs it');
+            p.database.prepare('DELETE FROM notes').run();
+            p.values.set(mark[0], mark[1]);
+            await finishForgettingMasterKey();
+            assert.equal(secretOf(p, 'master_key').length, 0);
+            assert.equal(p.values.has(mark[0]), false);
         } finally { p.close(); }
     }
 });

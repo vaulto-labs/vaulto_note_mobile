@@ -273,7 +273,9 @@
       "unlockTimeUnknown": "Em alguns telefones, isso pode levar um minuto.",
       "unlockTimeAlmost": "Quase pronto…",
       "unlockTimeSeconds": "Faltam cerca de {{count}} s. Mantenha o Vaulto aberto.",
-      "unlockTimeMinutes": "Faltam cerca de {{count}} min. Mantenha o Vaulto aberto."
+      "unlockTimeMinutes": "Faltam cerca de {{count}} min. Mantenha o Vaulto aberto.",
+      "signOutKeyLeftTitle": "A chave de criptografia ainda está neste celular",
+      "signOutKeyLeft": "Você saiu da conta e suas notas foram excluídas deste aparelho, mas o armazenamento seguro do celular não permitiu excluir a chave de criptografia. O Vaulto tentará de novo na próxima vez que abrir. Para removê-la agora, limpe os dados do app nas configurações do celular."
     },
     "recovery": {
       "title": "Código de recuperação",

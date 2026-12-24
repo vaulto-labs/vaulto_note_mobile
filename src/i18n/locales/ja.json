@@ -272,7 +272,9 @@
       "unlockTimeUnknown": "端末によっては1分ほどかかることがあります。",
       "unlockTimeAlmost": "もうすぐ完了します…",
       "unlockTimeSeconds": "残り約{{count}}秒。Vaulto を開いたままにしてください。",
-      "unlockTimeMinutes": "残り約{{count}}分。Vaulto を開いたままにしてください。"
+      "unlockTimeMinutes": "残り約{{count}}分。Vaulto を開いたままにしてください。",
+      "signOutKeyLeftTitle": "暗号化キーがこの端末に残っています",
+      "signOutKeyLeft": "サインアウトし、この端末からノートを削除しましたが、端末のセキュアストレージが暗号化キーの削除を受け付けませんでした。次回 Vaulto を開いたときに再試行します。今すぐ削除するには、端末の設定でアプリのデータを消去してください。"
     },
     "recovery": {
       "title": "復元コード",

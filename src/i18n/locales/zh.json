@@ -272,7 +272,9 @@
       "unlockTimeUnknown": "在部分手机上可能需要一分钟左右。",
       "unlockTimeAlmost": "即将完成…",
       "unlockTimeSeconds": "大约还需 {{count}} 秒。请保持 Vaulto 打开。",
-      "unlockTimeMinutes": "大约还需 {{count}} 分钟。请保持 Vaulto 打开。"
+      "unlockTimeMinutes": "大约还需 {{count}} 分钟。请保持 Vaulto 打开。",
+      "signOutKeyLeftTitle": "加密密钥仍在这部手机上",
+      "signOutKeyLeft": "你已退出登录，此设备上的笔记已删除，但手机的安全存储未能删除加密密钥。Vaulto 会在下次打开时再次尝试。若要立即删除，请在手机设置中清除应用数据。"
     },
     "recovery": {
       "title": "恢复密钥",
