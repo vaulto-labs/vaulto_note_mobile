@@ -6,7 +6,7 @@ const { phone } = require('./localWritesApp.cjs');
 
 const device = phone();
 test.after(() => device.close());
-const { mergeNoteText, editDuringLoads, textToStore, openTextOf } = device.load('src/utils/openNoteText.ts');
+const { mergeNoteText, editDuringLoads, textToStore, openTextOf, isSameText } = device.load('src/utils/openNoteText.ts');
 
 const p = (...lines) => lines.map((line) => `<p>${line}</p>`).join('');
 const merge = (base, mine, theirs) => mergeNoteText({ base, mine, theirs });
@@ -73,6 +73,17 @@ test('drawings, colours and blank lines are kept', () => {
     const marked = '<p><mark data-color="#fde68a">a</mark></p>';
     assert.equal(merge(p('a'), p('a', 'b'), marked), marked + p('b'));
     assert.equal(merge(p('a', '', 'b'), p('a', '', 'b', 'c'), p('x', 'a', '', 'b')), p('x', 'a', '', 'b', 'c'));
+});
+
+test('a drawing beside a text kept as Markdown, or in an empty note, is a change', () => {
+    const drawing = '<img src="data:image/svg+xml;base64,AAAA" alt="vaulto-drawing">';
+    assert.equal(merge('buy bread', p('buy bread') + drawing, p('buy bread', 'and milk')), p('buy bread') + drawing + p('and milk'));
+    assert.equal(merge('buy bread', p('buy bread', 'typed'), p('buy bread') + drawing), p('buy bread', 'typed') + drawing);
+    assert.equal(merge('', `<p></p>${drawing}`, HEARD), drawing + p(HEARD));
+    assert.equal(isSameText('', drawing), false, 'an empty note that got a drawing is not empty');
+    assert.equal(isSameText('buy bread', p('buy bread')), true);
+    const { buildAudioEmbedHtml } = device.load('src/utils/audioEmbeds.ts');
+    assert.equal(isSameText('a\n![audio](file:///docs/v.enc)', p('a') + buildAudioEmbedHtml({ path: 'file:///docs/v.enc' })), true, 'an audio card has a Markdown form');
 });
 
 test('a very long text is merged in reasonable steps', () => {
