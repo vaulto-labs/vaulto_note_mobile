@@ -80,3 +80,68 @@ test('the gate: transactions wait for running work, new work waits for them, fai
     assert.equal(await gate.exclusive(async () => 1), 1);
     assert.equal(await gate.shared(async () => 2), 2);
 });
+
+test('a crowd of reads, writes, transactions, failures and a lost connection: nothing hangs, nothing saved is lost', async () => {
+    const a = phone();
+    const quiet = [console.warn, console.error];
+    console.warn = console.error = () => {};
+    let watchdog;
+    try {
+        const NOTES = 12;
+        for (let i = 0; i < NOTES; i++) {
+            await a.db.saveNoteLocal(USER, { id: `n${i}`, content: 'start', synced: 1, is_active: true });
+            await a.db.saveImprovementLocal(USER, version(`v${i}`, `n${i}`));
+        }
+        // The same run every time: a small generator instead of Math.random.
+        let seed = 7;
+        const random = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+        let statements = 0;
+        a.hook.before = async (sql) => {
+            const n = ++statements;
+            await tick(random(3));
+            if (/^SELECT 1/.test(sql)) return;
+            if (n % 211 === 0) throw new Error('database is closed');
+            if (n % 37 === 0) throw new Error('database or disk is full');
+        };
+        const lastSaved = new Map();
+        let transactions = 0;
+        const jobs = [];
+        for (let round = 0; round < 20; round++) {
+            for (let i = 0; i < NOTES; i++) {
+                const id = `n${i}`;
+                const kind = random(6);
+                if (kind === 0 || kind === 2) transactions++;
+                if (kind === 0) jobs.push(a.db.setActiveVariant(USER, id, random(2) ? `v${i}` : null));
+                else if (kind === 1) jobs.push(a.db.getNoteById(USER, id));
+                else if (kind === 2) jobs.push(a.db.migrateGuestData('guest', USER));
+                else if (kind === 3) jobs.push(a.db.updateSyncStateLocal(USER, 'notes', id, { is_pinned: true }).catch(() => undefined));
+                else {
+                    // A row of its own, so "saved" can be checked after everything.
+                    const own = `w${round}-${i}`;
+                    jobs.push(a.db.saveNoteLocal(USER, { id: own, content: own, synced: 0 }).then((ok) => { if (ok) lastSaved.set(own, own); }));
+                }
+            }
+            await tick(random(4));
+        }
+        const done = await Promise.race([
+            Promise.all(jobs).then(() => 'done'),
+            new Promise((resolve) => { watchdog = setTimeout(() => resolve('hung'), 60000); }),
+        ]);
+        assert.equal(done, 'done');
+        a.hook.before = null;
+        assert.ok(lastSaved.size > 40 && transactions > 40);
+        for (const id of lastSaved.keys()) assert.equal(await a.text(id), id, `${id} was reported as saved`);
+        // Every switch applied whole or not at all: one active text per note.
+        for (let i = 0; i < NOTES; i++) {
+            const active = a.row('SELECT (SELECT is_active FROM notes WHERE id = ?) + (SELECT is_active FROM note_improvements WHERE id = ?) c', `n${i}`, `v${i}`).c;
+            assert.equal(active, 1);
+        }
+        // The gate is open again.
+        await a.db.setActiveVariant(USER, 'n0', 'v0');
+        assert.equal(a.row("SELECT is_active x FROM note_improvements WHERE id = 'v0'").x, 1);
+    } finally {
+        clearTimeout(watchdog);
+        [console.warn, console.error] = quiet;
+        a.close();
+    }
+});
