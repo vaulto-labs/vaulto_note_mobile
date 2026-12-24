@@ -1464,7 +1464,7 @@ export const useNotes = () => {
                 // downloaded as for any note. A new note would have no sound.
                 for (const recording of entry.recordings) {
                     await saveVoiceRecordingLocal(userId, {
-                        ...recording, id: recording.id ?? generateUUID(), note_id: id, created_at: new Date().toISOString(),
+                        ...recording, id: recording.id ?? await generateUUID(), note_id: id, created_at: new Date().toISOString(),
                     });
                 }
                 if (await noteWrites.enqueue(id, () => reviveTrashedNote(userId, id))) {
