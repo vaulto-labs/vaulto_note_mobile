@@ -42,7 +42,8 @@ function phone() {
     return {
         dir, real, database: new DatabaseSync(':memory:'), secrets: new Map(), values: new Map(),
         server: gateway(), native: true,
-        hook: { sql: null, native: null, write: null },
+        hook: { sql: null, native: null, write: null, secret: null },
+        keyBackup: new Map(),
         nativeRuns: [],
         close() { this.database.close(); fs.rmSync(dir, { recursive: true, force: true }); },
     };
@@ -140,6 +141,10 @@ function launch(p, { user = USER, signedIn = true } = {}) {
             if (!fs.existsSync(real(uri)) && !idempotent) throw enoent(uri);
             fs.rmSync(real(uri), { force: true });
         },
+        createDownloadResumable: (url, uri) => ({
+            downloadAsync: async () => { await alive(); fs.writeFileSync(real(uri), server.audio.get(url)); return { status: 200, uri }; },
+            cancelAsync: async () => {},
+        }),
         createUploadTask: (url, uri) => ({
             uploadAsync: async () => { await alive(); server.audio.set(url, fs.readFileSync(real(uri))); return { status: 200 }; },
             cancelAsync: async () => {},
@@ -179,9 +184,18 @@ function launch(p, { user = USER, signedIn = true } = {}) {
             const nonce = crypto.randomBytes(12);
             return writeFile(dst, master ? Buffer.concat([Buffer.from('VAE1'), nonce, nodeGcm(Buffer.from(master, 'hex'), nonce, raw)]) : raw, raw, 'upload');
         },
-        fromDownload: async (src, dst, _master, key, prefix) => { const raw = fs.readFileSync(real(src)); return writeFile(dst, localText(raw, key, prefix), raw, 'download'); },
+        fromDownload: async (src, dst, master, key, prefix) => {
+            let raw = fs.readFileSync(real(src));
+            if (master) {
+                const decipher = crypto.createDecipheriv('aes-256-gcm', Buffer.from(master, 'hex'), raw.subarray(4, 16));
+                decipher.setAuthTag(raw.subarray(-16));
+                raw = Buffer.concat([decipher.update(raw.subarray(16, -16)), decipher.final()]);
+            } return writeFile(dst, localText(raw, key, prefix), raw, 'download');
+        },
         reencryptFile: async (src, dst, oldKey, newKey, prefix) => { const raw = openFile(src, oldKey); return writeFile(dst, localText(raw, newKey, prefix), raw, 'reencrypt'); },
     };
+
+    p.modules = { VaultoAudioFileCrypto: nativeAudio };
 
     // React with real state, callbacks and memos between renders; effects run in render(), when their deps changed.
     const cells = [];
@@ -210,7 +224,13 @@ function launch(p, { user = USER, signedIn = true } = {}) {
     react.default = react;
     const overrides = {
         'react-native': {
-            Platform: { OS: 'android' }, NativeModules: p.native ? { VaultoAudioFileCrypto: nativeAudio } : {}, PermissionsAndroid: {},
+            Platform: { OS: 'android' }, NativeModules: {
+                ...(p.native ? { VaultoAudioFileCrypto: nativeAudio } : {}),
+                KeyBackup: {
+                    store: async (account, secret) => { p.keyBackup.set(account, secret); return { cloud: true }; },
+                    retrieve: async (account) => p.keyBackup.get(account) ?? null, remove: async (account) => p.keyBackup.delete(account),
+                },
+            }, PermissionsAndroid: {},
             AppState: { addEventListener: () => ({ remove() {} }) }, InteractionManager: { runAfterInteractions: (fn) => fn() },
         },
         '@react-native-community/netinfo': { addEventListener: () => () => {}, fetch: async () => null },
@@ -221,8 +241,9 @@ function launch(p, { user = USER, signedIn = true } = {}) {
             digestStringAsync: async (_algorithm, text) => crypto.createHash('sha256').update(text).digest('hex'),
         },
         'expo-secure-store': {
-            getItemAsync: async (key) => p.secrets.get(key) ?? null,
-            setItemAsync: async (key, value) => { await alive(); p.secrets.set(key, value); },
+            getItemAsync: async (key) => { hook.secret?.('get', key); return p.secrets.get(key) ?? null; },
+            // Like the Android store: a write the disk did not take is not an error.
+            setItemAsync: async (key, value) => { await alive(); if (hook.secret?.('set', key) !== 'dropped') p.secrets.set(key, value); },
             deleteItemAsync: async (key) => { await alive(); p.secrets.delete(key); },
         },
         '@react-native-async-storage/async-storage': {
@@ -239,6 +260,7 @@ function launch(p, { user = USER, signedIn = true } = {}) {
             audioApi: {
                 getUploadUrl: async (id) => ({ url: id, upload_id: id, headers: {}, max_size_bytes: 64 * 1024 * 1024, required_enc_scheme: server.mode === 'e2ee' ? 'e2ee' : 'none', key_epoch: server.epoch, vault_generation: server.generation }),
                 commit: async () => ({}),
+                getDownloadUrl: async (id) => ({ url: id, enc_scheme: 'e2ee', size_bytes: server.audio.get(id).length }),
             },
         },
         [at('src/api/e2ee.ts')]: {
@@ -728,4 +750,245 @@ test('signing out without deleting the notes does not delete the key that reads 
         await provider.signOut({ wipeLocal: false });
         assert.equal(secretOf(p, 'master_key').length, 1);
     } finally { p.close(); }
+});
+
+/** Waits until `check` holds, rendering the provider as the app does. */
+const until = async (a, check, what) => {
+    for (let i = 0; i < 1500; i++) {
+        if (await check(a.render())) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`never: ${what}`);
+};
+const remotelyDisabled = (p) => Object.assign(p.server, { mode: 'off', epoch: p.server.epoch + 1, bundle: null });
+
+test('a device key the key store did not keep: nothing is moved to it', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text', synced: 1 });
+        p.hook.secret = (op, key) => (op === 'set' && key.includes('device_key') ? 'dropped' : undefined);
+        a.crypto.setCryptoMode('local');
+        await assert.rejects(a.db.decryptAndRescueAllNotes(USER, false));
+        assert.ok(row(p, "SELECT encrypted_content AS c FROM notes WHERE id = 'n1'").c.startsWith('v3m.'));
+        p.hook.secret = null;
+        await a.db.decryptAndRescueAllNotes(USER, false);
+        // In memory only (the entry went missing): stored again before anything depends on it.
+        const [name] = secretOf(p, 'device_key');
+        const kept = p.secrets.get(name);
+        p.secrets.delete(name);
+        await a.db.decryptAndRescueAllNotes(USER, false);
+        assert.equal(p.secrets.get(name), kept);
+    } finally { p.close(); }
+});
+
+test('encryption is not turned on with a key the key store did not keep', async () => {
+    const p = phone();
+    try {
+        const a = launch(p);
+        Object.assign(p.server, { mode: 'off', epoch: 0 });
+        await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text', synced: 1 });
+        p.hook.secret = (op, key) => (op === 'set' && key.includes('master_key') ? 'dropped' : undefined);
+        await assert.rejects(a.encryption.enableE2EEWithRecoveryKey(), /local_save_failed/);
+        assert.equal(a.e2ee.hasMasterKey(), false);
+        assert.ok(row(p, "SELECT encrypted_content AS c FROM notes WHERE id = 'n1'").c.startsWith('v3d.'));
+    } finally { p.close(); }
+});
+
+test('a text save that began before the key went does not land under it', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        let waiting = 0;
+        p.hook.sql = (sql) => (/^\s*INSERT (OR REPLACE )?INTO/.test(sql) ? (waiting++, gate) : undefined);
+        const saves = [
+            a.db.saveNoteLocal(USER, { id: 'n1', content: 'slow note', synced: 0, dirty: true }),
+            a.db.saveTrashEntry(USER, { id: 't1', title: '', content: 'slow trash', recordings: [], deleted_at: new Date().toISOString() }),
+        ];
+        await until(a, () => waiting === 2, 'both saves reached the database');
+        a.crypto.setCryptoMode('local');
+        const rescue = a.db.decryptAndRescueAllNotes(USER, false);
+        setTimeout(release, 50);
+        await Promise.all([rescue, ...saves]);
+        assert.ok(row(p, "SELECT encrypted_content AS c FROM notes WHERE id = 'n1'").c.startsWith('v3d.'));
+        assert.ok(row(p, "SELECT payload AS c FROM trash WHERE id = 't1'").c.startsWith('v3d.'));
+    } finally { p.close(); }
+});
+
+test('a version saved with the ciphertext read before the change does not bring the key back', async () => {
+    for (const keyGone of [false, true]) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text', synced: 1 });
+            const stale = { id: 'v1', note_id: 'n1', encrypted_content: await a.crypto.encrypt('summary'), content: 'summary', synced: 1 };
+            await a.db.saveImprovementLocal(USER, stale);
+            a.crypto.setCryptoMode('local');
+            await a.db.decryptAndRescueAllNotes(USER, false);
+            if (keyGone) a.e2ee.clearMasterKey();
+            await a.db.saveImprovementLocal(USER, { ...stale, label: 'renamed' });
+            a.e2ee.clearMasterKey();
+            assert.equal((await a.note('n1')).improvements[0].content, 'summary');
+            // Text nobody could read is not replaced by its placeholder.
+            await a.db.saveImprovementLocal(USER, { ...stale, content: '[Encrypted]' });
+            assert.equal(row(p, "SELECT encrypted_content AS c FROM note_improvements WHERE id = 'v1'").c, stale.encrypted_content);
+        } finally { p.close(); }
+    }
+});
+
+test('an old bundle that does not name its key: a damaged recording does not stop the change half-way', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const [name] = secretOf(p, 'key_bundle');
+        const { key_id, ...unnamed } = JSON.parse(p.secrets.get(name));
+        assert.ok(key_id);
+        p.secrets.set(name, JSON.stringify(unnamed));
+        p.server.bundle = unnamed;
+        const files = await fill(p, a);
+        fs.writeFileSync(p.real(files.extra), fs.readFileSync(p.real(files.extra), 'utf8').slice(0, 61));
+        assert.equal((await a.encryption.resetEncryption()).purged, true);
+        assert.deepEqual(secretOf(p, 'master_key'), []);
+    } finally { p.close(); }
+});
+
+test('a synced recording damaged on this phone is downloaded again before the key goes', async () => {
+    for (const damage of ['cut', 'missing']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            const file = await record(p, a, 'sound of synced');
+            await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text', has_audio: true, audio_file_path: file, synced: 0, dirty: true });
+            await a.syncService.syncNowAndWait('manual', true);
+            await a.syncService.syncAudioNowAndWait();
+            assert.ok(p.server.audio.get('n1').toString('latin1').startsWith('VAE1'));
+            if (damage === 'cut') fs.writeFileSync(p.real(file), fs.readFileSync(p.real(file), 'utf8').slice(0, 61));
+            else fs.rmSync(p.real(file));
+            assert.equal((await a.encryption.resetEncryption()).purged, true, damage);
+            assert.equal(p.server.audio.get('n1').toString(), 'sound of synced');
+            assert.equal(await a.played((await a.note('n1')).audio_file_path), 'sound of synced');
+        } finally { p.close(); }
+    }
+});
+
+test('a recording moved to the device key while it is being opened still opens', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const uri = await record(p, a, 'sound of busy');
+        const native = p.modules.VaultoAudioFileCrypto;
+        const decrypt = native.decryptFile;
+        let moved = false;
+        native.decryptFile = async (src, dst, key) => {
+            if (!moved && src === uri) { moved = true; assert.equal(await a.audio.moveAudioFileToDeviceKey(uri, a.key), 'moved'); }
+            return decrypt(src, dst, key);
+        };
+        const copy = await a.audio.readAudioFile(uri);
+        assert.equal(moved, true);
+        assert.equal(fs.readFileSync(p.real(copy), 'utf8'), 'sound of busy');
+    } finally { p.close(); }
+});
+
+test('the platform copy of the key goes only when the key does', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await fill(p, a);
+        p.keyBackup.set(USER, 'the recovery key');
+        p.hook.native = (op) => { if (op === 'reencrypt') noSpace(); };
+        await assert.rejects(a.encryption.resetEncryption(), incomplete);
+        assert.equal(p.keyBackup.size, 1, 'encryption is still on');
+        p.hook.native = null;
+        await a.encryption.resetEncryption();
+        assert.equal(p.keyBackup.size, 0);
+    } finally { p.close(); }
+});
+
+test('a reset while the key store is busy does not take unsent notes for lost', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await a.db.saveNoteLocal(USER, { id: 'new', content: 'not sent yet', synced: 0, dirty: true, version: 0 });
+        a.e2ee.clearMasterKey();
+        let failures = 2;
+        p.hook.secret = (op, key) => { if (op === 'get' && key.includes('master_key') && failures-- > 0) throw new Error('KeyStoreException: -49'); };
+        assert.equal((await a.encryption.forceResetEncryption()).purged, true);
+        assert.equal((await a.note('new')).content, 'not sent yet');
+    } finally { p.close(); }
+});
+
+test('a reset keeps a note whose text is readable, without the part that is lost', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await a.db.saveNoteLocal(USER, { id: 'l1', title: 'Title', content: 'readable', transcription: 'said', storage_scope: 'local_only', synced: 0 });
+        await a.db.saveNoteLocal(USER, { id: 'l2', content: 'damaged', storage_scope: 'local_only', synced: 0 });
+        const voice = await record(p, a, 'sound of l3');
+        await a.db.saveNoteLocal(USER, { id: 'l3', content: 'damaged', storage_scope: 'local_only', synced: 0, has_audio: true, audio_file_path: voice });
+        p.database.prepare("UPDATE notes SET encrypted_content = 'v3m.damaged' WHERE id = 'l3'").run();
+        p.database.prepare("UPDATE notes SET encrypted_transcription = 'v3m.damaged' WHERE id = 'l1'").run();
+        p.database.prepare("UPDATE notes SET encrypted_content = 'v3m.damaged' WHERE id = 'l2'").run();
+        await a.encryption.forceResetEncryption();
+        assert.deepEqual(p.database.prepare('SELECT id FROM notes ORDER BY id').all().map((n) => n.id), ['l1', 'l3']);
+        assert.equal(await a.played(voice), 'sound of l3');
+        const note = await a.note('l1');
+        assert.deepEqual([note.title, note.content, note.transcription || ''], ['Title', 'readable', '']);
+    } finally { p.close(); }
+});
+
+test('an interrupted move goes on behind the list: notes and recordings open at once after a restart', async () => {
+    for (const stage of ['killed', 'no space']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            const files = await fill(p, a);
+            a.kill();
+            remotelyDisabled(p);
+            const b = launch(p);
+            if (stage === 'killed') {
+                const died = new Promise((resolve) => { p.hook.native = (op) => { if (op !== 'reencrypt') return undefined; b.kill(); resolve(); return new Promise(() => {}); }; });
+                b.render();
+                await died;
+            } else {
+                p.hook.native = (op) => { if (op === 'reencrypt') noSpace(); };
+                await b.open();
+                b.kill();
+            }
+            let release;
+            const gate = new Promise((resolve) => { release = resolve; });
+            p.hook.native = (op) => (op === 'reencrypt' ? gate : undefined);
+            const c = launch(p);
+            await until(c, (value) => value.localReady, `${stage}: the list opens while recordings are re-encrypted`);
+            assert.equal(c.render().status, 'loading');
+            assert.equal((await c.note('l1')).content, 'never leaves this phone');
+            assert.equal(await c.played(files.local), 'sound of local');
+            release();
+            await c.open();
+            c.kill();
+            assert.deepEqual(secretOf(p, 'master_key'), [], stage);
+        } finally { p.close(); }
+    }
+});
+
+test('encryption turned off elsewhere: a phone without the key asks for it only if something here needs it', async () => {
+    for (const needs of [false, true]) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            if (needs) await a.db.saveNoteLocal(USER, { id: 'l1', content: 'under the old key', storage_scope: 'local_only', synced: 0 });
+            a.kill();
+            p.secrets.delete(secretOf(p, 'master_key')[0]);
+            const locked = launch(p);
+            await locked.open();
+            await locked.db.saveNoteLocal(USER, { id: 'mine', content: 'written while locked', synced: 0, dirty: true });
+            locked.kill();
+            remotelyDisabled(p);
+            const b = launch(p);
+            assert.equal((await b.open()).status, needs ? 'locked' : 'ready');
+            assert.equal(secretOf(p, 'key_bundle').length, needs ? 1 : 0, 'the bundle stays only while it can open something');
+            assert.equal((await b.note('mine')).content, 'written while locked');
+        } finally { p.close(); }
+    }
 });
