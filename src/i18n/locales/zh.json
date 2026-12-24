@@ -272,7 +272,9 @@
       "unlockTimeUnknown": "在部分手机上可能需要一分钟左右。",
       "unlockTimeAlmost": "即将完成…",
       "unlockTimeSeconds": "大约还需 {{count}} 秒。请保持 Vaulto 打开。",
-      "unlockTimeMinutes": "大约还需 {{count}} 分钟。请保持 Vaulto 打开。"
+      "unlockTimeMinutes": "大约还需 {{count}} 分钟。请保持 Vaulto 打开。",
+      "signOutKeyLeftTitle": "加密密钥仍在这部手机上",
+      "signOutKeyLeft": "你已退出登录，此设备上的笔记已删除，但手机的安全存储未能删除加密密钥。Vaulto 会在下次打开时再次尝试。若要立即删除，请在手机设置中清除应用数据。"
     },
     "recovery": {
       "title": "恢复密钥",
@@ -468,6 +470,21 @@
       "shortCloud": "云端",
       "shortMixed": "云端 + 设备",
       "shortSync": "设备 + 同步"
+    },
+    "protectedOff": {
+      "title": "受保护的笔记：{{count}}",
+      "intro": "没有端到端加密，受保护的笔记无法继续留在服务器上。要如何处理？",
+      "unprotectDesc": "取消保护：这些笔记将不经端到端加密存储在服务器上，并像普通笔记一样同步。",
+      "unprotect": "取消保护并同步",
+      "keepDesc": "仅保留在此手机上：笔记会从服务器删除，并可能从你的其他设备上消失。如果手机丢失或应用被删除，将没有其他副本。",
+      "keep": "仅保留在此手机上",
+      "waiting": "关闭加密正在等待你的选择。在此之前不会删除任何内容，这些笔记也不会同步。",
+      "cancelNote": "如果取消，加密会保持开启，一切不变。"
+    },
+    "keyRescue": {
+      "title": "请释放存储空间",
+      "body": "你的账户已关闭端到端加密，但这部手机的空间不足，无法完成笔记和录音的重新加密。它们仍可正常打开，没有任何内容丢失；在完成之前，同步可能会暂停。请释放一些空间后重试。",
+      "retry": "重试"
     }
   },
   "languages": {
@@ -1372,6 +1389,7 @@
     "encryptionSignIn": "请登录你的账户以使用加密同步。",
     "encryptionAlreadyOn": "你的账户已开启加密。请改为在此手机上解锁。",
     "encryptionBusy": "此手机上的加密设置正在更改中。请等待完成后再试。",
+    "encryptionRescueIncomplete": "此手机上的部分笔记和录音未能重新加密，因此已保留您的加密密钥，没有任何内容丢失。请释放一些存储空间后重试，将从中断处继续。",
     "encryptionBusyElsewhere": "另一台设备正在更改加密设置。请等待那边完成后再试。",
     "encryptionEnabledElsewhere": "另一台设备同时为你的账户开启了加密。请使用在那台设备上设置的密码短语或恢复密钥解锁。",
     "encryptionServer": "无法在服务器上完成加密更改。请检查网络连接后重试。",
@@ -1382,7 +1400,9 @@
     "previousKeyNeeded": "此手机上的部分笔记仍由你之前的密码短语锁定。请先解锁它们，再开启同步。",
     "audioTooLongForCloud": "这段录音太长，无法云端转写（超过 30 分钟或 25 MB）。下载语音模型，即可在手机上转写。",
     "audioUnreadable": "无法将此文件读取为音频，因此无法转写。录音已保留；点按“重试”可再试一次。",
-    "customProviderRefused": "你的 AI 服务提供方拒绝了请求。请在设置中检查 API 密钥、模型和服务器地址，然后点按“重试”。"
+    "customProviderRefused": "你的 AI 服务提供方拒绝了请求。请在设置中检查 API 密钥、模型和服务器地址，然后点按“重试”。",
+    "protectedCopyIncomplete": "此手机上还没有某条受保护笔记的完整副本，因此服务器上的内容未被删除。请检查网络连接和可用空间，然后重试。",
+    "versionsInTrash": "回收站中部分已删除的笔记在服务器上仍有 AI 版本。请恢复这些笔记或清空回收站，然后再次关闭加密。目前尚未做任何更改。"
   },
   "alerts": {
     "shareUnavailable": "此设备无法分享。",

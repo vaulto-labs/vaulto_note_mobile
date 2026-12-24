@@ -96,6 +96,7 @@ const SYNC_ERRORS = {
     encryption_setup_in_progress: ['EncryptionSetupInProgressError', 'encryptionSettingUp', /being set up.*start by itself/],
     encryption_migration_pending: ['EncryptionMigrationPendingError', 'encryptionMigrationPending', /still being encrypted.*by itself/],
     encryption_changed: ['EncryptionChangedError', 'encryptionChanged', /changed, perhaps on another device/],
+    protected_copy_incomplete: ['ProtectedCopyIncompleteError', 'protectedCopyIncomplete', /full copy of a protected note.*nothing was deleted/],
     audio_not_downloaded: ['AudioNotDownloadedError', 'audioNotDownloaded', /not downloaded to this phone yet/],
 };
 
@@ -157,6 +158,8 @@ const ENCRYPTION_ERRORS = {
     encryption_busy_elsewhere: ['EncryptionBusyElsewhereError', 'encryptionBusyElsewhere', /changed on another device\. Wait for it to finish there/],
     encryption_enabled_elsewhere: ['E2EEEnableConflictError', 'encryptionEnabledElsewhere', /turned on .* from another device at the same time/],
     encryption_server_failed: ['EncryptionServerError', 'encryptionServer', /Could not finish the encryption change with the server/],
+    encryption_rescue_incomplete: ['EncryptionRescueIncompleteError', 'encryptionRescueIncomplete', /your encryption key was kept and nothing is lost/],
+    versions_in_trash: ['VersionsInTrashError', 'versionsInTrash', /Restore those notes or empty the trash.*Nothing has changed yet/],
     wrong_passphrase: ['WrongPassphraseError', 'wrongPassphrase', /passphrase didn’t match/],
     wrong_recovery_key: ['WrongRecoveryKeyError', 'wrongRecoveryKey', /recovery key does not match your account/],
     unlock_failed: ['UnlockFailedError', 'unlockFailed', /Couldn’t unlock right now/],

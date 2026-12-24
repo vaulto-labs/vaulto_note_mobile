@@ -273,7 +273,9 @@
       "unlockTimeUnknown": "Sur certains téléphones, cela peut prendre une minute.",
       "unlockTimeAlmost": "Presque terminé…",
       "unlockTimeSeconds": "Encore environ {{count}} s. Gardez Vaulto ouvert.",
-      "unlockTimeMinutes": "Encore environ {{count}} min. Gardez Vaulto ouvert."
+      "unlockTimeMinutes": "Encore environ {{count}} min. Gardez Vaulto ouvert.",
+      "signOutKeyLeftTitle": "La clé de chiffrement est toujours sur ce téléphone",
+      "signOutKeyLeft": "Vous êtes déconnecté et vos notes ont été supprimées de cet appareil, mais le stockage sécurisé du téléphone n’a pas permis de supprimer la clé de chiffrement. Vaulto réessaiera à la prochaine ouverture. Pour la supprimer maintenant, effacez les données de l’application dans les réglages du téléphone."
     },
     "recovery": {
       "title": "Code de récupération",
@@ -469,6 +471,21 @@
       "shortCloud": "Cloud",
       "shortMixed": "Cloud + appareil",
       "shortSync": "Appareil + synchro"
+    },
+    "protectedOff": {
+      "title": "Notes protégées : {{count}}",
+      "intro": "Sans chiffrement de bout en bout, les notes protégées ne peuvent pas rester sur le serveur. Que faut-il en faire ?",
+      "unprotectDesc": "Retirer la protection : les notes seront stockées sur le serveur sans chiffrement de bout en bout et synchronisées comme les autres.",
+      "unprotect": "Retirer la protection et synchroniser",
+      "keepDesc": "Garder uniquement sur ce téléphone : les notes sont supprimées du serveur et peuvent disparaître de vos autres appareils. Si vous perdez ce téléphone ou supprimez l’app, il n’y aura pas d’autre copie.",
+      "keep": "Garder uniquement sur ce téléphone",
+      "waiting": "La désactivation du chiffrement attend votre réponse. D’ici là, rien n’est supprimé et ces notes ne sont pas synchronisées.",
+      "cancelNote": "Si vous annulez, le chiffrement reste activé et rien ne change."
+    },
+    "keyRescue": {
+      "title": "Libérez de l’espace de stockage",
+      "body": "Le chiffrement de bout en bout est désactivé pour votre compte, mais ce téléphone n’a pas assez de place pour finir de rechiffrer ses notes et enregistrements. Ils s’ouvrent toujours et rien n’est perdu ; la synchronisation peut attendre que ce soit terminé. Libérez de l’espace, puis réessayez.",
+      "retry": "Réessayer"
     }
   },
   "languages": {
@@ -1380,6 +1397,7 @@
     "encryptionSignIn": "Connectez-vous à votre compte pour utiliser la synchronisation chiffrée.",
     "encryptionAlreadyOn": "Le chiffrement est déjà activé pour votre compte. Déverrouillez-le plutôt sur ce téléphone.",
     "encryptionBusy": "Le chiffrement est déjà en cours de modification sur ce téléphone. Attendez la fin, puis réessayez.",
+    "encryptionRescueIncomplete": "Toutes les notes et tous les enregistrements de ce téléphone n’ont pas pu être rechiffrés : votre clé de chiffrement est donc conservée et rien n’est perdu. Libérez de l’espace et réessayez : l’opération reprendra là où elle s’est arrêtée.",
     "encryptionBusyElsewhere": "Le chiffrement est en cours de modification sur un autre appareil. Attendez la fin là-bas, puis réessayez.",
     "encryptionEnabledElsewhere": "Le chiffrement de votre compte a été activé au même moment depuis un autre appareil. Déverrouillez-le avec la phrase secrète ou la clé de récupération définie là-bas.",
     "encryptionServer": "Impossible de terminer la modification du chiffrement avec le serveur. Vérifiez votre connexion et réessayez.",
@@ -1390,7 +1408,9 @@
     "previousKeyNeeded": "Certaines notes de ce téléphone sont encore verrouillées avec votre ancienne phrase secrète. Déverrouillez-les d’abord, puis activez la synchronisation.",
     "audioTooLongForCloud": "Cet enregistrement est trop long pour la transcription dans le cloud (plus de 30 minutes ou 25 Mo). Téléchargez le modèle vocal pour le transcrire sur votre téléphone.",
     "audioUnreadable": "Ce fichier ne peut pas être lu comme de l’audio, il ne peut donc pas être transcrit. L’enregistrement est conservé ; touchez Réessayer pour recommencer.",
-    "customProviderRefused": "Votre fournisseur d’IA a refusé la requête. Vérifiez la clé API, le modèle et l’adresse du serveur dans les réglages, puis touchez Réessayer."
+    "customProviderRefused": "Votre fournisseur d’IA a refusé la requête. Vérifiez la clé API, le modèle et l’adresse du serveur dans les réglages, puis touchez Réessayer.",
+    "protectedCopyIncomplete": "Ce téléphone n’a pas encore la copie complète d’une note protégée : rien n’a été supprimé du serveur. Vérifiez la connexion et l’espace libre, puis réessayez.",
+    "versionsInTrash": "Certaines notes supprimées de la corbeille ont encore des versions IA sur le serveur. Restaurez ces notes ou videz la corbeille, puis désactivez de nouveau le chiffrement. Rien n’a encore changé."
   },
   "alerts": {
     "shareUnavailable": "Le partage n’est pas disponible sur cet appareil.",

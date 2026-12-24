@@ -38,6 +38,22 @@ export const setCryptoMode = (mode: CryptoMode) => {
 
 export const getCryptoMode = () => cryptoMode;
 
+/** The key store can report a write a full disk did not take: read back what everything will depend on. */
+const assertDeviceKeyStored = async (key: Uint8Array): Promise<void> => {
+    if (await storage.getDeviceKey() !== bytesToHex(key)) throw new Error('The device key could not be stored');
+};
+
+/**
+ * Before the master key is given up for it: the device key in use is really in
+ * the key store, not only in memory. Stored again if it is missing; throws if
+ * that fails, and then nothing may be moved to it.
+ */
+export async function ensureDeviceKeyStored(): Promise<void> {
+    const key = await getOrCreateDeviceKey();
+    if (await storage.getDeviceKey() === null) await storage.setDeviceKey(bytesToHex(key));
+    await assertDeviceKeyStored(key);
+}
+
 const getOrCreateDeviceKey = async (): Promise<Uint8Array> => {
     if (cachedDeviceKey) return cachedDeviceKey;
     // Concurrent first saves must share one key. Otherwise each save can use a
@@ -48,6 +64,7 @@ const getOrCreateDeviceKey = async (): Promise<Uint8Array> => {
             if (existing) return hexToBytes(existing);
             const randomKey = await Crypto.getRandomBytesAsync(32);
             await storage.setDeviceKey(bytesToHex(randomKey));
+            await assertDeviceKeyStored(randomKey);
             return randomKey;
         })();
     }
@@ -224,6 +241,48 @@ export async function encrypt(plaintext: string): Promise<string> {
 export async function encryptForDevice(plaintext: string): Promise<string> {
     if (!plaintext) return '';
     return encryptWithKey(plaintext, await getOrCreateDeviceKey(), V3_DEVICE_PREFIX);
+}
+
+/** The device key and prefix, whatever the mode: encryptForDevice() for a stored file. */
+export async function deviceEncryptionKey(): Promise<{ key: Uint8Array; prefix: string }> {
+    return { key: await getOrCreateDeviceKey(), prefix: V3_DEVICE_PREFIX };
+}
+
+/** A ciphertext that is damaged or belongs to another key: trying again cannot help. */
+export class UnreadableCiphertextError extends Error {
+    constructor() {
+        super('Invalid ciphertext');
+        this.name = 'UnreadableCiphertextError';
+    }
+}
+
+const DAMAGED_CIPHERTEXT = /invalid ciphertext|invalid (?:ghash )?tag|less than tagLen|hex string expected|empty nonce|nonce must be|encrypted data must be/i;
+
+/** What decrypt() throws for a ciphertext this key will never open, as opposed to a passing failure or a missing key. */
+export const isDamagedCiphertextError = (error: unknown): boolean =>
+    DAMAGED_CIPHERTEXT.test(error instanceof Error ? error.message : String(error));
+
+/**
+ * A text (or a stored file read whole) under the account's master key, encrypted
+ * anew with this phone's device key: what must happen to everything before that
+ * master key is deleted. The key is passed in, so neither the crypto mode nor
+ * the key open at the moment matters. UnreadableCiphertextError when this key
+ * will never open it; any other error is passing and may be tried again.
+ */
+export async function masterTextToDevice(ciphertext: string, masterKey: Uint8Array): Promise<string> {
+    const prefix = [V3_MASTER_PREFIX, V3_COMPAT_PREFIX, V2_MASTER_PREFIX, V2_COMPAT_PREFIX]
+        .find((candidate) => ciphertext.startsWith(candidate));
+    if (!prefix) throw new Error('Not a master key ciphertext');
+    let plaintext: string;
+    try {
+        plaintext = await decryptWithKey(ciphertext, masterKey, prefix);
+    } catch (error) {
+        if (isDamagedCiphertextError(error)) {
+            throw new UnreadableCiphertextError();
+        }
+        throw error;
+    }
+    return encryptForDevice(plaintext);
 }
 
 export async function encryptForSync(plaintext: string): Promise<string> {

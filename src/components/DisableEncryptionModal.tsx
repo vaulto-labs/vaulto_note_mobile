@@ -9,7 +9,8 @@ import {
     Text,
     View,
 } from 'react-native';
-import { useEncryption } from '../context/EncryptionContext';
+import { ProtectedNotesDecisionNeededError, ProtectedNotesQuestion, useEncryption } from '../context/EncryptionContext';
+import type { ProtectedNotesDecision } from '../utils/storage';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { typography } from '../theme/typography';
@@ -18,6 +19,7 @@ import { TextInput } from './TextInput';
 import { createStyles } from '../theme/createStyles';
 import { appAlert } from './AppAlert';
 import { getErrorMessage } from '../utils/errorMessage';
+import { protectedNotesCopy } from './ProtectedNotesPrompt';
 
 interface DisableEncryptionModalProps {
     visible: boolean;
@@ -34,6 +36,10 @@ export const DisableEncryptionModal = ({ visible, onClose, onDisable }: DisableE
     const [confirmText, setConfirmText] = useState('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    /** Protected notes on the server: what to do with them is asked before anything changes. */
+    const [question, setQuestion] = useState<ProtectedNotesQuestion | null>(null);
+    const [chosen, setChosen] = useState<ProtectedNotesDecision['choice'] | null>(null);
+    const copy = question ? protectedNotesCopy(t, question) : null;
 
     const canConfirm = useMemo(
         () => confirmText.trim().toUpperCase() === REQUIRED_CONFIRM,
@@ -45,6 +51,7 @@ export const DisableEncryptionModal = ({ visible, onClose, onDisable }: DisableE
         setConfirmText('');
         setLoading(false);
         setError(null);
+        setQuestion(null);
     }, [visible]);
 
     const handleClose = () => {
@@ -52,12 +59,13 @@ export const DisableEncryptionModal = ({ visible, onClose, onDisable }: DisableE
         onClose();
     };
 
-    const handleDisable = async () => {
+    const handleDisable = async (decision?: ProtectedNotesDecision) => {
         if (!canConfirm) return;
         setError(null);
         setLoading(true);
+        setChosen(decision?.choice ?? null);
         try {
-            const { purged, syncSucceeded } = await resetEncryption();
+            const { purged, syncSucceeded } = await resetEncryption(decision);
             
             if (!syncSucceeded) {
                 appAlert(
@@ -69,6 +77,10 @@ export const DisableEncryptionModal = ({ visible, onClose, onDisable }: DisableE
             onDisable?.(purged && syncSucceeded ? 'purged' : 'partial');
             onClose();
         } catch (e: any) {
+            if (e instanceof ProtectedNotesDecisionNeededError) {
+                setQuestion(e.question);
+                return;
+            }
             setError(getErrorMessage(e, t('aux.disableEncryptionFailed', 'Failed to disable encryption.')));
         } finally {
             setLoading(false);
@@ -93,6 +105,30 @@ export const DisableEncryptionModal = ({ visible, onClose, onDisable }: DisableE
                         pointerEvents="box-none"
                     >
                         <Pressable style={styles.cardPressable} pointerEvents="auto">
+                            {question && copy ? (
+                            <View style={styles.card}>
+                                <Text style={styles.title}>{copy.title}</Text>
+                                <Text style={styles.subtitle}>{copy.intro}</Text>
+                                {([
+                                    ['keep_local', copy.keepDesc, copy.keep],
+                                    ['unprotect', copy.unprotectDesc, copy.unprotect],
+                                ] as const).map(([choice, description, action]) => (
+                                    <View key={choice} style={styles.choice}>
+                                        <Text style={styles.choiceText}>{description}</Text>
+                                        <Button
+                                            title={action}
+                                            variant="outline"
+                                            onPress={() => { void handleDisable({ choice, ids: question.ids }); }}
+                                            loading={loading && chosen === choice}
+                                            disabled={loading}
+                                        />
+                                    </View>
+                                ))}
+                                {error && <Text style={styles.error}>{error}</Text>}
+                                <Text style={styles.choiceText}>{copy.later}</Text>
+                                <Button title={copy.cancel} variant="outline" onPress={handleClose} disabled={loading} />
+                            </View>
+                            ) : (
                             <View style={styles.card}>
                                 <Text style={styles.title}>{t("settings.ui.disableEncryptionTitle", "Disable Encryption")}</Text>
                                 <Text style={styles.subtitle}>
@@ -129,7 +165,7 @@ export const DisableEncryptionModal = ({ visible, onClose, onDisable }: DisableE
                                     />
                                     <Button
                                         title={t("settings.ui.disableBtn", "Disable")}
-                                        onPress={handleDisable}
+                                        onPress={() => { void handleDisable(); }}
                                         loading={loading}
                                         disabled={loading || !canConfirm}
                                         // The warning colour only once DISABLE is typed: it would
@@ -138,6 +174,7 @@ export const DisableEncryptionModal = ({ visible, onClose, onDisable }: DisableE
                                     />
                                 </View>
                             </View>
+                            )}
                         </Pressable>
                     </ScrollView>
                 </KeyboardAvoidingView>
@@ -214,6 +251,18 @@ const styles = createStyles(() => ({
         ...typography.captionBold,
         color: colors.error,
         marginTop: spacing.s,
+        marginBottom: spacing.s,
+    },
+    choice: {
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: 14,
+        padding: spacing.m,
+        marginBottom: spacing.m,
+    },
+    choiceText: {
+        ...typography.caption,
+        color: colors.text,
         marginBottom: spacing.s,
     },
     actions: {

@@ -3,6 +3,25 @@
 ## Unreleased
 
 ### Added
+- Tap ink written during a recording to see what was being said and hear it from there.
+
+### Fixed
+- Turning end-to-end encryption off, or moving to a new encryption key, no longer leaves recordings and the trash unreadable: everything on the phone is re-encrypted before the old key is deleted. If the phone runs out of space or the app is closed, the key stays and the next try goes on from there.
+- Turning end-to-end encryption off no longer brings back deleted versions, and notes kept only on this phone stay only there.
+- Turning end-to-end encryption off no longer gets stuck on protected notes: it asks first whether to remove their protection or keep them only on this phone. Deleting a note also deletes its versions from the server.
+- Turning end-to-end encryption off no longer fails for good because of AI versions that older versions of the app left on the server when their note was deleted. They are removed first, only when the note is certainly deleted; if it is still in this phone's trash, the app asks to restore it or empty the trash.
+- If another device edits a note while it is being deleted here, the note keeps its AI versions. A protected note is kept "only on this phone" only after its recording was opened to the end here, and a note protected at the last moment is asked about too.
+- When the phone has no room to finish turning end-to-end encryption off, the app says to free up space and goes on by itself afterwards, instead of showing the notes as locked and asking for the old passphrase.
+- A synced recording that can no longer be opened on this phone is downloaded again when you play it, if the server has a copy that opens.
+- Signing out with "Delete from device" makes sure the encryption key is gone: if the phone's key store refuses, it is tried again, and the app tells you only if that fails too.
+- Resetting encryption without the old key keeps notes written on this phone that had not been synced yet.
+- If turning encryption off is interrupted, notes and recordings open at once at the next start and the rest is re-encrypted in the background; a synced recording damaged on the phone is downloaded again first.
+- After encryption is turned off on another device, a phone with nothing locked on it no longer asks for the old passphrase.
+- While end-to-end encryption is still being set up, a note or AI version changed both here and on another device no longer loses the other device's text: it is kept as a local copy marked ↔.
+
+## 1.0.129 (not released yet)
+
+### Added
 - Settings → Export for Obsidian: all notes as a folder of Markdown files in one ZIP, with title, dates and tags as properties, transcripts, drawings as pictures linked from the text, and recordings and AI versions if you choose. A recording or drawing that cannot be added is named after the export. The folder opens as a vault in Obsidian; importing the ZIP back into Vaulto brings the notes' text, not the drawings and recordings. Protected notes are left out, and nothing is sent to a server.
 - "Text and audio": playback speed 1×, 1.25×, 1.5× or 2× (remembered on this phone) and buttons for 10 seconds back and forward.
 
@@ -34,7 +53,6 @@
 - A short recording ("yes", "art") is no longer left out of a note because a longer word there contains it.
 - A note edited after a sync with a device whose clock runs ahead no longer stays unsynced.
 - When the same AI version was changed on two devices, the other device's text is kept as a local copy marked ↔. Copies of untitled notes get a readable title with the date.
-- While end-to-end encryption is still being set up, a note or AI version changed both here and on another device no longer loses the other device's text: it is kept as a local copy marked ↔.
 - A note kept only on this phone no longer becomes protected after a restart.
 - A long recording sent for cloud transcription on a slow connection is no longer cut off after 90 s and uploaded again: the wait grows with the file size.
 - A shared audio file longer than the cloud takes at once (30 minutes or 25 MB) is transcribed on the phone when the speech model is downloaded; otherwise the note says why and offers the model, instead of a vague error. Such a file is not uploaded again.

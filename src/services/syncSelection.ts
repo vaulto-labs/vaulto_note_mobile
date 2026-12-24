@@ -66,24 +66,67 @@ type NoteFlags = SyncScope & {
     deleted?: boolean;
     pending_delete?: boolean;
     pending_server_delete?: boolean;
+    version?: number;
+    synced?: number;
 };
+
+/**
+ * A deleted protected note the server still has. A deletion carries no text, so
+ * it goes up without end-to-end encryption too: kept back, its ciphertext would
+ * stay on the server for good and turning encryption off could never finish.
+ */
+const isProtectedDeletion = (note: NoteFlags): boolean => (
+    !!note.is_protected && (note.storage_scope ?? 'sync') === 'sync'
+    && !!(note.deleted || note.pending_delete) && (note.version ?? 0) > 0
+);
+
+/**
+ * A protected note the server holds (end-to-end encrypted). When encryption is
+ * turned off it can neither stay there nor go up as plain text: the person
+ * decides (EncryptionContext.resetEncryption).
+ */
+export const isProtectedOnServer = (note: NoteFlags): boolean => (
+    !!note.is_protected && (note.storage_scope ?? 'sync') === 'sync'
+    && !note.deleted && !note.pending_delete && !note.pending_server_delete
+    && ((note.version ?? 0) > 0 || note.synced === 1)
+);
+
+/**
+ * Another device took the protection off a note this phone holds unchanged since
+ * its last sync: without end-to-end encryption too, the note follows. One changed
+ * here, or never in sync, keeps its protection. (A deletion is not followed: the
+ * protected copy on this phone is not removed without a word.)
+ */
+export const unprotectedElsewhere = (
+    note: NoteFlags,
+    serverNote: { version?: number; deleted?: boolean; is_protected?: boolean | null },
+): boolean => (
+    isProtectedOnServer(note) && !note.dirty && note.synced === 1
+    && !serverNote.deleted && serverNote.is_protected === false
+    && (serverNote.version ?? 0) > (note.version ?? 0)
+);
 
 /** A note change (edit or deletion) waiting to go up. */
 export const noteNeedsPush = (note: NoteFlags, e2ee: boolean): boolean => (
-    (isSyncableNote(note, e2ee) || !!note.pending_server_delete)
+    (isSyncableNote(note, e2ee) || !!note.pending_server_delete || isProtectedDeletion(note))
     && !!(note.dirty || note.deleted || note.pending_delete || note.pending_server_delete)
 );
 
-/** A version change waiting to go up; a version without its note never goes. */
+/**
+ * A version change waiting to go up; a version without its note never goes. A
+ * deleted version stays in the database once the server took the deletion
+ * (synced): counted as unsent, "nothing left to send" would never come and an
+ * encryption change waiting for it would never finish.
+ */
 export const improvementNeedsPush = (
-    improvement: { dirty?: boolean; deleted?: boolean },
+    improvement: { dirty?: boolean; deleted?: boolean; synced?: number },
     parent: NoteFlags | undefined,
     e2ee: boolean,
 ): boolean => (
     !!parent
     && isSyncableNote(parent, e2ee)
     && !parent.pending_server_delete
-    && !!(improvement.dirty || improvement.deleted)
+    && !!(improvement.dirty || (improvement.deleted && !improvement.synced))
 );
 
 type AudioFlags = NoteFlags & AudioCopyFlags & {
@@ -221,8 +264,8 @@ export const countUnsynced = (
  * not have yet is never read in full.
  */
 export const incomingNeedsLocalCopy = (
-    existing: NoteFlags & { version?: number } | undefined,
-    serverNote: { version?: number; deleted?: boolean },
+    existing: NoteFlags | undefined,
+    serverNote: { version?: number; deleted?: boolean; is_protected?: boolean | null },
     preserveAllDirty: boolean,
     e2ee: boolean,
 ): boolean => {
@@ -233,7 +276,8 @@ export const incomingNeedsLocalCopy = (
         && existing.version === serverNote.version
         && existing.deleted === serverNote.deleted;
     if (unchanged) return false;
-    if (!isSyncableNote(existing, e2ee) || existing.pending_server_delete) return false;
+    if (!isSyncableNote(existing, e2ee) && !unprotectedElsewhere(existing, serverNote)) return false;
+    if (existing.pending_server_delete) return false;
     if (serverNote.deleted) return false;
     return true;
 };

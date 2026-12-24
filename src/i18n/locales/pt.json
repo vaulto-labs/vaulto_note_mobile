@@ -273,7 +273,9 @@
       "unlockTimeUnknown": "Em alguns telefones, isso pode levar um minuto.",
       "unlockTimeAlmost": "Quase pronto…",
       "unlockTimeSeconds": "Faltam cerca de {{count}} s. Mantenha o Vaulto aberto.",
-      "unlockTimeMinutes": "Faltam cerca de {{count}} min. Mantenha o Vaulto aberto."
+      "unlockTimeMinutes": "Faltam cerca de {{count}} min. Mantenha o Vaulto aberto.",
+      "signOutKeyLeftTitle": "A chave de criptografia ainda está neste celular",
+      "signOutKeyLeft": "Você saiu da conta e suas notas foram excluídas deste aparelho, mas o armazenamento seguro do celular não permitiu excluir a chave de criptografia. O Vaulto tentará de novo na próxima vez que abrir. Para removê-la agora, limpe os dados do app nas configurações do celular."
     },
     "recovery": {
       "title": "Código de recuperação",
@@ -469,6 +471,21 @@
       "shortCloud": "Nuvem",
       "shortMixed": "Nuvem + dispositivo",
       "shortSync": "Dispositivo + sinc."
+    },
+    "protectedOff": {
+      "title": "Notas protegidas: {{count}}",
+      "intro": "Sem a criptografia de ponta a ponta, as notas protegidas não podem ficar no servidor. O que fazer com elas?",
+      "unprotectDesc": "Remover proteção: as notas serão guardadas no servidor sem criptografia de ponta a ponta e sincronizadas como qualquer outra.",
+      "unprotect": "Remover proteção e sincronizar",
+      "keepDesc": "Manter só neste telefone: as notas são excluídas do servidor e podem desaparecer dos seus outros dispositivos. Se você perder o telefone ou excluir o app, não haverá outra cópia.",
+      "keep": "Manter só neste telefone",
+      "waiting": "A desativação da criptografia aguarda sua resposta. Até lá, nada é excluído e essas notas não são sincronizadas.",
+      "cancelNote": "Se você cancelar, a criptografia continua ativada e nada muda."
+    },
+    "keyRescue": {
+      "title": "Libere espaço no celular",
+      "body": "A criptografia de ponta a ponta está desativada na sua conta, mas este celular não tem espaço suficiente para terminar de recriptografar as notas e gravações. Todas ainda abrem e nada foi perdido; a sincronização pode esperar até isso terminar. Libere espaço e tente novamente.",
+      "retry": "Tentar novamente"
     }
   },
   "languages": {
@@ -1380,6 +1397,7 @@
     "encryptionSignIn": "Entre na sua conta para usar a sincronização criptografada.",
     "encryptionAlreadyOn": "A criptografia já está ativada na sua conta. Desbloqueie-a neste telefone.",
     "encryptionBusy": "A criptografia já está sendo alterada neste telefone. Aguarde terminar e tente novamente.",
+    "encryptionRescueIncomplete": "Nem todas as notas e gravações deste telefone puderam ser criptografadas novamente, por isso sua chave foi mantida e nada foi perdido. Libere espaço e tente de novo: o processo continuará de onde parou.",
     "encryptionBusyElsewhere": "A criptografia está sendo alterada em outro dispositivo. Aguarde terminar lá e tente novamente.",
     "encryptionEnabledElsewhere": "A criptografia da sua conta foi ativada ao mesmo tempo em outro dispositivo. Desbloqueie com a frase-senha ou a chave de recuperação definida lá.",
     "encryptionServer": "Não foi possível concluir a mudança de criptografia no servidor. Verifique sua conexão e tente novamente.",
@@ -1390,7 +1408,9 @@
     "previousKeyNeeded": "Algumas notas neste telefone ainda estão bloqueadas com sua frase-senha anterior. Desbloqueie-as primeiro e depois ative a sincronização.",
     "audioTooLongForCloud": "Esta gravação é longa demais para a transcrição na nuvem (mais de 30 minutos ou 25 MB). Baixe o modelo de fala para transcrevê-la no seu telefone.",
     "audioUnreadable": "Este arquivo não pode ser lido como áudio, então não pode ser transcrito. A gravação foi mantida; toque em Tentar novamente para tentar de novo.",
-    "customProviderRefused": "Seu provedor de IA recusou a solicitação. Verifique a chave de API, o modelo e o endereço do servidor nas Configurações e toque em Tentar novamente."
+    "customProviderRefused": "Seu provedor de IA recusou a solicitação. Verifique a chave de API, o modelo e o endereço do servidor nas Configurações e toque em Tentar novamente.",
+    "protectedCopyIncomplete": "Este telefone ainda não tem a cópia completa de uma nota protegida, por isso nada foi excluído do servidor. Verifique a conexão e o espaço livre e tente de novo.",
+    "versionsInTrash": "Algumas notas excluídas na lixeira ainda têm versões de IA no servidor. Restaure essas notas ou esvazie a lixeira e desative a criptografia novamente. Nada mudou ainda."
   },
   "alerts": {
     "shareUnavailable": "Não é possível compartilhar neste dispositivo.",

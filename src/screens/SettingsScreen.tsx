@@ -2456,7 +2456,13 @@ export const SettingsScreen = () => {
                 }}
                 onDelete={() => {
                     setShowSignOutDialog(false);
-                    void signOut({ keepLocalNotes: false, wipeLocal: true }).catch((error) => {
+                    void signOut({ keepLocalNotes: false, wipeLocal: true }).then(({ keyLeftBehind }) => {
+                        if (!keyLeftBehind) return;
+                        appAlert(
+                            t('settings.ui.signOutKeyLeftTitle', 'The encryption key is still on this phone'),
+                            t('settings.ui.signOutKeyLeft', 'You are signed out and your notes are deleted from this device, but the phone’s secure storage didn’t let Vaulto delete the encryption key. Vaulto will try again the next time it opens. To remove it now, clear the app’s data in the phone’s settings.'),
+                        );
+                    }).catch((error) => {
                         appAlert(t('common.error', 'Error'), getErrorMessage(error));
                     });
                 }}

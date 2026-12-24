@@ -29,6 +29,8 @@ const SYNC_ENABLED_KEY = 'vaulto_sync_enabled';
 const DEVICE_KEY_KEY = 'vaulto_device_key_v1';
 const KEY_BUNDLE_PREFIX = 'vaulto_key_bundle_v1';
 const MASTER_KEY_PREFIX = 'vaulto_master_key_v1';
+// The account whose key the key store did not let go at sign-out (deleted later).
+const MASTER_KEY_TO_FORGET_KEY = 'vaulto_master_key_to_forget_v1';
 const SYNC_RESET_BLOCK_PREFIX = 'vaulto_sync_reset_block_v1';
 const SYNC_LOCK_BANNER_DISMISS_PREFIX = 'vaulto_sync_lock_banner_dismissed_v1';
 const ENCRYPTION_MIGRATION_PREFIX = 'vaulto_encryption_migration_v1';
@@ -48,9 +50,18 @@ const REMOTE_DISABLE_RESCUE_PENDING_PREFIX = 'vaulto_remote_disable_rescue_pendi
 // closing app-kill windows where old dirty notes could otherwise be uploaded
 // under the newly returned vault generation.
 const DESTRUCTIVE_RESET_MARKER_PREFIX = 'vaulto_destructive_reset_marker_v1';
+const PROVEN_KEY_ID_PREFIX = 'vaulto_proven_key_id_v1';
 const ENCRYPTION_TRANSITION_TOKEN_PREFIX = 'vaulto_encryption_transition_token_v1';
 const ENCRYPTION_TRANSITION_KIND_PREFIX = 'vaulto_encryption_transition_kind_v1';
+const PROTECTED_NOTES_DECISION_PREFIX = 'vaulto_protected_notes_decision_v1';
 export type EncryptionTransitionKind = 'enable' | 'disable';
+
+/**
+ * What the person chose for the protected notes when turning encryption off:
+ * take the protection off (they go up as plain text) or keep them on this phone
+ * only (the server copy is deleted). For these notes only, never for others.
+ */
+export type ProtectedNotesDecision = { choice: 'unprotect' | 'keep_local'; ids: string[] };
 
 export type DestructiveResetMarker = {
     expectedVaultGeneration: number;
@@ -308,22 +319,62 @@ export const storage = {
             return null;
         }
     },
-    getStoredMasterKey: async (userId: string): Promise<string | null> => {
+    /** null also when it cannot be read; with throwOnError that is not taken for "no key". */
+    getStoredMasterKey: async (userId: string, throwOnError = false): Promise<string | null> => {
         if (!userId) return null;
         try {
             return await secureGet(`${MASTER_KEY_PREFIX}_${userId}`);
         } catch (e) {
+            if (throwOnError) throw e;
             console.error('Failed to get master key', e);
             return null;
         }
+    },
+    /**
+     * key_id of a master key that has opened something of this account here: proof
+     * that it is the account's, for old bundles that do not name their key.
+     */
+    getProvenKeyId: async (userId: string): Promise<string | null> => {
+        if (!userId) return null;
+        return AsyncStorage.getItem(`${PROVEN_KEY_ID_PREFIX}_${userId}`).catch(() => null);
+    },
+    setProvenKeyId: async (userId: string, keyId: string): Promise<void> => {
+        if (!userId) return;
+        await AsyncStorage.setItem(`${PROVEN_KEY_ID_PREFIX}_${userId}`, keyId).catch(() => undefined);
     },
     setStoredMasterKey: async (userId: string, wrappedKey: string): Promise<void> => {
         if (!userId) return;
         try {
             await secureSet(`${MASTER_KEY_PREFIX}_${userId}`, wrappedKey);
+            // Signed in again: this key is in use, nothing deletes it later.
+            if (await storage.getMasterKeyToForget() === userId) await storage.setMasterKeyToForget(null);
         } catch (e) {
             console.error('Failed to set master key', e);
         }
+    },
+    /** The account signed out and erased here whose key the key store did not let go. */
+    getMasterKeyToForget: async (): Promise<string | null> => (
+        AsyncStorage.getItem(MASTER_KEY_TO_FORGET_KEY).catch(() => null)
+    ),
+    setMasterKeyToForget: async (userId: string | null): Promise<void> => {
+        await (userId
+            ? AsyncStorage.setItem(MASTER_KEY_TO_FORGET_KEY, userId)
+            : AsyncStorage.removeItem(MASTER_KEY_TO_FORGET_KEY)
+        ).catch(() => undefined);
+    },
+    /**
+     * Deletes the key of an account whose data here is erased, and looks whether
+     * it is gone: the key store can fail, or report a delete that did not happen.
+     * Tried again without a word; false when it is still there after that too.
+     */
+    forgetMasterKey: async (userId: string, waitsMs: number[] = [0, 300, 1500]): Promise<boolean> => {
+        for (const waitMs of waitsMs) {
+            if (waitMs) await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+            await storage.removeStoredMasterKey(userId);
+            const left = await storage.getStoredMasterKey(userId, true).then((key) => !!key, () => true);
+            if (!left) return true;
+        }
+        return false;
     },
     removeStoredMasterKey: async (userId: string): Promise<void> => {
         if (!userId) return;
@@ -558,6 +609,23 @@ export const storage = {
     ): Promise<void> => {
         if (!userId) return;
         await AsyncStorage.setItem(`${ENCRYPTION_TRANSITION_KIND_PREFIX}_${userId}`, kind);
+    },
+    /** The decision of the disable under way, for finishing it after a restart. */
+    getProtectedNotesDecision: async (userId: string): Promise<ProtectedNotesDecision | null> => {
+        const raw = userId ? await AsyncStorage.getItem(`${PROTECTED_NOTES_DECISION_PREFIX}_${userId}`) : null;
+        if (!raw) return null;
+        try {
+            const { choice, ids } = JSON.parse(raw);
+            return (choice === 'unprotect' || choice === 'keep_local') && Array.isArray(ids) ? { choice, ids } : null;
+        } catch {
+            return null; // unreadable: asked again
+        }
+    },
+    setProtectedNotesDecision: async (userId: string, decision: ProtectedNotesDecision | null): Promise<void> => {
+        if (!userId) return;
+        const key = `${PROTECTED_NOTES_DECISION_PREFIX}_${userId}`;
+        if (decision) await AsyncStorage.setItem(key, JSON.stringify(decision));
+        else await AsyncStorage.removeItem(key);
     },
     clearEncryptionTransitionToken: async (userId: string): Promise<void> => {
         if (!userId) return;

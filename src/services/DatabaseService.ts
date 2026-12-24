@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { currentLocalOwner, localOwnerAliases } from '../utils/localOwner';
 import * as SQLite from 'expo-sqlite';
 import { Note, NoteImprovement, NotePrivacy, StorageScope, VoiceRecording } from '../api/notes';
-import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext } from '../crypto/encryption';
+import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext, ensureDeviceKeyStored, masterTextToDevice, UnreadableCiphertextError } from '../crypto/encryption';
 // Bare: installs the native batch decryption before the first read (Android).
 import '../crypto/nativeTextGcm';
 import { getMasterKey, hasMasterKey } from '../crypto/e2ee';
@@ -12,7 +12,7 @@ import { AUDIO_COPY_UNMEASURED, type ImprovementSyncMeta, type NoteSyncMeta } fr
 import { AudioService } from './AudioService';
 import { sanitizeStepLabel } from '../i18n/variantLabels';
 import { compareByContentDateDesc } from '../utils/contentDate';
-import { clearPendingTranscriptions, movePendingTranscriptions, removePendingTranscriptionsForNotes } from './pendingTranscriptions';
+import { clearPendingTranscriptions, getPendingTranscriptions, movePendingTranscriptions, removePendingTranscriptionsForNotes } from './pendingTranscriptions';
 import { clearMeetingPartials } from './meetingPartialStore';
 import { eraseIntakes } from './recordingIntakeStore';
 import { fileNameOf } from '../utils/recordingRecovery';
@@ -507,103 +507,288 @@ export const initDatabase = async (): Promise<void> => {
     }
 };
 
-export const rescueAllNotes = async (userId: string): Promise<number> => {
-    userId = currentLocalOwner(userId);
-    if (!userId) return 0;
+/** SQL: this column holds a text under the account's master key. */
+const underMasterKeySql = (column: string): string =>
+    `(${['v3m.', 'v3.', 'v2m.', 'v2.'].map((prefix) => `${column} LIKE '${prefix}%'`).join(' OR ')})`;
+/** SQL: one of the note's texts is under the master key (`table`: 'n.' in a join). */
+const noteUnderMasterKeySql = (table = ''): string =>
+    `(${['encrypted_title', 'encrypted_content', 'encrypted_transcription'].map((column) => underMasterKeySql(`${table}${column}`)).join(' OR ')})`;
+
+/** SQL: what the note says is under the master key (its text, or all it has). */
+const noteTextUnderMasterKeySql = (table = ''): string => `(
+    ${underMasterKeySql(`${table}encrypted_content`)}
+    OR (COALESCE(${table}encrypted_content, '') = '' AND ${noteUnderMasterKeySql(table)})
+)`;
+
+export type MasterKeyRescue = {
+    /** Texts and files the key opened, moved to the device key in this run. */
+    moved: number;
+    /** Texts and files of this account the key cannot open (damaged, another key): left as they are. */
+    unreadable: number;
+    /** The recording files among the unreadable ones. */
+    unreadableFiles: string[];
+};
+
+/**
+ * Texts being saved right now. One encrypted before the mode changed may reach
+ * the database after a pass has looked there: each pass waits for those first
+ * (the ones begun later already use the device key).
+ */
+const textSaves = new Set<Promise<unknown>>();
+const trackedTextSave = async <T>(saving: Promise<T>): Promise<T> => {
+    textSaves.add(saving);
     try {
-        return await withDbRetry('rescue notes', async (database) => {
-            const result = await database.runAsync(
-                "UPDATE notes SET deleted = 0, dirty = 1, synced = 0, is_active = 1 WHERE user_id = ?",
-                [userId]
-            );
-            await database.runAsync(
-                "UPDATE note_improvements SET deleted = 0, dirty = 1, synced = 0 WHERE user_id = ?",
-                [userId]
-            );
-            return result.changes;
-        });
-    } catch (e) {
-        console.error('[DatabaseService] Rescue failed', e);
-        return 0;
+        return await saving;
+    } finally {
+        textSaves.delete(saving);
     }
 };
 
+/**
+ * A ciphertext a caller hands back from an earlier read (a version renamed, a
+ * mark set): once this phone is off the master key it must not return under it.
+ * `plaintext`: the same text, when the caller has it.
+ */
+const keptCiphertext = async <T extends string | null | undefined>(ciphertext: T, plaintext?: string | null): Promise<T | string> => {
+    if (!ciphertext || getCryptoMode() !== 'local' || !isMasterCiphertext(ciphertext)) return ciphertext;
+    const masterKey = getMasterKey();
+    if (!masterKey) return plaintext && plaintext !== '[Encrypted]' ? encryptForDevice(plaintext) : ciphertext;
+    try {
+        return await masterTextToDevice(ciphertext, masterKey);
+    } catch (error) {
+        if (error instanceof UnreadableCiphertextError) return ciphertext;
+        throw error;
+    }
+};
+
+/** The tables with encrypted texts. Transcripts and trash of old versions may be under the master key too. */
+const ENCRYPTED_COLUMNS: { table: string; columns: string[] }[] = [
+    { table: 'notes', columns: ['encrypted_title', 'encrypted_content', 'encrypted_transcription'] },
+    { table: 'note_improvements', columns: ['encrypted_title', 'encrypted_content'] },
+    { table: 'voice_recordings', columns: ['transcription', 'timings'] },
+    { table: 'trash', columns: ['payload'] },
+];
+
+/** How often a row edited while it is being encrypted is read again. */
+const REWRAP_ATTEMPTS = 20;
+
+/**
+ * One row's texts under the device key. Only the texts change, and only while
+ * they are still the ones read here: an edit saved meanwhile wins and is read
+ * again. No flag or date moves.
+ */
+const moveRowToDeviceKey = async (
+    userId: string,
+    table: string,
+    columns: string[],
+    id: string,
+    masterKey: Uint8Array,
+): Promise<{ moved: number; unreadable: number }> => {
+    for (let attempt = 0; attempt < REWRAP_ATTEMPTS; attempt++) {
+        const row = await withDbRetry(`read ${table} for the device key`, (database) => (
+            database.getFirstAsync<Record<string, string | null>>(
+                `SELECT ${columns.join(', ')} FROM ${table} WHERE id = ? AND user_id = ?`, [id, userId],
+            )
+        ));
+        if (!row) return { moved: 0, unreadable: 0 };
+        const next: (string | null)[] = [];
+        let moved = 0;
+        let unreadable = 0;
+        let changed = false;
+        for (const column of columns) {
+            const value = row[column];
+            if (!value || isDeviceCiphertext(value)) {
+                next.push(value);
+                continue;
+            }
+            try {
+                if (isMasterCiphertext(value)) {
+                    next.push(await masterTextToDevice(value, masterKey));
+                    moved++;
+                } else {
+                    // Plain text of the oldest versions is protected on the way (no proof of the key).
+                    next.push(await encryptForDevice(value));
+                }
+                changed = true;
+            } catch (error) {
+                if (!(error instanceof UnreadableCiphertextError)) throw error;
+                console.warn(`[DatabaseService] ${table} ${id}: ${column} cannot be opened with this key; left as it is`);
+                next.push(value);
+                unreadable++;
+            }
+        }
+        if (!changed) return { moved, unreadable };
+        const result = await withDbRetry(`move ${table} to the device key`, (database) => database.runAsync(
+            `UPDATE ${table} SET ${columns.map((column) => `${column} = ?`).join(', ')}
+             WHERE id = ? AND user_id = ? AND ${columns.map((column) => `${column} IS ?`).join(' AND ')}`,
+            [...next, id, userId, ...columns.map((column) => row[column])],
+        ));
+        if (result.changes > 0) return { moved, unreadable };
+    }
+    throw new Error(`${table} ${id} kept changing while it was re-encrypted`);
+};
+
+/** Every recording file the account's rows, readable trash and transcription queue name. */
+const namedAudioPaths = async (userId: string): Promise<string[]> => {
+    const rows = await withDbRetry('recordings for the device key', (database) => database.getAllAsync<{ path: string | null }>(
+        `SELECT audio_file_path AS path FROM notes WHERE user_id = ?
+         UNION SELECT file_path AS path FROM voice_recordings WHERE user_id = ?`,
+        [userId, userId],
+    ));
+    const trashed = (await getTrashEntries(userId)).flatMap(trashAudioPaths);
+    const queued = (await getPendingTranscriptions(userId)).flatMap((job) => (job.segmentsEncrypted ? job.segments ?? [] : []));
+    return getUniqueAudioPaths([...rows.map((row) => row.path), ...trashed, ...queued]);
+};
+
+/**
+ * Whether anything of the account on this phone is still under a master key:
+ * without that key at hand, its bundle may go only when nothing is. With
+ * `openedBy`, what that key opens does not count: once it has opened one text it
+ * is the same key, and the recordings are its too.
+ */
+export const masterKeyNeeded = async (userId: string, openedBy?: Uint8Array): Promise<boolean> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return false;
+    await Promise.allSettled([...textSaves]);
+    await AudioService.storedAudioSettled();
+    let found = false;
+    for (const { table, columns } of ENCRYPTED_COLUMNS) {
+        const rows = await withDbRetry(`find ${table} under the master key`, (database) => database.getAllAsync<Record<string, string | null>>(
+            `SELECT ${columns.join(', ')} FROM ${table} WHERE user_id = ? AND (${columns.map(underMasterKeySql).join(' OR ')})`, [userId],
+        ));
+        for (const value of rows.flatMap((row) => columns.map((column) => row[column]))) {
+            if (!value || !isMasterCiphertext(value)) continue;
+            if (!openedBy) return true;
+            found = true;
+            try {
+                await masterTextToDevice(value, openedBy);
+                return false;
+            } catch (error) {
+                if (!(error instanceof UnreadableCiphertextError)) throw error;
+            }
+        }
+    }
+    if (found) return true;
+    for (const path of await namedAudioPaths(userId)) if (await AudioService.isUnderMasterKey(path)) return true;
+    return false;
+};
+
+/**
+ * Every recording file under the master key, moved to the device key: those
+ * named by notes, recordings, the trash and the transcription queue, and
+ * whatever else lies in the audio folder (a recording just saved). Repeating
+ * it continues where the last run stopped. Throws on a passing failure (no space).
+ */
+export const moveRecordingsToDeviceKey = async (
+    userId: string,
+    masterKey: Uint8Array | null = getMasterKey(),
+): Promise<MasterKeyRescue> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return { moved: 0, unreadable: 0, unreadableFiles: [] };
+    if (!masterKey) throw new Error('E2EE locked');
+    await ensureDeviceKeyStored();
+    await AudioService.storedAudioSettled();
+
+    const named = await namedAudioPaths(userId);
+    const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+    const known = new Set(named.map(nameOf));
+    const unnamed = (await AudioService.listStoredAudioFiles()).filter((path) => !known.has(nameOf(path)));
+
+    const result: MasterKeyRescue = { moved: 0, unreadable: 0, unreadableFiles: [] };
+    for (const path of named) {
+        const outcome = await AudioService.moveAudioFileToDeviceKey(path, masterKey);
+        if (outcome === 'moved') result.moved++;
+        if (outcome === 'unreadable') {
+            console.warn('[DatabaseService] Recording cannot be opened with this key; left as it is:', nameOf(path));
+            result.unreadable++;
+            result.unreadableFiles.push(path);
+        }
+    }
+    // Not of this account's notes: an unreadable one may be another account's.
+    for (const path of unnamed) {
+        if (await AudioService.moveAudioFileToDeviceKey(path, masterKey) === 'moved') result.moved++;
+    }
+    return result;
+};
+
+/** How many passes look for what was saved under the master key meanwhile. */
+const RESCUE_PASSES = 5;
+
+/**
+ * Moves everything of this account on the phone from the master key to the
+ * device key: notes, versions, transcripts, the trash and the recording files.
+ * Must succeed before the master key is deleted; the caller deletes nothing
+ * when it throws (a passing failure: no space, the database busy). Each row and
+ * file is replaced on its own, so a run cut off half-way is simply repeated.
+ *
+ * With markDirty the synced notes and their versions then go up again, in the
+ * account's new mode. Deleted rows stay deleted, and what never leaves this
+ * phone (local-only, protected) stays unmarked. The key is the open one unless
+ * given (a previous generation still kept on the phone).
+ */
 export const decryptAndRescueAllNotes = async (
     userId: string,
     markDirty = true,
-    strict = false,
-): Promise<number> => {
-    if (!userId) return 0;
+    masterKey: Uint8Array | null = getMasterKey(),
+): Promise<MasterKeyRescue> => {
+    userId = currentLocalOwner(userId);
+    if (!userId) return { moved: 0, unreadable: 0, unreadableFiles: [] };
+    if (!masterKey) throw new Error('E2EE locked');
     try {
-        // Fetch RAW rows to avoid the placeholder logic in processNotes.
-        const { rawNotes, rawImprovements } = await withDbRetry('get raw notes for rescue', async (database) => {
-            const notes = await database.getAllAsync<any>('SELECT * FROM notes WHERE user_id = ?', [userId]);
-            const imps = await database.getAllAsync<any>('SELECT * FROM note_improvements WHERE user_id = ?', [userId]);
-            return { rawNotes: notes, rawImprovements: imps };
-        });
-
-        let count = 0;
-
-        // Process each note in its own atomic UPDATE (not one big transaction).
-        // This way, if the app crashes mid-way, already-processed notes keep their
-        // new encryption, and on restart only unprocessed notes need re-migrating.
-        for (const n of rawNotes) {
-            if (!n.id) continue;
-            try {
-                const title = n.encrypted_title ? await decrypt(n.encrypted_title) : '';
-                const content = await decrypt(n.encrypted_content);
-                const transcription = n.encrypted_transcription ? await decrypt(n.encrypted_transcription) : undefined;
-
-                const encTitle = await encrypt(title);
-                const encContent = await encrypt(content);
-                const encTranscription = transcription ? await encrypt(transcription) : undefined;
-
-                await withDbRetry(`rescue note ${n.id}`, (database) => markDirty
-                    ? database.runAsync(
-                        "UPDATE notes SET encrypted_title = ?, encrypted_content = ?, encrypted_transcription = ?, dirty = 1, synced = 0, deleted = 0, updated_at = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, encTranscription ?? null, new Date().toISOString(), n.id, userId]
-                    )
-                    : database.runAsync(
-                        "UPDATE notes SET encrypted_title = ?, encrypted_content = ?, encrypted_transcription = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, encTranscription ?? null, n.id, userId]
-                    )
-                );
-                count++;
-            } catch (err) {
-                console.warn(`[DatabaseService] Failed to rescue note ${n.id}, skipping`, err);
-                if (strict) throw err;
+        await ensureDeviceKeyStored();
+        const total: MasterKeyRescue = { moved: 0, unreadable: 0, unreadableFiles: [] };
+        for (let pass = 0; pass < RESCUE_PASSES; pass++) {
+            await Promise.allSettled([...textSaves]);
+            const found = { moved: 0, unreadable: 0 };
+            const add = (part: { moved: number; unreadable: number }) => {
+                found.moved += part.moved;
+                found.unreadable += part.unreadable;
+            };
+            for (const { table, columns } of ENCRYPTED_COLUMNS) {
+                const pending = columns.map((column) => (
+                    `(${column} != '' AND ${column} NOT LIKE 'v3d.%' AND ${column} NOT LIKE 'v2d.%')`
+                )).join(' OR ');
+                const rows = await withDbRetry(`find ${table} for the device key`, (database) => database.getAllAsync<{ id: string }>(
+                    `SELECT id FROM ${table} WHERE user_id = ? AND (${pending})`, [userId],
+                ));
+                for (const row of rows) add(await moveRowToDeviceKey(userId, table, columns, row.id, masterKey));
             }
+            // After the trash: its entries name files.
+            const recordings = await moveRecordingsToDeviceKey(userId, masterKey);
+            add(recordings);
+            total.moved += found.moved;
+            total.unreadable = found.unreadable;
+            total.unreadableFiles = recordings.unreadableFiles;
+            // A save that began before the mode changed may land behind this pass.
+            if (found.moved === 0) break;
         }
 
-        for (const imp of rawImprovements) {
-            if (!imp.id) continue;
-            try {
-                const title = imp.encrypted_title ? await decrypt(imp.encrypted_title) : '';
-                const content = await decrypt(imp.encrypted_content);
-
-                const encTitle = await encrypt(title);
-                const encContent = await encrypt(content);
-
-                await withDbRetry(`rescue improvement ${imp.id}`, (database) => markDirty
-                    ? database.runAsync(
-                        "UPDATE note_improvements SET encrypted_title = ?, encrypted_content = ?, dirty = 1, synced = 0, deleted = 0, updated_at = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, new Date().toISOString(), imp.id, userId]
-                    )
-                    : database.runAsync(
-                        "UPDATE note_improvements SET encrypted_title = ?, encrypted_content = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, imp.id, userId]
-                    )
+        if (markDirty) {
+            const now = new Date().toISOString();
+            await withDbRetry('mark rescued notes for upload', async (database) => {
+                await database.runAsync(
+                    `UPDATE notes SET dirty = 1, synced = 0, updated_at = ?
+                     WHERE user_id = ? AND COALESCE(deleted, 0) = 0
+                       AND COALESCE(storage_scope, 'sync') = 'sync' AND COALESCE(is_protected, 0) = 0
+                       AND NOT COALESCE(${noteUnderMasterKeySql()}, 0)`,
+                    [now, userId],
                 );
-            } catch (err) {
-                console.warn(`[DatabaseService] Failed to rescue improvement ${imp.id}, skipping`, err);
-                if (strict) throw err;
-            }
+                await database.runAsync(
+                    `UPDATE note_improvements SET dirty = 1, synced = 0, updated_at = ?
+                     WHERE user_id = ? AND COALESCE(deleted, 0) = 0
+                       AND NOT COALESCE(${underMasterKeySql('encrypted_content')} OR ${underMasterKeySql('encrypted_title')}, 0)
+                       AND note_id IN (
+                           SELECT id FROM notes WHERE user_id = ? AND COALESCE(deleted, 0) = 0
+                             AND COALESCE(storage_scope, 'sync') = 'sync' AND COALESCE(is_protected, 0) = 0
+                       )`,
+                    [now, userId, userId],
+                );
+            });
         }
-
-        console.log(`[DatabaseService] Decrypted and rescued ${count} notes for user ${userId}`);
-        return count;
+        console.log(`[DatabaseService] Moved ${total.moved} texts and recordings to the device key, ${total.unreadable} unreadable`);
+        return total;
     } catch (e) {
-        console.error('[DatabaseService] Decrypt and rescue failed', e);
+        console.error('[DatabaseService] Moving to the device key failed; the master key is still needed', e);
         throw e;
     }
 };
@@ -711,7 +896,7 @@ export const forceReencryptionLocal = async (
     }
 };
 
-export const saveNoteLocal = async (
+const writeNoteRow = async (
     userId: string,
     note: Note,
     options: {
@@ -802,13 +987,13 @@ export const saveNoteLocal = async (
 
         const encryptedTitle = (typeof note.title === 'string' && (note.title.length > 0 || !note.encrypted_title))
             ? await encryptForPrivacy(note.title)
-            : note.encrypted_title;
+            : await keptCiphertext(note.encrypted_title);
         const encryptedContent = (typeof note.content === 'string' && (note.content.length > 0 || !note.encrypted_content))
             ? await encryptForPrivacy(note.content)
-            : note.encrypted_content;
+            : await keptCiphertext(note.encrypted_content);
         const encryptedTranscription = (typeof note.transcription === 'string' && (note.transcription.length > 0 || !note.encrypted_transcription))
             ? await encryptForPrivacy(note.transcription)
-            : note.encrypted_transcription;
+            : await keptCiphertext(note.encrypted_transcription);
 
         const updatedAt = note.updated_at || new Date().toISOString();
         const { expectedAudioPath } = options;
@@ -885,6 +1070,8 @@ export const saveNoteLocal = async (
         return false;
     }
 };
+
+export const saveNoteLocal = (...args: Parameters<typeof writeNoteRow>): Promise<boolean> => trackedTextSave(writeNoteRow(...args));
 
 export type SyncStampTable = 'notes' | 'note_improvements';
 
@@ -1095,8 +1282,7 @@ export const hardDeleteImprovementLocal = async (userId: string, id: string): Pr
     }
 };
 
-/** Resolves to whether the version was stored (false: a failed write, or an edit that landed first). */
-export const saveImprovementLocal = async (
+const writeImprovementRow = async (
     userId: string,
     improvement: NoteImprovement,
     options: {
@@ -1134,6 +1320,8 @@ export const saveImprovementLocal = async (
         const isDirty = improvement.dirty ? 1 : 0;
         const isDeleted = improvement.deleted ? 1 : 0;
         const isActive = improvement.is_active ? 1 : 0;
+        const encryptedContent = await keptCiphertext(improvement.encrypted_content, improvement.content);
+        const encryptedTitle = await keptCiphertext(improvement.encrypted_title, improvement.title);
 
         const result = await withDbRetry('save improvement', (database) => (
             database.runAsync(
@@ -1151,7 +1339,7 @@ export const saveImprovementLocal = async (
                 ${casStamp !== undefined ? "WHERE COALESCE(note_improvements.updated_at, '') = ?" : ''}
                 `,
                 [
-                    improvement.id, improvement.note_id, userId, improvement.encrypted_content, improvement.encrypted_title || null,
+                    improvement.id, improvement.note_id, userId, encryptedContent, encryptedTitle || null,
                     improvement.content_nonce || null, improvement.label || null, improvement.option_id || null,
                     improvement.created_at || new Date().toISOString(), improvement.updated_at || new Date().toISOString(),
                     improvement.synced ?? 1, isDirty, isDeleted, improvement.version ?? 0, improvement.server_updated_at || null, isActive,
@@ -1166,6 +1354,9 @@ export const saveImprovementLocal = async (
         return false;
     }
 };
+
+/** Resolves to whether the version was stored (false: a failed write, or an edit that landed first). */
+export const saveImprovementLocal = (...args: Parameters<typeof writeImprovementRow>): Promise<boolean> => trackedTextSave(writeImprovementRow(...args));
 
 /**
  * Changes whenever anything in the database may have changed: rows written
@@ -1369,9 +1560,10 @@ const noteMetaOf = (n: any): NoteSyncMeta => ({
  * Sync flags of every note of the owner, without reading or decrypting the
  * texts: enough to count unsent changes, to compare with the server and to
  * find recordings to transfer. [] when the database cannot be read, like
- * getNotesLocal.
+ * getNotesLocal; with throwOnError that is not taken for "no notes" (before
+ * something is deleted for good).
  */
-export const getNoteSyncMetaLocal = async (userId: string): Promise<NoteSyncMeta[]> => {
+export const getNoteSyncMetaLocal = async (userId: string, throwOnError = false): Promise<NoteSyncMeta[]> => {
     userId = currentLocalOwner(userId);
     if (!userId) return [];
     if (Platform.OS === 'web') {
@@ -1384,6 +1576,7 @@ export const getNoteSyncMetaLocal = async (userId: string): Promise<NoteSyncMeta
         return rows.map(noteMetaOf);
     } catch (e) {
         console.error('[DatabaseService] Failed to read note sync flags', e);
+        if (throwOnError) throw e;
         return [];
     }
 };
@@ -1403,8 +1596,8 @@ export const getNoteSyncMetaByIdLocal = async (userId: string, noteId: string): 
     }
 };
 
-/** Sync flags of every version of the owner (deleted ones included), without the texts. */
-export const getImprovementSyncMetaLocal = async (userId: string): Promise<ImprovementSyncMeta[]> => {
+/** Sync flags of every version of the owner (deleted ones included), without the texts. throwOnError as above. */
+export const getImprovementSyncMetaLocal = async (userId: string, throwOnError = false): Promise<ImprovementSyncMeta[]> => {
     userId = currentLocalOwner(userId);
     if (!userId) return [];
     const metaOf = (imp: any): ImprovementSyncMeta => ({
@@ -1430,8 +1623,35 @@ export const getImprovementSyncMetaLocal = async (userId: string): Promise<Impro
         return rows.map(metaOf);
     } catch (e) {
         console.error('[DatabaseService] Failed to read version sync flags', e);
+        if (throwOnError) throw e;
         return [];
     }
+};
+
+/**
+ * Which of these note and version ids anything on this phone still names, in
+ * whatever state and for whichever account: a note (unsent, protected, on this
+ * phone only, deleted but not yet on the server, unreadable), a version or
+ * recording of it, or the trash (`trashed`). Rows are matched by id, never read
+ * or decrypted, and a failed read throws: unknown must not pass for "gone".
+ */
+export const findIdsKeptHere = async (ids: string[]): Promise<{ kept: Set<string>; trashed: Set<string> }> => {
+    const kept = new Set<string>();
+    const trashed = new Set<string>();
+    if (Platform.OS === 'web') return { kept: new Set(ids), trashed };
+    for (const chunk of chunksOf(Array.from(new Set(ids)))) {
+        const marks = chunk.map(() => '?').join(', ');
+        const rows = await withDbRetry('find notes kept here', (database) => database.getAllAsync<{ id: string; place: string }>(
+            `SELECT id, 'note' AS place FROM notes WHERE id IN (${marks})
+             UNION SELECT id, 'note' AS place FROM note_improvements WHERE id IN (${marks})
+             UNION SELECT note_id AS id, 'note' AS place FROM note_improvements WHERE note_id IN (${marks})
+             UNION SELECT note_id AS id, 'note' AS place FROM voice_recordings WHERE note_id IN (${marks})
+             UNION SELECT id, 'trash' AS place FROM trash WHERE id IN (${marks})`,
+            [...chunk, ...chunk, ...chunk, ...chunk, ...chunk],
+        ));
+        for (const row of rows) (row.place === 'trash' ? trashed : kept).add(row.id);
+    }
+    return { kept, trashed };
 };
 
 /**
@@ -1854,32 +2074,59 @@ export const finalizeResetArchiveAsLocal = async (userId: string): Promise<numbe
     });
 };
 
-/** Delete only sync-scoped rows for one account; preserve local-only notes. */
-export const purgeSyncedNotesForUser = async (userId: string): Promise<number> => {
+/**
+ * Encrypted vault reset: delete the synced copy of one account. Kept: local-only
+ * notes, and notes written here that never reached the server (no other copy
+ * exists) when they can be read: under the device key, or under the master key
+ * too with `keyAvailable` (decryptAndRescueAllNotes moves those next).
+ */
+export const purgeSyncedNotesForUser = async (
+    userId: string,
+    { keyAvailable = false }: { keyAvailable?: boolean } = {},
+): Promise<number> => {
     userId = currentLocalOwner(userId);
     if (!userId) return 0;
     if (Platform.OS === 'web') {
         const notes = getWebStore(userId);
-        const retained = notes.filter(
-            (note) => normalizeStorageScope(note.storage_scope) === 'local_only',
-        );
+        const retained = notes.filter((note) => (
+            normalizeStorageScope(note.storage_scope) === 'local_only'
+            || (!note.version && (note.dirty || !note.synced) && !note.deleted
+                && (keyAvailable || !hasMasterText(note)))
+        ));
         saveWebStore(userId, retained);
         return notes.length - retained.length;
     }
 
-    const audioPaths = await withDbRetry('purge synced notes (collect)', async (database) => {
+    const purged = (table = '') => `(
+        COALESCE(${table}storage_scope, 'sync') = 'sync'
+        AND NOT (
+            COALESCE(${table}version, 0) = 0
+            AND (COALESCE(${table}dirty, 0) = 1 OR COALESCE(${table}synced, 0) = 0)
+            AND COALESCE(${table}deleted, 0) = 0
+            ${keyAvailable ? '' : `AND NOT COALESCE(${noteTextUnderMasterKeySql(table)}, 0)`}
+        )
+    )`;
+    return purgeNotesWhere(userId, purged, 'encrypted vault reset');
+};
+
+const hasMasterText = (note: Note): boolean => (
+    [note.encrypted_title, note.encrypted_content, note.encrypted_transcription]
+        .some((value) => typeof value === 'string' && isMasterCiphertext(value))
+);
+
+/** Deletes the notes a condition names, with their recording files (`table`: 'n.' in a join). */
+const purgeNotesWhere = async (userId: string, condition: (table?: string) => string, reason: string): Promise<number> => {
+    const audioPaths = await withDbRetry(`${reason} (collect)`, async (database) => {
         const noteAudio = await database.getAllAsync<{ audio_file_path: string | null }>(
             `SELECT audio_file_path FROM notes
-             WHERE user_id = ?
-               AND (storage_scope IS NULL OR storage_scope = 'sync')
+             WHERE user_id = ? AND ${condition()}
                AND audio_file_path IS NOT NULL AND audio_file_path != ''`,
             [userId],
         );
         const voiceAudio = await database.getAllAsync<{ file_path: string }>(
             `SELECT vr.file_path FROM voice_recordings vr
              JOIN notes n ON n.id = vr.note_id AND n.user_id = vr.user_id
-             WHERE n.user_id = ?
-               AND (n.storage_scope IS NULL OR n.storage_scope = 'sync')
+             WHERE n.user_id = ? AND ${condition('n.')}
                AND vr.file_path IS NOT NULL AND vr.file_path != ''`,
             [userId],
         );
@@ -1888,81 +2135,49 @@ export const purgeSyncedNotesForUser = async (userId: string): Promise<number> =
             ...voiceAudio.map((row) => row.file_path),
         ];
     });
-    await purgeAudioFiles(audioPaths, 'encrypted vault reset');
+    await purgeAudioFiles(audioPaths, reason);
 
-    return await withDbRetry('purge synced notes (delete)', async (database) => {
-        const result = await database.runAsync(
-            `DELETE FROM notes
-             WHERE user_id = ?
-               AND (storage_scope IS NULL OR storage_scope = 'sync')`,
-            [userId],
-        );
+    return await withDbRetry(`${reason} (delete)`, async (database) => {
+        const result = await database.runAsync(`DELETE FROM notes WHERE user_id = ? AND ${condition()}`, [userId]);
         return result.changes;
     });
 };
 
 /**
- * Remove local-only rows that are still protected by a master key which is no
- * longer available during a forgotten-passphrase reset. Keeping those rows
- * would misleadingly show blank/locked notes after the key bundle is erased.
- * Device-key local-only rows are preserved.
+ * After purgeSyncedNotesForUser: remove what is still protected by a master key
+ * that is no longer available (a forgotten passphrase) or cannot open it.
+ * Keeping those rows would misleadingly show blank/locked notes after the key
+ * bundle is erased. Notes under the device key are preserved, also when only
+ * their title or transcript is lost: that part alone is cleared. With
+ * `keyAvailable` what is left is damaged, and the note's recordings are not (the
+ * key was there to move them): a note that has any stays, without the damaged text.
  */
-export const purgeUnreadableLocalOnlyNotesForUser = async (userId: string): Promise<number> => {
+export const purgeUnreadableNotesForUser = async (
+    userId: string,
+    { keyAvailable = false }: { keyAvailable?: boolean } = {},
+): Promise<number> => {
     userId = currentLocalOwner(userId);
     if (!userId) return 0;
     if (Platform.OS === 'web') {
         const notes = getWebStore(userId);
-        const unreadable = (note: Note) => (
-            normalizeStorageScope(note.storage_scope) === 'local_only'
-            && [note.encrypted_title, note.encrypted_content, note.encrypted_transcription]
-                .some((value) => typeof value === 'string' && isMasterCiphertext(value))
-        );
-        const retained = notes.filter((note) => !unreadable(note));
+        const retained = notes.filter((note) => !hasMasterText(note));
         saveWebStore(userId, retained);
         return notes.length - retained.length;
     }
-
-    const masterCipherPredicate = `(
-        encrypted_title LIKE 'v3m.%' OR encrypted_title LIKE 'v3.%'
-        OR encrypted_title LIKE 'v2m.%' OR encrypted_title LIKE 'v2.%'
-        OR encrypted_content LIKE 'v3m.%' OR encrypted_content LIKE 'v3.%'
-        OR encrypted_content LIKE 'v2m.%' OR encrypted_content LIKE 'v2.%'
-        OR encrypted_transcription LIKE 'v3m.%' OR encrypted_transcription LIKE 'v3.%'
-        OR encrypted_transcription LIKE 'v2m.%' OR encrypted_transcription LIKE 'v2.%'
-    )`;
-
-    const audioPaths = await withDbRetry('purge unreadable local notes (collect)', async (database) => {
-        const noteAudio = await database.getAllAsync<{ audio_file_path: string | null }>(
-            `SELECT audio_file_path FROM notes
-             WHERE user_id = ? AND storage_scope = 'local_only'
-               AND ${masterCipherPredicate}
-               AND audio_file_path IS NOT NULL AND audio_file_path != ''`,
-            [userId],
-        );
-        const voiceAudio = await database.getAllAsync<{ file_path: string }>(
-            `SELECT vr.file_path FROM voice_recordings vr
-             JOIN notes n ON n.id = vr.note_id AND n.user_id = vr.user_id
-             WHERE n.user_id = ? AND n.storage_scope = 'local_only'
-               AND ${masterCipherPredicate.replaceAll('encrypted_', 'n.encrypted_')}
-               AND vr.file_path IS NOT NULL AND vr.file_path != ''`,
-            [userId],
-        );
-        return [
-            ...noteAudio.map((row) => row.audio_file_path),
-            ...voiceAudio.map((row) => row.file_path),
-        ];
-    });
-    await purgeAudioFiles(audioPaths, 'unreadable local-only reset data');
-
-    return await withDbRetry('purge unreadable local notes (delete)', async (database) => {
-        const result = await database.runAsync(
-            `DELETE FROM notes
-             WHERE user_id = ? AND storage_scope = 'local_only'
-               AND ${masterCipherPredicate}`,
-            [userId],
-        );
-        return result.changes;
-    });
+    const purged = await purgeNotesWhere(userId, (table = '') => `(
+        COALESCE(${noteTextUnderMasterKeySql(table)}, 0)
+        ${keyAvailable ? `AND COALESCE(${table}audio_file_path, '') = ''
+            AND ${table}id NOT IN (SELECT note_id FROM voice_recordings WHERE note_id IS NOT NULL)` : ''}
+    )`, 'unreadable reset data');
+    await withDbRetry('clear unreadable parts of kept notes', (database) => database.runAsync(
+        `UPDATE notes SET
+            encrypted_title = CASE WHEN ${underMasterKeySql('encrypted_title')} THEN '' ELSE encrypted_title END,
+            encrypted_content = CASE WHEN ${underMasterKeySql('encrypted_content')} THEN '' ELSE encrypted_content END,
+            encrypted_transcription = CASE WHEN ${underMasterKeySql('encrypted_transcription')} THEN NULL ELSE encrypted_transcription END
+         WHERE user_id = ? AND ${noteUnderMasterKeySql()}`,
+        [userId],
+    ));
+    return purged;
 };
 
 /** localAudioStale (syncSelection) in SQL. */
@@ -2129,6 +2344,17 @@ export const adoptServerNoteAudio = async (
             AND (audio_file_path IS NULL OR audio_file_path = '') AND COALESCE(audio_remote, 0) = 0`,
         [audio.size ?? null, audio.duration ?? 0, noteId, userId],
     ));
+};
+
+/** Recordings that play file `from` play `to` from now on (the same audio, stored again). Returns how many. */
+export const repointRecordingFile = async (userId: string, from: string, to: string): Promise<number> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !from || !to) return 0;
+    const result = await withDbRetry('repoint recording file', (database) => database.runAsync(
+        'UPDATE voice_recordings SET file_path = ? WHERE user_id = ? AND file_path = ?',
+        [to, userId, from],
+    ));
+    return result.changes;
 };
 
 /** The note (if any) whose own audio is this stored file: one created right before the app died. */
@@ -2358,7 +2584,9 @@ const trashAudioPaths = (entry: TrashEntry): string[] => getUniqueAudioPaths([
     ...entry.recordings.map((recording) => recording.file_path),
 ]);
 
-export const saveTrashEntry = async (userId: string, entry: TrashEntry): Promise<void> => {
+export const saveTrashEntry = (userId: string, entry: TrashEntry): Promise<void> => trackedTextSave(writeTrashRow(userId, entry));
+
+const writeTrashRow = async (userId: string, entry: TrashEntry): Promise<void> => {
     userId = currentLocalOwner(userId);
     if (!userId || Platform.OS === 'web') return;
     const payload = await encrypt(JSON.stringify(entry));

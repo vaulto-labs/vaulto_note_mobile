@@ -33,6 +33,7 @@ interface AudioPlayerProps {
 }
 
 import { AudioService } from '../services/AudioService';
+import { openRecording } from '../services/openRecording';
 import { createStyles } from '../theme/createStyles';
 
 export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUri, duration, onClose, onDelete, autoPlay = false }) => {
@@ -53,7 +54,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUri, duration, on
         // Closing while decryption or native loading is pending must never
         // start playback afterwards. Each preview owns just its decrypted copy.
         const prepare = async () => {
-            const uri = await AudioService.readAudioFile(audioUri, 'preview');
+            const uri = await openRecording(audioUri, 'preview');
             if (uri !== audioUri) ownedUri = uri;
             if (closed) return;
             const result = await Sound.createAsync({ uri }, {}, status => {

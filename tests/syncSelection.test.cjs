@@ -5,6 +5,23 @@ const path = require('node:path');
 
 const sel = require(path.join(__dirname, '..', '.test-build', 'syncSelection', 'syncSelection.js'));
 
+test('a protected note without end-to-end encryption: only its deletion goes up, and only lifted protection comes in', () => {
+    const note = { id: 'p', is_protected: true, version: 3, synced: 1 };
+    assert.equal(sel.noteNeedsPush({ ...note, dirty: true }, false), false);
+    assert.equal(sel.noteNeedsPush({ ...note, deleted: true }, false), true);
+    assert.equal(sel.noteNeedsPush({ ...note, deleted: true, version: 0 }, false), false, 'the server never had it');
+    assert.equal(sel.noteNeedsPush({ ...note, deleted: true, storage_scope: 'local_only' }, false), false);
+    assert.equal(sel.isProtectedOnServer(note), true);
+    for (const other of [{ is_protected: false }, { storage_scope: 'local_only' }, { deleted: true }, { pending_server_delete: true }, { version: 0, synced: 0 }]) {
+        assert.equal(sel.isProtectedOnServer({ ...note, ...other }), false, JSON.stringify(other));
+    }
+    const lifted = { version: 4, is_protected: false };
+    assert.equal(sel.unprotectedElsewhere(note, lifted), true);
+    for (const [here, there] of [[{ dirty: true }, {}], [{ synced: 0 }, {}], [{}, { deleted: true }], [{}, { is_protected: true }], [{}, { is_protected: undefined }], [{}, { version: 3 }]]) {
+        assert.equal(sel.unprotectedElsewhere({ ...note, ...here }, { ...lifted, ...there }), false);
+    }
+});
+
 test('syncable: device-only never, protected only with end-to-end encryption', () => {
     assert.equal(sel.isSyncableNote({}, false), true);
     assert.equal(sel.isSyncableNote({ storage_scope: 'local_only' }, true), false);
@@ -21,6 +38,8 @@ test('push: edits, deletions and server deletions of device-only notes', () => {
     assert.equal(sel.improvementNeedsPush({ dirty: true }, undefined, false), false, 'no parent');
     assert.equal(sel.improvementNeedsPush({ dirty: true }, { pending_server_delete: true }, false), false);
     assert.equal(sel.improvementNeedsPush({ deleted: true }, {}, false), true);
+    assert.equal(sel.improvementNeedsPush({ deleted: true, synced: 0 }, {}, false), true);
+    assert.equal(sel.improvementNeedsPush({ deleted: true, synced: 1 }, {}, false), false, 'the server has the deletion');
     assert.equal(sel.improvementNeedsPush({ dirty: true }, { is_protected: true }, false), false);
 });
 
