@@ -55,7 +55,7 @@ const loadState = (): Promise<FirstTextActionsState> => {
  * the editor (a WebView) got focus, and from the first frame: Keyboard.isVisible()
  * covers a strip that mounts while the keyboard is already open.
  */
-const useKeyboardUp = (): boolean => {
+export const useKeyboardUp = (): boolean => {
     const [up, setUp] = useState(() => Keyboard.isVisible());
     useEffect(() => {
         const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';

@@ -192,3 +192,44 @@ export const firstAiCardVariant = (
     if (!answer.gist) return 'chips';
     return canOfferReminder ? 'continue' : 'gist';
 };
+
+export type FirstAiCardPass<Task> = {
+    /** FIRST_AI_CARD: when false none of the steps below is called. */
+    enabled: boolean;
+    /** Counts the note and says whether the pass runs (services/firstAiCard.ts). */
+    claim: () => Promise<boolean>;
+    /** The note is still on screen and unprotected, and its card was not hidden. */
+    isCurrent: () => boolean;
+    onLoading: () => void;
+    /** The one cloud request. */
+    ask: () => Promise<{ gist: string | null; tasks: Task[] }>;
+    /** The Cloud AI switch, read again once the answer is here. */
+    cloudAIAllowed: () => Promise<boolean>;
+    canOfferReminder: () => Promise<boolean>;
+    timeoutMs?: number;
+};
+
+/**
+ * One pass, from the finished transcription to the card to show, or null (the
+ * usual chips). At most one request, never repeated: a failure or a late
+ * answer is the end of it. Cloud AI switched off, the note left or protected,
+ * or the card hidden while the answer was on its way: no card.
+ */
+export const runFirstAiCardPass = async <Task>(
+    pass: FirstAiCardPass<Task>,
+): Promise<{ variant: FirstAiCardVariant; gist: string | null; tasks: Task[] } | null> => {
+    if (!pass.enabled || !(await pass.claim()) || !pass.isCurrent()) return null;
+    pass.onLoading();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const answer = await Promise.race([
+        pass.ask().catch(() => null),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), pass.timeoutMs ?? FIRST_AI_CARD_TIMEOUT_MS); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (!answer || !pass.isCurrent()) return null;
+    const canOfferReminder = await pass.canOfferReminder().catch(() => false);
+    if (!(await pass.cloudAIAllowed().catch(() => false)) || !pass.isCurrent()) return null;
+    const tasks = answer.tasks.slice(0, FIRST_AI_CARD_MAX_TASKS);
+    const variant = firstAiCardVariant({ gist: answer.gist, taskCount: tasks.length }, canOfferReminder);
+    return variant === 'chips' ? null : { variant, gist: answer.gist, tasks };
+};

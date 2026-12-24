@@ -12,6 +12,7 @@ const {
     isRealNote,
     parseFirstAiCardState,
     parseFirstAiGist,
+    runFirstAiCardPass,
 } = require('../.test-build/firstAiCard/firstAiCard.js');
 
 const words = (count) => Array.from({ length: count }, (_, i) => `word${i}`).join(' ');
@@ -158,4 +159,112 @@ test('which card: tasks, continue tomorrow, gist alone, or the usual chips', () 
     assert.equal(variant({ gist: 'x', taskCount: 0 }, false), 'gist');
     // Never "No tasks found" with nothing else to say.
     assert.equal(variant({ gist: null, taskCount: 0 }, true), 'chips');
+});
+
+// The pass with every step recorded.
+const pass = (overrides = {}) => {
+    const calls = [];
+    const step = (name, value) => async () => { calls.push(name); return value; };
+    return {
+        calls,
+        steps: {
+            enabled: true,
+            claim: step('claim', true),
+            isCurrent: () => true,
+            onLoading: () => { calls.push('loading'); },
+            ask: step('ask', { gist: 'About a trip', tasks: ['t1'] }),
+            cloudAIAllowed: step('cloud', true),
+            canOfferReminder: step('reminder', true),
+            ...overrides,
+        },
+    };
+};
+
+test('pass, off: no step is called', async () => {
+    const { calls, steps } = pass({ enabled: false });
+    assert.equal(await runFirstAiCardPass(steps), null);
+    assert.deepEqual(calls, []);
+});
+
+test('pass: one request, then the card', async () => {
+    const { calls, steps } = pass();
+    assert.deepEqual(await runFirstAiCardPass(steps), { variant: 'tasks', gist: 'About a trip', tasks: ['t1'] });
+    assert.deepEqual(calls.filter((name) => name === 'ask'), ['ask']);
+    assert.ok(calls.indexOf('claim') < calls.indexOf('ask'));
+});
+
+test('pass: not claimed, or the note already left: nothing is sent or shown', async () => {
+    for (const overrides of [{ claim: async () => false }, { isCurrent: () => false }]) {
+        const { calls, steps } = pass(overrides);
+        assert.equal(await runFirstAiCardPass(steps), null);
+        assert.ok(!calls.includes('ask'));
+        assert.ok(!calls.includes('loading'));
+    }
+});
+
+test('pass: a failed or late answer is not asked for again', async () => {
+    let asked = 0;
+    const failed = pass({ ask: async () => { asked += 1; throw new Error('502'); } });
+    assert.equal(await runFirstAiCardPass(failed.steps), null);
+    const late = pass({ timeoutMs: 5, ask: () => { asked += 1; return new Promise(() => {}); } });
+    assert.equal(await runFirstAiCardPass(late.steps), null);
+    assert.equal(asked, 2);
+});
+
+test('pass: Cloud AI switched off, or the note left, while the answer was on its way: no card', async () => {
+    let allowed = true;
+    const off = pass({
+        ask: async () => { allowed = false; return { gist: 'x', tasks: ['t1'] }; },
+        cloudAIAllowed: async () => allowed,
+    });
+    assert.equal(await runFirstAiCardPass(off.steps), null);
+    let here = true;
+    const left = pass({
+        ask: async () => { here = false; return { gist: 'x', tasks: ['t1'] }; },
+        isCurrent: () => here,
+    });
+    assert.equal(await runFirstAiCardPass(left.steps), null);
+});
+
+// services/firstAiCard.ts itself, with the phone's storage and the flag replaced.
+const claimService = (flag, { stored = null, successes = 1, failWrites = false } = {}) => {
+    const ts = require('typescript');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname, '../src/services/firstAiCard.ts'), 'utf8');
+    const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true } }).outputText;
+    const touched = [];
+    let value = stored;
+    const modules = {
+        '@react-native-async-storage/async-storage': { __esModule: true, default: {
+            getItem: async () => { touched.push('get'); return value; },
+            setItem: async (_key, next) => { touched.push('set'); if (failWrites) throw new Error('disk full'); value = next; },
+        } },
+        './returnPrompts': { transcriptionSuccesses: async () => { touched.push('successes'); return successes; } },
+        '../utils/featureFlags': { FIRST_AI_CARD: flag },
+        '../utils/firstAiCard': require('../.test-build/firstAiCard/firstAiCard.js'),
+    };
+    const module = { exports: {} };
+    new Function('require', 'module', 'exports', js)((name) => {
+        assert.ok(modules[name], `unexpected import ${name}`);
+        return modules[name];
+    }, module, module.exports);
+    return { claim: module.exports.claimFirstAiCard, touched };
+};
+
+test('claim, flag off: false, and storage is neither read nor written', async () => {
+    const { claim, touched } = claimService(false);
+    assert.equal(await claim(input('a')), false);
+    assert.deepEqual(touched, []);
+});
+
+test('claim, flag on: two transcriptions of one note finishing together run once', async () => {
+    const { claim } = claimService(true);
+    assert.deepEqual(await Promise.all([claim(input('a')), claim(input('a'))]), [true, false]);
+    assert.equal(await claim(input('a')), false);
+});
+
+test('claim: a run that could not be remembered does not run', async () => {
+    const { claim } = claimService(true, { failWrites: true });
+    assert.equal(await claim(input('a')), false);
 });
