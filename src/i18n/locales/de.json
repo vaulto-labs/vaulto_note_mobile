@@ -885,6 +885,15 @@
     },
     "reloadEditor": "Editor neu laden"
   },
+  "firstAiCard": {
+    "title": "Vaulto hat bemerkt",
+    "remind": "Erinnern: {{when}}",
+    "reminded": "Erinnerung gesetzt",
+    "continueTomorrow": "Morgen ans Weitermachen erinnern?",
+    "madeBy": "Von Cloud-KI aus dieser Notiz erstellt",
+    "hide": "Ausblenden",
+    "addHint": "Fügt diese Aufgabe der Notiz hinzu"
+  },
   "voice": {
     "modelNotDownloaded": "Sprachmodell nicht geladen · siehe Einstellungen",
     "recordingInterrupted": "Aufnahme unterbrochen",
@@ -1000,7 +1009,9 @@
       "thenModel": "dann Handy-Modell",
       "textOnPhone": "Text auf dem Handy",
       "savedNoText": "ohne Text gespeichert"
-    }
+    },
+    "tooLongForCloudTitle": "Zu lang für die Cloud-Transkription",
+    "tooLongForCloudDesc": "Die Aufnahme ist gespeichert. Die Cloud-Transkription nimmt bis zu 30 Minuten oder 25 MB auf einmal an. Lade das Sprachmodell herunter, um diese Aufnahme auf deinem Telefon zu transkribieren."
   },
   "aux": {
     "emailVerified": "E-Mail bestätigt!",
@@ -1363,7 +1374,10 @@
     "wrongRecoveryKey": "Dieser Wiederherstellungsschlüssel passt nicht zu deinem Konto. Prüfe ihn und versuche es erneut.",
     "unlockFailed": "Entsperren hat gerade nicht geklappt. Bitte versuche es erneut.",
     "resetArchiveChoice": "Wähle zuerst in den Einstellungen, was mit den nach dem Zurücksetzen der Verschlüsselung behaltenen Notizen geschehen soll, und schalte dann die Synchronisierung ein.",
-    "previousKeyNeeded": "Einige Notizen auf diesem Telefon sind noch mit deiner früheren Passphrase gesperrt. Entsperre sie zuerst und schalte dann die Synchronisierung ein."
+    "previousKeyNeeded": "Einige Notizen auf diesem Telefon sind noch mit deiner früheren Passphrase gesperrt. Entsperre sie zuerst und schalte dann die Synchronisierung ein.",
+    "audioTooLongForCloud": "Diese Aufnahme ist zu lang für die Cloud-Transkription (über 30 Minuten oder 25 MB). Lade das Sprachmodell herunter, um sie auf deinem Telefon zu transkribieren.",
+    "audioUnreadable": "Diese Datei lässt sich nicht als Audio lesen und kann daher nicht transkribiert werden. Die Aufnahme bleibt erhalten; tippe auf „Erneut versuchen“, um es noch einmal zu probieren.",
+    "customProviderRefused": "Dein KI-Anbieter hat die Anfrage abgelehnt. Prüfe API-Schlüssel, Modell und Serveradresse in den Einstellungen und tippe dann auf „Erneut versuchen“."
   },
   "alerts": {
     "shareUnavailable": "Teilen ist auf diesem Gerät nicht verfügbar.",
@@ -1381,7 +1395,7 @@
     "localLlmUnavailableTitle": "KI auf dem Gerät nicht verfügbar",
     "localLlmUnavailableText": "Diese App-Version kann keine KI auf dem Gerät ausführen. Aktualisiere die App oder schalte „Nur auf diesem Gerät“ in den Einstellungen aus.",
     "aiLockedTitle": "Melde dich an, um KI zu nutzen – kostenlos",
-    "aiLockedText": "Vaulto AI funktioniert mit einem kostenlosen Konto. KI auf dem Gerät funktioniert ohne.",
+    "aiLockedText": "Vaulto AI funktioniert mit einem kostenlosen Konto. KI auf dem Gerät funktioniert ohne Konto.",
     "deletePromptTitle": "Diese Aktion löschen?",
     "deletePromptText": "Er wird aus deiner Liste entfernt.",
     "recordingsEmpty": "Noch keine Aufnahmen.",
@@ -1731,7 +1745,9 @@
       "needsModel": "Die Aufnahme ist gespeichert. Diese Notiz wird nur auf diesem Telefon transkribiert: Lade das Sprachmodell, um den Text zu erhalten.",
       "queued": "Die Aufnahme ist gespeichert. Der Text ist noch nicht fertig.",
       "awaitingNote": "Der Text der Aufnahme ist fertig, aber noch nicht eingefügt. Tippe auf „Erneut versuchen“, um ihn einzufügen.",
-      "cloudOff": "Cloud-KI ist in den Einstellungen ausgeschaltet. Die Aufnahme ist ohne Text auf diesem Telefon gespeichert."
+      "cloudOff": "Cloud-KI ist in den Einstellungen ausgeschaltet. Die Aufnahme ist ohne Text auf diesem Telefon gespeichert.",
+      "tooLongForCloud": "Die Aufnahme ist gespeichert. Sie ist zu lang für die Cloud-Transkription (über 30 Minuten oder 25 MB): Lade das Sprachmodell herunter, um sie auf diesem Telefon zu transkribieren.",
+      "rejected": "Transkription fehlgeschlagen: Diese Datei lässt sich nicht als Audio lesen. Die Aufnahme bleibt auf diesem Telefon; sie wird nur erneut gesendet, wenn du auf „Erneut versuchen“ tippst."
     },
     "retry": "Erneut versuchen",
     "onDevice": "Auf diesem Telefon transkribieren"
