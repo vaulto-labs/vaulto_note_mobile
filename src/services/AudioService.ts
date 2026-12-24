@@ -23,6 +23,7 @@ import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordi
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
 import { clearExportTemp } from './exportTemp';
 import { sweepSharedAudio } from './audioShareFiles';
+import { eraseTemporaryFiles } from './temporaryFiles';
 
 export const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000; // 5 minutes in milliseconds
 
@@ -943,6 +944,21 @@ class AudioServiceClass {
         // Copies of imported files (a Vaulto export holds plain notes and recordings); earlier versions never deleted them.
         await sweep(`${cache}DocumentPicker/`, () => true);
         return removed;
+    }
+
+    /**
+     * "Delete from device": every decrypted temporary file (services/temporaryFiles)
+     * and, with `storedRecordings` (no account has data left here), whatever
+     * stored recordings remain without a note.
+     */
+    async eraseLeftovers(options: { storedRecordings: boolean; keepIncoming?: ReadonlySet<string> }): Promise<void> {
+        if (Platform.OS === 'web') return;
+        await eraseTemporaryFiles({ recording: !!this.recording, keepIncoming: options.keepIncoming });
+        if (!options.storedRecordings) return;
+        const dir = await this.getAudioDir();
+        for (const name of await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[])) {
+            await FileSystem.deleteAsync(`${dir}${encodeURIComponent(name)}`, { idempotent: true }).catch(() => undefined);
+        }
     }
 
     async cleanupTempFiles(prefixes: string[] = ['temp']): Promise<void> {

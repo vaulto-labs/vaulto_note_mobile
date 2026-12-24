@@ -900,6 +900,7 @@ function audioApp() {
     const downloads = [];
     const uploadUrls = [];
     const fsCalls = [];
+    const cancelled = [];
     let nextFile = 0;
     const blob = { base64: Buffer.alloc(200, 7).toString('base64') };
     // The native audio path (AudioService): a download is decrypted and stored
@@ -939,7 +940,11 @@ function audioApp() {
     };
     const fileSystem = {
         cacheDirectory: 'file:///cache/',
-        downloadAsync: async (...args) => { fsCalls.push(args); return { status: 200 }; },
+        // blob.transfer: what the storage does (nothing for a dead connection).
+        createDownloadResumable: (url, uri) => ({
+            downloadAsync: async () => { fsCalls.push([url, uri]); return blob.transfer ? blob.transfer(uri) : { status: 200 }; },
+            cancelAsync: async () => { cancelled.push(uri); },
+        }),
         readAsStringAsync: async () => 'ciphertext',
         deleteAsync: async () => {},
     };
@@ -950,7 +955,7 @@ function audioApp() {
     } });
     // The download is E2EE: storing it yields the 200 bytes of recording B.
     a.load('src/crypto/e2ee.ts').hasMasterKey = () => true; // unlocked
-    return { ...a, files, deleted, downloads, uploadUrls, blob, target, measured, audio: audio.AudioService, fsCalls };
+    return { ...a, files, deleted, downloads, uploadUrls, blob, target, measured, audio: audio.AudioService, fsCalls, cancelled };
 }
 
 const A_PATH = 'file:///audio/recording_a.m4a';
@@ -1495,8 +1500,12 @@ function nativeAudioApp({ nativeFiles = true } = {}) {
                 const data = files.get(uri);
                 return (length === undefined ? data : data.subarray(position, position + length)).toString(encoding);
             },
-            downloadAsync: async (_url, uri) => { files.set(uri, remote.blob); return { status: 200 }; },
-            uploadAsync: async (_url, uri) => { remote.pending = files.get(uri); return { status: 200 }; },
+            createDownloadResumable: (_url, uri) => ({
+                downloadAsync: async () => { files.set(uri, remote.blob); return { status: 200 }; }, cancelAsync: async () => {},
+            }),
+            createUploadTask: (_url, uri) => ({
+                uploadAsync: async () => { remote.pending = files.get(uri); return { status: 200 }; }, cancelAsync: async () => {},
+            }),
         },
         [path.join(root, 'src/services/AudioService.ts')]: undefined, // the real one
         [path.join(root, 'src/api/audio.ts')]: { audioApi: {
@@ -1658,5 +1667,86 @@ test('a version changed on another device still replaces an untouched one, also 
         a.server.respond = async () => response({ improvement_changes: [serverVersionOf(3, 'Laptop again')] });
         await a.syncService.syncNow('auto', false, false);
         assert.ok((await a.db.getAllImprovementsLocal(USER)).some((v) => v.content === 'Laptop again'));
+    } finally { await a.close(); }
+});
+
+// One dead transfer used to hold audioSyncInProgress until the app was restarted.
+const flush = async () => { for (let i = 0; i < 200; i += 1) await new Promise(setImmediate); };
+const pass5s = async (t, ms) => { for (let at = 0; at < ms; at += 5000) { t.mock.timers.tick(5000); await flush(); } };
+async function seedRemoteAudio(a, ids) {
+    for (const id of ids) {
+        await a.db.saveNoteLocal(USER, {
+            id, title: '', content: 'Voice note', version: 3, updated_at: '2026-12-18T19:00:00.000Z',
+            synced: 1, dirty: false, has_audio: true, audio_remote: 1,
+        });
+    }
+}
+
+test('a download that hangs is dropped after 90 quiet seconds: the other recordings arrive, it is tried again by itself', async (t) => {
+    const a = audioApp();
+    try {
+        await seedRemoteAudio(a, ['s1', 's2', 's3']);
+        t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() });
+        let first = null;
+        a.blob.transfer = (uri) => (first === null && ((first = uri), true) ? new Promise(() => {}) : { status: 200 });
+        void a.syncService.syncNow('auto');
+        await flush();
+        assert.equal(a.downloads.length, 1);
+        await pass5s(t, 95_000);
+        assert.deepEqual(a.cancelled.filter((uri) => uri === first).length, 1);
+        assert.deepEqual([...a.downloads].sort(), ['s1', 's2', 's3'], 'the others were not held back');
+        const stuck = a.downloads[0];
+        assert.ok(!(await a.note(stuck)).audio_file_path);
+        // A new sync within the pause does not send the same request again.
+        await a.syncService.syncNow('auto');
+        await flush();
+        assert.equal(a.downloads.length, 3);
+        await pass5s(t, 65_000);
+        assert.equal(a.downloads.length, 4, 'one retry, a minute later, with nobody asking');
+        assert.ok((await a.note(stuck)).audio_file_path);
+        await pass5s(t, 600_000);
+        assert.equal(a.downloads.length, 4, 'and nothing after it succeeded');
+    } finally { t.mock.timers.reset(); await a.close(); }
+});
+
+test('a dead network ends the pass instead of failing every recording in turn; reconnecting starts it at once', async (t) => {
+    const a = audioApp();
+    try {
+        await seedRemoteAudio(a, ['s1', 's2', 's3', 's4', 's5']);
+        t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() });
+        let down = true;
+        a.blob.before = () => { if (down) throw Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }); };
+        await a.syncService.syncNow('auto');
+        await flush();
+        assert.equal(a.downloads.length, 2);
+        await a.syncService.syncNow('auto');
+        await flush();
+        assert.equal(a.downloads.length, 2, 'the pause holds');
+        down = false;
+        await a.syncService.handleNetworkChange(false);
+        await a.syncService.handleNetworkChange(true);
+        await pass5s(t, 10_000);
+        assert.equal(a.downloads.length, 7);
+        for (const id of ['s1', 's2', 's3', 's4', 's5']) assert.ok((await a.note(id)).audio_file_path, id);
+    } finally { t.mock.timers.reset(); await a.close(); }
+});
+
+test('signing out stops the running transfer; its late answer writes nothing', async () => {
+    const a = audioApp();
+    try {
+        await seedRemoteAudio(a, ['s1', 's2']);
+        let answer;
+        a.blob.transfer = () => new Promise((resolve) => { answer = resolve; });
+        await a.syncService.syncNow('auto');
+        await flush();
+        assert.equal(a.downloads.length, 1);
+        await a.syncService.setCurrentUser(null);
+        await flush();
+        assert.equal(a.cancelled.length, 1);
+        answer({ status: 200 });
+        await flush();
+        assert.equal(a.files.size, 0);
+        assert.equal(a.downloads.length, 1, 'the pass ended with the account');
+        assert.equal(a.syncService.audioSyncInProgress, false);
     } finally { await a.close(); }
 });

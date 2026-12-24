@@ -1,5 +1,6 @@
 import { createAudioPlayer, type AudioPlayer, type AudioStatus } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
+import { holdFile } from '../utils/filesInUse';
 
 /**
  * Thin `expo-av`-style `Sound` wrapper over `expo-audio`'s `AudioPlayer`.
@@ -63,6 +64,7 @@ export class Sound {
     private player: AudioPlayer;
     private subscription: { remove(): void } | null = null;
     private released = false;
+    private releaseFile: (() => void) | null = null;
     private lastStatus: PlaybackStatus = {
         isLoaded: false,
         isPlaying: false,
@@ -90,6 +92,7 @@ export class Sound {
             { updateInterval: options.progressUpdateIntervalMillis ?? 100 }
         );
         const sound = new Sound(player, onStatusUpdate);
+        sound.releaseFile = holdFile(source.uri);
 
         try {
             const status = await sound.waitForLoad();
@@ -191,5 +194,6 @@ export class Sound {
         } catch {
             // ignore
         }
+        this.releaseFile?.();
     }
 }

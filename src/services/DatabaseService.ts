@@ -14,6 +14,8 @@ import { sanitizeStepLabel } from '../i18n/variantLabels';
 import { compareByContentDateDesc } from '../utils/contentDate';
 import { clearPendingTranscriptions, movePendingTranscriptions, removePendingTranscriptionsForNotes } from './pendingTranscriptions';
 import { clearMeetingPartials } from './meetingPartialStore';
+import { eraseIntakes } from './recordingIntakeStore';
+import { fileNameOf } from '../utils/recordingRecovery';
 import { startupMark, startupMarked } from '../utils/startupTrace';
 import { recordingForNoteAudio, repairsForUnlinkedAudio } from '../utils/noteAudioLink';
 import { createTransactionGate } from '../utils/transactionGate';
@@ -1697,7 +1699,29 @@ export const wipeLocalDatabase = async (userId?: string): Promise<void> => {
         for (const path of pendingParts) await AudioService.deleteAudioFile(path).catch(() => undefined);
         // Text of meetings still waiting for some parts.
         await clearMeetingPartials(userId ? voiceIds : undefined).catch(() => undefined);
+        // The data is gone; what else lies around must not fail the sign-out.
+        await eraseLeftoverFiles(userId).catch((error) => console.warn('[DatabaseService] Could not erase leftover files', error));
     } catch (e) { throw e; }
+};
+
+/**
+ * After a wipe: decrypted temporary copies, shared files still on their way
+ * into a note, and stored recordings no row names. Those come from a trash
+ * entry that no longer decrypts (its file is only named inside it) or from a
+ * process killed between writing the file and the row that names it. While
+ * another account still has data here, stored recordings stay: its texts or
+ * its locked trash may name them.
+ */
+const eraseLeftoverFiles = async (userId?: string): Promise<void> => {
+    const intakes = await eraseIntakes(userId ? [userId, currentLocalOwner(userId), ...localOwnerAliases(userId)] : undefined);
+    const others = await withDbRetry('wipe (other accounts)', (database) => database.getFirstAsync<{ found: number }>(
+        `SELECT 1 AS found FROM notes UNION ALL SELECT 1 AS found FROM voice_recordings
+         UNION ALL SELECT 1 AS found FROM trash LIMIT 1`,
+    ));
+    await AudioService.eraseLeftovers({
+        storedRecordings: !others && intakes.length === 0,
+        keepIncoming: new Set(intakes.map((entry) => fileNameOf(entry.sourceUri))),
+    });
 };
 
 /**
