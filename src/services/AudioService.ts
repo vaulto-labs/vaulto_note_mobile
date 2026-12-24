@@ -10,10 +10,11 @@ import {
 } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
 import { NativeModules, Platform } from 'react-native';
-import { encrypt, decrypt, currentEncryptionKey, encryptAudioBase64ForSync, decryptAudioBase64FromSync, v3DecryptionKey } from '../crypto/encryption';
+import { encrypt, decrypt, currentEncryptionKey, v3StoredAudioBytes, encryptAudioBase64ForSync, decryptAudioBase64FromSync, v3DecryptionKey } from '../crypto/encryption';
 import { getMasterKey } from '../crypto/e2ee';
 import { isUnsupportedAudioFile, keyHex, nativeAudioFiles, readPlainHead, readStoredHead, type AudioFileResult } from '../crypto/nativeAudioFile';
 import { audioExtension } from '../utils/audioFormat';
+import { base64ByteLength } from './syncSelection';
 import { AudioTooLargeError, checkAudioSize, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
 import * as Crypto from 'expo-crypto';
 import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
@@ -689,8 +690,10 @@ class AudioServiceClass {
      * VAE1 under the master key for E2EE, else the plain audio. Natively from
      * file to file; the hash and the format head are what the JS code computed
      * from the whole base64 (the same `audio_sha256` as before and on other devices).
+     * `size`: the audio's own bytes, counted on the way (sync's audio_local_size;
+     * an E2EE upload is 32 bytes more, the VAE1 frame).
      */
-    async prepareAudioUpload(uri: string, uploadUri: string, scheme: 'none' | 'e2ee'): Promise<{ sha256: string; head: string }> {
+    async prepareAudioUpload(uri: string, uploadUri: string, scheme: 'none' | 'e2ee'): Promise<{ sha256: string; head: string; size: number }> {
         if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
         const sourceUri = AudioServiceClass.fileUri(uri);
         const masterHex = (): string => {
@@ -701,13 +704,13 @@ class AudioServiceClass {
         };
         const natively = await this.withStoredFile(sourceUri, async (native, key): Promise<AudioFileResult> =>
             native.toUpload(sourceUri, uploadUri, keyHex(key), masterHex()), true);
-        if (natively) return { sha256: natively.sha256, head: natively.head };
+        if (natively) return { sha256: natively.sha256, head: natively.head, size: natively.size };
 
         const plainBase64 = await this.readAudioBase64(sourceUri);
         const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
         const uploadBase64 = scheme === 'e2ee' ? await encryptAudioBase64ForSync(plainBase64) : plainBase64;
         await FileSystem.writeAsStringAsync(uploadUri, uploadBase64, { encoding: 'base64' });
-        return { sha256, head: plainBase64.slice(0, 64) };
+        return { sha256, head: plainBase64.slice(0, 64), size: base64ByteLength(plainBase64) };
     }
 
     /**
@@ -724,6 +727,22 @@ class AudioServiceClass {
         if (!size) return null;
         const head = await readStoredHead(sourceUri, 4).catch(() => '');
         return storedAudioUploadBytes(size, head, scheme === 'e2ee');
+    }
+
+    /**
+     * The audio's own bytes in a stored recording, exactly, without reading or
+     * decrypting the file (encryption.v3StoredAudioBytes: its length and a few
+     * bytes at each end). null for a missing file or another format. Sync
+     * compares it with the server's size to tell a replaced recording.
+     */
+    async storedAudioPlainSize(uri: string): Promise<number | null> {
+        if (Platform.OS === 'web') return null;
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        const size = await this.getFileSize(sourceUri);
+        if (!size) return null;
+        return v3StoredAudioBytes(size, async (position, length) => atob(
+            await FileSystem.readAsStringAsync(sourceUri, { encoding: 'base64', position, length }),
+        ));
     }
 
     /**
@@ -747,14 +766,15 @@ class AudioServiceClass {
 
     /**
      * A downloaded blob (VAE1 for E2EE, else the plain audio) stored as a new
-     * encrypted local file. Returns its path and the SHA-256 of the audio's base64.
-     * An E2EE blob must be VAE1 (natively NOT_E2EE, in JS AUDIO_NOT_E2EE_ERROR):
-     * its AES-GCM tag proves it is ours, and a plaintext substitute is refused.
+     * encrypted local file. Returns its path, the SHA-256 of the audio's base64
+     * and the audio's bytes (counted while it was stored). An E2EE blob must be
+     * VAE1 (natively NOT_E2EE, in JS AUDIO_NOT_E2EE_ERROR): its AES-GCM tag
+     * proves it is ours, and a plaintext substitute is refused.
      */
     async storeDownloadedAudio(
         downloadUri: string,
         scheme: 'none' | 'e2ee',
-    ): Promise<{ filePath: string; sha256: string }> {
+    ): Promise<{ filePath: string; sha256: string; size: number }> {
         if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
         const size = await this.getFileSize(downloadUri);
         const native = size > 0 ? await nativeAudioFiles() : null;
@@ -772,7 +792,7 @@ class AudioServiceClass {
                 const result = await native.fromDownload(downloadUri, partUri, masterHex, keyHex(key), prefix);
                 const filePath = `${audioDir}audio_${Date.now()}.${audioExtension(result.head)}`;
                 await FileSystem.moveAsync({ from: partUri, to: filePath });
-                return { filePath, sha256: result.sha256 };
+                return { filePath, sha256: result.sha256, size: result.size };
             } finally {
                 await FileSystem.deleteAsync(partUri, { idempotent: true }).catch(() => undefined);
             }
@@ -781,7 +801,7 @@ class AudioServiceClass {
         const payloadBase64 = await FileSystem.readAsStringAsync(downloadUri, { encoding: 'base64' });
         const plainBase64 = scheme === 'e2ee' ? await decryptAudioBase64FromSync(payloadBase64) : payloadBase64;
         const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
-        return { filePath: await this.writeAudioBase64(plainBase64), sha256 };
+        return { filePath: await this.writeAudioBase64(plainBase64), sha256, size: base64ByteLength(plainBase64) };
     }
 
     async reencryptAudioFile(uri: string): Promise<void> {

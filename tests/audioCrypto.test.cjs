@@ -393,3 +393,32 @@ test('an e2ee blob, with or without a server checksum, must be VAE1: a plaintext
     tampered[tampered.length - 1] ^= 1;
     await assert.rejects(enc.decryptAudioBase64FromSync(tampered.toString('base64')), /ghash tag/);
 });
+
+// Sync compares this with the server's size to tell a replaced recording: one
+// byte off and a good copy would be downloaded again (or a stale one kept).
+test('the audio size of a stored file is exact, from a few bytes at each end', async () => {
+    const secrets = new Map();
+    for (const masterKey of [null, new Uint8Array(crypto.randomBytes(32))]) {
+        const enc = encryption({ native: nativeAes(), masterKey, secrets });
+        if (masterKey) enc.setCryptoMode('e2ee');
+        for (const size of [1, 2, 3, 4, 10, 11, 12, 13, 22, 23, 24, 25, 1000, 65535, 200_001, 200_002]) {
+            const text = await enc.encrypt(crypto.randomBytes(size).toString('base64'));
+            assert.ok(text.startsWith(masterKey ? 'v3m.' : 'v3d.'));
+            let read = 0;
+            const measured = await enc.v3StoredAudioBytes(text.length, async (position, length) => {
+                read += length;
+                return text.slice(position, position + length);
+            });
+            assert.equal(measured, size);
+            assert.ok(read < 64, `read ${read} characters of ${text.length}`);
+        }
+    }
+    const enc = encryption({ native: nativeAes(), secrets });
+    const at = (text) => enc.v3StoredAudioBytes(text.length, async (p, n) => text.slice(p, p + n));
+    assert.equal(await at('v2d.' + 'ab'.repeat(100)), null, 'another format');
+    assert.equal(await at((await enc.encrypt('AAAA')).slice(0, -2)), null, 'a cut file');
+    const master = encryption({ native: nativeAes(), masterKey: new Uint8Array(32), secrets });
+    master.setCryptoMode('e2ee');
+    const locked = await master.encrypt('AAAA');
+    await assert.rejects(at(locked), /E2EE locked/);
+});

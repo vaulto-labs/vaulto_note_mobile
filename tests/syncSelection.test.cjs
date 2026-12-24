@@ -88,3 +88,32 @@ test('countAudioKeptLocal counts refused recordings that exist only on this phon
     assert.equal(countAudioKeptLocal(notes, false, 50), 1);
     assert.equal(countAudioKeptLocal(notes, false, 200), 0);
 });
+
+test('audio sizes: base64 length, E2EE frame removed, stale only for a synced copy', () => {
+    for (const n of [0, 1, 2, 3, 100, 101, 102]) {
+        assert.equal(sel.base64ByteLength(Buffer.alloc(n).toString('base64')), n);
+    }
+    assert.equal(sel.serverAudioPlainSize(232, 'e2ee'), 200);
+    assert.equal(sel.serverAudioPlainSize(200, 'none'), 200);
+    assert.equal(sel.serverAudioPlainSize(10, 'e2ee'), null, 'not a VAE1 frame');
+    assert.equal(sel.serverAudioPlainSize(null, 'none'), null);
+    const copy = { audio_file_path: 'a.m4a', audio_synced: 1, audio_local_size: 100, audio_server_size: 200 };
+    assert.equal(sel.localAudioStale(copy), true);
+    assert.equal(sel.localAudioStale({ ...copy, audio_server_size: 100 }), false);
+    assert.equal(sel.localAudioStale({ ...copy, audio_synced: 0 }), false, 'a recording made here wins');
+    assert.equal(sel.localAudioStale({ ...copy, audio_local_size: null }), false, 'unknown: not dropped');
+    assert.equal(sel.localAudioStale({ ...copy, audio_file_path: '' }), false);
+});
+
+// A recording the server refused for its size never reached it (audio_synced=0):
+// it is this phone's change, never a "stale" copy to replace, whatever size the
+// server reports for the object it still holds.
+test('a too-large local recording is never stale; a synced copy is stale only against a different server object', () => {
+    const refused = { audio_file_path: 'big.m4a', audio_synced: 0, audio_too_large: 100, audio_local_size: null, audio_server_size: 40 };
+    assert.equal(sel.localAudioStale(refused), false);
+    assert.equal(sel.localAudioStale({ ...refused, audio_local_size: 100 }), false);
+    assert.equal(sel.audioNeedsUpload({ ...refused, has_audio: 1, synced: 1, storage_scope: 'sync' }, false, 50), false);
+    const copy = { audio_file_path: 'a.m4a', audio_synced: 1, audio_too_large: 0, audio_local_size: 40, audio_server_size: 40 };
+    assert.equal(sel.localAudioStale(copy), false, 'the same object');
+    assert.equal(sel.localAudioStale({ ...copy, audio_server_size: 41 }), true, 'another object');
+});
