@@ -182,7 +182,17 @@ const openNewNote = async (t, { lag = 5, props = {} } = {}) => {
                 const { from, to } = state.selection;
                 if (!view.someProp('handleTextInput', (type) => type(view, from, to, key))) view.dispatch(state.tr.insertText(key));
             },
-            becomeReady: () => { page.ready = true; page.free = clock(); send('editor-ready'); report(); },
+            // The WebView reads its initial content when the page starts, not when it is
+            // mounted (react-native-webview, onPageStarted).
+            start: () => {
+                page.started = true;
+                state = EditorState.create({ doc: parse(bridge.initialContent), plugins: [rules] });
+            },
+            becomeReady: () => {
+                if (!page.started) page.start();
+                page.ready = true; page.free = clock(); send('editor-ready');
+                report();
+            },
         });
         return page;
     };
