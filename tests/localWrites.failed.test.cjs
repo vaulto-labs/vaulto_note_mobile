@@ -202,6 +202,28 @@ test('the editor: a failed save is not taken for a saved one, and nothing it wou
     assert.match(autosave.slice(0, 200), /autosaveRetryRef\.current\?\.failed\(error\)/);
 });
 
+test('a write waiting for a version that is deleted meanwhile does not stop every later save', async () => {
+    const a = phone();
+    try {
+        const { createUnsavedWrites } = a.load('src/utils/unsavedWrites.ts');
+        const note = await a.notes.createNote({ content: 'text' });
+        const gone = await a.notes.createImprovement(note.id, { content: 'gone' });
+        const kept = await a.notes.createImprovement(note.id, { content: 'kept' });
+        const unsaved = createUnsavedWrites();
+        unsaved.set('gone', () => a.notes.updateImprovement(note.id, gone.id, { content: 'gone, edited' }));
+        unsaved.set('kept', () => a.notes.updateImprovement(note.id, kept.id, { content: 'kept, edited' }));
+        await a.notes.deleteImprovement(note.id, gone.id);
+        refuse(a, 'note_improvements');
+        await assert.rejects(unsaved.run(), saveError('local_storage_full'));
+        assert.equal(unsaved.size(), 1, 'what the phone refused stays, what has no place left goes');
+        a.hook.before = null;
+        await unsaved.run();
+        assert.equal(unsaved.size(), 0);
+        const versions = await a.db.getAllImprovementsLocal(USER);
+        assert.equal(versions.find((version) => version.id === kept.id).content, 'kept, edited');
+    } finally { a.close(); }
+});
+
 test('several notes deleted or pinned, one refused: the list shows what was done to the others', async () => {
     const a = phone();
     try {
@@ -217,4 +239,38 @@ test('several notes deleted or pinned, one refused: the list shows what was done
         await assert.rejects(a.notes.batchDeleteNotes(ids), saveError('local_storage_full'));
         assert.deepEqual(listed().map((note) => note.id).sort(), [ids[1], ids[2]].sort());
     } finally { a.close(); }
+});
+
+test('the editor: a recording\'s mark that is not stored does not end the flow its paid text comes from', async () => {
+    const ts = require('typescript');
+    const source = fs.readFileSync(path.join(__dirname, '../src/screens/NoteEditScreen.tsx'), 'utf8');
+    const a = phone();
+    try {
+        // The screen's own function, on the real queue of unsaved writes.
+        const from = source.indexOf('const writeBesideText = async');
+        assert.ok(from > 0);
+        const code = ts.transpileModule(source.slice(from, source.indexOf('const saveNoteRef = useRef', from)), {
+            compilerOptions: { target: ts.ScriptTarget.ES2020 },
+        }).outputText;
+        const unsaved = a.load('src/utils/unsavedWrites.ts').createUnsavedWrites();
+        const failures = [];
+        const writeBesideText = new Function('unsavedWritesRef', 'autosaveRetryRef', 'isLocalSaveError', `${code}; return writeBesideText;`)(
+            { current: unsaved }, { current: { failed: (error) => failures.push(error) } }, a.load('src/utils/localSaveError.ts').isLocalSaveError,
+        );
+        const note = await a.notes.createNote({ content: 'text' });
+        const write = () => a.notes.updateNote(note.id, { encrypted_transcription: 'spoken words' });
+        refuse(a, 'notes');
+        await writeBesideText('k', write);
+        assert.equal(failures.length, 1, 'said, and tried again');
+        a.hook.before = null;
+        await unsaved.run();
+        assert.equal((await a.db.getNoteById(USER, note.id)).transcription, 'spoken words');
+        await assert.rejects(writeBesideText('k', async () => { throw new Error('Note not found'); }), /Note not found/);
+    } finally { a.close(); }
+    // Every such write between the server's answer and the text going in.
+    const flow = source.slice(source.indexOf('const handleRecordingFinish = async ('), source.indexOf('const handleInstructionRecordingFinish'));
+    const retry = source.slice(source.indexOf('const retryTranscriptionNow = async ('), source.indexOf('retryPendingTranscriptionsRef.current = async () => {'));
+    assert.equal(flow.match(/await writeBesideText\(/g)?.length, 2);
+    assert.equal(retry.match(/await writeBesideText\(/g)?.length, 1);
+    for (const part of [flow, retry]) assert.doesNotMatch(part, /await updateNote\([^;]*encrypted_transcription/);
 });

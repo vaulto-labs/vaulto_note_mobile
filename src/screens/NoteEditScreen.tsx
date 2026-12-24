@@ -233,6 +233,7 @@ import { shouldAutoCleanEmptyNote } from '../utils/emptyNote';
 import { saveThenProceed } from '../utils/saveThenProceed';
 import { createAutosaveRetry } from '../utils/autosaveRetry';
 import { isLocalSaveError } from '../utils/localSaveError';
+import { createUnsavedWrites } from '../utils/unsavedWrites';
 import { createThenCatchUp, waitWhile } from '../utils/createThenCatchUp';
 import { editorFlushTimeoutMs } from '../utils/keyboardPrimer';
 import { sanitizeDisplayLabel, stripStoredTitleMarkdown } from '../utils/markdownUtils';
@@ -3449,18 +3450,24 @@ export const NoteEditScreen = () => {
     updateNoteRef.current = updateNote;
     /** Says that a save failed and tries again (utils/autosaveRetry); set while the editor is mounted. */
     const autosaveRetryRef = useRef<ReturnType<typeof createAutosaveRetry> | null>(null);
+    /** Failed writes of what is not on screen: saveNote writes only what is shown, so it runs these first. */
+    const unsavedWritesRef = useRef(createUnsavedWrites());
     /**
-     * Failed writes of texts that are not on screen (another version, the title
-     * under an open version): saveNote writes only what is shown, so it runs
-     * these first. By note and text; a newer write of the same text replaces it.
+     * A write beside the text (a recording's mark or transcript on its note)
+     * that must not end the flow around it: the words just paid for still have
+     * to reach the note. Not stored, it is tried again with the next saves.
      */
-    const unsavedWritesRef = useRef(new Map<string, () => Promise<unknown>>());
-    const runUnsavedWrites = useCallback(async () => {
-        for (const [key, write] of [...unsavedWritesRef.current]) {
+    const writeBesideText = async (key: string, write: () => Promise<unknown>): Promise<void> => {
+        try {
             await write();
-            if (unsavedWritesRef.current.get(key) === write) unsavedWritesRef.current.delete(key);
+            unsavedWritesRef.current.delete(key);
+        } catch (error) {
+            if (!isLocalSaveError(error)) throw error;
+            console.error('Failed to store a recording\'s details in its note:', error);
+            unsavedWritesRef.current.set(key, write);
+            autosaveRetryRef.current?.failed(error);
         }
-    }, []);
+    };
     const saveNoteRef = useRef<((options?: { skipEditorFlush?: boolean }) => Promise<void>) | null>(null);
 
 
@@ -4146,7 +4153,7 @@ export const NoteEditScreen = () => {
         if (!options?.skipEditorFlush) {
             await flushVisualEditorContent();
         }
-        if (unsavedWritesRef.current.size > 0) await runUnsavedWrites();
+        await unsavedWritesRef.current.run();
 
         const activeVariant = activeVariantIdRef.current;
         if (activeVariant !== 'original') {
@@ -4330,7 +4337,7 @@ export const NoteEditScreen = () => {
                 setIsSaving(false);
             }
         }
-    }, [bindCreatedDraftToRoute, createNote, deleteNote, flushVisualEditorContent, getAllNotes, handleCreatedNoteAutoScale, noteImprovements.length, privacy, runUnsavedWrites, saveImprovementDraft, storageScope, syncTrackedProcessingToNote, updateNote, updateRouteParamsIfCurrent, userId]);
+    }, [bindCreatedDraftToRoute, createNote, deleteNote, flushVisualEditorContent, getAllNotes, handleCreatedNoteAutoScale, noteImprovements.length, privacy, saveImprovementDraft, storageScope, syncTrackedProcessingToNote, updateNote, updateRouteParamsIfCurrent, userId]);
 
     // App going to the background with the drawing canvas open: Android may end
     // the app, so the drawing goes into the note and is saved right away. The
@@ -4910,6 +4917,8 @@ export const NoteEditScreen = () => {
         finalizePendingVariantDelete();
         if (activeVariantIdRef.current === improvementId) {
             await handleVariantSelect('original');
+            // Its unsaved text could not be stored and the alert is up: still open, so not deleted.
+            if (activeVariantIdRef.current === improvementId) return;
         }
         setHiddenVariantIds(prev => (prev.includes(improvementId) ? prev : [...prev, improvementId]));
         const timer = setTimeout(finalizePendingVariantDelete, readableTimeout(UNDO_WINDOW_MS));
@@ -5187,7 +5196,7 @@ export const NoteEditScreen = () => {
                     ? !(nothingToSave || unchanged)
                     : improvementDraft !== improvementSaved || improvementTitleDraft !== improvementTitleSaved;
 
-                if (!hasChanges && unsavedWritesRef.current.size === 0) {
+                if (!hasChanges && unsavedWritesRef.current.size() === 0) {
                     finishNavigation();
                     return;
                 }
@@ -5941,14 +5950,19 @@ export const NoteEditScreen = () => {
                                         : resolveImprovementVariantTitle(taskVariantId);
                                     const nextVariantTitle = variantTitleAfterAction(currentVariantTitle, suggestedTitle);
                                     if (localNoteIdRef.current && nextVariantTitle && nextVariantTitle !== currentVariantTitle) {
-                                        await updateImprovement(localNoteIdRef.current, taskVariantId, {
-                                            title: nextVariantTitle,
-                                        });
-                                        improvementTitleDraftsRef.current[taskVariantId] = nextVariantTitle;
-                                        improvementTitleSavedRef.current[taskVariantId] = nextVariantTitle;
-                                        if (activeVariantIdRef.current === taskVariantId) {
-                                            setTitle(nextVariantTitle);
-                                            currentTitleRef.current = nextVariantTitle;
+                                        try {
+                                            await updateImprovement(localNoteIdRef.current, taskVariantId, {
+                                                title: nextVariantTitle,
+                                            });
+                                            improvementTitleDraftsRef.current[taskVariantId] = nextVariantTitle;
+                                            improvementTitleSavedRef.current[taskVariantId] = nextVariantTitle;
+                                            if (activeVariantIdRef.current === taskVariantId) {
+                                                setTitle(nextVariantTitle);
+                                                currentTitleRef.current = nextVariantTitle;
+                                            }
+                                        } catch (titleError) {
+                                            // The old name stays; the AI's text below still goes in.
+                                            console.error('[NoteEditScreen] Failed to rename the edited version', titleError);
                                         }
                                     }
                                     await setVariantContentWithOptions(taskVariantId, newText, {
@@ -6821,14 +6835,21 @@ export const NoteEditScreen = () => {
             // it, as createNote would have made it, so the sync uploads it
             // (utils/noteAudioLink). A note with its own audio keeps it.
             const noteContent = resolveOriginalNoteContentForPersistence();
-            const savedWithAudio = await updateNoteWith(currentNoteId, (latest) => ({
-                content: noteContent,
+            const noteWithRecording = currentNoteId;
+            const markWithAudio = (text: { content?: string }) => updateNoteWith(noteWithRecording, (latest) => ({
+                ...text,
                 has_audio: true,
                 ...(linkRecordingAsNoteAudio(latest, { filePath: savedPath, duration: recording.duration }) ?? {}),
             }));
-            if (!savedWithAudio) {
-                await updateNote(currentNoteId, { content: noteContent, has_audio: true });
-            }
+            let markTried = false;
+            await writeBesideText(`${noteWithRecording}:audio:${voiceId}`, async () => {
+                // Tried again later without the text: a newer one may be stored by then.
+                if (markTried) return void await markWithAudio({});
+                markTried = true;
+                if (!(await markWithAudio({ content: noteContent }))) {
+                    await updateNote(noteWithRecording, { content: noteContent, has_audio: true });
+                }
+            });
             setPlayingRecordingId(null);
 
             // No player is put into the note by itself: the recording stays one tap
@@ -7135,7 +7156,10 @@ export const NoteEditScreen = () => {
                     timings: timingsFromTranscription(rawTranscript, transcription),
                 });
                 setVoiceRecordings(await getVoiceRecordingsLocal(ownerId, currentNoteId));
-                await updateNote(currentNoteId, { encrypted_transcription: rawTranscript, has_audio: true });
+                const noteWithText = currentNoteId;
+                await writeBesideText(`${noteWithText}:transcription`, () => (
+                    updateNote(noteWithText, { encrypted_transcription: rawTranscript, has_audio: true })
+                ));
                 await removeAudioEmbedsForRecording(savedPath);
                 // The person left the note (or the screen shows another one) while it was
                 // being transcribed: the editor below is gone, and what it "inserts" never
@@ -8518,9 +8542,9 @@ export const NoteEditScreen = () => {
             }
 
             if (localNoteId) {
-                await updateNote(localNoteId, {
-                    encrypted_transcription: text
-                });
+                await writeBesideText(`${localNoteId}:transcription`, () => (
+                    updateNote(localNoteId, { encrypted_transcription: text })
+                ));
             }
 
             await removeAudioEmbedsForRecording(targetRecording.file_path);
