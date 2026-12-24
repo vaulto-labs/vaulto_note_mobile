@@ -1942,6 +1942,50 @@ export const noteHasVoiceRecordings = async (userId: string, noteId: string): Pr
     }
 };
 
+/**
+ * The note's has_audio as stored right now: audio synced from another phone has
+ * no voice_recordings row. Null when it is not known (web, no such note, the
+ * read failed): the caller keeps what it has and must not assume "no audio".
+ */
+export const getNoteAudioMark = async (userId: string, noteId: string): Promise<boolean | null> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web') return null;
+    try {
+        const row = await withDbRetry('note audio mark', (database) => (
+            database.getFirstAsync<{ has_audio: number | null }>('SELECT has_audio FROM notes WHERE id = ? AND user_id = ?', [noteId, userId])
+        ));
+        return row ? !!row.has_audio : null;
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * A local edit lost to another device's version in which the note got audio
+ * this phone has not heard of: the retry must not carry has_audio=false, which
+ * deletes that audio on the server. Only for a note with no audio of its own
+ * here and never known to have any on the server (audio_remote stays set when
+ * the person deletes synced audio, and that deletion must still go through).
+ * No hash: audio_sha256 is the hash of the file on this phone, and there is
+ * none yet (the download computes it). `size`: the audio's own bytes there
+ * (syncSelection.serverAudioPlainSize), null when the server does not say.
+ */
+export const adoptServerNoteAudio = async (
+    userId: string,
+    noteId: string,
+    audio: { size?: number | null; duration?: number | null },
+): Promise<void> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !userId) return;
+    await withDbRetry('adopt server audio', (database) => database.runAsync(
+        `UPDATE notes SET has_audio = 1, audio_remote = 1, audio_synced = 0, audio_sha256 = NULL, audio_too_large = 0,
+                audio_local_size = NULL, audio_server_size = ?, audio_duration = ?
+          WHERE id = ? AND user_id = ? AND COALESCE(deleted, 0) = 0
+            AND (audio_file_path IS NULL OR audio_file_path = '') AND COALESCE(audio_remote, 0) = 0`,
+        [audio.size ?? null, audio.duration ?? 0, noteId, userId],
+    ));
+};
+
 /** The note (if any) whose own audio is this stored file: one created right before the app died. */
 export const findNoteIdByAudioPath = async (userId: string, filePath: string): Promise<string | null> => {
     userId = currentLocalOwner(userId);

@@ -23,6 +23,7 @@ import {
     migrateGuestData,
     registerResyncCallback,
     setNoteAudioSyncState,
+    adoptServerNoteAudio,
     getSyncStampLocal,
     updateSyncStateLocal,
     getNoteSyncMetaLocal,
@@ -1101,6 +1102,13 @@ class SyncService {
                     Date.now(),
                     conflict.server_updated_at ?? serverNote?.updated_at,
                 );
+                // Audio the other device added meanwhile: the retry keeps it.
+                if (serverNote && !serverNote.deleted && serverNote.audio_available) {
+                    await adoptServerNoteAudio(this.currentUserId, conflict.id, {
+                        size: serverAudioPlainSize(serverNote.audio_size_bytes, serverNote.audio_enc_scheme),
+                        duration: serverNote.audio_duration,
+                    });
+                }
                 // Bookkeeping only: the stored text may be newer than the copy
                 // this pass sent, and it is what the retry must carry.
                 await updateSyncStateLocal(this.currentUserId, 'notes', conflict.id, {
