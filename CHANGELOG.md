@@ -2,7 +2,24 @@
 
 ## Unreleased
 
+### Added
+- Settings → Export for Obsidian: all notes as a folder of Markdown files in one ZIP, with title, dates and tags as properties, transcripts, drawings as pictures, and AI versions if you choose. The folder opens as a vault in Obsidian and can be imported back into Vaulto. Protected notes are left out, and nothing is sent to a server.
+- "Text and audio": playback speed 1×, 1.25×, 1.5× or 2× (remembered on this phone) and buttons for 10 seconds back and forward.
+
+### Changed
+- Without an account, the AI buttons say that signing in is free and offer it at once, or AI on this device, instead of ending in an error. The evening summary of the day is set only when it can be written, and a meeting recorded before signing in gets its notes after the sign-in.
+- When the server is briefly unavailable, a recording gets one more quick cloud try before the phone's speech model takes over or it waits for a background retry. It is not charged twice.
+
 ### Fixed
+- Editing a voice note that came from another phone no longer deletes its recording on every device, and such a note without text is no longer removed as empty.
+- If automatic end-to-end encryption could not be set up (no connection, for example), notes and recordings now wait on the phone until it is, instead of syncing without it. Notes from other devices still arrive meanwhile.
+- With end-to-end encryption, a checksum of the unencrypted recording is no longer sent to the server.
+- When Android stops the editor's page under load, the note opens again by itself with its latest text instead of staying blank; after repeated failures there is a "Reload editor" button.
+- A note restored from the trash keeps its recordings' place in the transcription queue, and a damaged queue no longer blocks new recordings.
+- A short recording ("yes", "art") is no longer left out of a note because a longer word there contains it.
+- A note edited after a sync with a device whose clock runs ahead no longer stays unsynced.
+- When the same AI version was changed on two devices, the other device's text is kept as a local copy marked ↔. Copies of untitled notes get a readable title with the date.
+- A note kept only on this phone no longer becomes protected after a restart.
 - A long recording sent for cloud transcription on a slow connection is no longer cut off after 90 s and uploaded again: the wait grows with the file size.
 - A shared audio file longer than the cloud takes at once (30 minutes or 25 MB) is transcribed on the phone when the speech model is downloaded; otherwise the note says why and offers the model, instead of a vague error. Such a file is not uploaded again.
 - A recording the server cannot read as audio (a damaged or empty file, a format it does not take) is no longer uploaded again every time its note is opened. The note says why and keeps the recording; Retry still sends it.
