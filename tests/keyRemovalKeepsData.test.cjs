@@ -1470,6 +1470,46 @@ test('a protected recording that could not be checked is neither replaced nor de
     } finally { p.close(); }
 });
 
+/** The recording of a note as another phone uploads it: a new object, the note's version does not move. */
+const replacedElsewhere = (p, a, id, sound) => {
+    const nonce = crypto.randomBytes(12);
+    p.server.audio.set(id, Buffer.concat([Buffer.from('VAE1'), nonce, nodeGcm(a.key, nonce, Buffer.from(sound))]));
+    p.server.notes.get(id).server_seq = ++p.server.seq;
+};
+
+test('a recording another phone replaces while the protected ones are checked is not deleted with the server copy', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        const second = await record(p, a, 'sound of another');
+        await a.db.saveNoteLocal(USER, { id: 'p2', title: 'Another', content: 'another text', is_protected: true, has_audio: true, audio_file_path: second, synced: 0, dirty: true });
+        await a.syncService.syncNowAndWait('manual', true);
+        await a.syncService.syncAudioNowAndWait();
+        const [checkedFirst] = await a.syncService.protectedNotesOnServer(USER);
+        let opened = 0;
+        p.hook.native = async (_op, dst) => {
+            if (!dst.includes('verify_') || ++opened !== 2) return;
+            // The first is checked, the second is being opened. A regular sync takes the
+            // change in; the connection goes before the new recording is here.
+            replacedElsewhere(p, a, checkedFirst, 'the new sound, longer');
+            p.server.audioDown = true;
+            await a.syncService.syncNow('auto');
+        };
+        const decision = { choice: 'keep_local', ids: ['p1', 'p2'] };
+        await assert.rejects(a.encryption.resetEncryption(decision), { message: 'protected_copy_incomplete' });
+        assert.ok(opened >= 2);
+        assert.equal(p.server.mode, 'e2ee');
+        assert.ok(!p.server.notes.get(checkedFirst).deleted && p.server.audio.has(checkedFirst));
+        p.server.audioDown = false;
+        assert.equal((await a.encryption.resetEncryption(decision)).purged, true);
+        assert.equal(p.server.notes.get(checkedFirst).deleted, true);
+        a.kill();
+        const b = launch(p);
+        assert.equal(await b.played((await b.note(checkedFirst)).audio_file_path), 'the new sound, longer');
+    } finally { p.close(); }
+});
+
 /** What older apps left on the server: a deleted note whose versions are still there, encrypted. */
 const orphaned = (p, a, note = 'd1', versions = ['dv1']) => {
     const now = new Date().toISOString();
