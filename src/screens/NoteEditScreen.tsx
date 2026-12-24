@@ -3663,7 +3663,7 @@ export const NoteEditScreen = () => {
     // the canvas opens, so it no longer counts as focused when the drawing lands.
     const drawingAtCaretRef = useRef(false);
     const handleNewDrawing = useCallback(async () => {
-        drawingAtCaretRef.current = visualEditorFocusedRef.current;
+        drawingAtCaretRef.current = visualEditorFocusedRef.current || !!editorRef.current?.holdsPrimerText?.();
         // With the keyboard up the canvas opened black behind it for seconds.
         const keyboardWasUp = Keyboard.isVisible();
         editorRef.current?.blur();

@@ -12,6 +12,7 @@
 - When the server is briefly unavailable, a recording gets one more quick cloud try before the phone's speech model takes over or it waits for a background retry. It is not charged twice.
 
 ### Fixed
+- Words typed into a new note in its first seconds are no longer lost or put in the wrong order when the phone is busy.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
 - A recording larger than the server takes (64 MB) stays on this phone, and its note says so, instead of being uploaded again and again.
