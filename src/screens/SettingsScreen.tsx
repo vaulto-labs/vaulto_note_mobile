@@ -84,8 +84,8 @@ import { useNotesContext } from '../contexts/NotesContext';
 import { isWeeklyDigestEnabled, setWeeklyDigestEnabled } from '../services/notifications';
 import { disableDailyNudge, enableDailyNudge, formatClockTime, getDailyNudgeSettings, pickDailyNudgeTime, setDayRecapEnabled, type DailyNudgeSettings } from '../services/dailyNudges';
 import { NUDGE_EVENING, type ClockTime } from '../utils/dailyNudges';
-import { exportNotesAsVault, exportNotesAsZip, pickNotesToImport, planNotesAudio, planNotesExport } from '../services/notesTransfer';
-import { exportChoice, formatApproxSize, formatImportProblems, formatSkippedRecordings, isNoSpaceError, skippedRecordingsNotice } from '../utils/noteTransferFormat';
+import { exportNotesAsVault, exportNotesAsZip, pickNotesToImport, planNotesAudio, planNotesExport, type ExportResult } from '../services/notesTransfer';
+import { exportChoice, formatApproxSize, formatImportProblems, formatSkippedPictures, formatSkippedRecordings, isNoSpaceError, skippedRecordingsNotice, vaultNoteCount } from '../utils/noteTransferFormat';
 import { appAlert } from '../components/AppAlert';
 
 const formatSubscriptionDate = (isoDate: string | null) => {
@@ -412,14 +412,17 @@ export const SettingsScreen = () => {
     };
 
     /**
-     * After an export: what it could not include (recordings that could not be
-     * read on this device), so a ZIP kept as a backup is never silently short.
+     * After an export: what it could not include (recordings and drawings that
+     * could not be read on this device), so a ZIP kept as a backup is never
+     * silently short.
      */
-    const reportExportResult = (title: string, result: { skippedAudio?: Parameters<typeof skippedRecordingsNotice>[0] }, nothing: boolean) => {
+    const reportExportResult = (title: string, result: ExportResult, nothing: boolean) => {
         const notice = skippedRecordingsNotice(result.skippedAudio);
+        const pictures = skippedRecordingsNotice(result.skippedPictures);
         const lines = [
             ...(nothing ? [t('data.exportNothing', 'There are no notes to export.')] : []),
             ...(notice ? [formatSkippedRecordings(notice, (key, fallback, values) => t(key, fallback, values) as string)] : []),
+            ...(pictures ? [formatSkippedPictures(pictures, (key, fallback, values) => t(key, fallback, values) as string)] : []),
         ];
         if (lines.length > 0) appAlert(title, lines.join('\n\n'));
     };
@@ -535,11 +538,11 @@ export const SettingsScreen = () => {
         setTransferBusy('vault');
         const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, missing: 0, noteIds: [] as string[] }));
         setTransferBusy(null);
-        const plan = planNotesExport(notes, audio.noteIds);
-        const choice = exportChoice(plan, audio.files);
+        const plan = planNotesExport(notes, audio.noteIds, true);
+        const noteCount = vaultNoteCount(plan);
         const skipped = exportSkippedLines(plan);
-        if (choice.nothing) {
-            showNothingToExport(choice.nothing, skipped, title);
+        if (noteCount === 0) {
+            showNothingToExport(exportChoice(plan, 0).nothing ?? 'empty', skipped, title);
             return;
         }
         const audioSize = formatApproxSize(audio.bytes);
@@ -562,7 +565,7 @@ export const SettingsScreen = () => {
             title,
             [
                 t('data.vaultIntro', 'Each note becomes a Markdown file with properties (title, dates, tags) in one folder of a ZIP. Unpack it and open the folder as a vault in Obsidian, or give it to any app or AI on your own device. Nothing is sent to a server.'),
-                t('data.vaultSummaryCount', 'Notes: {{count}}, with transcripts. Drawings are linked as pictures from the attachments folder.', { count: plan.exportable + plan.voiceOnly }),
+                t('data.vaultSummaryCount', 'Notes: {{count}}, with transcripts. Drawings are linked as pictures from the attachments folder.', { count: noteCount }),
                 ...skipped,
             ].join('\n\n'),
             [

@@ -1511,6 +1511,8 @@
     "importZipTruncated": "تم استيراد جزء فقط من «{{name}}»: يحتوي على ملاحظات أكثر مما يمكن استيراده دفعة واحدة.",
     "exportAudioSkippedNotOnDevice": "لا يوجد ملف على هذا الجهاز (لم يُنزَّل بعد أو فُقد)",
     "exportAudioSkippedTotal": "تسجيلات غير مضمّنة في التصدير: {{count}}.",
+    "exportPicturesSkippedCount": "رسومات وصور لم تُضمَّن في التصدير: {{count}}. تبقى في Vaulto على هذا الجهاز.",
+    "exportPicturesSkippedNoteCount": "«{{note}}» (الصور: {{count}})",
     "importUnreadable": "تعذّرت قراءة «{{name}}».",
     "importNotImported": "ملاحظات أو ملفات لم تُستورد: {{count}}."
   },

@@ -48,7 +48,7 @@ test('export summary counts what goes in the ZIP and what is skipped', () => {
     ], hasText);
     assert.deepStrictEqual(s, {
         exportable: 3, skippedProtected: 1, skippedLocked: 1, withAudio: 1, withOtherVersions: 1,
-        drawings: 0, voiceOnly: 0, skippedNoContent: 1,
+        drawings: 0, drawingOnly: 0, voiceOnly: 0, skippedNoContent: 1,
     });
 });
 
@@ -95,6 +95,8 @@ test('drawings are exported as pictures, a drawing-only note too', () => {
     ], content);
     assert.strictEqual(s.exportable, 1);
     assert.strictEqual(s.drawings, 3);
+    assert.strictEqual(s.drawingOnly, 1);
+    assert.strictEqual(f.vaultNoteCount(s), 2);
     assert.strictEqual(s.skippedNoContent, 0);
     assert.strictEqual(s.skippedProtected, 1);
     assert.deepStrictEqual(f.exportChoice(s, 0), { plain: true, withAudio: false, nothing: null });
@@ -328,6 +330,8 @@ test('every locale has the skipped-recordings notice with its placeholders', () 
         exportAudioSkippedTooLargeSize: ['size'],
         exportAudioSkippedUnreadable: [],
         exportAudioSkippedMore: ['count'],
+        exportPicturesSkippedCount: ['count'],
+        exportPicturesSkippedNoteCount: ['note', 'count'],
         exportNoSpace: [],
         importZipTooLarge: ['name'],
         importEntriesTooLarge: ['count'],

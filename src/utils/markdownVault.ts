@@ -7,10 +7,6 @@
  */
 import { extractTags } from './tags';
 
-/** Same marker as drawing/drawingFormat (DRAWING_MARKER); kept here to stay pure. */
-const DRAWING_MARKER = '#vaulto-drawing=';
-/** Placeholder a drawing <img> becomes before the HTML is turned into Markdown. */
-export const VAULT_DRAWING_TOKEN = 'vaulto-drawing:';
 export const VAULT_ATTACHMENTS_DIR = 'attachments';
 
 // ---------------------------------------------------------------------------
@@ -145,24 +141,6 @@ export const vaultNoteTitle = (title: string, markdown: string): string =>
 // ---------------------------------------------------------------------------
 // Links
 
-const DRAWING_IMG = /<img\b[^>]*?\bsrc=(["'])(data:image\/svg\+xml[^"']*?#vaulto-drawing=[^"']*)\1[^>]*>/gi;
-
-/**
- * Each drawing <img> of note HTML becomes a placeholder paragraph that
- * survives the HTML -> Markdown conversion (which drops images), so the
- * drawing's picture is linked where the drawing was. Returns the drawings'
- * srcs in order: placeholder N is srcs[N].
- */
-export const markDrawingImages = (html: string): { html: string; srcs: string[] } => {
-    const srcs: string[] = [];
-    if (!html || !html.includes(DRAWING_MARKER)) return { html: html || '', srcs };
-    const next = html.replace(DRAWING_IMG, (_match, _quote: string, src: string) => {
-        srcs.push(src);
-        return `<p>![drawing](${VAULT_DRAWING_TOKEN}${srcs.length - 1})</p>`;
-    });
-    return { html: next, srcs };
-};
-
 /** One way to compare audio paths (as noteTransferFormat.normalizeAudioFilePath). */
 const audioKey = (value: string): string => {
     let normalized = value.trim().replace(/^file:\/\/\/?/, '').replace(/\/+/g, '/');
@@ -177,15 +155,10 @@ const audioKey = (value: string): string => {
 export interface VaultLinks {
     /** Device audio path -> path of the copied file, relative to the note. */
     audio?: Map<string, string> | Record<string, string>;
-    /** Drawing N -> relative path of its picture; null/missing: no picture. */
-    drawings?: Array<string | null | undefined>;
     /** Shown instead of a recording that is not in the export. */
     audioMissingText?: string;
-    /** Shown instead of a drawing that could not be written. */
-    drawingMissingText?: string;
     /** Alt text of links. */
     audioAlt?: string;
-    drawingAlt?: string;
 }
 
 const lookupAudio = (links: VaultLinks, path: string): string | undefined => {
@@ -201,16 +174,14 @@ const lookupAudio = (links: VaultLinks, path: string): string | undefined => {
 };
 
 /**
- * Turns the app's internal references in exported Markdown into links into
- * the vault: recordings ("![audio](/data/...)", a device path that means
- * nothing elsewhere) and drawing placeholders become relative links to
- * attachments/, or a short note when the file is not in the export. Device
- * paths never stay in the text. Returns the text and the audio paths linked.
+ * Turns the recordings in exported Markdown ("![audio](/data/...)", a device
+ * path that means nothing elsewhere) into relative links to attachments/, or a
+ * short note when the file is not in the export. Device paths never stay in
+ * the text. Returns the text and the audio paths linked. Pictures: notePictures.ts.
  */
 export const rewriteVaultLinks = (markdown: string, links: VaultLinks): { markdown: string; linkedAudio: string[] } => {
     const linkedAudio: string[] = [];
     const audioAlt = links.audioAlt || 'Recording';
-    const drawingAlt = links.drawingAlt || 'Drawing';
     const lines = (markdown || '').split('\n').flatMap((line): string[] => {
         // A recording still being processed has no file yet.
         if (/^\s*!\[processing\]\([^)]*\)\s*$/i.test(line)) return [];
@@ -225,11 +196,6 @@ export const rewriteVaultLinks = (markdown: string, links: VaultLinks): { markdo
                 return `![${audioAlt}](${vaultLinkPath(target)})`;
             }
             return links.audioMissingText ? `*${links.audioMissingText}*` : '';
-        })
-        .replace(new RegExp(`!\\[drawing\\]\\(${VAULT_DRAWING_TOKEN}(\\d+)\\)`, 'g'), (_match, index: string) => {
-            const target = links.drawings?.[Number(index)];
-            if (target) return `![${drawingAlt}](${vaultLinkPath(target)})`;
-            return links.drawingMissingText ? `*${links.drawingMissingText}*` : '';
         });
     return { markdown: text.replace(/\n{3,}/g, '\n\n').trim(), linkedAudio };
 };

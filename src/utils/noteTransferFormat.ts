@@ -198,8 +198,10 @@ export interface ExportSummary {
     withAudio: number;
     /** Exported notes that have other versions (original or AI), which stay in the app. */
     withOtherVersions: number;
-    /** Drawings of readable notes, written as pictures (a drawing-only note too). */
+    /** Drawings (and pasted pictures) of readable notes, written as pictures (a drawing-only note too). */
     drawings: number;
+    /** Readable notes with drawings and no text. */
+    drawingOnly: number;
     /**
      * Readable notes with no text or drawing whose recording is on this device:
      * they can only go out as audio ("With recordings").
@@ -232,7 +234,7 @@ export const summarizeExport = <T extends ExportCandidate>(
         typeof content === 'function' ? { hasText: content } : content;
     const summary: ExportSummary = {
         exportable: 0, skippedProtected: 0, skippedLocked: 0, withAudio: 0, withOtherVersions: 0,
-        drawings: 0, voiceOnly: 0, skippedNoContent: 0,
+        drawings: 0, drawingOnly: 0, voiceOnly: 0, skippedNoContent: 0,
     };
     for (const note of notes) {
         if (note.deleted || note.pending_delete) continue;
@@ -247,8 +249,8 @@ export const summarizeExport = <T extends ExportCandidate>(
         const pictures = Math.max(0, drawings(note) || 0);
         summary.drawings += pictures;
         if (!hasText(note)) {
-            if (pictures > 0) continue;
-            if (hasRecording(note)) summary.voiceOnly += 1;
+            if (pictures > 0) summary.drawingOnly += 1;
+            else if (hasRecording(note)) summary.voiceOnly += 1;
             else summary.skippedNoContent += 1;
             continue;
         }
@@ -258,6 +260,10 @@ export const summarizeExport = <T extends ExportCandidate>(
     }
     return summary;
 };
+
+/** How many notes "Export for Obsidian" writes: one file for every note with anything in it. */
+export const vaultNoteCount = (summary: ExportSummary): number =>
+    summary.exportable + summary.drawingOnly + summary.voiceOnly;
 
 /** What the export dialog offers for a summary and the recordings found on this device. */
 export interface ExportChoice {
@@ -531,7 +537,7 @@ export const shareAudioProblem = (error: unknown): ShareAudioProblem => {
 
 export type RecordingSkipReason = 'tooLarge' | 'unreadable' | 'notOnDevice';
 
-/** A recording that could not be added to an export. */
+/** A recording (or a drawing, a picture) that could not be added to an export. */
 export interface SkippedRecording {
     /** The note's name in the archive (or the recording's fallback name). */
     note: string;
@@ -579,15 +585,11 @@ export const skippedRecordingsNotice = (skipped: SkippedRecording[] | undefined,
 
 type Translate = (key: string, fallback: string, values?: Record<string, unknown>) => string;
 
-/**
- * The notice in words: "Recordings not included: 2. They stay in Vaulto. —
- * “Lecture” (2 recordings, 340 MB): too large for this device", in the
- * user's language through `t`.
- */
-export const formatSkippedRecordings = (notice: SkippedRecordingsNotice, t: Translate): string => {
+/** One line per note and reason; `several`: the words for a note with more than one. */
+const skippedLines = (notice: SkippedRecordingsNotice, t: Translate, several: (note: string, count: number) => string): string[] => {
     const lines = notice.listed.map((line) => {
         const what = line.count > 1
-            ? t('data.exportAudioSkippedNoteCount', '“{{note}}” (recordings: {{count}})', { note: line.note, count: line.count })
+            ? several(line.note, line.count)
             : t('data.exportAudioSkippedNote', '“{{note}}”', { note: line.note });
         const why = line.reason === 'tooLarge'
             ? (line.bytes > 0
@@ -599,14 +601,27 @@ export const formatSkippedRecordings = (notice: SkippedRecordingsNotice, t: Tran
         return `• ${what}: ${why}`;
     });
     if (notice.more > 0) lines.push(t('data.exportAudioSkippedMore', '…and more: {{count}}', { count: notice.more }));
-    return [
-        // "They stay on this device" is not said of recordings that are not on it.
-        notice.notOnDevice > 0
-            ? t('data.exportAudioSkippedTotal', 'Recordings not included in the export: {{count}}.', { count: notice.count })
-            : t('data.exportAudioSkippedCount', 'Recordings not included in the export: {{count}}. They stay in Vaulto on this device.', { count: notice.count }),
-        ...lines,
-    ].join('\n');
+    return lines;
 };
+
+/**
+ * The notice in words: "Recordings not included: 2. They stay in Vaulto. —
+ * “Lecture” (2 recordings, 340 MB): too large for this device", in the
+ * user's language through `t`.
+ */
+export const formatSkippedRecordings = (notice: SkippedRecordingsNotice, t: Translate): string => [
+    // "They stay on this device" is not said of recordings that are not on it.
+    notice.notOnDevice > 0
+        ? t('data.exportAudioSkippedTotal', 'Recordings not included in the export: {{count}}.', { count: notice.count })
+        : t('data.exportAudioSkippedCount', 'Recordings not included in the export: {{count}}. They stay in Vaulto on this device.', { count: notice.count }),
+    ...skippedLines(notice, t, (note, count) => t('data.exportAudioSkippedNoteCount', '“{{note}}” (recordings: {{count}})', { note, count })),
+].join('\n');
+
+/** The same notice for drawings and pictures (skippedRecordingsNotice of ExportResult.skippedPictures). */
+export const formatSkippedPictures = (notice: SkippedRecordingsNotice, t: Translate): string => [
+    t('data.exportPicturesSkippedCount', 'Drawings and pictures not included in the export: {{count}}. They stay in Vaulto on this device.', { count: notice.count }),
+    ...skippedLines(notice, t, (note, count) => t('data.exportPicturesSkippedNoteCount', '“{{note}}” (pictures: {{count}})', { note, count })),
+].join('\n');
 
 // ---------------------------------------------------------------------------
 // Import of a ZIP
