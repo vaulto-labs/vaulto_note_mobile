@@ -48,6 +48,7 @@ import {
     richContentToMarkdown,
     richContentToPlainText,
 } from '../utils/richContent';
+import { editDuringLoads } from '../utils/openNoteText';
 import {
     buildAudioEmbedPreviewSrc,
     stripTransientAudioEmbedState,
@@ -127,6 +128,11 @@ export interface RichTextEditorHandle {
      */
     insertTextAtCaret: (text: string) => void;
     setContent: (content: string) => void;
+    /**
+     * As setContent, for a text that came to the note from elsewhere: keys
+     * typed into the page before it gets there are kept beside it.
+     */
+    adoptContent: (content: string) => void;
     insertAudioEmbed: (payload: InsertAudioEmbedPayload) => void;
     setAudioEmbedState: (payload: AudioEmbedRuntimeState) => void;
     /** Inserts a new drawing, replaces the one with this id, or removes it (src null). */
@@ -1172,6 +1178,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // What the editor showed before the pending programmatic load: a late
     // report of it is stale, not an edit.
     const htmlBeforeProgrammaticRef = useRef<string | null>(null);
+    /** The load under way is a text that came from elsewhere (adoptContent): what the page has shown since before it, and each text sent. */
+    const adoptedLoadsRef = useRef<string[] | null>(null);
     const pendingFlushTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const loadCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const unmountedRef = useRef(false);
@@ -1206,9 +1214,10 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // a programmatic load is not an edit.
     // Kept apart from latestHtmlRef: a slower pull can land after it and is older.
     onEditorSnapshotRef.current = (html: string) => {
-        const nextHtml = normalizeEditorHtml(html);
+        let nextHtml = normalizeEditorHtml(html);
         if (pendingProgrammaticHtmlRef.current !== null && nextHtml === htmlBeforeProgrammaticRef.current) return;
         if (editorReportIsStale(nextHtml)) return;
+        nextHtml = keepWithAdoptedText(nextHtml) ?? nextHtml;
         snapshotHtmlRef.current = nextHtml;
         if (nextHtml === primerReportGateRef.current.before) {
             // All text was deleted right after the handover. The report of it
@@ -1259,8 +1268,31 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         [checklistSourceHtml, placeholder]
     );
 
+    /**
+     * Keys typed while an adopted text was on its way to the page: they stay,
+     * and so does that text. Returns what the note holds then, or null for a
+     * report that is not about such keys.
+     */
+    const keepWithAdoptedText = (html: string): string | null => {
+        const loads = adoptedLoadsRef.current;
+        if (!loads || pendingProgrammaticHtmlRef.current === null) return null;
+        const kept = editDuringLoads(loads, html);
+        if (kept === null) return null;
+        if (kept === pendingProgrammaticHtmlRef.current) {
+            // Not the page's older text: latestReportedContent would save that one.
+            latestHtmlRef.current = kept;
+            return kept;
+        }
+        applyProgrammaticContent(kept, kept);
+        // The next keys go into the text just reported, or into one that lands first.
+        adoptedLoadsRef.current = [...loads.slice(-30), html, kept];
+        reportEdit(kept);
+        return kept;
+    };
+
     const applyProgrammaticContent = (content: string, nextHtmlOverride?: string) => {
         const nextHtml = nextHtmlOverride ?? richContentToEditorHtml(content);
+        adoptedLoadsRef.current = null;
 
         if (
             nextHtml === lastHtmlRef.current
@@ -1409,6 +1441,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 lastHtmlRef.current = nextHtml;
                 return nextHtml;
             }
+            const withTyped = keepWithAdoptedText(nextHtml);
+            if (withTyped !== null) return withTyped;
             // Neither the old text nor the loaded one: an edit made after the load.
             pendingProgrammaticHtmlRef.current = null;
         }
@@ -2155,6 +2189,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             if (normalizedEditorHtml === htmlBeforeProgrammaticRef.current) {
                 return;
             }
+            if (keepWithAdoptedText(normalizedEditorHtml) !== null) return;
             // Anything else is an edit made after the load: report it, or it is
             // neither saved nor undoable.
             pendingProgrammaticHtmlRef.current = null;
@@ -2427,6 +2462,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         },
         setContent: (content: string) => {
             applyProgrammaticContent(content);
+        },
+        adoptContent: (content: string) => {
+            const loads = pendingProgrammaticHtmlRef.current === null ? null : adoptedLoadsRef.current;
+            applyProgrammaticContent(content);
+            const loaded = pendingProgrammaticHtmlRef.current;
+            const before = htmlBeforeProgrammaticRef.current;
+            if (loaded !== null && before !== null) adoptedLoadsRef.current = [...(loads ?? [before]), loaded];
         },
         insertAudioEmbed: (payload: InsertAudioEmbedPayload) => {
             const previewSrc = buildAudioEmbedPreviewSrc({

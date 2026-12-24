@@ -235,6 +235,7 @@ import { saveThenProceed } from '../utils/saveThenProceed';
 import { createAutosaveRetry } from '../utils/autosaveRetry';
 import { isLocalSaveError } from '../utils/localSaveError';
 import { createUnsavedWrites } from '../utils/unsavedWrites';
+import { isSameText, isSameTitle, mergeNoteText, openTextOf, type OpenText } from '../utils/openNoteText';
 import { createThenCatchUp, waitWhile } from '../utils/createThenCatchUp';
 import { editorFlushTimeoutMs } from '../utils/keyboardPrimer';
 import { sanitizeDisplayLabel, stripStoredTitleMarkdown } from '../utils/markdownUtils';
@@ -865,6 +866,7 @@ export const NoteEditScreen = () => {
         createNote,
         updateNote,
         updateNoteWith,
+        withStoredNote,
         deleteNote,
         batchDeleteNotes,
         getAllNotes,
@@ -1400,6 +1402,12 @@ export const NoteEditScreen = () => {
 
     const lastSavedTitle = useRef(stripStoredTitleMarkdown(existingNote?.title || ''));
     const lastSavedContent = useRef(stripAudioEmbedsFromRichContent(existingNote?.content || ''));
+    // The stored text each text of the note comes from (the original, versions by
+    // id): a save compares with it and keeps what the editor has not seen, and
+    // takeStoredText below shows it (utils/openNoteText).
+    const openTextsRef = useRef<Record<string, OpenText>>({ original: openTextOf(existingNote) });
+    /** Saves of texts under way: the open texts stay as those saves were composed. */
+    const textWritesRef = useRef(0);
     const skipAutoSaveRef = useRef(false);
     const isMounted = useRef(true);
     /** The person no longer looks at this note (went back, or another screen is on top). */
@@ -2138,6 +2146,8 @@ export const NoteEditScreen = () => {
     const handleContentChangeRef = useRef<(text: string) => void>(() => undefined);
     const keyboardVisibleRef = useRef(false);
     const visualEditorFocusedRef = useRef(false);
+    /** Words were typed since the keyboard opened: the text is not replaced under them. */
+    const typedSinceFocusRef = useRef(false);
     const visualKeyboardHideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [visualPlainText, setVisualPlainText] = useState(() => richContentToPlainText(content));
     const embeddedAudioPaths = useMemo(() => extractEmbeddedAudioPaths(content), [content]);
@@ -2308,7 +2318,8 @@ export const NoteEditScreen = () => {
         setPendingCreationAutoScaleNoteId(newNoteId);
     }, [autoScalingEnabled, draftOriginalChecklistScaleFactor, pendingCreationAutoScaleNoteId, persistChecklistScaleLock]);
 
-    const syncVisibleContent = useCallback((nextContent: string, options?: { syncEditor?: boolean }) => {
+    /** `adopt`: the text came to the note from elsewhere; keys typed before the page shows it stay. */
+    const syncVisibleContent = useCallback((nextContent: string, options?: { syncEditor?: boolean; adopt?: boolean }) => {
         stageOriginalCreationAutoScale(activeVariantIdRef.current, nextContent);
         setContent(nextContent);
         currentContentRef.current = nextContent;
@@ -2316,9 +2327,36 @@ export const NoteEditScreen = () => {
         // previous version's until the editor reported back.
         setVisualPlainText(richContentToPlainText(nextContent));
         if (options?.syncEditor !== false && editMode === 'visual') {
-            editorRef.current?.setContent(nextContent);
+            if (options?.adopt) editorRef.current?.adoptContent(nextContent);
+            else editorRef.current?.setContent(nextContent);
         }
     }, [editMode, stageOriginalCreationAutoScale]);
+
+    /** What this text of the note was last in step with the database at. */
+    const openTextFor = useCallback((variantId: string): OpenText => (
+        openTextsRef.current[variantId] ??= { text: improvementSavedRef.current[variantId] ?? '' }
+    ), []);
+    /** Another note is on screen, or the same one read anew. */
+    const startOpenTexts = useCallback((note?: Note | null) => {
+        const original = openTextOf(note);
+        openTextsRef.current = { original };
+        lastSavedTitle.current = original.title;
+        lastSavedContent.current = original.text;
+    }, []);
+    const countTextWrite = useCallback(async <T,>(write: Promise<T>): Promise<T> => {
+        textWritesRef.current += 1;
+        try {
+            return await write;
+        } finally {
+            textWritesRef.current -= 1;
+        }
+    }, []);
+    /** An empty note is only deleted when its stored original is the one this screen knows. */
+    const holdsOnlyWhatIsOpen = useCallback((stored: Note): boolean => {
+        const open = openTextFor('original');
+        return isSameText(open.text, stripAudioEmbedsFromRichContent(stored.content || ''))
+            && isSameTitle(open.title || '', stored.title || '');
+    }, [openTextFor]);
 
     const syncVisibleTitle = useCallback((nextTitle: string) => {
         // Only programmatic loads go through here; user typing uses
@@ -2503,6 +2541,7 @@ export const NoteEditScreen = () => {
         // note's banner and buttons must not wait on it.
         setTranscribingRecordingId(null);
 
+        startOpenTexts(targetNote);
         if (!routeNoteId) {
             setActiveVariantId('original');
             activeVariantIdRef.current = 'original';
@@ -2531,7 +2570,7 @@ export const NoteEditScreen = () => {
         }
 
         pendingRouteNoteSyncRef.current = routeNoteId;
-    }, [notes, resolveNoteViewState, routeNoteId, syncVisibleContent, syncVisibleTitle]);
+    }, [notes, resolveNoteViewState, routeNoteId, startOpenTexts, syncVisibleContent, syncVisibleTitle]);
 
     useLayoutEffect(() => {
         const pendingRouteNoteId = pendingRouteNoteSyncRef.current;
@@ -2553,6 +2592,7 @@ export const NoteEditScreen = () => {
         }
 
         const nextState = resolveNoteViewState(targetNote);
+        startOpenTexts(targetNote);
         setActiveVariantId(nextState.variantId);
         activeVariantIdRef.current = nextState.variantId;
         syncVisibleTitle(nextState.title);
@@ -2562,7 +2602,7 @@ export const NoteEditScreen = () => {
         setDraftOriginalChecklistScaleFactor(null);
         setNoteViewReady(true);
         setReparseTrigger((prev) => prev + 1);
-    }, [localNoteId, notes, resolveNoteViewState, syncVisibleContent, syncVisibleTitle]);
+    }, [localNoteId, notes, resolveNoteViewState, startOpenTexts, syncVisibleContent, syncVisibleTitle]);
 
     const applyTrackedProcessingState = useCallback((patch: Partial<NoteProcessingState>, noteIdOverride?: string) => {
         const noteId = noteIdOverride ?? localNoteIdRef.current;
@@ -2860,12 +2900,11 @@ export const NoteEditScreen = () => {
                 const contentValue = stripAudioEmbedsFromRichContent(imp.content ?? '');
                 const titleValue = stripStoredTitleMarkdown(imp.title || '');
 
+                // A text stored since then comes in through takeStoredText.
                 if (saved[imp.id] === undefined) {
                     drafts[imp.id] = contentValue;
                     saved[imp.id] = contentValue;
-                } else if (saved[imp.id] === drafts[imp.id]) {
-                    drafts[imp.id] = contentValue;
-                    saved[imp.id] = contentValue;
+                    openTextsRef.current[imp.id] = { text: contentValue };
                 }
 
                 if (titleSaved[imp.id] === undefined) {
@@ -2904,31 +2943,21 @@ export const NoteEditScreen = () => {
             improvementTitleSavedRef.current = {};
         }
 
-        if (!shouldDeferExternalContentSync && activeVariantId === 'original') {
-            if (lastSavedTitle.current === title) {
-                const nextTitle = existingNote.title || '';
-                // Avoid regressing non-empty in-memory title to transient empty value from stale refresh.
-                const storeIsCaughtUp = nextTitle === lastSavedTitle.current;
-                if (storeIsCaughtUp && (nextTitle.trim().length > 0 || !title.trim()) && nextTitle !== title) {
-                    syncVisibleTitle(nextTitle);
-                }
-            }
-            if (lastSavedContent.current === content) {
-                const nextContent = stripAudioEmbedsFromRichContent(existingNote.content || '');
-                const storeIsCaughtUp = nextContent === lastSavedContent.current;
-                if (storeIsCaughtUp && nextContent !== content) {
-                    syncVisibleContent(nextContent);
-                }
-            }
-        } else if (!shouldDeferExternalContentSync) {
+        if (!shouldDeferExternalContentSync && activeVariantId !== 'original') {
             const nextTitle = resolveImprovementVariantTitle(activeVariantId);
             if (nextTitle !== title) {
                 syncVisibleTitle(nextTitle);
             }
         }
 
-        lastSavedTitle.current = stripStoredTitleMarkdown(existingNote.title || '');
-        lastSavedContent.current = stripAudioEmbedsFromRichContent(existingNote.content || '');
+        // With the original on screen these are what its editor last loaded or
+        // saved: moved to a stored text it never showed, they made the next
+        // save put the editor's text over it (a transcript that arrived while
+        // the note was open empty). takeStoredText shows such a text.
+        if (activeVariantId !== 'original') {
+            lastSavedTitle.current = stripStoredTitleMarkdown(existingNote.title || '');
+            lastSavedContent.current = stripAudioEmbedsFromRichContent(existingNote.content || '');
+        }
     }, [existingNote, noteImprovements, activeVariantId, title, content, editMode, resolveImprovementVariantTitle, syncVisibleContent, syncVisibleTitle]);
 
     // Restore active variant from is_active flags when note loads
@@ -2972,7 +3001,10 @@ export const NoteEditScreen = () => {
                 if (nextTitle.trim().length > 0 || !currentTitleRef.current.trim()) {
                     syncVisibleTitle(nextTitle);
                 }
-                syncVisibleContent(stripAudioEmbedsFromRichContent(existingNote.content || ''));
+                const originalContent = stripAudioEmbedsFromRichContent(existingNote.content || '');
+                openTextFor('original').text = originalContent;
+                lastSavedContent.current = originalContent;
+                syncVisibleContent(originalContent);
             } else {
                 const improvement = existingNote.improvements?.find(i => i.id === correctActiveVariantId);
                 if (improvement) {
@@ -2984,6 +3016,7 @@ export const NoteEditScreen = () => {
                     syncVisibleTitle(improvementTitle);
                     improvementDraftsRef.current[correctActiveVariantId] = improvementContent;
                     improvementSavedRef.current[correctActiveVariantId] = improvementContent;
+                    openTextFor(correctActiveVariantId).text = improvementContent;
                     improvementTitleDraftsRef.current[correctActiveVariantId] = improvementTitle;
                     improvementTitleSavedRef.current[correctActiveVariantId] = improvementTitle;
                 }
@@ -3035,8 +3068,11 @@ export const NoteEditScreen = () => {
             if (!exists && !isPendingOptimistic && !hasLocalVariantState) {
                 setActiveVariantId('original');
                 activeVariantIdRef.current = 'original';
+                const originalContent = stripAudioEmbedsFromRichContent(existingNote?.content || '');
+                openTextFor('original').text = originalContent;
+                lastSavedContent.current = originalContent;
                 syncVisibleTitle(existingNote?.title || '');
-                syncVisibleContent(stripAudioEmbedsFromRichContent(existingNote?.content || ''));
+                syncVisibleContent(originalContent);
             }
         }
     }, [activeVariantId, editMode, noteImprovements, existingNote?.content, existingNote?.title, syncVisibleContent, syncVisibleTitle]);
@@ -3156,7 +3192,9 @@ export const NoteEditScreen = () => {
         if (activeVariantIdRef.current === 'original') {
             return stripAudioEmbedsFromRichContent(currentContentRef.current);
         }
-        return stripAudioEmbedsFromRichContent(lastSavedContent.current || existingNote?.content || '');
+        return stripAudioEmbedsFromRichContent(
+            lastWrittenContentRef.current.original ?? (lastSavedContent.current || existingNote?.content || '')
+        );
     }, [existingNote?.content]);
 
     const isTodoImprovementVariant = useCallback((variantId: string, baseContent: string): boolean => {
@@ -3258,8 +3296,9 @@ export const NoteEditScreen = () => {
                     lastSavedContent.current = sanitizedText;
                     const noteId = localNoteIdRef.current;
                     const unsavedKey = `${noteId}:original`;
+                    const open = openTextFor('original');
                     try {
-                        await updateNote(noteId, { content: sanitizedText });
+                        await countTextWrite(updateNote(noteId, { content: sanitizedText }, open));
                         unsavedWritesRef.current.delete(unsavedKey);
                     } catch (error) {
                         // Not saved: claiming otherwise would let the
@@ -3269,7 +3308,7 @@ export const NoteEditScreen = () => {
                         // The text stays in the editor, unsaved: the editor
                         // says so and saves it again (autosaveRetry).
                         if (activeVariantIdRef.current !== 'original') {
-                            unsavedWritesRef.current.set(unsavedKey, () => updateNoteRef.current(noteId, { content: sanitizedText }));
+                            unsavedWritesRef.current.set(unsavedKey, () => updateNoteRef.current(noteId, { content: sanitizedText }, open));
                         }
                         autosaveRetryRef.current?.failed(error);
                     }
@@ -3293,8 +3332,9 @@ export const NoteEditScreen = () => {
             if (persist && localNoteIdRef.current) {
                 const noteId = localNoteIdRef.current;
                 const unsavedKey = `${noteId}:${variantId}`;
+                const open = openTextFor(variantId);
                 const write = async () => {
-                    await updateImprovement(noteId, variantId, { content: sanitizedText });
+                    await countTextWrite(updateImprovement(noteId, variantId, { content: sanitizedText }, open));
                     improvementSavedRef.current[variantId] = sanitizedText;
                 };
                 try {
@@ -4129,7 +4169,7 @@ export const NoteEditScreen = () => {
                 // Only the title changes: `label` names the step and syncs unencrypted.
                 updates.title = draftTitle;
             }
-            await updateImprovement(localNoteId, activeVariantId, updates);
+            await countTextWrite(updateImprovement(localNoteId, activeVariantId, updates, openTextFor(activeVariantId)));
             if (hasContentChanges) {
                 improvementSavedRef.current[activeVariantId] = draft;
             }
@@ -4172,8 +4212,8 @@ export const NoteEditScreen = () => {
             return;
         }
 
-        const currentTitle = currentTitleRef.current;
-        const currentContent = stripAudioEmbedsFromRichContent(currentContentRef.current);
+        let currentTitle = currentTitleRef.current;
+        let currentContent = stripAudioEmbedsFromRichContent(currentContentRef.current);
         currentContentRef.current = currentContent;
         if (activeVariantIdRef.current === 'original') {
             setContent(currentContent);
@@ -4214,6 +4254,11 @@ export const NoteEditScreen = () => {
             await getNoteAudioMark(userId, noteId) ?? !!getAllNotes().find((n) => n.id === noteId)?.has_audio
         ));
         const hasImprovements = noteImprovements.length > 0;
+        if (activeVariantIdRef.current === 'original') {
+            // A transcript, or a text stored elsewhere, may have come in meanwhile.
+            currentTitle = currentTitleRef.current;
+            currentContent = stripAudioEmbedsFromRichContent(currentContentRef.current);
+        }
         const isContentEmpty = !currentTitle.trim() && !hasMeaningfulRichContent(currentContent);
 
         if (isContentEmpty && !hasAudio && !hasImprovements) {
@@ -4225,8 +4270,9 @@ export const NoteEditScreen = () => {
                 pendingSaveAfterCreate.current = false;
                 let deleted = false;
                 try {
-                    await deleteNote(noteId);
-                    deleted = true;
+                    // Not when the stored note got a text this screen has not shown.
+                    deleted = await deleteNote(noteId, holdsOnlyWhatIsOpen);
+                    if (!deleted) return;
                     localNoteIdRef.current = undefined;
                     if (createdDraftNoteIdRef.current === noteId) {
                         createdDraftNoteIdRef.current = null;
@@ -4238,8 +4284,7 @@ export const NoteEditScreen = () => {
                         // a spinner for good. The screen goes on as a new note.
                         updateRouteParamsIfCurrent({ noteId: undefined });
                     }
-                    lastSavedTitle.current = '';
-                    lastSavedContent.current = '';
+                    startOpenTexts(null);
                 } catch (error) {
                     console.error('Failed to delete empty note:', error);
                 } finally {
@@ -4257,6 +4302,10 @@ export const NoteEditScreen = () => {
             return;
         }
 
+        // The original as it is left when a version is opened next: words typed
+        // after a transcript went in were missing on the way back.
+        lastWrittenContentRef.current.original = currentContent;
+
         // Avoid duplicate save if nothing changed
         // NOTE: We check refs vs refs to avoid stale closures if this runs delayed
         if (noteId && currentTitle === lastSavedTitle.current && currentContent === lastSavedContent.current) {
@@ -4268,14 +4317,14 @@ export const NoteEditScreen = () => {
         }
         try {
             if (noteId) {
-                await updateNote(noteId, {
+                await countTextWrite(updateNote(noteId, {
                     title: currentTitle,
                     content: currentContent,
                     ...savedAudioMark,
                     storage_scope: storageScope,
                     is_protected: isProtectedRef.current,
                     privacy,
-                });
+                }, openTextFor('original')));
             } else {
                 // LOCK CREATION: saves that arrive meanwhile only mark a pending
                 // update (no second note); createThenCatchUp writes the latest
@@ -4303,6 +4352,7 @@ export const NoteEditScreen = () => {
                             return newNote.id;
                         },
                         afterCreate: async (newNoteId, snapshot) => {
+                            openTextsRef.current.original = openTextOf(snapshot);
                             // Update ID immediately
                             if (isMounted.current) {
                                 setLocalNoteId(newNoteId);
@@ -4313,14 +4363,14 @@ export const NoteEditScreen = () => {
                             await handleCreatedNoteAutoScale(newNoteId, snapshot.content);
                         },
                         update: async (newNoteId, snapshot) => {
-                            await updateNote(newNoteId, {
+                            await countTextWrite(updateNote(newNoteId, {
                                 title: snapshot.title,
                                 content: snapshot.content,
                                 ...savedAudioMark,
                                 storage_scope: storageScope,
                                 is_protected: isProtectedRef.current,
                                 privacy,
-                            });
+                            }, openTextFor('original')));
                         },
                         takePending: () => {
                             const pending = pendingSaveAfterCreate.current;
@@ -4380,6 +4430,125 @@ export const NoteEditScreen = () => {
                     autosaveRetryRef.current?.failed(error);
                 });
         }, 500); // Reduced from 2000ms to 500ms for faster auto-save
+    }, []);
+
+    const existingNoteRef = useRef(existingNote);
+    existingNoteRef.current = existingNote;
+    const withStoredNoteRef = useRef(withStoredNote);
+    withStoredNoteRef.current = withStoredNote;
+    const storedTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const storedTextReadRef = useRef(false);
+    const storedTextWaitRef = useRef(400);
+    const takeStoredTextRef = useRef<() => void>(() => undefined);
+    /**
+     * Shows what the note's stored texts got without this screen: the
+     * transcript of a recording whose screen was left, another phone's edit, an
+     * AI result, the background's words. The list says that a text changed (it
+     * may lag behind this screen's own saves), the database what it is. Words
+     * typed here and not saved yet stay beside it. While the person types, the
+     * text waits for the keyboard to close; a save meanwhile keeps both.
+     */
+    takeStoredTextRef.current = () => {
+        const listed = existingNoteRef.current;
+        const noteId = localNoteIdRef.current;
+        if (!isMounted.current || !listed || listed.id !== noteId || editMode !== 'visual') return;
+        const open = openTextsRef.current;
+        const isNews = !isSameTitle(listed.title || '', openTextFor('original').title || '')
+            || stripAudioEmbedsFromRichContent(listed.content || '') !== openTextFor('original').text
+            || (listed.improvements ?? []).some((imp) => open[imp.id] && stripAudioEmbedsFromRichContent(imp.content || '') !== open[imp.id].text);
+        if (!isNews || storedTextReadRef.current || storedTextTimerRef.current) return;
+
+        const typing = () => visualEditorFocusedRef.current && typedSinceFocusRef.current;
+        const later = () => {
+            storedTextTimerRef.current = setTimeout(() => {
+                storedTextTimerRef.current = null;
+                takeStoredTextRef.current();
+            }, storedTextWaitRef.current);
+            storedTextWaitRef.current = Math.min(storedTextWaitRef.current * 2, 5000);
+        };
+        /** A save under way, or words the page has not reported yet: they come first. */
+        const isUnsettled = () => {
+            const reported = editorRef.current?.latestReportedContent?.();
+            return isCreatingNote.current || textWritesRef.current > 0 || !!editorRef.current?.holdsPrimerText?.()
+                || (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported));
+        };
+        if (typing()) return;
+        if (isUnsettled()) return later();
+
+        storedTextReadRef.current = true;
+        let settled = true;
+        withStoredNoteRef.current(noteId, (stored) => {
+            if (!isMounted.current || localNoteIdRef.current !== noteId || typing()) return;
+            if (isUnsettled()) {
+                settled = false;
+                return;
+            }
+            storedTextWaitRef.current = 400;
+            if (!stored || stored.deleted || stored.locked || isUnreadableNote(stored)) return;
+            takeTitle(stripStoredTitleMarkdown(stored.title || ''));
+            takeText('original', stripAudioEmbedsFromRichContent(stored.content || ''));
+            (stored.improvements ?? []).forEach((imp) => {
+                if (openTextsRef.current[imp.id]) takeText(imp.id, stripAudioEmbedsFromRichContent(imp.content || ''));
+            });
+        }).catch((error) => {
+            console.warn('[NoteEditScreen] Could not read the stored note', error);
+        }).finally(() => {
+            storedTextReadRef.current = false;
+            if (!settled && isMounted.current) later();
+        });
+    };
+    const takeTitle = (storedTitle: string) => {
+        const open = openTextFor('original');
+        if (isSameTitle(storedTitle, open.title || '')) return;
+        if (activeVariantIdRef.current === 'original') {
+            const isTyped = !isSameTitle(currentTitleRef.current, open.title || '');
+            if (!isSameTitle(currentTitleRef.current, storedTitle)) {
+                // Changed on both sides: the one typed here is saved.
+                if (isTyped) return;
+                syncVisibleTitle(storedTitle);
+            }
+            lastSavedTitle.current = currentTitleRef.current;
+        }
+        open.title = storedTitle;
+    };
+    const takeText = (variantId: string, storedText: string) => {
+        const open = openTextFor(variantId);
+        if (storedText === open.text) return;
+        const isShown = variantId === activeVariantIdRef.current;
+        const isOriginal = variantId === 'original';
+        const hiddenText = isOriginal ? lastWrittenContentRef.current.original : improvementDraftsRef.current[variantId];
+        const mine = stripAudioEmbedsFromRichContent(isShown ? currentContentRef.current : hiddenText ?? open.text);
+        const isKnown = isSameText(storedText, mine);
+        const next = isKnown ? mine : mergeNoteText({ base: open.text, mine, theirs: storedText });
+        const isSaved = isKnown || next === storedText;
+        // Not on screen and not saved: the save that is tried again keeps both.
+        if (!isShown && !isSaved) return;
+
+        openTextsRef.current[variantId] = { ...open, text: storedText };
+        if (isOriginal) {
+            lastWrittenContentRef.current.original = next;
+            if (isShown) lastSavedContent.current = isSaved ? next : storedText;
+        } else {
+            improvementDraftsRef.current[variantId] = next;
+            improvementSavedRef.current[variantId] = isSaved ? next : storedText;
+        }
+        if (!isShown || next === mine) return;
+        console.log('[NoteEditScreen] The note got a text from elsewhere; showing it', { withTyped: !isSaved });
+        if (hasMeaningfulRichContent(next)) loadedWithTextRef.current.add(variantId);
+        if ((variantHistories.current[variantId]?.history.length ?? 0) > 1) {
+            updateHistoryImmediate(currentTitleRef.current, next, variantId);
+        } else {
+            replaceCurrentHistoryState(variantId, currentTitleRef.current, next);
+        }
+        syncVisibleContent(next, { adopt: true });
+        if (!isSaved) debouncedSave(next, currentTitleRef.current);
+    };
+    useEffect(() => {
+        takeStoredTextRef.current();
+    }, [activeVariantId, content, editMode, existingNote, title]);
+    useEffect(() => () => {
+        if (storedTextTimerRef.current) clearTimeout(storedTextTimerRef.current);
+        storedTextTimerRef.current = null;
     }, []);
 
     /** Why a save failed, when that is something the person can act on (no space), and that the text is still here. */
@@ -4509,6 +4678,7 @@ export const NoteEditScreen = () => {
         stageOriginalCreationAutoScale(variantId, sanitizedText);
         setContent(sanitizedText);
         currentContentRef.current = sanitizedText;
+        typedSinceFocusRef.current = true;
 
         if (variantId !== 'original') {
             improvementDraftsRef.current[variantId] = sanitizedText;
@@ -4802,10 +4972,23 @@ export const NoteEditScreen = () => {
         if (variantId === activeVariantId) {
             return false;
         }
+        // Letters typed while that save ran are in the page's last copy, or in
+        // the editor's text: the other version's text would replace them.
+        const hasNewWords = () => {
+            const reported = editMode === 'visual' ? editorRef.current?.latestReportedContent?.() : undefined;
+            if (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported)) return true;
+            const shownId = activeVariantIdRef.current;
+            return shownId === 'original'
+                ? stripAudioEmbedsFromRichContent(currentContentRef.current) !== lastSavedContent.current
+                : (improvementDraftsRef.current[shownId] ?? '') !== (improvementSavedRef.current[shownId] ?? '');
+        };
         // Save current content before switching; a failed save keeps the
         // version (and its unsaved text) on screen.
         const saved = await saveThenProceed(
-            () => saveNote(),
+            async () => {
+                await saveNote();
+                for (let round = 0; round < 3 && hasNewWords(); round += 1) await saveNote();
+            },
             () => undefined,
             (error) => showSaveFailedAlert(error, () => { void handleVariantSelectRef.current(variantId); }),
         );
@@ -4863,7 +5046,7 @@ export const NoteEditScreen = () => {
                 .catch((error) => console.error('Failed to mark the selected version active:', error));
         }
         return true;
-    }, [activeVariantId, existingNote?.content, existingNote?.title, flushNoteTitleSave, noteImprovements, resolveImprovementVariantTitle, resolveVariantContent, saveNote, localNoteId, setActiveVariant, showSaveFailedAlert, syncVisibleContent, syncVisibleTitle]);
+    }, [activeVariantId, editMode, existingNote?.content, existingNote?.title, flushNoteTitleSave, noteImprovements, resolveImprovementVariantTitle, resolveVariantContent, saveNote, localNoteId, setActiveVariant, showSaveFailedAlert, syncVisibleContent, syncVisibleTitle]);
     const handleVariantSelectRef = useRef(handleVariantSelect);
     handleVariantSelectRef.current = handleVariantSelect;
 
@@ -5344,7 +5527,7 @@ export const NoteEditScreen = () => {
             navigateBackToList();
             // Auto-delete empty notes to keep list clean
             console.log('[AutoClean] Deleting empty note on exit');
-            deleteNote(localNoteId).catch(error => {
+            deleteNote(localNoteId, holdsOnlyWhatIsOpen).catch(error => {
                 console.error('[AutoClean] Error deleting empty note:', error);
             });
         } else {
@@ -6784,6 +6967,7 @@ export const NoteEditScreen = () => {
                     // What was written, not what the editor holds now: words that came
                     // meanwhile are saved by the note's update below.
                     lastSavedContent.current = stripAudioEmbedsFromRichContent(contentForCreate);
+                    openTextsRef.current.original = openTextOf({ title: titleToUse, content: contentForCreate });
                     await handleCreatedNoteAutoScale(newNote.id, currentContentRef.current);
                 } catch (e) {
                     console.error('Failed to create note for voice:', e);
@@ -6846,19 +7030,20 @@ export const NoteEditScreen = () => {
             // it, as createNote would have made it, so the sync uploads it
             // (utils/noteAudioLink). A note with its own audio keeps it.
             const noteContent = resolveOriginalNoteContentForPersistence();
+            const openOriginal = openTextFor('original');
             const noteWithRecording = currentNoteId;
             const markWithAudio = (text: { content?: string }) => updateNoteWith(noteWithRecording, (latest) => ({
                 ...text,
                 has_audio: true,
                 ...(linkRecordingAsNoteAudio(latest, { filePath: savedPath, duration: recording.duration }) ?? {}),
-            }));
+            }), openOriginal);
             let markTried = false;
             await writeBesideText(`${noteWithRecording}:audio:${voiceId}`, async () => {
                 // Tried again later without the text: a newer one may be stored by then.
                 if (markTried) return void await markWithAudio({});
                 markTried = true;
-                if (!(await markWithAudio({ content: noteContent }))) {
-                    await updateNote(noteWithRecording, { content: noteContent, has_audio: true });
+                if (!(await countTextWrite(markWithAudio({ content: noteContent })))) {
+                    await countTextWrite(updateNote(noteWithRecording, { content: noteContent, has_audio: true }, openOriginal));
                 }
             });
             setPlayingRecordingId(null);
@@ -7638,12 +7823,14 @@ export const NoteEditScreen = () => {
             editorRef.current?.blur();
             return;
         }
+        if (!visualEditorFocusedRef.current) typedSinceFocusRef.current = false;
         visualEditorFocusedRef.current = true;
         setIsEditing(true);
     }, []);
 
     const handleVisualEditorBlur = useCallback(() => {
         visualEditorFocusedRef.current = false;
+        takeStoredTextRef.current();
     }, []);
 
     // Ticking a checkbox while reading is not a request to start editing.
@@ -7830,6 +8017,7 @@ export const NoteEditScreen = () => {
                 bindCreatedDraftToRoute(newNote.id);
                 lastSavedTitle.current = title;
                 lastSavedContent.current = stripAudioEmbedsFromRichContent(content);
+                openTextsRef.current.original = openTextOf({ title, content });
                 await handleCreatedNoteAutoScale(newNote.id, content);
             } else if (activeVariantIdRef.current === 'original') {
                 await saveNote();
@@ -8291,6 +8479,9 @@ export const NoteEditScreen = () => {
             : null;
         const hideSub = Keyboard.addListener(hideEvent, () => {
             keyboardVisibleRef.current = false;
+            // Android's Back closes the keyboard and leaves the page focused.
+            typedSinceFocusRef.current = false;
+            takeStoredTextRef.current();
             setKeyboardVisibleState(false);
             setKeyboardHeight(0);
 

@@ -36,7 +36,7 @@ import { restoredRecordingIds } from '../utils/pendingQueueLink';
 import { movePendingTranscriptionsToRestoredNote } from '../services/pendingTranscriptions';
 import { syncService } from '../services/SyncService';
 import { AudioService } from '../services/AudioService';
-import { drawingWordsIn, hasMeaningfulRichContent, richContentToMarkdown, richContentToPlainText } from '../utils/richContent';
+import { drawingWordsIn, hasMeaningfulRichContent, richContentToMarkdown, richContentToPlainText, stripAudioEmbedsFromRichContent } from '../utils/richContent';
 import { reconcileReminders } from '../services/notifications';
 import { isUnreadableNote } from '../utils/unreadableNote';
 import type { ReminderNoteState } from '../utils/taskReminders';
@@ -50,6 +50,7 @@ import { waitForLaunchKey } from '../utils/launchKeyGate';
 import { afterFirstScreen } from '../utils/firstScreen';
 import { startupMark } from '../utils/startupTrace';
 import { LocalSaveError } from '../utils/localSaveError';
+import { textToStore, type OpenText } from '../utils/openNoteText';
 
 /** Longest the first read of the notes waits for the key kept on this device. */
 const LAUNCH_KEY_WAIT_MS = 2500;
@@ -60,30 +61,43 @@ const FIRST_SYNC_AFTER_SCREEN_MS = 300;
 // background transcription): each is a read-modify-write of the whole note.
 const noteWrites = createKeyedQueue();
 
+/** How many times a save is made again when the row changes under it (a sync writes outside the queue). */
+const SAVE_ATTEMPTS = 5;
+
 /**
  * saveNoteLocal for what a person wrote: throws LocalSaveError when it did not
  * reach the database (no space, the database is busy). Answering as if it were
  * saved lost the text: the editor stopped holding it and nobody was told.
+ * False only with `expectedUpdatedAt`: the row changed since it was read.
  */
-const storeNote = async (userId: string, note: Note, options: Parameters<typeof saveNoteLocal>[2] = {}): Promise<void> => {
+const storeNote = async (userId: string, note: Note, options: Parameters<typeof saveNoteLocal>[2] = {}): Promise<boolean> => {
     let stored = false;
     try {
         stored = await saveNoteLocal(userId, note, { ...options, throwOnError: true });
     } catch (error) {
         throw new LocalSaveError(error);
     }
-    if (!stored) throw new LocalSaveError(null);
+    if (!stored && options.expectedUpdatedAt === undefined) throw new LocalSaveError(null);
+    return stored;
 };
 
 /** The same for a version. */
-const storeImprovement = async (userId: string, improvement: NoteImprovement): Promise<void> => {
+const storeImprovement = async (userId: string, improvement: NoteImprovement, expectedUpdatedAt?: string): Promise<boolean> => {
     let stored = false;
     try {
-        stored = await saveImprovementLocal(userId, improvement, { throwOnError: true });
+        stored = await saveImprovementLocal(userId, improvement, { throwOnError: true, expectedUpdatedAt });
     } catch (error) {
         throw new LocalSaveError(error);
     }
-    if (!stored) throw new LocalSaveError(null);
+    if (!stored && expectedUpdatedAt === undefined) throw new LocalSaveError(null);
+    return stored;
+};
+
+/** The open text is now in step with what its editor just stored. */
+const markStored = (open: OpenText | undefined, updates: { title?: string; content?: string }) => {
+    if (!open) return;
+    if (updates.title !== undefined && open.title !== undefined) open.title = updates.title;
+    if (updates.content !== undefined) open.text = stripAudioEmbedsFromRichContent(updates.content);
 };
 
 /** Nothing that a write builds on changed between two reads of a note. */
@@ -777,25 +791,47 @@ export const useNotes = () => {
     };
 
     /**
+     * The note an update goes over: as stored right now. The list's copy may
+     * predate a sync or a write that just left the queue; saved whole, it put
+     * its older text back. A stored note this phone cannot read is never
+     * written over, unless the list holds that same row, read earlier.
+     */
+    const readNoteToUpdate = async (id: string): Promise<Note | undefined> => {
+        const inMemory = notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
+        const fromDb = userId ? await getNoteById(userId, id) : null;
+        if (!fromDb) return inMemory;
+        // Edited after it was deleted elsewhere: the text here is the one to keep.
+        if (fromDb.deleted) return { ...(inMemory ?? fromDb), updated_at: fromDb.updated_at, deleted: true };
+        if (!fromDb.locked && !isUnreadableNote(fromDb)) return fromDb;
+        if (inMemory && !inMemory.locked && !isUnreadableNote(inMemory) && inMemory.updated_at === fromDb.updated_at) return inMemory;
+        throw new LocalSaveError(new Error('The stored note cannot be read'));
+    };
+
+    /**
      * Inside the note's write queue only (it does not queue itself): saves the
      * update, without reloading the list or scheduling a sync (afterNoteWrite).
-     * `base`: the copy the updates were built from (updateNoteWith); otherwise the one in memory.
+     * `base`: the copy the updates were built from (updateNoteWith); otherwise the one stored now.
+     * `open`: what the editor's text comes from; a stored text it has not seen is kept (utils/openNoteText).
      */
-    const writeNoteNow = async (id: string, updates: Partial<Note> & { audio?: NoteAudio | null }, base?: Note) => {
+    const writeNoteNow = async (
+        id: string,
+        updates: Partial<Note> & { audio?: NoteAudio | null },
+        base?: Note,
+        open?: OpenText,
+        attempt = 1,
+    ): Promise<Note> => {
         if (!userId) return Promise.reject(new Error('No user'));
 
         setLoading(true);
         setError(null);
         try {
-            let existing = base || notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
-            if (!existing && userId) {
-                const dbNote = await getNoteById(userId, id);
-                if (dbNote) existing = dbNote;
-            }
+            const existing = base || await readNoteToUpdate(id);
             if (!existing) throw new Error('Note not found');
 
-            const titleToUse = buildTitle(updates.title ?? existing.title);
-            const contentToUse = updates.content ?? existing.content ?? '';
+            // What is left of a deleted note is not a text to keep beside the editor's.
+            const { title, content } = open && !existing.deleted ? textToStore(open, existing, updates) : updates;
+            const titleToUse = buildTitle(title ?? existing.title);
+            const contentToUse = content ?? existing.content ?? '';
 
             let audioPath = existing.audio_file_path;
             let audioDuration = existing.audio_duration;
@@ -848,6 +884,7 @@ export const useNotes = () => {
             if (willBeEmpty && !hasImprovements) {
                 // Already inside this note's queue: the unqueued delete.
                 await deleteNoteNow(id);
+                markStored(open, updates);
                 return existing;
             }
 
@@ -898,7 +935,16 @@ export const useNotes = () => {
             // put back the file that pass had just replaced, or marked a synced
             // copy for upload over another phone's newer recording.
             const changesAudio = updates.audio !== undefined || updates.audio_file_path !== undefined;
-            await storeNote(userId, updatedLocal, { audio: changesAudio ? 'file' : 'stored' });
+            const stored = await storeNote(userId, updatedLocal, {
+                audio: changesAudio ? 'file' : 'stored',
+                ...(base ? {} : { expectedUpdatedAt: existing.updated_at ?? null }),
+            });
+            if (!stored) {
+                // A sync stored another text since this one was read: over that one, again.
+                if (attempt >= SAVE_ATTEMPTS) throw new LocalSaveError(new Error('The note keeps changing'));
+                return await writeNoteNow(id, updates, undefined, open, attempt + 1);
+            }
+            markStored(open, updates);
             // The daily reminder and the summary of the day: only a change of what the note says.
             if (contentUpdatedAt !== existing.content_updated_at) {
                 noteWritten(`${titleToUse}\n${richContentToPlainText(contentToUse)}\n${transcription ?? ''}`);
@@ -913,10 +959,22 @@ export const useNotes = () => {
         }
     };
 
-    const updateNote = async (id: string, updates: Partial<Note> & { audio?: NoteAudio | null }): Promise<Note> => {
-        const saved = await noteWrites.enqueue(id, () => writeNoteNow(id, updates));
+    /** `open`: given by an editor with the text it shows, so that its save keeps what it has not seen. */
+    const updateNote = async (id: string, updates: Partial<Note> & { audio?: NoteAudio | null }, open?: OpenText): Promise<Note> => {
+        const saved = await noteWrites.enqueue(id, () => writeNoteNow(id, updates, undefined, open));
         await afterNoteWrite();
         return saved;
+    };
+
+    /**
+     * The note as stored once every write before this one is done. `use` runs
+     * inside the note's queue, before any later write: an editor compares it
+     * with its OpenText there.
+     */
+    const withStoredNote = async (id: string, use: (stored: Note | null) => void): Promise<void> => {
+        if (!userId) return;
+        const owner = userId;
+        await noteWrites.enqueue(id, async () => use(await getNoteById(owner, id)));
     };
 
     /**
@@ -927,13 +985,13 @@ export const useNotes = () => {
      * before the save; if it changed in between, `build` runs again on the
      * newer copy. Resolves to the saved note, or null when nothing was written.
      */
-    const updateNoteWith = async (id: string, build: NoteUpdateBuilder): Promise<Note | null> => {
+    const updateNoteWith = async (id: string, build: NoteUpdateBuilder, open?: OpenText): Promise<Note | null> => {
         if (!userId) throw new Error('No user');
         const owner = userId;
         const saved = await noteWrites.enqueue(id, () => updateFromLatest<Note, Partial<Note>, Note>({
             read: () => getNoteById(owner, id),
             build,
-            write: (latest, updates) => writeNoteNow(id, updates, latest),
+            write: (latest, updates) => writeNoteNow(id, updates, latest, open),
             same: sameNoteState,
         }));
         if (saved) await afterNoteWrite();
@@ -1031,19 +1089,20 @@ export const useNotes = () => {
      * empty this way): moves the note as saved right now to the trash and marks
      * it deleted, without reloading the list or scheduling a sync.
      */
-    const deleteNoteNow = async (id: string) => {
-        if (!userId) return;
+    const deleteNoteNow = async (id: string, onlyIf?: (stored: Note) => boolean): Promise<boolean> => {
+        if (!userId) return false;
         setLoading(true);
         setError(null);
         try {
             const fromDb = await getNoteById(userId, id);
             // Already deleted (a tombstone still to sync): nothing to do.
-            if (fromDb?.deleted) return;
+            if (fromDb?.deleted) return true;
+            if (fromDb && onlyIf && !onlyIf(fromDb)) return false;
             const existing = fromDb || notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
             if (!existing) {
                 // If not in memory, try to delete from DB anyway (maybe it's hidden)
                 await deleteNoteLocal(userId, id);
-                return;
+                return true;
             }
 
             const marked: Note = {
@@ -1056,7 +1115,8 @@ export const useNotes = () => {
                 dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
                 updated_at: new Date().toISOString(),
             };
-            await moveToTrash(existing, () => storeNote(userId, marked));
+            await moveToTrash(existing, async () => { await storeNote(userId, marked); });
+            return true;
         } catch (err) {
             setError('Failed to delete note');
             console.error(err);
@@ -1066,10 +1126,12 @@ export const useNotes = () => {
         }
     };
 
-    const deleteNote = async (id: string) => {
-        if (!userId) return;
-        await noteWrites.enqueue(id, () => deleteNoteNow(id));
+    /** `onlyIf`: asked about the note as stored right now; false leaves it. Resolves to whether it is deleted. */
+    const deleteNote = async (id: string, onlyIf?: (stored: Note) => boolean): Promise<boolean> => {
+        if (!userId) return false;
+        const deleted = await noteWrites.enqueue(id, () => deleteNoteNow(id, onlyIf));
         await afterNoteWrite();
+        return deleted;
     };
 
     /** Every visible note, regardless of an active list search (which narrows `notes`). */
@@ -1144,7 +1206,9 @@ export const useNotes = () => {
         async (
             noteId: string,
             improvementId: string,
-            updates: { content?: string; title?: string; label?: string; optionId?: string; deleted?: boolean }
+            updates: { content?: string; title?: string; label?: string; optionId?: string; deleted?: boolean },
+            /** As in updateNote: the editor's own text of this version. */
+            open?: OpenText,
         ): Promise<NoteImprovement> => {
             if (!userId) throw new Error('No user');
 
@@ -1156,7 +1220,7 @@ export const useNotes = () => {
 
             // In the note's write queue, on the version as saved right now: the
             // list's copy may hold older text, and a rename or delete saves it all.
-            const { updated, versionTextChanged } = await noteWrites.enqueue(noteId, async () => {
+            const writeNow = async (attempt = 1): Promise<{ updated: NoteImprovement; versionTextChanged: boolean }> => {
                 const note = (await getNoteById(userId, noteId)) || notesRef.current.find(n => n.id === noteId);
 
                 if (!note) {
@@ -1182,16 +1246,17 @@ export const useNotes = () => {
                     newOptionId: updates.optionId
                 });
 
+                const text = open ? textToStore(open, improvement, updates) : updates;
                 let encryptedContent = improvement.encrypted_content;
                 let plainContent = improvement.content ?? '';
-                if (typeof updates.content === 'string') {
-                    encryptedContent = await encrypt(updates.content);
-                    plainContent = updates.content;
+                if (typeof text.content === 'string') {
+                    encryptedContent = await encrypt(text.content);
+                    plainContent = text.content;
                 }
 
                 let encryptedTitle = improvement.encrypted_title;
-                if (typeof updates.title === 'string') {
-                    encryptedTitle = await encrypt(updates.title);
+                if (typeof text.title === 'string') {
+                    encryptedTitle = await encrypt(text.title);
                 } else if (updates.title === null) {
                     // If it were nullable
                 }
@@ -1201,7 +1266,7 @@ export const useNotes = () => {
                     note_id: noteId, // Ensure parent ID is preserved
                     encrypted_content: encryptedContent,
                     encrypted_title: encryptedTitle,
-                    title: typeof updates.title === 'string' ? updates.title : improvement.title,
+                    title: typeof text.title === 'string' ? text.title : improvement.title,
                     content: plainContent,
                     label: sanitizeStepLabel(updates.label ?? improvement.label, updates.optionId ?? improvement.option_id),
                     option_id: updates.optionId ?? improvement.option_id,
@@ -1211,7 +1276,11 @@ export const useNotes = () => {
                     dirty: shouldSyncNote(note) && !note.pending_server_delete,
                 };
 
-                await storeImprovement(userId, updated);
+                if (!(await storeImprovement(userId, updated, improvement.updated_at ?? ''))) {
+                    if (attempt >= SAVE_ATTEMPTS) throw new LocalSaveError(new Error('The version keeps changing'));
+                    return writeNow(attempt + 1);
+                }
+                markStored(open, updates);
 
                 // Editing a version's text or title is a content edit; renaming its
                 // step label or deleting it is not.
@@ -1220,7 +1289,8 @@ export const useNotes = () => {
                     || (updated.title ?? '') !== (improvement.title ?? '')
                 );
                 return { updated, versionTextChanged };
-            });
+            };
+            const { updated, versionTextChanged } = await noteWrites.enqueue(noteId, () => writeNow());
             await touchNoteOfVersion(noteId, versionTextChanged);
 
             await refreshFromLocal();
@@ -1503,6 +1573,7 @@ export const useNotes = () => {
         createNote,
         updateNote,
         updateNoteWith,
+        withStoredNote,
         deleteNote,
         listTrash,
         restoreFromTrash,
