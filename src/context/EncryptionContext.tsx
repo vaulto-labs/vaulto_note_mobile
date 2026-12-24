@@ -35,7 +35,8 @@ import {
     finalizeResetArchiveAsLocal,
     promoteResetArchiveToSync,
     purgeSyncedNotesForUser,
-    purgeUnreadableLocalOnlyNotesForUser,
+    moveRecordingsToDeviceKey,
+    purgeUnreadableNotesForUser,
 } from '../services/DatabaseService';
 import { syncService } from '../services/SyncService';
 import { isSameKeyGeneration } from '../services/encryptionState';
@@ -207,6 +208,48 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         }
     }, []);
 
+    // Before the open master key is deleted: everything of the account on this
+    // phone moves to the device key. Throws (a message for the person) while
+    // something still needs the master key: then neither it nor its bundle may
+    // go, and the same call later continues where this one stopped. What the key
+    // cannot open (a damaged file) does not hold it back, unless the bundle
+    // stored here is for another key, which might.
+    const moveEverythingOffMasterKey = useCallback(async (
+        currentUserId: string,
+        { markDirty = false, recordingsOnly = false }: { markDirty?: boolean; recordingsOnly?: boolean } = {},
+    ): Promise<void> => {
+        try {
+            const { moved, unreadable } = recordingsOnly
+                ? await moveRecordingsToDeviceKey(currentUserId)
+                : await decryptAndRescueAllNotes(currentUserId, markDirty);
+            if (unreadable === 0) return;
+            const key = getMasterKey();
+            const storedBundle = await storage.getKeyBundle(currentUserId);
+            const bundleKeyId = storedBundle && isKeyBundle(storedBundle) ? storedBundle.key_id : null;
+            const keyIsTheBundles = !storedBundle
+                || (bundleKeyId ? !!key && keyIdFromMasterKey(key) === bundleKeyId : moved > 0);
+            if (!keyIsTheBundles) throw new Error(`${unreadable} items need another key`);
+            console.warn(`[Encryption] ${unreadable} damaged items cannot be opened with the key; going on without them.`);
+        } catch (error) {
+            console.warn('[Encryption] Not everything is off the master key yet; keeping it.', error);
+            throw encryptionError('encryption_rescue_incomplete', 'EncryptionRescueIncompleteError');
+        }
+    }, []);
+
+    // Another key is about to be stored in place of the one kept here (a new key
+    // generation, after its rescue at launch did not finish): what is still
+    // under the old one moves to the device key first, or the old key stays.
+    const rescueBeforeReplacingKey = useCallback(async (currentUserId: string, nextKey: Uint8Array): Promise<void> => {
+        try {
+            const stored = await storage.getStoredMasterKey(currentUserId, true);
+            if (!stored || stored === bytesToHex(nextKey)) return;
+            await decryptAndRescueAllNotes(currentUserId, false, hexToBytes(stored));
+        } catch (error) {
+            console.warn('[Encryption] The previous key is still needed; not replacing it yet.', error);
+            throw encryptionError('encryption_rescue_incomplete', 'EncryptionRescueIncompleteError');
+        }
+    }, []);
+
     const ensureEncryptionTransitionToken = useCallback(async (
         currentUserId: string,
         kind: 'enable' | 'disable',
@@ -259,7 +302,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             // the new account key is unlocked, normal sync encrypts only the
             // dirty set with that new key.
             setCryptoMode('local');
-            await decryptAndRescueAllNotes(currentUserId, false, true);
+            await moveEverythingOffMasterKey(currentUserId);
 
             clearMasterKey();
             await storage.removeStoredMasterKey(currentUserId);
@@ -273,7 +316,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         } finally {
             setDeletionGuard(false);
         }
-    }, [restoreMasterKey]);
+    }, [restoreMasterKey, moveEverythingOffMasterKey]);
 
     const publishE2EEBundle = useCallback(async (
         currentUserId: string,
@@ -307,7 +350,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         // local rows with the device key before forgetting it, then adopt the
         // winning bundle and require its passphrase.
         setCryptoMode('local');
-        await decryptAndRescueAllNotes(currentUserId, false, true);
+        await moveEverythingOffMasterKey(currentUserId);
         clearMasterKey();
         await storage.removeStoredMasterKey(currentUserId);
         await storage.removeKeyBundle(currentUserId);
@@ -337,7 +380,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         setRecoveryCode(null);
         setSyncUnlocked(false);
         setStatus('locked');
-    }, [clearEncryptionTransitionToken]);
+    }, [clearEncryptionTransitionToken, moveEverythingOffMasterKey]);
 
     const runDatabaseInit = useCallback(async (_currentUserId: string) => {
         try {
@@ -353,6 +396,27 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         });
     }, [runDatabaseInit]);
 
+    // The local half of a reset the person asked for: the synced copy goes, notes
+    // that never left this phone stay readable. With the key still here they are
+    // moved off it first; what only a lost key could open is deleted.
+    const purgeVaultCopy = useCallback(async (currentUserId: string): Promise<void> => {
+        const keyAvailable = hasMasterKey() || await restoreMasterKey(currentUserId);
+        setCryptoMode('local');
+        setMode('local');
+        await storage.setCryptoMode('local', currentUserId);
+
+        await purgeSyncedNotesForUser(currentUserId, { keyAvailable });
+        if (keyAvailable) {
+            try {
+                await decryptAndRescueAllNotes(currentUserId, false);
+            } catch (error) {
+                console.warn('[Encryption] Reset paused: kept notes are not off the old key yet.', error);
+                throw encryptionError('encryption_rescue_incomplete', 'EncryptionRescueIncompleteError');
+            }
+        }
+        await purgeUnreadableNotesForUser(currentUserId);
+    }, [restoreMasterKey]);
+
     const finalizeDestructiveResetLocally = useCallback(async (
         currentUserId: string,
         resetState: { key_epoch: number; vault_generation: number },
@@ -363,21 +427,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         setSyncEnabled(false);
         syncService.setSyncEnabled(false);
 
-        const oldKeyAvailable = hasMasterKey() || await restoreMasterKey(currentUserId);
-        setCryptoMode('local');
-        setMode('local');
-        await storage.setCryptoMode('local', currentUserId);
-
-        await purgeSyncedNotesForUser(currentUserId);
-        if (oldKeyAvailable && hasMasterKey()) {
-            // Only local-only rows remain. Move the readable ones from the old
-            // account master key to the device key before erasing that key.
-            await decryptAndRescueAllNotes(currentUserId, false, true);
-        } else {
-            // Device-key local-only notes survive. Master-key rows cannot be
-            // truthfully described as preserved after a forgotten-key reset.
-            await purgeUnreadableLocalOnlyNotesForUser(currentUserId);
-        }
+        await purgeVaultCopy(currentUserId);
 
         await storage.clearEncryptionMigrationState(currentUserId);
         await storage.setRemoteDisableRescuePending(currentUserId, false);
@@ -402,7 +452,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         setStatus('ready');
         await storage.clearDestructiveResetMarker(currentUserId);
         scheduleDatabaseInit(currentUserId);
-    }, [restoreMasterKey, scheduleDatabaseInit, clearEncryptionTransitionToken]);
+    }, [purgeVaultCopy, scheduleDatabaseInit, clearEncryptionTransitionToken]);
 
     const completeEncryptionMigration = useCallback(async (
         currentUserId: string,
@@ -927,7 +977,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                                 await storage.setCryptoMode('local', userId);
                                 // Mechanical re-wrap only. Preserve genuine dirty
                                 // and deleted flags until the rows are archived.
-                                await decryptAndRescueAllNotes(userId, false, true);
+                                await moveEverythingOffMasterKey(userId);
                                 archivedCount = await archiveSyncedNotesAfterReset(userId);
                                 await storage.setRemoteDisableRescuePending(userId, false);
 
@@ -1059,7 +1109,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                             // Re-wrap clean rows mechanically without converting
                             // them into semantic edits. Existing dirty rows remain
                             // dirty and will be reconciled normally.
-                            await decryptAndRescueAllNotes(userId, false, true);
+                            await moveEverythingOffMasterKey(userId);
                             if (storedResetRecoveryPending) {
                                 await archiveSyncedNotesAfterReset(userId);
                             }
@@ -1293,7 +1343,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 console.warn('[Encryption] Stored master key does not match the active server bundle; preserving local rows and locking.');
                 try {
                     setCryptoMode('local');
-                    await decryptAndRescueAllNotes(userId, false, true);
+                    // Only this old key goes (the bundle is the new one's): what it
+                    // cannot open does not need it.
+                    await decryptAndRescueAllNotes(userId, false);
                     await storage.removeStoredMasterKey(userId);
                 } catch (error) {
                     console.warn('[Encryption] Could not preserve every row from the mismatched key generation.', error);
@@ -1390,6 +1442,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         restoreMasterKey,
         readDeviceHeldKey,
         prepareForRemoteKeyGeneration,
+        moveEverythingOffMasterKey,
         scheduleDatabaseInit,
         completeEncryptionMigration,
         finalizeDestructiveResetLocally,
@@ -1684,6 +1737,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             const { bundle: newBundle, masterKey } = presetMasterKey
                 ? { bundle: await wrapMasterKey(presetMasterKey, normalizedSecret, mode, onKdf), masterKey: presetMasterKey }
                 : await createKeyBundle(normalizedSecret, mode, onKdf);
+            await rescueBeforeReplacingKey(userId, masterKey);
             setMasterKey(masterKey);  // Set in memory immediately
             reportProgress(80);
 
@@ -1717,7 +1771,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             // ALWAYS disable the guard after setup.
             setDeletionGuard(false);
         }
-    }, [isAuthenticated, isGuest, userId, resetRecoveryPending, scheduleDatabaseInit, persistMasterKey, completeEncryptionMigration]);
+    }, [isAuthenticated, isGuest, userId, resetRecoveryPending, scheduleDatabaseInit, persistMasterKey, rescueBeforeReplacingKey, completeEncryptionMigration]);
 
     // The master key is random; its 24-word form is the recovery key. The escrowed
     // bundle is wrapped with that same key, so typing it (or scanning its QR) on a
@@ -1760,6 +1814,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         if (bundle?.key_id && keyIdFromMasterKey(mk) !== bundle.key_id) {
             throw encryptionError('wrong_recovery_key', 'WrongRecoveryKeyError');
         }
+        await rescueBeforeReplacingKey(userId, mk);
         await storage.setRecoveryKeySaved(userId, true);
 
         // To protect the Master Key even when using a Recovery Code for entry,
@@ -1802,7 +1857,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 console.warn('[Encryption] Failed to refresh sync after recovery code setup:', error);
             }
         }
-    }, [isAuthenticated, isGuest, userId, bundle, persistMasterKey, scheduleDatabaseInit, completeEncryptionMigration]);
+    }, [isAuthenticated, isGuest, userId, bundle, persistMasterKey, rescueBeforeReplacingKey, scheduleDatabaseInit, completeEncryptionMigration]);
 
     const unlock = useCallback(async (secret: string, onProgress?: EncryptionProgressCallback) => {
         if (!secret.trim()) {
@@ -1831,6 +1886,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             throw error;
         }
 
+        if (userId) await rescueBeforeReplacingKey(userId, resolvedMasterKey);
         setMasterKey(resolvedMasterKey);
         setRecoveryCode(recoveryCodeFromMasterKey(resolvedMasterKey));
         setSyncUnlocked(true);
@@ -1849,7 +1905,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 setCryptoMode('local');
                 setMode('local');
                 await storage.setCryptoMode('local', userId);
-                await decryptAndRescueAllNotes(userId, false, true);
+                await moveEverythingOffMasterKey(userId);
                 await archiveSyncedNotesAfterReset(userId);
                 await storage.setRemoteDisableRescuePending(userId, false);
                 clearMasterKey();
@@ -1885,7 +1941,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 setCryptoMode('local');
                 setMode('local');
                 await storage.setCryptoMode('local', userId);
-                await decryptAndRescueAllNotes(userId, false, true);
+                await moveEverythingOffMasterKey(userId);
                 await storage.setRemoteDisableRescuePending(userId, false);
                 await clearEncryptionTransitionToken(userId);
                 clearMasterKey();
@@ -1949,6 +2005,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         userId,
         scheduleDatabaseInit,
         persistMasterKey,
+        moveEverythingOffMasterKey,
+        rescueBeforeReplacingKey,
         completeEncryptionMigration,
         clearEncryptionTransitionToken,
     ]);
@@ -2095,6 +2153,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         let keyDeleted = false;
         let serverDisabled = false;
         const deleteKeyMaterial = async (): Promise<void> => {
+            // Once more, right before the point of no return: whatever was still
+            // being saved under the key while the notes went up.
+            await moveEverythingOffMasterKey(userId);
             const deleteResult = await e2eeApi.deleteKeyBundle();
             if (deleteResult !== 'deleted') {
                 console.warn('[Encryption] Server could not confirm deletion of the encryption key:', deleteResult);
@@ -2133,7 +2194,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 setCryptoMode('local');
                 setMode('local');
                 await storage.setCryptoMode('local', userId);
-                await decryptAndRescueAllNotes(userId, false, true);
+                await moveEverythingOffMasterKey(userId);
                 await e2eeApi.validateDataMode('off', transitionToken);
                 await clearPendingDecryptSync(userId);
                 syncSucceeded = true;
@@ -2153,6 +2214,11 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 console.warn('[Encryption] Pre-reset pull failed — aborting reset to avoid data loss', err);
                 throw encryptionError('encryption_server_failed', 'EncryptionServerError');
             }
+
+            // The recordings first: they are what a full phone has no room for, and
+            // the account is still encrypted if this stops here. Either key reads
+            // them on this phone, so nothing changes for the notes meanwhile.
+            await moveEverythingOffMasterKey(userId, { recordingsOnly: true });
 
             // --- STEP 2: flip account encryption OFF (bumps key epoch). After
             // this the server rejects ciphertext writes and accepts plaintext.
@@ -2184,9 +2250,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             setCryptoMode('local');
             setMode('local');
             await storage.setCryptoMode('local', userId);
-            await decryptAndRescueAllNotes(userId);
+            await moveEverythingOffMasterKey(userId, { markDirty: true });
             await syncService.markAllLocalAudioForResync(userId);
-            console.log('[Encryption] decryptAndRescueAllNotes completed');
+            console.log('[Encryption] Everything on this phone is off the master key');
 
             await setPendingDecryptSync(userId);
             await syncService.resetSyncState(userId);
@@ -2243,6 +2309,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         isAuthenticated,
         isGuest,
         userId,
+        moveEverythingOffMasterKey,
         ensureEncryptionTransitionToken,
         clearEncryptionTransitionToken,
     ]);
@@ -2337,11 +2404,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 syncService.setSyncEnabled(false);
                 setDeletionGuard(true);
                 try {
-                    setCryptoMode('local');
-                    setMode('local');
-                    await storage.setCryptoMode('local', userId);
-                    await purgeSyncedNotesForUser(userId);
-                    await purgeUnreadableLocalOnlyNotesForUser(userId);
+                    await purgeVaultCopy(userId);
                     await storage.setRemoteDisableRescuePending(userId, false);
                     await storage.clearEncryptionMigrationState(userId);
                     await clearPendingDecryptSync(userId);
@@ -2434,6 +2497,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         isGuest,
         userId,
         finalizeDestructiveResetLocally,
+        purgeVaultCopy,
         clearEncryptionTransitionToken,
         scheduleDatabaseInit,
     ]);

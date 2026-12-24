@@ -10,7 +10,10 @@ import {
 } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
 import { NativeModules, Platform } from 'react-native';
-import { encrypt, decrypt, currentEncryptionKey, v3StoredAudioBytes, encryptAudioBase64ForSync, decryptAudioBase64FromSync, v3DecryptionKey } from '../crypto/encryption';
+import {
+    encrypt, decrypt, currentEncryptionKey, deviceEncryptionKey, encryptAudioBase64ForSync, decryptAudioBase64FromSync,
+    isMasterCiphertext, isV3Ciphertext, masterTextToDevice, UnreadableCiphertextError, v3DecryptionKey, v3StoredAudioBytes,
+} from '../crypto/encryption';
 import { getMasterKey } from '../crypto/e2ee';
 import { isUnsupportedAudioFile, keyHex, nativeAudioFiles, readPlainHead, readStoredHead, type AudioFileResult } from '../crypto/nativeAudioFile';
 import { audioExtension } from '../utils/audioFormat';
@@ -84,6 +87,8 @@ const backgroundRecording = (): boolean => backgroundRecordingPlan({ platform: P
 class AudioServiceClass {
     private recording: AudioRecorder | null = null;
     private playbackCopySequence = 0;
+    /** Recordings being stored right now (storedAudioSettled). */
+    private readonly savesInFlight = new Set<Promise<unknown>>();
     private recordingStartTime: number = 0;
     // Recording time without pauses, for the saved duration (the start time above
     // includes pauses). Meetings add their finished segments' lengths.
@@ -560,6 +565,19 @@ class AudioServiceClass {
         tempUri: string,
         shouldDeleteOriginal: boolean = true
     ): Promise<string> {
+        return this.tracked(this.storeAudioFile(tempUri, shouldDeleteOriginal));
+    }
+
+    private async tracked<T>(saving: Promise<T>): Promise<T> {
+        this.savesInFlight.add(saving);
+        try {
+            return await saving;
+        } finally {
+            this.savesInFlight.delete(saving);
+        }
+    }
+
+    private async storeAudioFile(tempUri: string, shouldDeleteOriginal: boolean): Promise<string> {
         if (Platform.OS === 'web') return tempUri;
         try {
             const audioDir = await this.ensureAudioDir();
@@ -717,6 +735,10 @@ class AudioServiceClass {
      * return its path. Used when notes are imported (and by sync without the native module).
      */
     async writeAudioBase64(plainBase64: string): Promise<string> {
+        return this.tracked(this.storeAudioBase64(plainBase64));
+    }
+
+    private async storeAudioBase64(plainBase64: string): Promise<string> {
         if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
         const filename = `audio_${Date.now()}.${audioExtension(plainBase64)}`;
         const audioDir = await this.ensureAudioDir();
@@ -821,6 +843,13 @@ class AudioServiceClass {
         downloadUri: string,
         scheme: 'none' | 'e2ee',
     ): Promise<{ filePath: string; sha256: string; size: number }> {
+        return this.tracked(this.storeDownload(downloadUri, scheme));
+    }
+
+    private async storeDownload(
+        downloadUri: string,
+        scheme: 'none' | 'e2ee',
+    ): Promise<{ filePath: string; sha256: string; size: number }> {
         if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
         const size = await this.getFileSize(downloadUri);
         const native = size > 0 ? await nativeAudioFiles() : null;
@@ -850,21 +879,80 @@ class AudioServiceClass {
         return { filePath: await this.writeAudioBase64(plainBase64), sha256, size: base64ByteLength(plainBase64) };
     }
 
-    async reencryptAudioFile(uri: string): Promise<void> {
-        if (Platform.OS === 'web') return;
-        const natively = await this.withStoredFile(uri, async (native, oldKey) => {
-            const { key, prefix } = await currentEncryptionKey();
-            return native.reencryptFile(uri, uri, keyHex(oldKey), keyHex(key), prefix);
-        });
-        if (natively) return;
-        const encryptedData = await FileSystem.readAsStringAsync(uri, {
-            encoding: 'utf8',
-        });
-        const decryptedData = await this.decryptAudioPayload(encryptedData);
-        const reencrypted = await this.encryptAudioPayload(decryptedData);
-        await FileSystem.writeAsStringAsync(uri, reencrypted, {
-            encoding: 'utf8',
-        });
+    /**
+     * Moves a stored recording from the account's master key to this phone's
+     * device key, in place (before the master key is deleted: DatabaseService
+     * decryptAndRescueAllNotes). The old file stays until the new one is whole
+     * on disk, so an interrupted run is simply repeated.
+     * 'kept': nothing to do (another key, or no recording inside); 'missing': no
+     * such file; 'unreadable': damaged, or not under this key, left as it is.
+     * Throws when trying again may help (no space, no memory).
+     */
+    async moveAudioFileToDeviceKey(uri: string, masterKey: Uint8Array): Promise<'moved' | 'kept' | 'missing' | 'unreadable'> {
+        if (Platform.OS === 'web') return 'kept';
+        const fileUri = AudioServiceClass.fileUri(uri);
+        const info = await FileSystem.getInfoAsync(fileUri);
+        if (!info.exists || info.isDirectory) return 'missing';
+        // Shorter than prefix + nonce: no ciphertext (reading the head of an empty file fails).
+        if (info.size < 30) return 'kept';
+        const head = await readStoredHead(fileUri);
+        if (!isMasterCiphertext(head)) return 'kept';
+
+        const native = isV3Ciphertext(head) ? await nativeAudioFiles() : null;
+        if (native) {
+            const { key, prefix } = await deviceEncryptionKey();
+            try {
+                await native.reencryptFile(fileUri, fileUri, keyHex(masterKey), keyHex(key), prefix);
+                return 'moved';
+            } catch (error) {
+                if ((error as { code?: string } | null)?.code === 'BAD_TAG') {
+                    // Unless another run has just moved it.
+                    return isMasterCiphertext(await readStoredHead(fileUri)) ? 'unreadable' : 'kept';
+                }
+                if (!isUnsupportedAudioFile(error)) {
+                    // Deleted meanwhile (its note was): nothing left to keep.
+                    if (!(await FileSystem.getInfoAsync(fileUri)).exists) return 'missing';
+                    throw error;
+                }
+                // Not what this app writes natively. Truncated or damaged if it is
+                // large: only a file JS can hold is given to the JS code below.
+                if (storedAudioBytes(info.size) > JS_AUDIO_MAX_BYTES) return 'unreadable';
+            }
+        }
+        checkAudioSize(storedAudioBytes(info.size), false);
+        let moved: string;
+        try {
+            moved = await masterTextToDevice(await FileSystem.readAsStringAsync(fileUri, { encoding: 'utf8' }), masterKey);
+        } catch (error) {
+            if (error instanceof UnreadableCiphertextError) return 'unreadable';
+            throw error;
+        }
+        const partUri = `${fileUri}.part`;
+        try {
+            await FileSystem.writeAsStringAsync(partUri, moved, { encoding: 'utf8' });
+            await FileSystem.moveAsync({ from: partUri, to: fileUri });
+        } catch (error) {
+            await FileSystem.deleteAsync(partUri, { idempotent: true }).catch(() => undefined);
+            throw error;
+        }
+        return 'moved';
+    }
+
+    /**
+     * Every recording file in permanent storage, whether or not a note names it
+     * (one just saved, one of a damaged queue). Not the files being written.
+     */
+    async listStoredAudioFiles(): Promise<string[]> {
+        if (Platform.OS === 'web') return [];
+        const audioDir = await this.getAudioDir();
+        if (!(await FileSystem.getInfoAsync(audioDir)).exists) return [];
+        const names = await FileSystem.readDirectoryAsync(audioDir);
+        return names.filter((name) => !/\.(part|downloading)$/.test(name)).map((name) => `${audioDir}${name}`);
+    }
+
+    /** Waits for recordings being stored right now: they may still use the key open when they began. */
+    async storedAudioSettled(): Promise<void> {
+        await Promise.allSettled([...this.savesInFlight]);
     }
 
     /**

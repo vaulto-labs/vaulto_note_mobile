@@ -77,7 +77,7 @@ function app() {
             getAllKeys: async () => [...values.keys()],
         },
         [path.join(root, 'src/utils/storage.ts')]: { storage, clearSyncLockBannerDismissed: async () => {} },
-        [path.join(root, 'src/services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, eraseLeftovers: async () => {} } },
+        [path.join(root, 'src/services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, eraseLeftovers: async () => {}, storedAudioSettled: async () => {}, listStoredAudioFiles: async () => [], moveAudioFileToDeviceKey: async () => 'missing' } },
         [path.join(root, 'src/services/SyncService.ts')]: { syncService: sync },
         [path.join(root, 'src/utils/deviceIdentity.ts')]: { getDeviceId: async () => 'test-device', getPlatformName: () => 'android' },
         [path.join(root, 'src/utils/authEvents.ts')]: { onUnauthorized: { subscribe: () => () => {} } },

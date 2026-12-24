@@ -231,6 +231,22 @@ test('re-encryption under a new key, in place, keeps the audio and its hash', { 
     assert.equal(jsLocalOpen(text, master), raw.toString('base64'));
 });
 
+test('re-encryption in place that fails leaves the file as it was', { skip: !javac }, () => {
+    setup();
+    const text = jsLocal(crypto.randomBytes(300_000), key);
+    const damaged = `${text.slice(0, -1)}${text.endsWith('0') ? '1' : '0'}`;
+    const files = [file(undefined, text), file(undefined, damaged)];
+    const results = runAll([
+        ['reencrypt', files[0], files[0], crypto.randomBytes(32).toString('hex'), master.toString('hex'), 'v3d.'],
+        ['reencrypt', files[1], files[1], key.toString('hex'), master.toString('hex'), 'v3d.'],
+    ]);
+    assert.deepEqual(results, [{ error: 'tag' }, { error: 'tag' }]);
+    [text, damaged].forEach((before, i) => {
+        assert.equal(fs.readFileSync(files[i], 'utf8'), before);
+        assert.ok(!fs.existsSync(`${files[i]}.part`));
+    });
+});
+
 test('a long file round-trips (the 29 MB WAV of the report, scaled down)', { skip: !javac }, () => {
     setup();
     const raw = crypto.randomBytes(6 * 1024 * 1024 + 7);

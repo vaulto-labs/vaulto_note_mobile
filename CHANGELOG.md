@@ -12,6 +12,9 @@
 - When the server is briefly unavailable, a recording gets one more quick cloud try before the phone's speech model takes over or it waits for a background retry. It is not charged twice.
 
 ### Fixed
+- Turning end-to-end encryption off, or moving to a new encryption key, no longer leaves recordings and the trash unreadable: everything on the phone is re-encrypted before the old key is deleted. If the phone runs out of space or the app is closed, the key stays and the next try goes on from there.
+- Turning end-to-end encryption off no longer brings back deleted versions, and notes kept only on this phone stay only there.
+- Resetting encryption without the old key keeps notes written on this phone that had not been synced yet.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
 - After the connection drops in the middle of a recording's transfer, audio sync goes on by itself; it used to wait until the app was restarted. A slow transfer that is still moving is not cut off.

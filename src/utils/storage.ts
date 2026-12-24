@@ -308,11 +308,13 @@ export const storage = {
             return null;
         }
     },
-    getStoredMasterKey: async (userId: string): Promise<string | null> => {
+    /** null also when it cannot be read; with throwOnError that is not taken for "no key". */
+    getStoredMasterKey: async (userId: string, throwOnError = false): Promise<string | null> => {
         if (!userId) return null;
         try {
             return await secureGet(`${MASTER_KEY_PREFIX}_${userId}`);
         } catch (e) {
+            if (throwOnError) throw e;
             console.error('Failed to get master key', e);
             return null;
         }

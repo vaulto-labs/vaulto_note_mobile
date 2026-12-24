@@ -1382,6 +1382,7 @@
     "encryptionSignIn": "Sign in to your account to use encrypted sync.",
     "encryptionAlreadyOn": "Encryption is already turned on for your account. Unlock it on this phone instead.",
     "encryptionBusy": "Encryption is already being changed on this phone. Wait for it to finish, then try again.",
+    "encryptionRescueIncomplete": "Not all notes and recordings on this phone could be re-encrypted, so your encryption key was kept and nothing is lost. Free up some storage space and try again: it will continue where it stopped.",
     "encryptionBusyElsewhere": "Encryption is being changed on another device. Wait for it to finish there, then try again.",
     "encryptionEnabledElsewhere": "Encryption was turned on for your account from another device at the same time. Unlock with the passphrase or recovery key set there.",
     "encryptionServer": "Could not finish the encryption change with the server. Check your connection and try again.",

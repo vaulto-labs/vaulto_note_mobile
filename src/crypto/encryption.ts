@@ -226,6 +226,44 @@ export async function encryptForDevice(plaintext: string): Promise<string> {
     return encryptWithKey(plaintext, await getOrCreateDeviceKey(), V3_DEVICE_PREFIX);
 }
 
+/** The device key and prefix, whatever the mode: encryptForDevice() for a stored file. */
+export async function deviceEncryptionKey(): Promise<{ key: Uint8Array; prefix: string }> {
+    return { key: await getOrCreateDeviceKey(), prefix: V3_DEVICE_PREFIX };
+}
+
+/** A ciphertext that is damaged or belongs to another key: trying again cannot help. */
+export class UnreadableCiphertextError extends Error {
+    constructor() {
+        super('Invalid ciphertext');
+        this.name = 'UnreadableCiphertextError';
+    }
+}
+
+const DAMAGED_CIPHERTEXT = /invalid ciphertext|invalid (?:ghash )?tag|less than tagLen|hex string expected|empty nonce|nonce must be|encrypted data must be/i;
+
+/**
+ * A text (or a stored file read whole) under the account's master key, encrypted
+ * anew with this phone's device key: what must happen to everything before that
+ * master key is deleted. The key is passed in, so neither the crypto mode nor
+ * the key open at the moment matters. UnreadableCiphertextError when this key
+ * will never open it; any other error is passing and may be tried again.
+ */
+export async function masterTextToDevice(ciphertext: string, masterKey: Uint8Array): Promise<string> {
+    const prefix = [V3_MASTER_PREFIX, V3_COMPAT_PREFIX, V2_MASTER_PREFIX, V2_COMPAT_PREFIX]
+        .find((candidate) => ciphertext.startsWith(candidate));
+    if (!prefix) throw new Error('Not a master key ciphertext');
+    let plaintext: string;
+    try {
+        plaintext = await decryptWithKey(ciphertext, masterKey, prefix);
+    } catch (error) {
+        if (DAMAGED_CIPHERTEXT.test(error instanceof Error ? error.message : String(error))) {
+            throw new UnreadableCiphertextError();
+        }
+        throw error;
+    }
+    return encryptForDevice(plaintext);
+}
+
 export async function encryptForSync(plaintext: string): Promise<string> {
     if (!plaintext) return '';
     if (cryptoMode === 'local') {

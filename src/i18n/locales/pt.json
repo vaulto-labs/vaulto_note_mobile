@@ -1380,6 +1380,7 @@
     "encryptionSignIn": "Entre na sua conta para usar a sincronização criptografada.",
     "encryptionAlreadyOn": "A criptografia já está ativada na sua conta. Desbloqueie-a neste telefone.",
     "encryptionBusy": "A criptografia já está sendo alterada neste telefone. Aguarde terminar e tente novamente.",
+    "encryptionRescueIncomplete": "Nem todas as notas e gravações deste telefone puderam ser criptografadas novamente, por isso sua chave foi mantida e nada foi perdido. Libere espaço e tente de novo: o processo continuará de onde parou.",
     "encryptionBusyElsewhere": "A criptografia está sendo alterada em outro dispositivo. Aguarde terminar lá e tente novamente.",
     "encryptionEnabledElsewhere": "A criptografia da sua conta foi ativada ao mesmo tempo em outro dispositivo. Desbloqueie com a frase-senha ou a chave de recuperação definida lá.",
     "encryptionServer": "Não foi possível concluir a mudança de criptografia no servidor. Verifique sua conexão e tente novamente.",

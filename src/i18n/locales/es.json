@@ -1380,6 +1380,7 @@
     "encryptionSignIn": "Inicia sesión en tu cuenta para usar la sincronización cifrada.",
     "encryptionAlreadyOn": "El cifrado ya está activado en tu cuenta. Desbloquéalo en este teléfono.",
     "encryptionBusy": "El cifrado ya se está cambiando en este teléfono. Espera a que termine e inténtalo de nuevo.",
+    "encryptionRescueIncomplete": "No se pudieron volver a cifrar todas las notas y grabaciones de este teléfono, así que tu clave de cifrado se ha conservado y no se ha perdido nada. Libera espacio e inténtalo de nuevo: continuará donde se detuvo.",
     "encryptionBusyElsewhere": "El cifrado se está cambiando en otro dispositivo. Espera a que termine allí e inténtalo de nuevo.",
     "encryptionEnabledElsewhere": "Al mismo tiempo se activó el cifrado de tu cuenta desde otro dispositivo. Desbloquéalo con la frase de contraseña o la clave de recuperación creadas allí.",
     "encryptionServer": "No se pudo completar el cambio de cifrado con el servidor. Revisa tu conexión e inténtalo de nuevo.",

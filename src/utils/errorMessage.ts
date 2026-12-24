@@ -191,6 +191,12 @@ const ENCRYPTION_FAILURES: { code: string; name: string; key: string; fallback: 
         fallback: 'Could not finish the encryption change with the server. Check your connection and try again.',
     },
     {
+        code: 'encryption_rescue_incomplete',
+        name: 'EncryptionRescueIncompleteError',
+        key: 'errors.encryptionRescueIncomplete',
+        fallback: 'Not all notes and recordings on this phone could be re-encrypted, so your encryption key was kept and nothing is lost. Free up some storage space and try again: it will continue where it stopped.',
+    },
+    {
         code: 'wrong_passphrase',
         name: 'WrongPassphraseError',
         key: 'errors.wrongPassphrase',

@@ -1372,6 +1372,7 @@
     "encryptionSignIn": "请登录你的账户以使用加密同步。",
     "encryptionAlreadyOn": "你的账户已开启加密。请改为在此手机上解锁。",
     "encryptionBusy": "此手机上的加密设置正在更改中。请等待完成后再试。",
+    "encryptionRescueIncomplete": "此手机上的部分笔记和录音未能重新加密，因此已保留您的加密密钥，没有任何内容丢失。请释放一些存储空间后重试，将从中断处继续。",
     "encryptionBusyElsewhere": "另一台设备正在更改加密设置。请等待那边完成后再试。",
     "encryptionEnabledElsewhere": "另一台设备同时为你的账户开启了加密。请使用在那台设备上设置的密码短语或恢复密钥解锁。",
     "encryptionServer": "无法在服务器上完成加密更改。请检查网络连接后重试。",

@@ -122,11 +122,14 @@ function app() {
         'react': hooks,
         'expo-crypto': { getRandomBytesAsync: async (n) => new Uint8Array(randomBytes(n)) },
         'expo-sqlite': { openDatabaseAsync: async () => sqlite },
+        '@react-native-async-storage/async-storage': {
+            getItem: async () => null, setItem: async () => {}, removeItem: async () => {}, getAllKeys: async () => [], multiSet: async () => {}, multiRemove: async () => {},
+        },
         [path.join(root, 'src/utils/storage.ts')]: {
             storage, setPendingDecryptSync: async () => {}, clearPendingDecryptSync: async () => {},
             clearSyncLockBannerDismissed: async () => {},
         },
-        [path.join(root, 'src/services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, eraseLeftovers: async () => {} } },
+        [path.join(root, 'src/services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, eraseLeftovers: async () => {}, storedAudioSettled: async () => {}, listStoredAudioFiles: async () => [], moveAudioFileToDeviceKey: async () => 'missing' } },
         [path.join(root, 'src/services/SyncService.ts')]: { syncService: sync },
         [path.join(root, 'src/services/keyBackup.ts')]: { backupKey: async () => null, removeKeyBackup: async () => {}, restoreKey: async () => null },
         [path.join(root, 'src/widgets/widgetBridge.ts')]: { clearWidgetSnapshots: async () => {} },

@@ -1,0 +1,731 @@
+// Host integration tests, NOT Android/UI tests. The production EncryptionContext,
+// SyncService, DatabaseService, AudioService and storage run against real SQLite,
+// real files and real crypto; only the gateway, React and native modules are
+// stand-ins. Each test takes the account's master key away (encryption turned off
+// here or elsewhere, a new key generation, a reset, a sign-out) and checks that
+// what was under it is still readable by a freshly started app without that key.
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { createRequire } = require('node:module');
+const { DatabaseSync } = require('node:sqlite');
+const ts = require('typescript');
+
+const root = path.resolve(__dirname, '..');
+const at = (file) => path.join(root, file);
+const USER = 'alice';
+const DOC = 'file:///data/files/';
+const AUDIO = `${DOC}audio/`;
+const compiled = new Map();
+if (!process.env.VERBOSE) for (const method of ['log', 'warn', 'error']) console[method] = () => {};
+
+const nodeGcm = (key, nonce, data) => {
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+    return Buffer.concat([cipher.update(data), cipher.final(), cipher.getAuthTag()]);
+};
+/** The text encrypt() writes, under any key and v3 prefix. */
+const seal = (text, key, prefix = 'v3m.') => {
+    const nonce = crypto.randomBytes(12);
+    return `${prefix}${nonce.toString('hex')}.${nodeGcm(key, nonce, Buffer.from(text)).toString('hex')}`;
+};
+
+/** What outlives the app process: database, files, key store, settings, and the server. */
+function phone() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keyremoval-'));
+    fs.mkdirSync(path.join(dir, 'data/files/audio'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'cache'), { recursive: true });
+    const real = (uri) => path.join(dir, decodeURIComponent(uri.replace(/^file:\/\//, '')));
+    return {
+        dir, real, database: new DatabaseSync(':memory:'), secrets: new Map(), values: new Map(),
+        server: gateway(), native: true,
+        hook: { sql: null, native: null, write: null },
+        nativeRuns: [],
+        close() { this.database.close(); fs.rmSync(dir, { recursive: true, force: true }); },
+    };
+}
+
+/** The gateway's sync and encryption rules this flow depends on. */
+function gateway() {
+    const s = {
+        notes: new Map(), improvements: new Map(), audio: new Map(), seq: 0, requests: [],
+        mode: 'e2ee', epoch: 1, generation: 1, transition: null, token: null, bundle: null, log: [],
+        state(token) {
+            return {
+                enc_mode: s.mode, key_epoch: s.epoch, vault_generation: s.generation,
+                transition_state: s.transition, transition_owned: !!s.transition && token === s.token,
+            };
+        },
+        sync(request) {
+            s.requests.push(request);
+            const out = { updated: [], conflicts: [], improvement_updates: [], improvement_conflicts: [] };
+            const apply = (store, change, echo, conflicts) => {
+                const before = store.get(change.id);
+                const texts = [change.content_ciphertext, change.title, change.encrypted_title].filter(Boolean);
+                if (!change.deleted && texts.some((text) => /^v[23]m?\./.test(text)) !== (s.mode === 'e2ee')) {
+                    conflicts.push({ id: change.id, note_id: change.note_id, error: s.mode === 'e2ee' ? 'encryption_required' : 'encryption_disabled', server_enc_mode: s.mode, server_key_epoch: s.epoch });
+                    return;
+                }
+                if (before && before.version !== change.base_version) {
+                    conflicts.push({ id: change.id, note_id: change.note_id, error: 'version_conflict', server_version: before.version });
+                    return;
+                }
+                const row = {
+                    ...before, ...change, version: (before?.version ?? 0) + 1, server_seq: ++s.seq, updated_at: change.client_updated_at,
+                    ...(change.deleted ? { content_ciphertext: '', title: null, encrypted_title: null } : {}),
+                };
+                store.set(change.id, row);
+                echo.push(row);
+            };
+            for (const change of request.changes) apply(s.notes, change, out.updated, out.conflicts);
+            for (const change of request.improvement_changes) apply(s.improvements, change, out.improvement_updates, out.improvement_conflicts);
+            const since = (store) => [...store.values()].filter((row) => row.server_seq > (request.since_seq ?? 0));
+            return {
+                ...out, server_changes: since(s.notes).map((n) => ({ ...n, audio_available: s.audio.has(n.id) })),
+                improvement_changes: since(s.improvements), next_cursor: s.seq, ...s.state(request.transition_token),
+            };
+        },
+        encryptedLeft: () => [...s.notes.values(), ...s.improvements.values()].filter((row) => !row.deleted
+            && [row.content_ciphertext, row.title, row.encrypted_title].some((text) => /^v[23]m?\./.test(text ?? ''))).map((row) => row.id),
+    };
+    return s;
+}
+
+/** One run of the app. A second one over the same phone is a restart: nothing in memory is left. */
+function launch(p, { user = USER, signedIn = true } = {}) {
+    const cache = new Map();
+    const { server, hook, real, database } = p;
+    let dead = false;
+    /** After kill() nothing of this run reaches the phone any more. */
+    const alive = async () => { if (dead) await new Promise(() => {}); };
+    const sql = async (kind, text, params = []) => {
+        await alive();
+        if (hook.sql) await hook.sql(text, params);
+        await alive();
+        const statement = database.prepare(text);
+        return kind === 'run' ? statement.run(...params) : kind === 'all' ? statement.all(...params) : statement.get(...params) ?? null;
+    };
+    const sqlite = {
+        runAsync: (t, q) => sql('run', t, q), getAllAsync: (t, q) => sql('all', t, q), getFirstAsync: (t, q) => sql('get', t, q),
+        withTransactionAsync: (task) => task(),
+    };
+    const enoent = (uri) => Object.assign(new Error(`ENOENT: ${uri}`), { code: 'ENOENT' });
+    const FileSystem = {
+        documentDirectory: DOC, cacheDirectory: 'file:///cache/',
+        getInfoAsync: async (uri) => {
+            await alive();
+            if (!fs.existsSync(real(uri))) return { exists: false, isDirectory: false };
+            const stat = fs.statSync(real(uri));
+            return { exists: true, isDirectory: stat.isDirectory(), size: stat.size, modificationTime: stat.mtimeMs / 1000, uri };
+        },
+        makeDirectoryAsync: async (uri) => { fs.mkdirSync(real(uri), { recursive: true }); },
+        readDirectoryAsync: async (uri) => fs.readdirSync(real(uri)),
+        readAsStringAsync: async (uri, { encoding = 'utf8', position = 0, length } = {}) => {
+            await alive();
+            if (!fs.existsSync(real(uri))) throw enoent(uri);
+            const data = fs.readFileSync(real(uri));
+            return (length === undefined ? data : data.subarray(position, position + length)).toString(encoding);
+        },
+        writeAsStringAsync: async (uri, text, { encoding = 'utf8' } = {}) => {
+            await alive();
+            if (hook.write) hook.write(uri, text);
+            fs.writeFileSync(real(uri), Buffer.from(text, encoding));
+        },
+        moveAsync: async ({ from, to }) => { await alive(); fs.renameSync(real(from), real(to)); },
+        deleteAsync: async (uri, { idempotent } = {}) => {
+            await alive();
+            if (!fs.existsSync(real(uri)) && !idempotent) throw enoent(uri);
+            fs.rmSync(real(uri), { force: true });
+        },
+        createUploadTask: (url, uri) => ({
+            uploadAsync: async () => { await alive(); server.audio.set(url, fs.readFileSync(real(uri))); return { status: 200 }; },
+            cancelAsync: async () => {},
+        }),
+    };
+    // AudioFileGcm.java's contract (its own bytes: tests/audioFileGcm.test.cjs).
+    const failure = (code, message) => Object.assign(new Error(message), { code });
+    const openFile = (src, keyHex) => {
+        if (!fs.existsSync(real(src))) throw failure('FAILED', 'ENOENT (No such file or directory)');
+        const match = /^v3[md]?\.([0-9a-f]{24})\.((?:[0-9a-f]{2}){16,})$/.exec(fs.readFileSync(real(src), 'utf8'));
+        if (!match) throw failure('UNSUPPORTED', 'not v3');
+        const data = Buffer.from(match[2], 'hex');
+        const decipher = crypto.createDecipheriv('aes-256-gcm', Buffer.from(keyHex, 'hex'), Buffer.from(match[1], 'hex'));
+        decipher.setAuthTag(data.subarray(-16));
+        try {
+            return Buffer.from(Buffer.concat([decipher.update(data.subarray(0, -16)), decipher.final()]).toString(), 'base64');
+        } catch { throw failure('BAD_TAG', 'Invalid ciphertext'); }
+    };
+    const writeFile = async (dst, data, raw, op) => {
+        fs.writeFileSync(`${real(dst)}.part`, String(data).slice(0, 40));
+        try {
+            if (hook.native) await hook.native(op, dst);
+            await alive();
+            fs.writeFileSync(`${real(dst)}.part`, data);
+            fs.renameSync(`${real(dst)}.part`, real(dst));
+        } catch (error) { fs.rmSync(`${real(dst)}.part`, { force: true }); throw error; }
+        if (!dst.includes('afc_check_')) p.nativeRuns.push(`${op} ${path.basename(dst)}`);
+        const base64 = raw.toString('base64');
+        return { sha256: crypto.createHash('sha256').update(base64).digest('hex'), size: raw.length, head: base64.slice(0, 64) };
+    };
+    const localText = (raw, keyHex, prefix) => seal(raw.toString('base64'), Buffer.from(keyHex, 'hex'), prefix);
+    const nativeAudio = {
+        encryptFile: async (src, dst, key, prefix) => { const raw = fs.readFileSync(real(src)); return writeFile(dst, localText(raw, key, prefix), raw, 'encrypt'); },
+        decryptFile: async (src, dst, key) => { const raw = openFile(src, key); return writeFile(dst, raw, raw, 'decrypt'); },
+        toUpload: async (src, dst, key, master) => {
+            const raw = openFile(src, key);
+            const nonce = crypto.randomBytes(12);
+            return writeFile(dst, master ? Buffer.concat([Buffer.from('VAE1'), nonce, nodeGcm(Buffer.from(master, 'hex'), nonce, raw)]) : raw, raw, 'upload');
+        },
+        fromDownload: async (src, dst, _master, key, prefix) => { const raw = fs.readFileSync(real(src)); return writeFile(dst, localText(raw, key, prefix), raw, 'download'); },
+        reencryptFile: async (src, dst, oldKey, newKey, prefix) => { const raw = openFile(src, oldKey); return writeFile(dst, localText(raw, newKey, prefix), raw, 'reencrypt'); },
+    };
+
+    // React with real state, callbacks and memos between renders; effects run in render(), when their deps changed.
+    const cells = [];
+    let cursor = 0;
+    let effects = [];
+    const changed = (before, deps) => !before || !deps || deps.some((dep, i) => !Object.is(dep, before[i]));
+    const cell = (init) => { const i = cursor++; if (!(i in cells)) cells[i] = init(); return i; };
+    const react = {
+        createContext: () => ({ Provider: 'Provider' }), createElement: (type, props) => ({ type, props }), useContext: () => ({}),
+        useState: (initial) => {
+            const i = cell(() => (typeof initial === 'function' ? initial() : initial));
+            return [cells[i], (next) => { cells[i] = typeof next === 'function' ? next(cells[i]) : next; }];
+        },
+        useRef: (current) => cells[cell(() => ({ current }))],
+        useEffect: (effect, deps) => {
+            const own = cells[cell(() => ({}))];
+            if (!own.ran || changed(own.deps, deps)) effects.push(() => { own.cleanup?.(); Object.assign(own, { ran: true, deps, cleanup: effect() }); });
+        },
+        useCallback: (fn, deps) => react.useMemo(() => fn, deps),
+        useMemo: (make, deps) => {
+            const own = cells[cell(() => ({}))];
+            if (changed(own.deps, deps)) Object.assign(own, { deps, value: make() });
+            return own.value;
+        },
+    };
+    react.default = react;
+    const overrides = {
+        'react-native': {
+            Platform: { OS: 'android' }, NativeModules: p.native ? { VaultoAudioFileCrypto: nativeAudio } : {}, PermissionsAndroid: {},
+            AppState: { addEventListener: () => ({ remove() {} }) }, InteractionManager: { runAfterInteractions: (fn) => fn() },
+        },
+        '@react-native-community/netinfo': { addEventListener: () => () => {}, fetch: async () => null },
+        react, 'expo-audio': {}, 'expo-file-system/legacy': FileSystem, 'expo-sqlite': { openDatabaseAsync: async () => sqlite },
+        'expo-crypto': {
+            getRandomBytesAsync: async (n) => new Uint8Array(crypto.randomBytes(n)), randomUUID: () => crypto.randomUUID(),
+            CryptoDigestAlgorithm: { SHA256: 'SHA256' },
+            digestStringAsync: async (_algorithm, text) => crypto.createHash('sha256').update(text).digest('hex'),
+        },
+        'expo-secure-store': {
+            getItemAsync: async (key) => p.secrets.get(key) ?? null,
+            setItemAsync: async (key, value) => { await alive(); p.secrets.set(key, value); },
+            deleteItemAsync: async (key) => { await alive(); p.secrets.delete(key); },
+        },
+        '@react-native-async-storage/async-storage': {
+            getItem: async (key) => p.values.get(key) ?? null,
+            setItem: async (key, value) => { await alive(); p.values.set(key, value); },
+            removeItem: async (key) => { await alive(); p.values.delete(key); },
+            getAllKeys: async () => [...p.values.keys()],
+            multiSet: async (pairs) => { await alive(); pairs.forEach(([key, value]) => p.values.set(key, value)); },
+            multiRemove: async (keys) => { await alive(); keys.forEach((key) => p.values.delete(key)); },
+        },
+        [at('src/hooks/useAuth.ts')]: { useAuth: () => ({ userId: user, isGuest: false, isAuthenticated: signedIn }) },
+        [at('src/api/notes.ts')]: { notesApi: { sync: async (request) => { await alive(); return server.sync(request); } } },
+        [at('src/api/audio.ts')]: {
+            audioApi: {
+                getUploadUrl: async (id) => ({ url: id, upload_id: id, headers: {}, max_size_bytes: 64 * 1024 * 1024, required_enc_scheme: server.mode === 'e2ee' ? 'e2ee' : 'none', key_epoch: server.epoch, vault_generation: server.generation }),
+                commit: async () => ({}),
+            },
+        },
+        [at('src/api/e2ee.ts')]: {
+            E2EEEnableConflictError: class extends Error {},
+            e2eeApi: {
+                fetchState: async (token) => { await alive(); return server.state(token); },
+                fetchKeyBundle: async () => server.bundle,
+                setConfig: async () => {},
+                disableAtSnapshot: async (_epoch, _seq, token) => {
+                    server.log.push('disable');
+                    if (server.mode === 'e2ee') Object.assign(server, { mode: 'off', epoch: server.epoch + 1, transition: 'disabling_e2ee', token });
+                    return server.state(token);
+                },
+                validateDataMode: async () => {
+                    if (server.encryptedLeft().length) throw new Error('data_mode_incomplete');
+                    Object.assign(server, { transition: null, token: null });
+                },
+                deleteKeyBundle: async () => { server.log.push('delete bundle'); server.bundle = null; return 'deleted'; },
+                resetSyncData: async () => {
+                    for (const row of [...server.notes.values(), ...server.improvements.values()]) Object.assign(row, { deleted: true, version: row.version + 1, server_seq: ++server.seq, content_ciphertext: '' });
+                    Object.assign(server, { mode: 'off', epoch: server.epoch + 1, generation: server.generation + 1, bundle: null });
+                    return server.state();
+                },
+            },
+        },
+        [at('src/api/auth.ts')]: { authApi: { anonymousAuth: async () => { throw new Error('offline'); }, getProfile: async () => { throw new Error('Network Error'); } } },
+        [at('src/api/tokenRefresh.ts')]: { freshAccessToken: async () => null },
+        [at('src/utils/deviceIdentity.ts')]: { getDeviceId: async () => 'phone', getPlatformName: () => 'android' },
+        [at('src/utils/authEvents.ts')]: { onUnauthorized: { subscribe: () => () => {} } },
+        [at('src/services/guestAttestation.ts')]: { warmUpGuestAttestation: () => {} },
+        [at('src/services/cloudAIConsent.ts')]: { prefetchCloudAIProvider: () => {} },
+        [at('src/widgets/widgetBridge.ts')]: { clearWidgetSnapshots: async () => {} },
+    };
+    function load(file) {
+        const resolved = path.resolve(root, file);
+        if (overrides[resolved]) return overrides[resolved];
+        if (cache.has(resolved)) return cache.get(resolved).exports;
+        const module = { exports: {} };
+        cache.set(resolved, module);
+        const localRequire = createRequire(resolved);
+        const requireApp = (request) => {
+            if (overrides[request]) return overrides[request];
+            if (request.startsWith('.')) {
+                const base = path.resolve(path.dirname(resolved), request);
+                for (const suffix of ['.ts', '.tsx']) if (overrides[base + suffix]) return overrides[base + suffix];
+                for (const suffix of ['.ts', '.tsx', '/index.ts']) if (fs.existsSync(base + suffix)) return load(base + suffix);
+            }
+            return localRequire(request);
+        };
+        if (!compiled.has(resolved)) {
+            compiled.set(resolved, ts.transpileModule(fs.readFileSync(resolved, 'utf8'), {
+                fileName: resolved,
+                compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
+            }).outputText);
+        }
+        vm.runInThisContext(`(function(require, module, exports) { ${compiled.get(resolved)}\n})`, { filename: resolved })(requireApp, module, module.exports);
+        return module.exports;
+    }
+    const { syncService } = load('src/services/SyncService.ts');
+    Object.assign(syncService, { currentUserId: user, isAuthenticated: signedIn, currentKeyEpoch: server.epoch, currentVaultGeneration: server.generation });
+    const app = {
+        load, syncService,
+        db: load('src/services/DatabaseService.ts'), crypto: load('src/crypto/encryption.ts'), e2ee: load('src/crypto/e2ee.ts'),
+        audio: load('src/services/AudioService.ts').AudioService, queue: load('src/services/pendingTranscriptions.ts'),
+        /** The context as the next render sees it. */
+        get encryption() {
+            cursor = 0;
+            effects = [];
+            return load('src/context/EncryptionContext.tsx').EncryptionProvider({ children: null }).props.value;
+        },
+        /** What the provider does when the app opens: load the encryption state. */
+        async open() {
+            const deadline = Date.now() + 60_000;
+            while (app.render().status === 'loading') {
+                if (Date.now() > deadline) throw new Error('the encryption state never loaded');
+                await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            return app.render();
+        },
+        /** One render with its effects, as after a state change. */
+        render() {
+            const value = app.encryption;
+            for (const effect of effects) effect();
+            return value;
+        },
+        /** Another provider rendered once, its useState values given in order. */
+        renderWith(states, render) {
+            const { useState, useRef } = react;
+            let i = 0;
+            Object.assign(react, { useState: (initial) => [i < states.length ? states[i++] : initial, () => {}], useRef: (current) => ({ current }) });
+            try { return render(); } finally { Object.assign(react, { useState, useRef }); }
+        },
+        async note(id) { return (await app.db.getNotesLocal(user)).find((note) => note.id === id); },
+        async played(uri) { return Buffer.from(await app.audio.readAudioBase64(uri), 'base64').toString(); },
+        /** The process dies: whatever is running never comes back. */
+        kill() { dead = true; syncService.syncEnabled = false; clearTimeout(syncService.syncTimeout); },
+    };
+    apps.push(app);
+    return app;
+}
+const apps = [];
+test.afterEach(() => { while (apps.length) apps.pop().kill(); });
+
+const secretOf = (p, part) => [...p.secrets.keys()].filter((key) => key.includes(part));
+const row = (p, sql, ...params) => p.database.prepare(sql).get(...params);
+const headOf = (p, uri) => fs.readFileSync(p.real(uri), 'utf8').slice(0, 4);
+
+/** An encrypted account opened on this phone, its key kept here. */
+async function encrypted(p, key = new Uint8Array(crypto.randomBytes(32)), options = {}) {
+    const a = launch(p, options);
+    const { storage } = a.load('src/utils/storage.ts');
+    const bundle = await a.e2ee.wrapMasterKey(key, a.e2ee.recoveryCodeFromMasterKey(key), 'recovery_code');
+    p.server.bundle = bundle;
+    await storage.setKeyBundle(USER, bundle);
+    await storage.setStoredMasterKey(USER, Buffer.from(key).toString('hex'));
+    await storage.setCryptoMode('e2ee', USER);
+    await storage.setSyncEnabled(true, USER);
+    await storage.setKeyEpoch(USER, p.server.epoch);
+    await storage.setVaultGeneration(USER, p.server.generation);
+    a.e2ee.setMasterKey(key);
+    a.crypto.setCryptoMode('e2ee');
+    a.syncService.syncEnabled = true;
+    a.key = key;
+    return a;
+}
+const record = async (p, a, sound) => {
+    // saveAudioFile names files by the millisecond.
+    await new Promise((resolve) => setTimeout(resolve, 3));
+    fs.mkdirSync(path.join(p.dir, 'cache/Audio'), { recursive: true });
+    fs.writeFileSync(path.join(p.dir, 'cache/Audio/rec.m4a'), sound);
+    return a.audio.saveAudioFile('file:///cache/Audio/rec.m4a');
+};
+/** One of everything the master key protects on a phone. */
+async function fill(p, a) {
+    const files = {};
+    for (const name of ['synced', 'local', 'extra', 'trashed', 'part', 'unnamed']) files[name] = await record(p, a, `sound of ${name}`);
+    for (const uri of Object.values(files)) assert.equal(headOf(p, uri), 'v3m.');
+    const now = new Date().toISOString();
+    await a.db.saveNoteLocal(USER, { id: 'n1', title: 'Synced', content: 'synced text', has_audio: true, audio_file_path: files.synced, synced: 0, dirty: true });
+    await a.db.saveImprovementLocal(USER, { id: 'v1', note_id: 'n1', encrypted_content: await a.crypto.encrypt('summary'), synced: 0, dirty: true });
+    await a.db.saveNoteLocal(USER, { id: 'l1', title: 'Local', content: 'never leaves this phone', storage_scope: 'local_only', has_audio: true, audio_file_path: files.local, synced: 0 });
+    await a.db.saveVoiceRecordingLocal(USER, { id: 'r1', note_id: 'l1', file_path: files.extra, duration: 2, transcription: 'said here', created_at: now });
+    await a.db.saveTrashEntry(USER, { id: 't1', title: 'Trashed', content: 'may come back', recordings: [{ file_path: files.trashed, duration: 1 }], deleted_at: now });
+    await a.queue.enqueuePendingTranscription(USER, { noteId: 'l1', recordingId: 'r1', variantId: 'original', segments: [files.part], segmentsEncrypted: true });
+    return files;
+}
+async function assertAllReadable(p, files) {
+    assert.deepEqual(secretOf(p, 'master_key'), [], 'the master key is gone');
+    assert.deepEqual(secretOf(p, 'key_bundle'), [], 'and its bundle');
+    const a = launch(p);
+    for (const [name, uri] of Object.entries(files)) assert.equal(await a.played(uri), `sound of ${name}`);
+    assert.equal((await a.note('n1')).content, 'synced text');
+    assert.equal((await a.note('n1')).improvements[0].content, 'summary');
+    const local = await a.note('l1');
+    assert.equal(local.content, 'never leaves this phone');
+    assert.equal(local.storage_scope, 'local_only');
+    assert.equal(local.voice_files[0].transcription, 'said here');
+    assert.deepEqual((await a.db.getTrashEntries(USER)).map((entry) => entry.content), ['may come back']);
+}
+const assertNothingLocalSent = (p) => {
+    const sent = JSON.stringify(p.server.requests);
+    for (const text of ['never leaves', 'said here', 'may come back', '"l1"', '"t1"']) assert.ok(!sent.includes(text), text);
+};
+const incomplete = { name: 'EncryptionRescueIncompleteError' };
+const noSpace = () => { throw Object.assign(new Error('write failed: ENOSPC (No space left on device)'), { code: 'FAILED' }); };
+
+test('turning encryption off keeps recordings, the trash and local notes readable', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const files = await fill(p, a);
+        const result = await a.encryption.resetEncryption();
+        assert.deepEqual(result, { purged: true, syncSucceeded: true });
+        assert.equal(p.server.notes.get('n1').content_ciphertext, 'synced text');
+        assert.equal(p.server.audio.get('n1').toString(), 'sound of synced');
+        assertNothingLocalSent(p);
+        a.kill();
+        await assertAllReadable(p, files);
+        assert.deepEqual(fs.readdirSync(p.real(AUDIO)).filter((name) => name.endsWith('.part')), []);
+    } finally { p.close(); }
+});
+
+test('no space for a recording: encryption stays on, the key stays, the next try goes on from there', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const files = await fill(p, a);
+        let done = 0;
+        p.hook.native = (op) => { if (op === 'reencrypt' && done++ === 2) noSpace(); };
+        await assert.rejects(a.encryption.resetEncryption(), incomplete);
+        assert.equal(p.server.mode, 'e2ee', 'nothing was changed on the server');
+        assert.deepEqual(p.server.log, []);
+        assert.equal(secretOf(p, 'master_key').length, 1);
+        assert.equal(secretOf(p, 'key_bundle').length, 1);
+        for (const [name, uri] of Object.entries(files)) assert.equal(await a.played(uri), `sound of ${name}`);
+        const message = a.load('src/utils/errorMessage.ts').getErrorMessage(new Error('encryption_rescue_incomplete'));
+        assert.match(message, /key was kept/);
+
+        p.hook.native = null;
+        const before = p.nativeRuns.filter((run) => run.startsWith('reencrypt'));
+        assert.equal(before.length, 2);
+        assert.equal((await a.encryption.resetEncryption()).purged, true);
+        const all = p.nativeRuns.filter((run) => run.startsWith('reencrypt'));
+        assert.equal(all.length, new Set(all).size, 'no recording was done twice');
+        a.kill();
+        await assertAllReadable(p, files);
+    } finally { p.close(); }
+});
+
+test('the app killed in the middle of turning encryption off finishes after a restart', async () => {
+    for (const stage of ['a recording', 'a note after the server switched', 'the trash']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            const files = await fill(p, a);
+            const died = new Promise((resolve) => {
+                const die = () => { a.kill(); resolve(); return new Promise(() => {}); };
+                let recordings = 0;
+                if (stage === 'a recording') p.hook.native = (op) => (op === 'reencrypt' && ++recordings === 3 ? die() : undefined);
+                else p.hook.sql = (sql) => ((stage === 'the trash' ? /^UPDATE trash SET payload/ : /^\s*UPDATE note_improvements SET encrypted_title/).test(sql) ? die() : undefined);
+            });
+            await Promise.race([died, a.encryption.resetEncryption().catch(() => {})]);
+            Object.assign(p.hook, { native: null, sql: null });
+            assert.equal(secretOf(p, 'master_key').length, 1, `${stage}: the key is still here`);
+
+            const b = launch(p);
+            await b.open();
+            for (let i = 0; i < 1500 && (secretOf(p, 'master_key').length || b.render().status !== 'uninitialized'); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+            assert.deepEqual(p.server.encryptedLeft(), [], stage);
+            assertNothingLocalSent(p);
+            b.kill();
+            await assertAllReadable(p, files);
+        } finally { p.close(); }
+    }
+});
+
+test('a full database after the server switched keeps the key until the rest is moved', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const files = await fill(p, a);
+        p.hook.sql = (sql) => { if (/^UPDATE trash SET payload/.test(sql)) throw new Error('database or disk is full'); };
+        await assert.rejects(a.encryption.resetEncryption(), incomplete);
+        assert.equal(p.server.mode, 'off');
+        assert.equal(secretOf(p, 'master_key').length, 1);
+        assert.ok(!p.server.log.includes('delete bundle'));
+        p.hook.sql = null;
+        assert.equal((await a.encryption.resetEncryption()).purged, true);
+        a.kill();
+        await assertAllReadable(p, files);
+    } finally { p.close(); }
+});
+
+test('missing and damaged recordings do not hold encryption on for ever', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const files = await fill(p, a);
+        fs.rmSync(p.real(files.extra));
+        const cut = fs.readFileSync(p.real(files.trashed), 'utf8').slice(0, 61);
+        fs.writeFileSync(p.real(files.trashed), cut);
+        const text = fs.readFileSync(p.real(files.part), 'utf8');
+        const flipped = text.slice(0, 60) + (text[60] === '0' ? '1' : '0') + text.slice(61);
+        fs.writeFileSync(p.real(files.part), flipped);
+        fs.writeFileSync(p.real(`${AUDIO}empty.m4a`), '');
+        p.database.prepare("UPDATE note_improvements SET encrypted_title = 'v3m.damaged' WHERE id = 'v1'").run();
+        assert.equal((await a.encryption.resetEncryption()).purged, true);
+        assert.equal(fs.readFileSync(p.real(files.trashed), 'utf8'), cut, 'left as it was');
+        assert.equal(fs.readFileSync(p.real(files.part), 'utf8'), flipped);
+        a.kill();
+        const { extra, trashed, part, ...whole } = files;
+        const b = launch(p);
+        for (const [name, uri] of Object.entries(whole)) assert.equal(await b.played(uri), `sound of ${name}`);
+    } finally { p.close(); }
+});
+
+test('recordings of the oldest format, and a phone without the native module', async () => {
+    const p = phone();
+    p.native = false;
+    try {
+        const a = await encrypted(p);
+        const files = await fill(p, a);
+        const { xchacha20poly1305 } = require('@noble/ciphers/chacha');
+        const nonce = new Uint8Array(crypto.randomBytes(24));
+        const sealed = xchacha20poly1305(a.key, nonce).encrypt(Buffer.from(Buffer.from('sound of local').toString('base64')));
+        fs.writeFileSync(p.real(files.local), `v2m.${Buffer.from(nonce).toString('hex')}.${Buffer.from(sealed).toString('hex')}`);
+        // Written aside first: a failed write leaves the old recording whole.
+        p.hook.write = (uri) => { if (uri.endsWith('.part')) { fs.writeFileSync(p.real(uri), 'half'); noSpace(); } };
+        await assert.rejects(a.encryption.resetEncryption(), incomplete);
+        for (const [name, uri] of Object.entries(files)) assert.equal(await a.played(uri), `sound of ${name}`);
+        p.hook.write = null;
+        assert.equal((await a.encryption.resetEncryption()).purged, true);
+        a.kill();
+        await assertAllReadable(p, files);
+    } finally { p.close(); }
+});
+
+test('encryption turned off on another device: the key goes only after everything here is moved', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const files = await fill(p, a);
+        await a.syncService.syncNowAndWait('manual', true);
+        await a.syncService.syncAudioNowAndWait();
+        a.kill();
+        for (const store of [p.server.notes, p.server.improvements]) {
+            for (const item of store.values()) Object.assign(item, { version: item.version + 1, server_seq: ++p.server.seq, content_ciphertext: item.id === 'n1' ? 'synced text' : 'summary', title: null });
+        }
+        Object.assign(p.server, { mode: 'off', epoch: 2, bundle: null });
+
+        p.hook.native = (op) => { if (op === 'reencrypt') noSpace(); };
+        const full = launch(p);
+        await full.open();
+        assert.equal(secretOf(p, 'master_key').length, 1, 'kept while something needs it');
+        assert.equal(secretOf(p, 'key_bundle').length, 1);
+        full.kill();
+        p.hook.native = null;
+
+        const b = launch(p);
+        assert.equal((await b.open()).status, 'ready');
+        assertNothingLocalSent(p);
+        b.kill();
+        await assertAllReadable(p, files);
+    } finally { p.close(); }
+});
+
+test('a new key generation: recordings of the old one stay readable, also when its rescue at launch failed', async () => {
+    for (const failAtLaunch of [false, true]) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            const files = await fill(p, a);
+            a.kill();
+            const nextKey = new Uint8Array(crypto.randomBytes(32));
+            p.server.bundle = await a.e2ee.wrapMasterKey(nextKey, a.e2ee.recoveryCodeFromMasterKey(nextKey), 'recovery_code');
+            p.server.epoch = 2;
+            if (failAtLaunch) p.hook.native = (op) => { if (op === 'reencrypt') noSpace(); };
+            const b = launch(p);
+            assert.equal((await b.open()).status, 'locked');
+            assert.equal(secretOf(p, 'master_key').length, failAtLaunch ? 1 : 0);
+            if (failAtLaunch) {
+                // The new key must not take the old one's place yet.
+                const old = p.secrets.get(secretOf(p, 'master_key')[0]);
+                await assert.rejects(b.encryption.setupWithRecoveryCode(b.e2ee.recoveryCodeFromMasterKey(nextKey)), incomplete);
+                await assert.rejects(b.encryption.unlock(b.e2ee.recoveryCodeFromMasterKey(nextKey)), incomplete);
+                assert.equal(p.secrets.get(secretOf(p, 'master_key')[0]), old);
+                p.hook.native = null;
+            }
+            await b.encryption.unlock(b.e2ee.recoveryCodeFromMasterKey(nextKey));
+            assert.equal(p.secrets.get(secretOf(p, 'master_key')[0]), Buffer.from(nextKey).toString('hex'));
+            for (const [name, uri] of Object.entries(files)) assert.equal(await b.played(uri), `sound of ${name}`);
+            assert.equal((await b.note('l1')).content, 'never leaves this phone');
+            assert.equal((await b.db.getTrashEntries(USER)).length, 1);
+        } finally { p.close(); }
+    }
+});
+
+test('a recording being saved or downloaded while the key goes is not left under it', async () => {
+    for (const kind of ['encrypt', 'download']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            let release;
+            const gate = new Promise((resolve) => { release = resolve; });
+            let started;
+            const storing = new Promise((resolve) => { started = resolve; });
+            await a.db.saveNoteLocal(USER, { id: 'n1', content: 'x', synced: 1 });
+            await record(p, a, 'warm-up: the self-check has run');
+            p.hook.native = (op) => { if (op === kind) { started(); return gate; } };
+            fs.writeFileSync(p.real('file:///cache/audiodl_n1.bin'), 'sound of late');
+            const stored = kind === 'encrypt' ? record(p, a, 'sound of late')
+                : a.audio.storeDownloadedAudio('file:///cache/audiodl_n1.bin', 'none').then((result) => result.filePath);
+            await storing;
+            a.crypto.setCryptoMode('local');
+            const rescue = a.db.decryptAndRescueAllNotes(USER, false);
+            setTimeout(release, 30);
+            await rescue;
+            assert.equal(headOf(p, await stored), 'v3d.', kind);
+        } finally { p.close(); }
+    }
+});
+
+test('an edit made while a note is being re-encrypted wins', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text', synced: 1, updated_at: '2026-01-01T00:00:00.000Z' });
+        a.crypto.setCryptoMode('local');
+        let edited = false;
+        p.hook.sql = async (sql) => {
+            if (edited || !/^\s*UPDATE notes SET encrypted_title/.test(sql)) return;
+            edited = true;
+            await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text + typed', synced: 0, dirty: true });
+        };
+        await a.db.decryptAndRescueAllNotes(USER, true);
+        assert.equal(edited, true);
+        assert.equal((await a.note('n1')).content, 'text + typed');
+    } finally { p.close(); }
+});
+
+test('deleted versions and local notes stay deleted, and the change still completes', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text', synced: 0, dirty: true });
+        const version = async (extra) => a.db.saveImprovementLocal(USER, { id: 'v1', note_id: 'n1', encrypted_content: await a.crypto.encrypt('deleted version'), ...extra });
+        await version({ synced: 0, dirty: true });
+        await a.syncService.syncNowAndWait('manual', true);
+        await version({ version: 1, deleted: true, synced: 0, dirty: true, updated_at: new Date().toISOString() });
+        await a.syncService.syncNowAndWait('manual', true);
+        assert.equal(await a.syncService.hasUnsyncedChanges(USER), false, 'a deletion the server took is not waiting');
+        // The same deleted version as an app without that knowledge left it, and deletions not sent yet.
+        await a.db.saveNoteLocal(USER, { id: 'l1', content: 'deleted local', storage_scope: 'local_only', deleted: true, synced: 0 });
+        await a.db.saveNoteLocal(USER, { id: 'n2', content: 'deleted here', deleted: true, synced: 0, dirty: true });
+        assert.deepEqual(await a.encryption.resetEncryption(), { purged: true, syncSucceeded: true });
+        assert.equal(row(p, "SELECT deleted FROM note_improvements WHERE id = 'v1'").deleted, 1);
+        const local = row(p, "SELECT deleted, encrypted_content FROM notes WHERE id = 'l1'");
+        assert.equal(local.deleted, 1);
+        assert.ok(local.encrypted_content.startsWith('v3d.'));
+        assert.equal(p.server.improvements.get('v1').deleted, true);
+        assert.equal(p.server.notes.get('n2')?.deleted ?? true, true);
+        const sent = JSON.stringify(p.server.requests);
+        for (const text of ['deleted version', 'deleted local', 'deleted here']) assert.ok(!sent.includes(text), text);
+        assert.equal((await a.note('n1')).improvements.length, 0);
+    } finally { p.close(); }
+});
+
+test('a reset without the key keeps notes written here that never reached the server', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const synced = await record(p, a, 'sound of synced');
+        await a.db.saveNoteLocal(USER, { id: 'old', content: 'on the server', has_audio: true, audio_file_path: synced, version: 3, synced: 1 });
+        await a.db.saveNoteLocal(USER, { id: 'oldlocal', content: 'only the lost key opens it', storage_scope: 'local_only', synced: 0 });
+        a.kill();
+        p.secrets.delete(secretOf(p, 'master_key')[0]);
+
+        const b = launch(p);
+        assert.equal((await b.open()).status, 'locked');
+        const mine = await record(p, b, 'sound of mine');
+        await b.db.saveNoteLocal(USER, { id: 'new', content: 'written while locked', has_audio: true, audio_file_path: mine, synced: 0, dirty: true, version: 0 });
+        await b.db.saveImprovementLocal(USER, { id: 'v', note_id: 'new', encrypted_content: await b.crypto.encrypt('its version'), synced: 0, dirty: true });
+        await b.db.saveNoteLocal(USER, { id: 'gone', content: 'deleted while locked', deleted: true, synced: 0, dirty: true, version: 0 });
+        p.server.requests.length = 0;
+        assert.equal((await b.encryption.forceResetEncryption()).purged, true);
+        assert.deepEqual(p.database.prepare('SELECT id FROM notes').all().map((n) => n.id), ['new']);
+        assert.ok(!fs.existsSync(p.real(synced)));
+        const kept = await b.note('new');
+        assert.equal(kept.content, 'written while locked');
+        assert.equal(kept.improvements[0].content, 'its version');
+        assert.equal(await b.played(mine), 'sound of mine');
+        assert.equal(b.syncService.syncEnabled, false, 'nothing goes up until the person turns sync on');
+        assert.deepEqual(p.server.requests, []);
+    } finally { p.close(); }
+});
+
+test('a reset with the key still here keeps unsent notes under it, or stops with the key kept', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const mine = await record(p, a, 'sound of mine');
+        await a.db.saveNoteLocal(USER, { id: 'old', content: 'on the server', version: 3, synced: 1 });
+        await a.db.saveNoteLocal(USER, { id: 'new', content: 'not sent yet', has_audio: true, audio_file_path: mine, synced: 0, dirty: true, version: 0 });
+        p.hook.native = (op) => { if (op === 'reencrypt') noSpace(); };
+        await assert.rejects(a.encryption.forceResetEncryption(), incomplete);
+        assert.equal(secretOf(p, 'master_key').length, 1);
+        a.kill();
+        p.hook.native = null;
+        const b = launch(p);
+        await b.open(); // the journaled reset finishes
+        assert.deepEqual(secretOf(p, 'master_key'), []);
+        assert.deepEqual(p.database.prepare('SELECT id FROM notes').all().map((n) => n.id), ['new']);
+        assert.equal((await b.note('new')).content, 'not sent yet');
+        assert.equal(await b.played(mine), 'sound of mine');
+    } finally { p.close(); }
+});
+
+test('signing out without deleting the notes does not delete the key that reads them', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        p.values.set('vaulto_user_id', USER);
+        await a.db.saveNoteLocal(USER, { id: 'n1', content: 'unsent', synced: 0, dirty: true });
+        const auth = a.load('src/context/AuthContext.tsx');
+        const session = ['token', 'refresh', USER, { id: USER, provider: 'google' }, false, false];
+        const provider = a.renderWith(session, () => auth.AuthProvider({ children: null }).props.value);
+        await provider.signOut({ wipeLocal: false });
+        assert.equal(secretOf(p, 'master_key').length, 1);
+    } finally { p.close(); }
+});

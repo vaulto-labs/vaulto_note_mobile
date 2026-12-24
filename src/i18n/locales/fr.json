@@ -1380,6 +1380,7 @@
     "encryptionSignIn": "Connectez-vous à votre compte pour utiliser la synchronisation chiffrée.",
     "encryptionAlreadyOn": "Le chiffrement est déjà activé pour votre compte. Déverrouillez-le plutôt sur ce téléphone.",
     "encryptionBusy": "Le chiffrement est déjà en cours de modification sur ce téléphone. Attendez la fin, puis réessayez.",
+    "encryptionRescueIncomplete": "Toutes les notes et tous les enregistrements de ce téléphone n’ont pas pu être rechiffrés : votre clé de chiffrement est donc conservée et rien n’est perdu. Libérez de l’espace et réessayez : l’opération reprendra là où elle s’est arrêtée.",
     "encryptionBusyElsewhere": "Le chiffrement est en cours de modification sur un autre appareil. Attendez la fin là-bas, puis réessayez.",
     "encryptionEnabledElsewhere": "Le chiffrement de votre compte a été activé au même moment depuis un autre appareil. Déverrouillez-le avec la phrase secrète ou la clé de récupération définie là-bas.",
     "encryptionServer": "Impossible de terminer la modification du chiffrement avec le serveur. Vérifiez votre connexion et réessayez.",

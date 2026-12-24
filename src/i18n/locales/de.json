@@ -1377,6 +1377,7 @@
     "encryptionSignIn": "Melde dich bei deinem Konto an, um die verschlüsselte Synchronisierung zu nutzen.",
     "encryptionAlreadyOn": "Die Verschlüsselung ist für dein Konto bereits eingeschaltet. Entsperre sie stattdessen auf diesem Telefon.",
     "encryptionBusy": "Die Verschlüsselung wird auf diesem Telefon bereits geändert. Warte, bis das fertig ist, und versuche es dann erneut.",
+    "encryptionRescueIncomplete": "Nicht alle Notizen und Aufnahmen auf diesem Telefon konnten neu verschlüsselt werden. Dein Schlüssel bleibt deshalb erhalten und nichts geht verloren. Gib etwas Speicherplatz frei und versuche es erneut: Es geht dort weiter, wo es aufgehört hat.",
     "encryptionBusyElsewhere": "Die Verschlüsselung wird gerade auf einem anderen Gerät geändert. Warte, bis es dort fertig ist, und versuche es dann erneut.",
     "encryptionEnabledElsewhere": "Die Verschlüsselung wurde gleichzeitig auf einem anderen Gerät für dein Konto eingeschaltet. Entsperre sie mit der Passphrase oder dem Wiederherstellungsschlüssel von dort.",
     "encryptionServer": "Die Änderung der Verschlüsselung konnte auf dem Server nicht abgeschlossen werden. Prüfe deine Verbindung und versuche es erneut.",
