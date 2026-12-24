@@ -1449,7 +1449,14 @@
     "vaultOriginal": "मूल",
     "vaultTranscript": "ट्रांसक्रिप्ट",
     "vaultVersions": "अन्य संस्करण",
-    "vaultRecordings": "रिकॉर्डिंग"
+    "vaultRecordings": "रिकॉर्डिंग",
+    "exportAudioSkippedCount": "निर्यात में शामिल न हुई रिकॉर्डिंग: {{count}}। वे इस डिवाइस पर Vaulto में बनी रहती हैं।",
+    "exportAudioSkippedNote": "“{{note}}”",
+    "exportAudioSkippedNoteCount": "“{{note}}” (रिकॉर्डिंग: {{count}})",
+    "exportAudioSkippedTooLarge": "इस डिवाइस पर निर्यात के लिए बहुत बड़ी",
+    "exportAudioSkippedTooLargeSize": "इस डिवाइस पर निर्यात के लिए बहुत बड़ी ({{size}})",
+    "exportAudioSkippedUnreadable": "पढ़ी नहीं जा सकी",
+    "exportAudioSkippedMore": "…और: {{count}}"
   },
   "notify": {
     "remindersChannel": "काम के रिमाइंडर",

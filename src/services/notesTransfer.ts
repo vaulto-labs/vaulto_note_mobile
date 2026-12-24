@@ -1,3 +1,4 @@
+import { NativeModules, Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
@@ -12,7 +13,13 @@ import { drawingHasContent, drawingSrcsIn, parseDrawingSrc, buildDrawingSvg, typ
 import { DEFAULT_PAPER } from '../drawing/paper';
 import { renderDrawingForExport } from '../drawing/DrawingCanvas';
 import { getVoiceRecordingsLocal } from './DatabaseService';
+import { exportShareDir, withExportTemp } from './exportTemp';
 import {
+    archiveEntriesProblem,
+    archiveFitsInJs,
+    recordingSkipReason,
+    type ArchiveEntry,
+    type SkippedRecording,
     audioEntryNames,
     audioFileBaseName,
     estimatedAudioBytes,
@@ -51,6 +58,8 @@ export interface ExportResult {
     audioFiles?: number;
     /** Drawings added to the ZIP as pictures. */
     drawings?: number;
+    /** Recordings asked for that could not be added: the user is told which. */
+    skippedAudio?: SkippedRecording[];
 }
 
 export interface ExportOptions {
@@ -229,6 +238,113 @@ export const planNotesExport = (notes: Note[], recordedNoteIds?: string[]): Expo
     });
 };
 
+type NativeZipWriter = { writeZip(dst: string, entries: ArchiveEntry[]): Promise<number> };
+
+/** ZipWriterModule (Android): the archive written from file to file. Missing on iOS and old dev builds. */
+const nativeZipWriter = (): NativeZipWriter | null => {
+    if (Platform.OS !== 'android') return null;
+    const candidate = NativeModules.VaultoZipWriter as Partial<NativeZipWriter> | undefined;
+    return candidate?.writeZip ? candidate as NativeZipWriter : null;
+};
+
+/** The share target reads a large archive for a while (an upload to Drive). */
+const shareCleanupDelay = (bytes: number): number => (bytes > 50 * 1024 * 1024 ? 10 * 60_000 : 60_000);
+
+/**
+ * The files of one export, written in one go at the end. With the native
+ * writer recordings are decrypted natively into the export's temp folder
+ * (app cache) and copied into the ZIP from there, so a recording of any size
+ * goes in without being in JS memory. Without it (iOS, old builds) the archive
+ * is built with JSZip, and only recordings small enough for JS memory go in.
+ * Every recording that cannot be added is noted in `skipped`.
+ */
+class ExportArchive {
+    readonly entries: ArchiveEntry[] = [];
+    readonly skipped: SkippedRecording[] = [];
+    private seq = 0;
+    private readonly native = nativeZipWriter();
+
+    constructor(private readonly tempDir: string) {}
+
+    text(path: string, data: string) {
+        this.entries.push({ path, kind: 'text', data });
+    }
+
+    picture(path: string, picture: { data: string; base64: boolean }) {
+        // PNG is already compressed.
+        if (picture.base64) this.entries.push({ path, kind: 'base64', data: picture.data, store: true });
+        else this.text(path, picture.data);
+    }
+
+    /**
+     * A recording decrypted for the archive: its format (for the entry's
+     * extension) and `add(entryPath)` to put it in. Null, noted in `skipped`
+     * under `note`, when it cannot be read.
+     */
+    async recording(path: string, note: string): Promise<{ ext: string; add: (entryPath: string) => void } | null> {
+        try {
+            if (this.native) {
+                const temp = `${this.tempDir}r${++this.seq}.audio`;
+                const natively = await AudioService.decryptAudioToFile(path, temp);
+                let ext: string;
+                if (natively) {
+                    ext = audioExtension(natively.head, path);
+                } else {
+                    // Native decryption unavailable: JS within its memory limit, then out of JS memory at once.
+                    const plain = await AudioService.readAudioBase64(path);
+                    ext = audioExtension(plain, path);
+                    await FileSystem.writeAsStringAsync(temp, plain, { encoding: FileSystem.EncodingType.Base64 });
+                }
+                return { ext, add: (entryPath) => { this.entries.push({ path: entryPath, kind: 'file', data: temp, store: true }); } };
+            }
+            const plain = await AudioService.readAudioBase64(path);
+            return {
+                ext: audioExtension(plain, path),
+                add: (entryPath) => { this.entries.push({ path: entryPath, kind: 'base64', data: plain, store: true }); },
+            };
+        } catch (error) {
+            console.warn('[NotesTransfer] Could not add a recording', error);
+            const reason = recordingSkipReason(error);
+            const bytes = (error as { sizeBytes?: unknown } | null)?.sizeBytes;
+            this.skipped.push({ note, reason, ...(reason === 'tooLarge' && typeof bytes === 'number' && bytes > 0 ? { bytes } : {}) });
+            return null;
+        }
+    }
+
+    /** Writes the ZIP into the app cache; returns its URI and size. Temp files may go after this. */
+    async write(fileName: string): Promise<{ uri: string; bytes: number }> {
+        const problem = archiveEntriesProblem(this.entries);
+        if (problem) throw new Error(problem);
+        const dir = exportShareDir();
+        if (!dir) throw new Error('Export cache unavailable');
+        await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => undefined);
+        const uri = `${dir}${encodeURIComponent(fileName)}`;
+        if (this.native) {
+            const bytes = await this.native.writeZip(uri, this.entries);
+            return { uri, bytes };
+        }
+        if (!archiveFitsInJs(this.entries)) throw new Error('Export archive needs the native writer');
+        const zip = new JSZip();
+        for (const entry of this.entries) {
+            if (entry.kind === 'text') zip.file(entry.path, entry.data);
+            else if (entry.kind === 'base64') zip.file(entry.path, entry.data, { base64: true, ...(entry.store ? { compression: 'STORE' as const } : {}) });
+        }
+        const base64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
+        await FileSystem.writeAsStringAsync(uri, base64, { encoding: FileSystem.EncodingType.Base64 });
+        return { uri, bytes: Math.floor((base64.length * 3) / 4) };
+    }
+}
+
+/** Hands the archive to the share sheet, then deletes it: plaintext notes never stay around. */
+const shareArchive = async ({ uri, bytes }: { uri: string; bytes: number }) => {
+    try {
+        await Sharing.shareAsync(uri, { mimeType: 'application/zip', dialogTitle: 'Vaulto', UTI: 'public.zip-archive' });
+    } finally {
+        const delay = shareCleanupDelay(bytes);
+        setTimeout(() => { void FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined); }, delay);
+    }
+};
+
 /**
  * All readable notes as Markdown files in one ZIP, handed to the share sheet
  * (Files, Drive, mail...). Each note uses its active version. Drawings go
@@ -236,86 +352,71 @@ export const planNotesExport = (notes: Note[], recordedNoteIds?: string[]): Expo
  * recordings/) only with includeAudio; the other versions stay in the app.
  */
 export const exportNotesAsZip = async (notes: Note[], options: ExportOptions = {}): Promise<ExportResult> => {
-    const zip = new JSZip();
-    const used = new Set<string>();
-    const usedAudio = new Set<string>();
-    const usedDrawings = new Set<string>();
-    let exported = 0;
-    let skippedProtected = 0;
-    let audioFiles = 0;
-    let drawings = 0;
-    for (const note of notes) {
-        if (note.deleted || note.pending_delete || note.locked) continue;
-        if (note.is_protected) {
-            skippedProtected += 1;
-            continue;
-        }
-        const { title, markdown, withAudio } = exportedText(note);
-        let stem = '';
-        let mdName: string | null = null;
-        if (title || markdown) {
-            mdName = safeFileName(title || markdown.split('\n')[0].replace(/^[#>*\-\s[\]x]+/, ''), used);
-            stem = mdName.replace(/\.md$/, '');
-            exported += 1;
-        }
-        // Drawings as pictures next to the text: "Sketch.md" and drawings/"Sketch.png".
-        const pictures = exportedDrawings(note).map(drawingPicture);
-        if (pictures.length > 0) {
-            const names = audioEntryNames(
-                stem || audioFileBaseName('', note.created_at, 'Vaulto drawing'),
-                pictures.map((picture) => picture.ext),
-                usedDrawings,
-            );
-            pictures.forEach((picture, index) => zip.file(
-                `drawings/${names[index]}`,
-                picture.data,
-                // PNG is already compressed.
-                picture.base64 ? { base64: true, compression: 'STORE' } : {},
-            ));
-            drawings += pictures.length;
-        }
-        // Recordings sit next to their note's text: "Call.md" and recordings/"Call.m4a";
-        // the text's audio cards link to them instead of this phone's paths.
-        const linked: Array<{ path: string; entry: string }> = [];
-        if (options.includeAudio) {
-            const present = await presentAudioFiles(await noteAudioPaths(note, options.userId));
-            const read: Array<{ path: string; plain: string }> = [];
-            for (const file of present) {
-                try {
-                    read.push({ path: file.path, plain: await AudioService.readAudioBase64(file.path) });
-                } catch (error) {
-                    console.warn('[NotesTransfer] Could not read a recording', error);
+    const built = await withExportTemp(async (tempDir) => {
+        const archive = new ExportArchive(tempDir);
+        const used = new Set<string>();
+        const usedAudio = new Set<string>();
+        const usedDrawings = new Set<string>();
+        let exported = 0;
+        let skippedProtected = 0;
+        let audioFiles = 0;
+        let drawings = 0;
+        for (const note of notes) {
+            if (note.deleted || note.pending_delete || note.locked) continue;
+            if (note.is_protected) {
+                skippedProtected += 1;
+                continue;
+            }
+            const { title, markdown, withAudio } = exportedText(note);
+            let stem = '';
+            let mdName: string | null = null;
+            if (title || markdown) {
+                mdName = safeFileName(title || markdown.split('\n')[0].replace(/^[#>*\-\s[\]x]+/, ''), used);
+                stem = mdName.replace(/\.md$/, '');
+                exported += 1;
+            }
+            // Drawings as pictures next to the text: "Sketch.md" and drawings/"Sketch.png".
+            const pictures = exportedDrawings(note).map(drawingPicture);
+            if (pictures.length > 0) {
+                const names = audioEntryNames(
+                    stem || audioFileBaseName('', note.created_at, 'Vaulto drawing'),
+                    pictures.map((picture) => picture.ext),
+                    usedDrawings,
+                );
+                pictures.forEach((picture, index) => archive.picture(`drawings/${names[index]}`, picture));
+                drawings += pictures.length;
+            }
+            // Recordings sit next to their note's text: "Call.md" and recordings/"Call.m4a";
+            // the text's audio cards link to them instead of this phone's paths.
+            const linked: Array<{ path: string; entry: string }> = [];
+            if (options.includeAudio) {
+                const present = await presentAudioFiles(await noteAudioPaths(note, options.userId));
+                const base = stem || audioFileBaseName('', note.created_at);
+                const read: Array<{ path: string; ext: string; add: (entryPath: string) => void }> = [];
+                for (const file of present) {
+                    const recording = await archive.recording(file.path, base);
+                    if (recording) read.push({ path: file.path, ...recording });
+                }
+                if (read.length > 0) {
+                    const names = audioEntryNames(base, read.map(({ ext }) => ext), usedAudio);
+                    read.forEach(({ path, add }, index) => {
+                        const entry = `recordings/${names[index]}`;
+                        add(entry);
+                        linked.push({ path, entry });
+                    });
+                    audioFiles += read.length;
                 }
             }
-            if (read.length > 0) {
-                const names = audioEntryNames(
-                    stem || audioFileBaseName('', note.created_at),
-                    read.map(({ plain }) => audioExtension(plain)),
-                    usedAudio,
-                );
-                read.forEach(({ path, plain }, index) => {
-                    const entry = `recordings/${names[index]}`;
-                    zip.file(entry, plain, { base64: true, compression: 'STORE' });
-                    linked.push({ path, entry });
-                });
-                audioFiles += read.length;
-            }
+            if (mdName) archive.text(mdName, noteToMarkdownFile(title, linked.length > 0 ? withAudio(linked) : markdown, note.created_at));
         }
-        if (mdName) zip.file(mdName, noteToMarkdownFile(title, linked.length > 0 ? withAudio(linked) : markdown, note.created_at));
-    }
-    if (exported === 0 && audioFiles === 0 && drawings === 0) return { exported, skippedProtected, audioFiles, drawings };
-
-    const base64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
-    const stamp = new Date().toISOString().slice(0, 10);
-    const uri = `${FileSystem.cacheDirectory}Vaulto-notes-${stamp}.zip`;
-    await FileSystem.writeAsStringAsync(uri, base64, { encoding: FileSystem.EncodingType.Base64 });
-    try {
-        await Sharing.shareAsync(uri, { mimeType: 'application/zip', dialogTitle: 'Vaulto', UTI: 'public.zip-archive' });
-    } finally {
-        // The share sheet has its own copy by now.
-        setTimeout(() => { void FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined); }, 60_000);
-    }
-    return { exported, skippedProtected, audioFiles, drawings };
+        const result: ExportResult = { exported, skippedProtected, audioFiles, drawings, skippedAudio: archive.skipped };
+        if (exported === 0 && audioFiles === 0 && drawings === 0) return { result, file: null };
+        const stamp = new Date().toISOString().slice(0, 10);
+        return { result, file: await archive.write(`Vaulto-notes-${stamp}.zip`) };
+    });
+    // The decrypted recordings are gone by now; the ZIP has its own copies.
+    if (built.file) await shareArchive(built.file);
+    return built.result;
 };
 
 export interface VaultExportOptions extends ExportOptions {
@@ -324,19 +425,6 @@ export interface VaultExportOptions extends ExportOptions {
     /** For section headings and version names in the user's language. */
     t: TFunction;
 }
-
-/** Writes the archive to the cache and hands it to the share sheet. */
-const shareZip = async (zip: JSZip, fileName: string) => {
-    const base64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
-    const uri = `${FileSystem.cacheDirectory}${encodeURIComponent(fileName)}`;
-    await FileSystem.writeAsStringAsync(uri, base64, { encoding: FileSystem.EncodingType.Base64 });
-    try {
-        await Sharing.shareAsync(uri, { mimeType: 'application/zip', dialogTitle: 'Vaulto', UTI: 'public.zip-archive' });
-    } finally {
-        // The share sheet has its own copy by now; plaintext notes never stay around.
-        setTimeout(() => { void FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined); }, 60_000);
-    }
-};
 
 /**
  * "Export for Obsidian": every readable note as its own Markdown file with
@@ -351,104 +439,106 @@ const shareZip = async (zip: JSZip, fileName: string) => {
 export const exportNotesAsVault = async (notes: Note[], options: VaultExportOptions): Promise<ExportResult> => {
     const { t } = options;
     const folder = vaultFolderName();
-    const zip = new JSZip();
-    const usedNotes = new Set<string>();
-    const usedAttachments = new Set<string>();
-    let exported = 0;
-    let skippedProtected = 0;
-    let audioFiles = 0;
-    let drawings = 0;
-    const audioAlt = t('data.vaultRecording', 'Recording');
-    const drawingAlt = t('data.vaultDrawing', 'Drawing');
-    for (const note of notes) {
-        if (note.deleted || note.pending_delete || note.locked) continue;
-        if (note.is_protected) {
-            skippedProtected += 1;
-            continue;
-        }
-        const title = stripStoredTitleMarkdown(note.title || '').trim();
-        const marked = markDrawingImages(exportedContent(note));
-        const draft = richContentToMarkdown(marked.html).trim();
-        const fileTitle = vaultNoteTitle(title, draft.replace(/!\[(?:audio|drawing|processing)\]\([^)]*\)/gi, ''));
-        // Attachments are named after the note: one safe path segment.
-        const stem = fileTitle ? vaultFileStem(fileTitle) : audioFileBaseName('', note.created_at, 'Vaulto note');
+    const built = await withExportTemp(async (tempDir) => {
+        const archive = new ExportArchive(tempDir);
+        const usedNotes = new Set<string>();
+        const usedAttachments = new Set<string>();
+        let exported = 0;
+        let skippedProtected = 0;
+        let audioFiles = 0;
+        let drawings = 0;
+        const audioAlt = t('data.vaultRecording', 'Recording');
+        const drawingAlt = t('data.vaultDrawing', 'Drawing');
+        for (const note of notes) {
+            if (note.deleted || note.pending_delete || note.locked) continue;
+            if (note.is_protected) {
+                skippedProtected += 1;
+                continue;
+            }
+            const title = stripStoredTitleMarkdown(note.title || '').trim();
+            const marked = markDrawingImages(exportedContent(note));
+            const draft = richContentToMarkdown(marked.html).trim();
+            const fileTitle = vaultNoteTitle(title, draft.replace(/!\[(?:audio|drawing|processing)\]\([^)]*\)/gi, ''));
+            // Attachments are named after the note: one safe path segment.
+            const stem = fileTitle ? vaultFileStem(fileTitle) : audioFileBaseName('', note.created_at, 'Vaulto note');
 
-        // Drawings: pictures next to the note, linked where each one was.
-        const drawingLinks = marked.srcs.map((src) => {
-            const doc = parseDrawingSrc(src);
-            if (!doc || !drawingHasContent(doc)) return null;
-            const picture = drawingPicture(doc);
-            const [name] = audioEntryNames(`${stem} - ${drawingAlt}`, [picture.ext], usedAttachments);
-            zip.file(`${folder}/${VAULT_ATTACHMENTS_DIR}/${name}`, picture.data, picture.base64 ? { base64: true, compression: 'STORE' } : {});
-            drawings += 1;
-            return `${VAULT_ATTACHMENTS_DIR}/${name}`;
-        });
+            // Drawings: pictures next to the note, linked where each one was.
+            const drawingLinks = marked.srcs.map((src) => {
+                const doc = parseDrawingSrc(src);
+                if (!doc || !drawingHasContent(doc)) return null;
+                const picture = drawingPicture(doc);
+                const [name] = audioEntryNames(`${stem} - ${drawingAlt}`, [picture.ext], usedAttachments);
+                archive.picture(`${folder}/${VAULT_ATTACHMENTS_DIR}/${name}`, picture);
+                drawings += 1;
+                return `${VAULT_ATTACHMENTS_DIR}/${name}`;
+            });
 
-        // Recordings: copied only when asked for; each linked once.
-        const audioMap = new Map<string, string>();
-        if (options.includeAudio) {
-            const present = await presentAudioFiles(await noteAudioPaths(note, options.userId));
-            for (const file of present) {
-                try {
-                    const plain = await AudioService.readAudioBase64(file.path);
-                    const [name] = audioEntryNames(stem, [audioExtension(plain, file.path)], usedAttachments);
-                    zip.file(`${folder}/${VAULT_ATTACHMENTS_DIR}/${name}`, plain, { base64: true, compression: 'STORE' });
+            // Recordings: copied only when asked for; each linked once.
+            const audioMap = new Map<string, string>();
+            if (options.includeAudio) {
+                const present = await presentAudioFiles(await noteAudioPaths(note, options.userId));
+                for (const file of present) {
+                    const recording = await archive.recording(file.path, stem);
+                    if (!recording) continue;
+                    const [name] = audioEntryNames(stem, [recording.ext], usedAttachments);
+                    recording.add(`${folder}/${VAULT_ATTACHMENTS_DIR}/${name}`);
                     audioMap.set(file.path, `${VAULT_ATTACHMENTS_DIR}/${name}`);
                     audioFiles += 1;
-                } catch (error) {
-                    console.warn('[NotesTransfer] Could not read a recording', error);
                 }
             }
-        }
-        const missing = {
-            audioMissingText: t('data.vaultRecordingNotIncluded', 'Recording (kept in Vaulto)'),
-            drawingMissingText: t('data.vaultDrawingNotIncluded', 'Drawing (kept in Vaulto)'),
-            audioAlt,
-            drawingAlt,
-        };
-        const { markdown: body, linkedAudio } = rewriteVaultLinks(draft, { ...missing, audio: audioMap, drawings: drawingLinks });
-        const linkedKeys = new Set(linkedAudio.map((path) => normalizeAudioFilePath(path)));
-        const recordings = Array.from(audioMap).filter(([path]) => !linkedKeys.has(normalizeAudioFilePath(path))).map(([, rel]) => rel);
+            const missing = {
+                audioMissingText: t('data.vaultRecordingNotIncluded', 'Recording (kept in Vaulto)'),
+                drawingMissingText: t('data.vaultDrawingNotIncluded', 'Drawing (kept in Vaulto)'),
+                audioAlt,
+                drawingAlt,
+            };
+            const { markdown: body, linkedAudio } = rewriteVaultLinks(draft, { ...missing, audio: audioMap, drawings: drawingLinks });
+            const linkedKeys = new Set(linkedAudio.map((path) => normalizeAudioFilePath(path)));
+            const recordings = Array.from(audioMap).filter(([path]) => !linkedKeys.has(normalizeAudioFilePath(path))).map(([, rel]) => rel);
 
-        let versions: VaultSection[] = [];
-        if (options.includeVersions) {
-            const live = (note.improvements || []).filter((version) => !version.deleted);
-            const active = live.find((version) => version.is_active);
-            const labels = buildVariantDisplayLabels(live, t, {}, (index) => `${t('edit.improvement', 'Version')} ${index + 1}`);
-            const sources: Array<{ heading: string; content: string }> = [
-                ...(active && note.content ? [{ heading: t('data.vaultOriginal', 'Original'), content: note.content }] : []),
-                ...live.filter((version) => version !== active).map((version) => ({ heading: labels[version.id] || '', content: version.content || '' })),
-            ];
-            versions = sources.map((source) => {
-                const html = markDrawingImages(source.content).html;
-                // Links into attachments are made once, for the shown text; versions only say what is missing.
-                const { markdown } = rewriteVaultLinks(richContentToMarkdown(html).trim(), { ...missing, audio: audioMap });
-                return { heading: source.heading, body: markdown };
-            }).filter((version) => version.body);
-        }
+            let versions: VaultSection[] = [];
+            if (options.includeVersions) {
+                const live = (note.improvements || []).filter((version) => !version.deleted);
+                const active = live.find((version) => version.is_active);
+                const labels = buildVariantDisplayLabels(live, t, {}, (index) => `${t('edit.improvement', 'Version')} ${index + 1}`);
+                const sources: Array<{ heading: string; content: string }> = [
+                    ...(active && note.content ? [{ heading: t('data.vaultOriginal', 'Original'), content: note.content }] : []),
+                    ...live.filter((version) => version !== active).map((version) => ({ heading: labels[version.id] || '', content: version.content || '' })),
+                ];
+                versions = sources.map((source) => {
+                    const html = markDrawingImages(source.content).html;
+                    // Links into attachments are made once, for the shown text; versions only say what is missing.
+                    const { markdown } = rewriteVaultLinks(richContentToMarkdown(html).trim(), { ...missing, audio: audioMap });
+                    return { heading: source.heading, body: markdown };
+                }).filter((version) => version.body);
+            }
 
-        const transcript = (note.transcription || '').trim();
-        if (!body && !recordings.length && !versions.length && !transcript && !drawingLinks.some(Boolean)) continue;
-        const name = vaultFileName(stem, usedNotes);
-        zip.file(`${folder}/${name}`, buildVaultNote({
-            id: note.id,
-            title: title || fileTitle,
-            created: note.created_at,
-            updated: note.content_updated_at || note.updated_at,
-            body,
-            transcript,
-            transcriptHeading: t('data.vaultTranscript', 'Transcript'),
-            versions,
-            versionsHeading: t('data.vaultVersions', 'Other versions'),
-            recordings,
-            recordingsHeading: t('data.vaultRecordings', 'Recordings'),
-            audioAlt,
-        }));
-        exported += 1;
-    }
-    if (exported === 0) return { exported, skippedProtected, audioFiles, drawings };
-    await shareZip(zip, `${folder}.zip`);
-    return { exported, skippedProtected, audioFiles, drawings };
+            const transcript = (note.transcription || '').trim();
+            if (!body && !recordings.length && !versions.length && !transcript && !drawingLinks.some(Boolean)) continue;
+            const name = vaultFileName(stem, usedNotes);
+            archive.text(`${folder}/${name}`, buildVaultNote({
+                id: note.id,
+                title: title || fileTitle,
+                created: note.created_at,
+                updated: note.content_updated_at || note.updated_at,
+                body,
+                transcript,
+                transcriptHeading: t('data.vaultTranscript', 'Transcript'),
+                versions,
+                versionsHeading: t('data.vaultVersions', 'Other versions'),
+                recordings,
+                recordingsHeading: t('data.vaultRecordings', 'Recordings'),
+                audioAlt,
+            }));
+            exported += 1;
+        }
+        const result: ExportResult = { exported, skippedProtected, audioFiles, drawings, skippedAudio: archive.skipped };
+        if (exported === 0) return { result, file: null };
+        return { result, file: await archive.write(`${folder}.zip`) };
+    });
+    // The decrypted recordings are gone by now; the ZIP has its own copies.
+    if (built.file) await shareArchive(built.file);
+    return built.result;
 };
 
 const parseEntry = (name: string, text: string): ImportedNote | null => {

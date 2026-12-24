@@ -9,6 +9,7 @@
 - With your own AI provider key, a refused transcription request (a wrong key, model or address) is not taken for unreadable audio: opening the note tries it again, and the message says to check the provider settings, with the provider's reason.
 - Exported notes no longer contain the phone's internal file paths of recordings: with recordings included, the text links to them inside the ZIP (recordings/…); otherwise the audio card is left out. Importing a ZIP (old or new) takes the text without audio cards.
 - Sharing a large audio file (for example a 30 MB WAV) no longer runs out of memory and crashes the app at every launch: recordings are encrypted, decrypted and synced from file to file instead of whole in memory.
+- Exports with recordings (the ZIP and Export for Obsidian) include long recordings again: they were silently left out above 12 MB. Recordings are decrypted and written into the ZIP from file to file, and if one still cannot be added, the export says which notes' recordings are missing and why.
 - After a fresh sign-in, the unlock result no longer reports fewer readable notes than the account has while the notes are still being downloaded.
 - A recording in "Text and audio" whose file was lost plays the note's re-downloaded audio again, and only when its length matches the note's.
 

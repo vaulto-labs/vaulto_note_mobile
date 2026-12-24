@@ -1449,7 +1449,14 @@
     "vaultOriginal": "Original",
     "vaultTranscript": "Transkript",
     "vaultVersions": "Weitere Versionen",
-    "vaultRecordings": "Aufnahmen"
+    "vaultRecordings": "Aufnahmen",
+    "exportAudioSkippedCount": "Nicht im Export enthaltene Aufnahmen: {{count}}. Sie bleiben in Vaulto auf diesem Gerät.",
+    "exportAudioSkippedNote": "„{{note}}“",
+    "exportAudioSkippedNoteCount": "„{{note}}“ (Aufnahmen: {{count}})",
+    "exportAudioSkippedTooLarge": "zu groß für den Export auf diesem Gerät",
+    "exportAudioSkippedTooLargeSize": "zu groß für den Export auf diesem Gerät ({{size}})",
+    "exportAudioSkippedUnreadable": "konnte nicht gelesen werden",
+    "exportAudioSkippedMore": "…und weitere: {{count}}"
   },
   "notify": {
     "remindersChannel": "Aufgaben-Erinnerungen",

@@ -390,3 +390,112 @@ export const formatApproxSize = (bytes: number): string => {
     if (mb < 1024) return `${Math.round(mb)} MB`;
     return `${(mb / 1024).toFixed(1)} GB`;
 };
+
+// ---------------------------------------------------------------------------
+// Export archive
+
+/**
+ * One file of an export ZIP, in the form the native writer takes
+ * (ZipWriterModule): text (deflated), base64 bytes, or a file in the app cache
+ * copied a piece at a time (a decrypted recording). `store`: already
+ * compressed (audio, PNG), written as is.
+ */
+export type ArchiveEntry =
+    | { path: string; kind: 'text'; data: string }
+    | { path: string; kind: 'base64'; data: string; store?: boolean }
+    | { path: string; kind: 'file'; data: string; store?: boolean };
+
+/**
+ * Why the archive cannot be written as planned, or null: a name an unzip tool
+ * would write outside its folder (as ZipWriter.checkPath refuses), or two
+ * names that are one file on Windows and macOS.
+ */
+export const archiveEntriesProblem = (entries: ArchiveEntry[]): string | null => {
+    const seen = new Set<string>();
+    for (const entry of entries) {
+        const path = entry.path || '';
+        if (!path || path.length > 1024 || path.startsWith('/') || path.endsWith('/') || /[\\\u0000]/.test(path) || /^[A-Za-z]:/.test(path)
+            || path.split('/').some((segment) => !segment || segment === '.' || segment === '..')) {
+            return `Bad entry name: ${path}`;
+        }
+        const key = path.toLowerCase();
+        if (seen.has(key)) return `Duplicate entry: ${path}`;
+        seen.add(key);
+    }
+    return null;
+};
+
+/** JSZip (the fallback without the native writer) holds every entry in memory: no file entries. */
+export const archiveFitsInJs = (entries: ArchiveEntry[]): boolean => entries.every((entry) => entry.kind !== 'file');
+
+export type RecordingSkipReason = 'tooLarge' | 'unreadable';
+
+/** A recording that could not be added to an export. */
+export interface SkippedRecording {
+    /** The note's name in the archive (or the recording's fallback name). */
+    note: string;
+    reason: RecordingSkipReason;
+    /** The audio's size when known (too large). */
+    bytes?: number;
+}
+
+/** AudioTooLargeError (utils/audioSizeLimit) without importing it: anything else is "unreadable". */
+export const recordingSkipReason = (error: unknown): RecordingSkipReason => {
+    const value = error as { code?: unknown; message?: unknown } | null | undefined;
+    return value && (value.code === 'audio_too_large' || value.message === 'audio_too_large') ? 'tooLarge' : 'unreadable';
+};
+
+export interface SkippedRecordingsNotice {
+    /** Recordings left out in all. */
+    count: number;
+    /** One line per note and reason, the first `maxListed` of them. */
+    listed: Array<{ note: string; reason: RecordingSkipReason; count: number; bytes: number }>;
+    /** Lines not listed. */
+    more: number;
+}
+
+/** What the user is told after an export that left recordings out; null when none was. */
+export const skippedRecordingsNotice = (skipped: SkippedRecording[] | undefined, maxListed = 5): SkippedRecordingsNotice | null => {
+    if (!skipped || skipped.length === 0) return null;
+    const lines: SkippedRecordingsNotice['listed'] = [];
+    const byKey = new Map<string, SkippedRecordingsNotice['listed'][number]>();
+    for (const item of skipped) {
+        const key = `${item.reason}\u0000${item.note}`;
+        const line = byKey.get(key);
+        if (line) {
+            line.count += 1;
+            line.bytes += item.bytes || 0;
+        } else {
+            const added = { note: item.note, reason: item.reason, count: 1, bytes: item.bytes || 0 };
+            byKey.set(key, added);
+            lines.push(added);
+        }
+    }
+    return { count: skipped.length, listed: lines.slice(0, maxListed), more: Math.max(0, lines.length - maxListed) };
+};
+
+type Translate = (key: string, fallback: string, values?: Record<string, unknown>) => string;
+
+/**
+ * The notice in words: "Recordings not included: 2. They stay in Vaulto. —
+ * “Lecture” (2 recordings, 340 MB): too large for this device", in the
+ * user's language through `t`.
+ */
+export const formatSkippedRecordings = (notice: SkippedRecordingsNotice, t: Translate): string => {
+    const lines = notice.listed.map((line) => {
+        const what = line.count > 1
+            ? t('data.exportAudioSkippedNoteCount', '“{{note}}” (recordings: {{count}})', { note: line.note, count: line.count })
+            : t('data.exportAudioSkippedNote', '“{{note}}”', { note: line.note });
+        const why = line.reason === 'tooLarge'
+            ? (line.bytes > 0
+                ? t('data.exportAudioSkippedTooLargeSize', 'too large to export on this device ({{size}})', { size: formatApproxSize(line.bytes) })
+                : t('data.exportAudioSkippedTooLarge', 'too large to export on this device'))
+            : t('data.exportAudioSkippedUnreadable', 'could not be read');
+        return `• ${what}: ${why}`;
+    });
+    if (notice.more > 0) lines.push(t('data.exportAudioSkippedMore', '…and more: {{count}}', { count: notice.more }));
+    return [
+        t('data.exportAudioSkippedCount', 'Recordings not included in the export: {{count}}. They stay in Vaulto on this device.', { count: notice.count }),
+        ...lines,
+    ].join('\n');
+};

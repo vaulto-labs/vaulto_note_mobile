@@ -1443,7 +1443,14 @@
     "vaultOriginal": "オリジナル",
     "vaultTranscript": "文字起こし",
     "vaultVersions": "その他のバージョン",
-    "vaultRecordings": "録音"
+    "vaultRecordings": "録音",
+    "exportAudioSkippedCount": "エクスポートに含まれなかった録音：{{count}}。このデバイスの Vaulto に残っています。",
+    "exportAudioSkippedNote": "「{{note}}」",
+    "exportAudioSkippedNoteCount": "「{{note}}」（録音：{{count}}）",
+    "exportAudioSkippedTooLarge": "大きすぎてこのデバイスではエクスポートできません",
+    "exportAudioSkippedTooLargeSize": "大きすぎてこのデバイスではエクスポートできません（{{size}}）",
+    "exportAudioSkippedUnreadable": "読み取れませんでした",
+    "exportAudioSkippedMore": "…ほか：{{count}}"
   },
   "notify": {
     "remindersChannel": "タスクのリマインダー",

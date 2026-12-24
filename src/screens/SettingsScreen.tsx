@@ -85,7 +85,7 @@ import { isWeeklyDigestEnabled, setWeeklyDigestEnabled } from '../services/notif
 import { disableDailyNudge, enableDailyNudge, formatClockTime, getDailyNudgeSettings, pickDailyNudgeTime, setDayRecapEnabled, type DailyNudgeSettings } from '../services/dailyNudges';
 import { NUDGE_EVENING, type ClockTime } from '../utils/dailyNudges';
 import { exportNotesAsVault, exportNotesAsZip, pickNotesToImport, planNotesAudio, planNotesExport } from '../services/notesTransfer';
-import { exportChoice, formatApproxSize } from '../utils/noteTransferFormat';
+import { exportChoice, formatApproxSize, formatSkippedRecordings, skippedRecordingsNotice } from '../utils/noteTransferFormat';
 import { appAlert } from '../components/AppAlert';
 
 const formatSubscriptionDate = (isoDate: string | null) => {
@@ -411,13 +411,24 @@ export const SettingsScreen = () => {
         }
     };
 
+    /**
+     * After an export: what it could not include (recordings that could not be
+     * read on this device), so a ZIP kept as a backup is never silently short.
+     */
+    const reportExportResult = (title: string, result: { skippedAudio?: Parameters<typeof skippedRecordingsNotice>[0] }, nothing: boolean) => {
+        const notice = skippedRecordingsNotice(result.skippedAudio);
+        const lines = [
+            ...(nothing ? [t('data.exportNothing', 'There are no notes to export.')] : []),
+            ...(notice ? [formatSkippedRecordings(notice, (key, fallback, values) => t(key, fallback, values) as string)] : []),
+        ];
+        if (lines.length > 0) appAlert(title, lines.join('\n\n'));
+    };
+
     const runExport = async (includeAudio = false) => {
         setTransferBusy('export');
         try {
             const result = await exportNotesAsZip(getAllNotes(), { includeAudio, userId: userId ?? user?.id ?? null });
-            if (result.exported === 0 && !result.audioFiles && !result.drawings) {
-                appAlert(t('data.exportTitle', 'Export notes'), t('data.exportNothing', 'There are no notes to export.'));
-            }
+            reportExportResult(t('data.exportTitle', 'Export notes'), result, result.exported === 0 && !result.audioFiles && !result.drawings);
         } catch (error) {
             appAlert(t('data.exportTitle', 'Export notes'), getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
         } finally {
@@ -502,7 +513,7 @@ export const SettingsScreen = () => {
         setTransferBusy('vault');
         try {
             const result = await exportNotesAsVault(getAllNotes(), { includeAudio, includeVersions, userId: userId ?? user?.id ?? null, t });
-            if (result.exported === 0) appAlert(title, t('data.exportNothing', 'There are no notes to export.'));
+            reportExportResult(title, result, result.exported === 0);
         } catch (error) {
             appAlert(title, getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
         } finally {

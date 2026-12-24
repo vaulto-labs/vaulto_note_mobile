@@ -20,6 +20,7 @@ import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/reco
 import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
 import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordingMode, noteRecordingPart } from './recordingJournal';
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
+import { clearExportTemp, exportShareDir, isExportRunning } from './exportTemp';
 
 export const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000; // 5 minutes in milliseconds
 
@@ -674,6 +675,22 @@ class AudioServiceClass {
     }
 
     /**
+     * A stored recording decrypted natively into `dstUri` (an export's temp
+     * file in the app cache), a piece at a time: no size limit, nothing in JS
+     * memory. Returns the format head (base64 of the first bytes, for
+     * utils/audioFormat), or null when the native module is missing or does not
+     * read this file: the caller then uses readAudioBase64 within its limit.
+     */
+    async decryptAudioToFile(uri: string, dstUri: string): Promise<{ head: string; size: number } | null> {
+        if (Platform.OS === 'web') return null;
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        return this.withStoredFile(sourceUri, async (native, key) => {
+            const result = await native.decryptFile(sourceUri, dstUri, keyHex(key));
+            return { head: result.head, size: result.size };
+        });
+    }
+
+    /**
      * Persist plaintext audio (base64) as a new encrypted local audio file and
      * return its path. Used when notes are imported (and by sync without the native module).
      */
@@ -826,7 +843,7 @@ class AudioServiceClass {
         const now = Date.now();
         let removed = 0;
         const recovery = await loadRecoveryState();
-        const sweep = async (dir: string, match: (name: string) => boolean, recorderOutput = false) => {
+        const sweep = async (dir: string, match: (name: string) => boolean, recorderOutput = false, maxAge = maxAgeMs) => {
             const info = await FileSystem.getInfoAsync(dir).catch(() => null);
             if (!info?.exists) return;
             const names = await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[]);
@@ -837,7 +854,7 @@ class AudioServiceClass {
                 const modified = stat && stat.exists && 'modificationTime' in stat ? (stat.modificationTime || 0) * 1000 : 0;
                 const stale = recorderOutput
                     ? shouldSweepRecorderOutput({ name, modifiedMs: modified }, recovery.handled[name] !== undefined, now)
-                    : !!modified && now - modified > maxAgeMs;
+                    : !!modified && now - modified > maxAge;
                 if (stale) {
                     await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
                     removed += 1;
@@ -849,6 +866,13 @@ class AudioServiceClass {
         await sweep(`${cache}shared/`, () => true);
         // Decrypted copies handed to the share sheet (notesTransfer.shareNoteAudio).
         await sweep(`${cache}audio-share/`, () => true);
+        // A notes export killed half-way: its decrypted recordings go at once,
+        // the ZIPs it handed to the share sheet once the receiving app has long read them.
+        if (!isExportRunning()) {
+            await clearExportTemp();
+            const shareDir = exportShareDir();
+            if (shareDir) await sweep(shareDir, () => true, false, Math.min(maxAgeMs, 60 * 60 * 1000));
+        }
         await sweep(cache, (name) => /^(meeting_|diag_|preview_|embed_).*\.(m4a|wav|mp3|aac|ogg|flac|webm|amr)$/i.test(name));
         return removed;
     }

@@ -184,3 +184,97 @@ test('import takes text only: audio cards of old (device path) and new (archive 
     assert.deepStrictEqual(f.parseTextNote('# Memo\n\n![audio](/data/x.m4a)\n', 'Memo.md'), { title: 'Memo', content: '' });
     assert.strictEqual(f.parseTextNote('![audio](/data/x.m4a)\n', 'x.txt'), null);
 });
+
+test('archive entries: unsafe and duplicate names are refused before anything is written', () => {
+    const ok = [
+        { path: 'Call.md', kind: 'text', data: 'x' },
+        { path: 'recordings/Call.m4a', kind: 'file', data: '/cache/export-tmp/r1.audio', store: true },
+        { path: 'Vaulto notes 2026-12-24/attachments/Sketch - Drawing.png', kind: 'base64', data: 'AA==', store: true },
+    ];
+    assert.strictEqual(f.archiveEntriesProblem(ok), null);
+    for (const bad of ['../evil.md', '/abs.md', 'a/../b.md', 'a//b.md', 'dir/', 'C:/x.md', 'a\\b.md', './a.md', '']) {
+        assert.ok(f.archiveEntriesProblem([{ path: bad, kind: 'text', data: '' }]), bad);
+    }
+    assert.match(f.archiveEntriesProblem([...ok, { path: 'RECORDINGS/call.M4A', kind: 'text', data: '' }]), /Duplicate/);
+});
+
+test('archive entries: JSZip takes the export only without file entries', () => {
+    assert.strictEqual(f.archiveFitsInJs([{ path: 'a.md', kind: 'text', data: '' }, { path: 'b.png', kind: 'base64', data: '' }]), true);
+    assert.strictEqual(f.archiveFitsInJs([{ path: 'a.m4a', kind: 'file', data: '/x' }]), false);
+});
+
+test('a recording left out is "too large" only for AudioTooLargeError', () => {
+    assert.strictEqual(f.recordingSkipReason({ code: 'audio_too_large', sizeBytes: 5 }), 'tooLarge');
+    assert.strictEqual(f.recordingSkipReason(new Error('audio_too_large')), 'tooLarge');
+    assert.strictEqual(f.recordingSkipReason(Object.assign(new Error('Invalid ciphertext'), { code: 'BAD_TAG' })), 'unreadable');
+    assert.strictEqual(f.recordingSkipReason(null), 'unreadable');
+});
+
+test('skipped recordings: none -> no notice; grouped per note and reason; long lists cut', () => {
+    assert.strictEqual(f.skippedRecordingsNotice(undefined), null);
+    assert.strictEqual(f.skippedRecordingsNotice([]), null);
+    const mb = 1024 * 1024;
+    const notice = f.skippedRecordingsNotice([
+        { note: 'Lecture', reason: 'tooLarge', bytes: 200 * mb },
+        { note: 'Lecture', reason: 'tooLarge', bytes: 140 * mb },
+        { note: 'Call', reason: 'unreadable' },
+        { note: 'Lecture', reason: 'unreadable' },
+    ]);
+    assert.deepStrictEqual(notice, {
+        count: 4,
+        listed: [
+            { note: 'Lecture', reason: 'tooLarge', count: 2, bytes: 340 * mb },
+            { note: 'Call', reason: 'unreadable', count: 1, bytes: 0 },
+            { note: 'Lecture', reason: 'unreadable', count: 1, bytes: 0 },
+        ],
+        more: 0,
+    });
+    const many = f.skippedRecordingsNotice(Array.from({ length: 8 }, (_, i) => ({ note: `N${i}`, reason: 'unreadable' })), 5);
+    assert.strictEqual(many.count, 8);
+    assert.strictEqual(many.listed.length, 5);
+    assert.strictEqual(many.more, 3);
+});
+
+test('skipped recordings in words: count first, then each note and why', () => {
+    const t = (key, fallback, values = {}) => fallback.replace(/\{\{(\w+)\}\}/g, (_m, name) => String(values[name]));
+    const mb = 1024 * 1024;
+    const text = f.formatSkippedRecordings(f.skippedRecordingsNotice([
+        { note: 'Lecture', reason: 'tooLarge', bytes: 200 * mb },
+        { note: 'Lecture', reason: 'tooLarge', bytes: 140 * mb },
+        { note: 'Call', reason: 'unreadable' },
+        { note: 'Big', reason: 'tooLarge' },
+        { note: 'X', reason: 'unreadable' },
+    ], 3), t);
+    assert.strictEqual(text, [
+        'Recordings not included in the export: 5. They stay in Vaulto on this device.',
+        '• “Lecture” (recordings: 2): too large to export on this device (340 MB)',
+        '• “Call”: could not be read',
+        '• “Big”: too large to export on this device',
+        '…and more: 1',
+    ].join('\n'));
+});
+
+test('every locale has the skipped-recordings notice with its placeholders', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const dir = path.join(__dirname, '..', 'src', 'i18n', 'locales');
+    const keys = {
+        exportAudioSkippedCount: ['count'],
+        exportAudioSkippedNote: ['note'],
+        exportAudioSkippedNoteCount: ['note', 'count'],
+        exportAudioSkippedTooLarge: [],
+        exportAudioSkippedTooLargeSize: ['size'],
+        exportAudioSkippedUnreadable: [],
+        exportAudioSkippedMore: ['count'],
+    };
+    const locales = fs.readdirSync(dir).filter((name) => name.endsWith('.json'));
+    assert.strictEqual(locales.length, 10);
+    for (const name of locales) {
+        const data = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')).data;
+        for (const [key, vars] of Object.entries(keys)) {
+            assert.strictEqual(typeof data[key], 'string', `${name} ${key}`);
+            const found = (data[key].match(/\{\{(\w+)\}\}/g) || []).map((m) => m.slice(2, -2)).sort();
+            assert.deepStrictEqual(found, [...vars].sort(), `${name} ${key}`);
+        }
+    }
+});

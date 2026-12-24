@@ -1482,7 +1482,14 @@
     "vaultOriginal": "Оригинал",
     "vaultTranscript": "Расшифровка",
     "vaultVersions": "Другие версии",
-    "vaultRecordings": "Записи"
+    "vaultRecordings": "Записи",
+    "exportAudioSkippedCount": "Записи, не попавшие в экспорт: {{count}}. Они остаются в Vaulto на этом устройстве.",
+    "exportAudioSkippedNote": "«{{note}}»",
+    "exportAudioSkippedNoteCount": "«{{note}}» (записей: {{count}})",
+    "exportAudioSkippedTooLarge": "слишком большая для экспорта на этом устройстве",
+    "exportAudioSkippedTooLargeSize": "слишком большая для экспорта на этом устройстве ({{size}})",
+    "exportAudioSkippedUnreadable": "не удалось прочитать",
+    "exportAudioSkippedMore": "…и ещё: {{count}}"
   },
   "notify": {
     "remindersChannel": "Напоминания о задачах",

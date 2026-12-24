@@ -1473,7 +1473,14 @@
     "vaultOriginal": "الأصل",
     "vaultTranscript": "النص المفرغ",
     "vaultVersions": "نسخ أخرى",
-    "vaultRecordings": "التسجيلات"
+    "vaultRecordings": "التسجيلات",
+    "exportAudioSkippedCount": "تسجيلات لم تُضمَّن في التصدير: {{count}}. تبقى في Vaulto على هذا الجهاز.",
+    "exportAudioSkippedNote": "«{{note}}»",
+    "exportAudioSkippedNoteCount": "«{{note}}» (التسجيلات: {{count}})",
+    "exportAudioSkippedTooLarge": "أكبر من أن يُصدَّر على هذا الجهاز",
+    "exportAudioSkippedTooLargeSize": "أكبر من أن يُصدَّر على هذا الجهاز ({{size}})",
+    "exportAudioSkippedUnreadable": "تعذّرت قراءته",
+    "exportAudioSkippedMore": "…والمزيد: {{count}}"
   },
   "notify": {
     "remindersChannel": "تذكيرات المهام",
