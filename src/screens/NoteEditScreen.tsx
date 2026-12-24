@@ -101,7 +101,7 @@ import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLoc
 import { hasSharedAudioKeepAlive, holdTranscriptionKeepAlive, releaseSharedAudioKeepAlive, shouldKeepAliveForRecording } from '../services/transcriptionForeground';
 import { watchTranscriptionForResume } from '../services/transcriptionResume';
 import { getCryptoMode } from '../crypto/encryption';
-import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, getNoteById, noteHasVoiceRecordings } from '../services/DatabaseService';
+import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
 import { shareNoteAudio } from '../services/notesTransfer';
 import { pickNoteAudioFiles } from '../utils/noteTransferFormat';
 import { pickPlayableRecording } from '../utils/playableRecording';
@@ -4062,14 +4062,17 @@ export const NoteEditScreen = () => {
         // and the database while that list is still loading (a note just opened, or
         // reopened after the app was killed): a voice note without text yet must
         // never be saved as "no audio", nor deleted as an empty note.
-        let hasAudio = voiceRecordingsRef.current.length > 0;
-        if (!hasAudio && noteId && userId) hasAudio = await noteHasVoiceRecordings(userId, noteId);
-        // Audio synced from another phone has no recording row here: saving
-        // has_audio=false for it made the server delete it everywhere.
-        if (!hasAudio && noteId) {
-            const stored = notesRef.current.find((n) => n.id === noteId);
-            hasAudio = !!stored?.has_audio && !!((stored.audio_file_path || '').trim() || stored.audio_remote);
-        }
+        let hasRecordings = voiceRecordingsRef.current.length > 0;
+        if (!hasRecordings && noteId && userId) hasRecordings = await noteHasVoiceRecordings(userId, noteId);
+        // Audio synced from another phone has no recording row here, only the
+        // stored note's own mark (set even before the audio itself arrives).
+        // The save never says "no audio": has_audio=false makes the server delete
+        // the audio on every device, and only deleting a recording may ask for
+        // that. Without rows the mark is left out and updateNote keeps the stored one.
+        const savedAudioMark = hasRecordings ? { has_audio: true } : {};
+        const hasAudio = hasRecordings || (!!noteId && !!userId && (
+            await getNoteAudioMark(userId, noteId) ?? !!getAllNotes().find((n) => n.id === noteId)?.has_audio
+        ));
         const hasImprovements = noteImprovements.length > 0;
         const isContentEmpty = !currentTitle.trim() && !hasMeaningfulRichContent(currentContent);
 
@@ -4128,7 +4131,7 @@ export const NoteEditScreen = () => {
                 await updateNote(noteId, {
                     title: currentTitle,
                     content: currentContent,
-                    has_audio: hasAudio, // Explicitly sync has_audio state
+                    ...savedAudioMark,
                     storage_scope: storageScope,
                     is_protected: isProtectedRef.current,
                     privacy,
@@ -4173,7 +4176,7 @@ export const NoteEditScreen = () => {
                             await updateNote(newNoteId, {
                                 title: snapshot.title,
                                 content: snapshot.content,
-                                has_audio: hasAudio,
+                                ...savedAudioMark,
                                 storage_scope: storageScope,
                                 is_protected: isProtectedRef.current,
                                 privacy,
@@ -4205,7 +4208,7 @@ export const NoteEditScreen = () => {
                 setIsSaving(false);
             }
         }
-    }, [bindCreatedDraftToRoute, createNote, deleteNote, flushVisualEditorContent, handleCreatedNoteAutoScale, noteImprovements.length, privacy, saveImprovementDraft, storageScope, syncTrackedProcessingToNote, updateNote, updateRouteParamsIfCurrent, userId]);
+    }, [bindCreatedDraftToRoute, createNote, deleteNote, flushVisualEditorContent, getAllNotes, handleCreatedNoteAutoScale, noteImprovements.length, privacy, saveImprovementDraft, storageScope, syncTrackedProcessingToNote, updateNote, updateRouteParamsIfCurrent, userId]);
 
     // App going to the background with the drawing canvas open: Android may end
     // the app, so the drawing goes into the note and is saved right away. The

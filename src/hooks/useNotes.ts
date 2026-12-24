@@ -16,6 +16,7 @@ import {
     deleteVoiceRecordingLocal,
     saveVoiceRecordingLocal,
     noteHasVoiceRecordings,
+    getNoteAudioMark,
     sanitizeLocalImprovementLabels,
     repairUnlinkedNoteAudio,
     saveTrashEntry,
@@ -752,6 +753,10 @@ export const useNotes = () => {
             }
             if (updates.has_audio !== undefined) {
                 hasAudio = updates.has_audio;
+            } else if (updates.audio === undefined && !base) {
+                // The copy in memory may predate a sync that brought the audio, or
+                // the deletion of the last recording: the stored mark decides.
+                hasAudio = await getNoteAudioMark(userId, id) ?? hasAudio;
             }
 
             if (typeof updates.encrypted_transcription === 'string') {
