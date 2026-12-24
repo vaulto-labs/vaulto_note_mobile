@@ -75,7 +75,7 @@ import {
     rebasedClientTimestamp,
     shouldPauseForEncryptionState,
 } from './encryptionState';
-import { isOwnSentText, parseSentTexts, withSentTexts } from './sentTexts';
+import { isOwnSentText, parseSentTexts, withSentTexts, type SentTexts } from './sentTexts';
 import { isNetworkError } from '../utils/errorMessage';
 import { breathe } from '../utils/eventLoopBreath';
 import { conflictCopyTitle, parseServerTime } from '../utils/conflictCopy';
@@ -1052,7 +1052,7 @@ class SyncService {
                 const safeIncoming = Array.from(uniqueIncoming.values()).filter(
                     (note) => !retryableNoteConflictIds.has(note.id),
                 );
-                const res = await this.applyServerChanges(safeIncoming, !uploadLocalChanges, noteStamps, noteMap);
+                const res = await this.applyServerChanges(safeIncoming, !uploadLocalChanges, noteStamps, noteMap, sentTexts);
                 deferredSeqs.push(...res.deferredSeqs);
             }
 
@@ -1084,6 +1084,7 @@ class SyncService {
                     safeIncomingImprovements,
                     !uploadLocalChanges,
                     improvementStamps,
+                    sentVersions,
                 );
                 deferredSeqs.push(...res.deferredSeqs);
             }
@@ -1106,34 +1107,8 @@ class SyncService {
                 const serverVersion = conflict.server_version ?? serverNote?.version
                     ?? (conflict.error === 'stale_timestamp' ? local.version ?? 0 : undefined);
                 if (serverVersion == null) continue;
-                // The retry replaces the other device's text. Preserve that
-                // revision first, locally only, without sharing audio paths.
-                // Not this device's own earlier text (a push whose reply was
-                // lost): the retry only continues it.
-                if (serverNote && !serverNote.deleted && serverNote.content_ciphertext &&
-                    serverVersion > (local.version ?? 0) && !local.deleted && !local.pending_delete &&
-                    !isOwnSentText(sentTexts, serverNote)) {
-                    const revision = await this.readServerRevision(serverNote);
-                    const { content, title } = revision ?? { content: '', title: '' };
-                    if (revision && (content !== (local.content ?? '') || title !== (local.title ?? ''))) {
-                        const id = await generateUUID();
-                        const now = new Date().toISOString();
-                        const saved = await saveNoteLocal(this.currentUserId, {
-                            id,
-                            title: conflictCopyTitle({
-                                title, localTitle: local.title, savedAt: serverNote.updated_at,
-                                language: i18n.language,
-                                translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
-                            }),
-                            content, encrypted_content: await encrypt(content),
-                            created_at: now, updated_at: now, is_active: true,
-                            is_protected: !!local.is_protected || !!serverNote.is_protected,
-                            privacy: local.privacy, storage_scope: 'local_only',
-                            dirty: false, synced: 0, version: 0,
-                        }, { throwOnError: true });
-                        if (!saved) throw new Error('Could not preserve conflicting note');
-                    }
-                }
+                // The retry replaces the other device's text: keep that first.
+                if (serverNote) await this.keepServerNote(serverNote, local, sentTexts, serverVersion);
                 const retryTimestamp = rebasedClientTimestamp(
                     Date.now(),
                     conflict.server_updated_at ?? serverNote?.updated_at,
@@ -1167,16 +1142,9 @@ class SyncService {
                 const serverVersion = conflict.server_version ?? serverImprovement?.version
                     ?? (conflict.error === 'stale_timestamp' ? local.version ?? 0 : undefined);
                 if (serverVersion == null) continue;
-                // As for notes: the retry replaces the other device's version,
-                // so keep it first as a note on this phone only. Not this
-                // device's own earlier text, not an unreadable one.
-                if (serverImprovement && !serverImprovement.deleted && serverImprovement.content_ciphertext &&
-                    serverVersion > (local.version ?? 0) && !local.deleted &&
-                    !isOwnSentText(sentVersions, {
-                        id: serverImprovement.id,
-                        content_updated_at: parseServerTime(serverImprovement.updated_at)?.toISOString() ?? null,
-                    })) {
-                    await this.keepServerImprovement(serverImprovement, local, noteMetaById.get(local.note_id));
+                // As for notes: the retry replaces the other device's version.
+                if (serverImprovement) {
+                    await this.keepServerImprovement(serverImprovement, local, noteMetaById.get(local.note_id), sentVersions, serverVersion);
                 }
                 const retryTimestamp = rebasedClientTimestamp(
                     Date.now(),
@@ -1336,17 +1304,45 @@ class SyncService {
     }
 
     /**
-     * Keeps another device's version of an AI version, which a retry is about
-     * to replace, as a separate note on this phone only: a version cannot be
-     * kept on the phone alone, and a new one would go up with its note.
-     * Nothing to keep when it says the same, or cannot be read.
+     * Keeps another device's text, which an edit made here is about to replace,
+     * as a separate note on this phone only, without sharing audio paths. Not
+     * this device's own earlier text (a push whose reply was lost): the edit
+     * only continues it. Nothing to keep when the server's revision is not
+     * newer, says the same or cannot be read, or the note was deleted on either
+     * side. Resolves to the copy's id, null without one.
+     */
+    private async keepServerNote(
+        server: ServerNote,
+        local: Note,
+        sentTexts: SentTexts,
+        serverVersion = server.version ?? 0,
+    ): Promise<string | null> {
+        if (server.deleted || !server.content_ciphertext || serverVersion <= (local.version ?? 0)
+            || local.deleted || local.pending_delete || isOwnSentText(sentTexts, server)) return null;
+        const revision = await this.readServerRevision(server);
+        if (!revision || (revision.content === (local.content ?? '') && revision.title === (local.title ?? ''))) return null;
+        return this.saveConflictCopy(revision, local.title, server.updated_at, {
+            is_protected: !!local.is_protected || !!server.is_protected,
+            privacy: local.privacy,
+        });
+    }
+
+    /**
+     * The same for an AI version, kept as a note too: a version cannot be kept
+     * on the phone alone, and a new one would go up with its note.
      */
     private async keepServerImprovement(
         server: ServerImprovement,
         local: NoteImprovement,
         parent: NoteSyncMeta | undefined,
-    ): Promise<void> {
-        if (!this.currentUserId) return;
+        sentVersions: SentTexts,
+        serverVersion = server.version ?? 0,
+    ): Promise<string | null> {
+        if (server.deleted || !server.content_ciphertext || serverVersion <= (local.version ?? 0) || local.deleted
+            || isOwnSentText(sentVersions, {
+                id: server.id,
+                content_updated_at: parseServerTime(server.updated_at)?.toISOString() ?? null,
+            })) return null;
         let content: string;
         let title: string;
         try {
@@ -1354,24 +1350,38 @@ class SyncService {
             title = server.encrypted_title ? await decryptFromSync(server.encrypted_title) : '';
         } catch (error) {
             console.warn(`[SyncService] Could not read the server revision of version ${server.id}; no copy kept`, getErrorMessage(error));
-            return;
+            return null;
         }
-        if (content === (local.content ?? '') && title === (local.title ?? '')) return;
+        if (content === (local.content ?? '') && title === (local.title ?? '')) return null;
+        return this.saveConflictCopy({ content, title }, local.title || local.label, server.updated_at, {
+            is_protected: !!parent?.is_protected,
+            privacy: parent?.privacy,
+        });
+    }
+
+    /** Throws when the copy is not stored: the text it keeps must not be replaced then. */
+    private async saveConflictCopy(
+        { content, title }: { content: string; title: string },
+        localTitle: string | null | undefined,
+        savedAt: string | null | undefined,
+        marks: Pick<Note, 'is_protected' | 'privacy'>,
+    ): Promise<string> {
+        const id = await generateUUID();
         const now = new Date().toISOString();
-        const saved = await saveNoteLocal(this.currentUserId, {
-            id: await generateUUID(),
+        const saved = await saveNoteLocal(this.currentUserId!, {
+            id,
             title: conflictCopyTitle({
-                title, localTitle: local.title || local.label, savedAt: server.updated_at,
+                title, localTitle, savedAt,
                 language: i18n.language,
                 translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
             }),
             content, encrypted_content: await encrypt(content),
             created_at: now, updated_at: now, is_active: true,
-            is_protected: !!parent?.is_protected,
-            privacy: parent?.privacy, storage_scope: 'local_only',
+            ...marks, storage_scope: 'local_only',
             dirty: false, synced: 0, version: 0,
         }, { throwOnError: true });
-        if (!saved) throw new Error('Could not preserve conflicting version');
+        if (!saved) throw new Error('Could not preserve the conflicting text');
+        return id;
     }
 
     // -----------------------------------------------------------------------
@@ -2008,6 +2018,7 @@ class SyncService {
         improvements: ServerImprovement[],
         preserveAllDirty = false,
         stamps: Map<string, string | null> = new Map(),
+        sentVersions: SentTexts = {},
     ): Promise<{ deferredSeqs: number[] }> {
         const deferredSeqs: number[] = [];
         if (!this.currentUserId) return { deferredSeqs };
@@ -2029,17 +2040,18 @@ class SyncService {
         // echo of the older text this pass sent, is written only over the row
         // the pass started from. The edit stays queued, and the server copy is
         // pulled again after it went up. The same rule as for notes below.
-        const store = async (incoming: ServerImprovement, row: any): Promise<void> => {
+        const store = async (incoming: ServerImprovement, row: any): Promise<boolean> => {
             const existing = localImprovementsById.get(incoming.id);
             const expected = stamps.has(incoming.id)
                 ? { expectedUpdatedAt: stamps.get(incoming.id) ?? null }
                 : existing ? { expectedUpdatedAt: existing.updated_at ?? null } : {};
             if (await saveImprovementLocal(this.currentUserId!, row, expected)) {
                 stamps.set(incoming.id, row.updated_at ?? null);
-                return;
+                return true;
             }
             console.log(`[SyncService] Version ${incoming.id} was edited during sync or could not be stored; applying the server copy later.`);
             if (incoming.server_seq != null) deferredSeqs.push(incoming.server_seq);
+            return false;
         };
         let processed = 0;
         let skippedExpectedDecryptFailures = 0;
@@ -2047,7 +2059,11 @@ class SyncService {
         for (const improvement of improvements) {
             const existingLocalImprovement = localImprovementsById.get(improvement.id);
             if (preserveAllDirty && existingLocalImprovement?.dirty) {
-                await store(improvement, {
+                // As for notes below: the other device's text first.
+                const copyId = await this.keepServerImprovement(
+                    improvement, existingLocalImprovement, notesById.get(improvement.note_id), sentVersions,
+                );
+                const rebased = await store(improvement, {
                     ...existingLocalImprovement,
                     version: Math.max(
                         existingLocalImprovement.version ?? 0,
@@ -2056,6 +2072,7 @@ class SyncService {
                     server_updated_at: improvement.updated_at,
                     dirty: true,
                 });
+                if (!rebased && copyId) await hardDeleteNoteLocal(this.currentUserId, copyId);
                 continue;
             }
             const parent = notesById.get(improvement.note_id);
@@ -2148,6 +2165,7 @@ class SyncService {
         preserveAllDirty = false,
         stamps: Map<string, string | null> = new Map(),
         readThisPass: Map<string, Note> = new Map(),
+        sentTexts: SentTexts = {},
     ): Promise<{ deferredSeqs: number[] }> {
         const deferredSeqs: number[] = [];
         if (!this.currentUserId) return { deferredSeqs };
@@ -2220,6 +2238,11 @@ class SyncService {
             if (existing) await this.recordServerAudio(userId, existing, serverNote);
 
             if (existing?.dirty && preserveAllDirty) {
+                // On the newer version below the edit goes up without a conflict,
+                // so another device's text is kept now or never. An edit that
+                // lands before the rebase puts it all off, the copy too: the next
+                // pull makes it, once.
+                const copyId = await this.keepServerNote(serverNote, existing, sentTexts);
                 // Pull-only migration preflights preserve the local semantic
                 // edit, but still rebase its server metadata. In particular,
                 // learn about a remote audio blob so it can be downloaded
@@ -2244,7 +2267,10 @@ class SyncService {
                         : existing.audio_synced,
                     dirty: true,
                 }, casOptions(serverNote.id, existing));
-                if (!rebased) deferEdited(serverNote);
+                if (!rebased) {
+                    if (copyId) await hardDeleteNoteLocal(userId, copyId);
+                    deferEdited(serverNote);
+                }
                 continue;
             }
 

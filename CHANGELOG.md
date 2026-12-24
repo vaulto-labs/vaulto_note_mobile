@@ -34,6 +34,7 @@
 - A short recording ("yes", "art") is no longer left out of a note because a longer word there contains it.
 - A note edited after a sync with a device whose clock runs ahead no longer stays unsynced.
 - When the same AI version was changed on two devices, the other device's text is kept as a local copy marked ↔. Copies of untitled notes get a readable title with the date.
+- While end-to-end encryption is still being set up, a note or AI version changed both here and on another device no longer loses the other device's text: it is kept as a local copy marked ↔.
 - A note kept only on this phone no longer becomes protected after a restart.
 - A long recording sent for cloud transcription on a slow connection is no longer cut off after 90 s and uploaded again: the wait grows with the file size.
 - A shared audio file longer than the cloud takes at once (30 minutes or 25 MB) is transcribed on the phone when the speech model is downloaded; otherwise the note says why and offers the model, instead of a vague error. Such a file is not uploaded again.

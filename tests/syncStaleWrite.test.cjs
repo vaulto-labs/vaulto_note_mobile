@@ -632,7 +632,7 @@ test('local-only notes from before protected notes still become protected once',
 // An AI version of n1 that this device edited offline, on base version 1.
 const seedVersion = async (a, content, extra = {}) => {
     const { encrypt } = a.load('src/crypto/encryption.ts');
-    await a.db.saveNoteLocal(USER, { id: 'n1', title: 'Meeting', content: 'Original', version: 1, updated_at: '2026-12-18T18:00:00.000Z', synced: 1, dirty: false });
+    await a.db.saveNoteLocal(USER, { id: extra.note_id ?? 'n1', title: 'Meeting', content: 'Original', version: 1, updated_at: '2026-12-18T18:00:00.000Z', synced: 1, dirty: false });
     await a.db.saveImprovementLocal(USER, {
         id: 'v1', note_id: 'n1', encrypted_content: await encrypt(content), label: 'Summary',
         version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true, ...extra,
@@ -857,6 +857,211 @@ test('the bounded sign-in hold pulls while it lasts and uploads when it runs out
         assert.equal(a.server.requests.length, 2, 'the end of the hold starts the upload');
         assert.equal(a.server.requests[1].changes[0].id, 'n1');
     } finally { await a.close(); }
+});
+
+// A pull that sends nothing puts the edit made here on the server's newer
+// version, so the edit later goes up without a conflict: what another device
+// wrote must be kept by the pull itself, once.
+const holdSetup = (a) => a.syncService.holdForEncryptionSetup(Number.POSITIVE_INFINITY);
+const seedEdited = (a, extra = {}) => a.db.saveNoteLocal(USER, {
+    id: 'n1', title: 'Plan', content: 'Edited here', version: 1,
+    updated_at: '2026-12-18T19:00:00.000Z', content_updated_at: '2026-12-18T19:00:00.000Z', synced: 0, dirty: true, ...extra,
+});
+const fromLaptop = (extra = {}) => serverNote('n1', 2, 'Edited on the laptop', { title: 'Plan', ...extra });
+
+test('hold: a note edited here and on another device keeps both texts, with one copy however often it is pulled', async () => {
+    const a = app();
+    try {
+        await seedEdited(a);
+        holdSetup(a);
+        a.server.respond = async () => response({ server_changes: [fromLaptop()] });
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncNow('auto');
+
+        const copies = await otherNotes(a);
+        assert.deepEqual(copies.map((n) => [n.title, n.content, n.storage_scope, n.dirty]), [['↔ Plan', 'Edited on the laptop', 'local_only', false]]);
+        const kept = await a.note('n1');
+        assert.deepEqual([kept.content, kept.dirty, kept.version], ['Edited here', true, 2]);
+        assert.ok(a.server.requests.every((r) => r.changes.length === 0), 'nothing went up during the hold');
+
+        // The laptop writes again: that text is another one.
+        a.server.respond = async () => response({ server_changes: [fromLaptop({ version: 3, content_ciphertext: 'The laptop again' })] });
+        await a.syncService.syncNow('auto');
+        assert.deepEqual((await otherNotes(a)).map((n) => n.content).sort(), ['Edited on the laptop', 'The laptop again']);
+
+        // The server's stamp is later than the edit's: the first push is refused, the retry goes in.
+        a.server.respond = async (request) => (request.changes.length === 0 ? response({}) : response({
+            conflicts: [{ id: 'n1', error: 'stale_timestamp', server_updated_at: '2026-12-18T20:00:00+00:00' }],
+            server_changes: [fromLaptop({ version: 3, content_ciphertext: 'The laptop again' })],
+        }));
+        a.syncService.releaseEncryptionHold();
+        await waitFor(() => a.server.requests.some((r) => r.changes.length > 0) && !a.syncService.isSyncing);
+        a.server.respond = async (request) => response({ updated: request.changes.map((c) => serverNote(c.id, 4, c.content_ciphertext, { title: c.title })) });
+        await a.syncService.syncNow('auto');
+        const pushed = a.server.requests.at(-1).changes;
+        assert.deepEqual(pushed.map((c) => [c.id, c.content_ciphertext, c.base_version]), [['n1', 'Edited here', 3]], 'the copies never go up');
+        assert.equal((await a.note('n1')).dirty, false);
+        assert.equal((await otherNotes(a)).length, 2, 'the push makes no copy of its own');
+    } finally { await a.close(); }
+});
+
+test('hold: no copy of the same text, of this device\'s own text or of a deleted note', async () => {
+    const cases = {
+        'the same text, encrypted anew': [{}, async (a) => fromLaptop({ content_ciphertext: await a.load('src/crypto/encryption.ts').encrypt('Edited here') })],
+        'its own earlier text, the reply was lost': [{}, async (a) => {
+            a.values.set(`vaulto_sync_sent_texts_${USER}`, JSON.stringify({ n1: [Date.parse('2026-12-18T18:00:00.000Z')] }));
+            return fromLaptop({ content_ciphertext: 'Edited he', content_updated_at: '2026-12-18T18:00:00+00:00' });
+        }],
+        'deleted there, edited here': [{}, async () => fromLaptop({ deleted: true, content_ciphertext: '', title: null })],
+        'deleted here, edited there': [{ deleted: true, pending_delete: true }, async () => fromLaptop()],
+    };
+    for (const [name, [local, server]] of Object.entries(cases)) {
+        const a = app();
+        try {
+            await seedEdited(a, local);
+            holdSetup(a);
+            const change = await server(a);
+            a.server.respond = async () => response({ server_changes: [change] });
+            await a.syncService.syncNow('auto', true).catch((e) => assert.equal(e.message, 'encryption_setup_in_progress'));
+            assert.deepEqual((await otherNotes(a)).map((n) => n.content), [], name);
+            const row = a.database.prepare('SELECT dirty, deleted, version FROM notes WHERE id = ?').get('n1');
+            assert.deepEqual({ ...row }, { dirty: 1, deleted: local.deleted ? 1 : 0, version: 2 }, `${name}: the change made here still goes up`);
+            if (!local.deleted) assert.equal((await a.note('n1')).content, 'Edited here', name);
+        } finally { await a.close(); }
+    }
+});
+
+test('hold: a server text that cannot be read makes no copy and does not stop the pass', async () => {
+    const a = app();
+    try {
+        await seedEdited(a);
+        await seedVersion(a, 'My summary', { note_id: 'n2' });
+        holdSetup(a);
+        // Written with a key this phone does not have, and a damaged one.
+        const other = app();
+        const foreign = await other.load('src/crypto/encryption.ts').encrypt('Theirs');
+        await other.close();
+        const locked = `${a.load('src/crypto/encryption.ts').V3_MASTER_PREFIX}${foreign.split('.').slice(1).join('.')}`;
+        a.server.respond = async () => response({
+            server_changes: [fromLaptop({ content_ciphertext: locked }), serverNote('n3', 1, 'New on the laptop')],
+            improvement_changes: [serverVersion(2, foreign, { note_id: 'n2' })],
+        });
+        await a.syncService.syncNow('auto');
+        assert.deepEqual((await a.db.getNotesLocal(USER)).map((n) => n.content).sort(), ['Edited here', 'New on the laptop', 'Original']);
+        const version = await storedVersion(a);
+        assert.deepEqual([version.content, version.dirty], ['My summary', true]);
+        assert.equal(a.values.get(`vaulto_last_sync_seq_${USER}`), '20', 'the cursor moves on');
+    } finally { await a.close(); }
+});
+
+test('hold: typing while the pull is answered puts the copy off to the next pull, which makes one', async () => {
+    const a = app();
+    try {
+        await seedEdited(a);
+        await seedVersion(a, 'My summary', { note_id: 'n2' });
+        const { encrypt } = a.load('src/crypto/encryption.ts');
+        holdSetup(a);
+        const changes = { server_changes: [fromLaptop()], improvement_changes: [serverVersion(2, 'Summary from the laptop', { note_id: 'n2' })] };
+        // The version is read when it is merged: its edit lands right after that.
+        const { saveImprovementLocal } = a.db;
+        a.server.respond = async () => { await a.editLocally('n1', 'Edited here, and more'); return response(changes); };
+        a.db.saveImprovementLocal = async (user, row, options) => {
+            a.db.saveImprovementLocal = saveImprovementLocal;
+            await saveImprovementLocal(user, { ...(await storedVersion(a)), encrypted_content: await encrypt('My summary, and more'), updated_at: '2026-12-18T19:05:00.000Z', dirty: true });
+            return saveImprovementLocal(user, row, options);
+        };
+        await a.syncService.syncNow('auto');
+        const own = (n) => !['n1', 'n2'].includes(n.id);
+        assert.deepEqual((await a.db.getNotesLocal(USER)).filter(own).map((n) => n.content), [], 'nothing was replaced yet');
+        assert.equal((await a.note('n1')).version, 1);
+        assert.equal((await storedVersion(a)).version, 1);
+
+        a.server.respond = async () => response(changes);
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncNow('auto');
+        assert.deepEqual((await a.db.getNotesLocal(USER)).filter(own).map((n) => n.content).sort(), ['Edited on the laptop', 'Summary from the laptop']);
+        assert.equal((await a.note('n1')).content, 'Edited here, and more');
+        assert.equal((await storedVersion(a)).content, 'My summary, and more');
+    } finally { await a.close(); }
+});
+
+test('hold: when the copy cannot be stored, the edit stays on its old version and the next pull keeps both', async () => {
+    const a = app();
+    try {
+        await seedEdited(a);
+        holdSetup(a);
+        a.server.respond = async () => response({ server_changes: [fromLaptop()] });
+        a.database.exec("CREATE TRIGGER full BEFORE INSERT ON notes WHEN NEW.storage_scope = 'local_only' BEGIN SELECT RAISE(ABORT, 'disk is full'); END");
+        await a.syncService.syncNow('auto');
+        const waiting = await a.note('n1');
+        assert.deepEqual([waiting.content, waiting.dirty, waiting.version], ['Edited here', true, 1]);
+        assert.equal(a.values.get(`vaulto_last_sync_seq_${USER}`), undefined, 'the change is pulled again');
+
+        a.database.exec('DROP TRIGGER full');
+        await a.syncService.syncNow('auto');
+        assert.deepEqual((await otherNotes(a)).map((n) => n.content), ['Edited on the laptop']);
+        assert.equal((await a.note('n1')).version, 2);
+    } finally { await a.close(); }
+});
+
+test('hold: an AI version changed here and on another device keeps both texts, with one copy', async () => {
+    const a = app();
+    try {
+        await seedVersion(a, 'My summary');
+        holdSetup(a);
+        a.server.respond = async () => response({ improvement_changes: [serverVersion(3, 'Summary from the laptop')] });
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncNow('auto');
+        assert.deepEqual((await otherNotes(a)).map((n) => [n.title, n.content, n.storage_scope]), [['↔ Summary', 'Summary from the laptop', 'local_only']]);
+        const stored = await storedVersion(a);
+        assert.deepEqual([stored.content, stored.dirty, stored.version], ['My summary', true, 3]);
+
+        a.server.respond = async () => response({ improvement_changes: [serverVersion(4, 'My summary')] });
+        await a.syncService.syncNow('auto');
+        a.server.respond = async () => response({ improvement_changes: [serverVersion(5, '', { deleted: true })] });
+        await a.syncService.syncNow('auto');
+        assert.equal((await otherNotes(a)).length, 1, 'no copy of the same text, nor of a deleted version');
+        assert.equal((await storedVersion(a)).content, 'My summary');
+    } finally { await a.close(); }
+});
+
+test('the pull before encryption is turned on keeps the other device\'s texts, and they stay on this phone', async () => {
+    const a = app();
+    const crypto = a.load('src/crypto/encryption.ts');
+    const e2ee = a.load('src/crypto/e2ee.ts');
+    try {
+        crypto.setCryptoMode('local');
+        await seedEdited(a);
+        await seedVersion(a, 'My summary', { note_id: 'n2' });
+        a.server.respond = async () => response({
+            server_changes: [fromLaptop({ has_audio: true, audio_available: true, audio_duration: 7 })],
+            improvement_changes: [serverVersion(3, 'Summary from the laptop', { note_id: 'n2' })],
+        });
+        // An interrupted setup starts with the same pull again.
+        await a.syncService.pullAllFromServer(USER, 'e2ee_migration');
+        await a.syncService.pullAllFromServer(USER, 'e2ee_migration');
+        await waitFor(() => !a.syncService.audioSyncInProgress);
+        assert.deepEqual(a.server.requests.map((r) => [r.since_seq, r.changes.length, r.improvement_changes.length]), [[0, 0, 0], [0, 0, 0]]);
+        const edited = await a.note('n1');
+        assert.deepEqual([edited.content, edited.dirty, edited.version], ['Edited here', true, 2]);
+        assert.deepEqual([!!edited.has_audio, edited.audio_remote, edited.audio_duration], [true, 1, 7], 'the recording added there is still learned');
+
+        e2ee.setMasterKey(new Uint8Array(randomBytes(32)));
+        crypto.setCryptoMode('e2ee');
+        await a.db.forceReencryptionLocal(USER);
+        await a.syncService.resetSyncState(USER);
+        a.server.respond = async () => response({ enc_mode: 'e2ee' });
+        await a.syncService.syncNow('e2ee_migration');
+        const copies = (await a.db.getNotesLocal(USER)).filter((n) => !['n1', 'n2'].includes(n.id));
+        assert.deepEqual(copies.map((n) => [n.content, n.storage_scope]).sort(), [
+            ['Edited on the laptop', 'local_only'], ['Summary from the laptop', 'local_only'],
+        ]);
+        assert.deepEqual(a.server.requests.at(-1).changes.map((c) => c.id).sort(), ['n1', 'n2'], 'the copies do not go up');
+    } finally {
+        e2ee.clearMasterKey();
+        crypto.setCryptoMode('local');
+        await a.close();
+    }
 });
 
 test('a pull keeps the local audio hash and ignores one the server sends, with and without E2EE', async () => {
