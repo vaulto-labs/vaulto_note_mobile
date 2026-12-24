@@ -457,6 +457,24 @@ test('a recording of the same size but another hash is another recording: its id
     assert.equal(a.files.get(a.state(id).audio_file_path), 'FIRST');
 });
 
+test('sync turned off for a note and on again: its recording goes up anew', async () => {
+    const server = fakeServer();
+    const a = device(server);
+    const { id } = await a.voiceNote();
+    await a.notes.updateNoteStorageScope(id, 'local_only');
+    await a.sync();
+    assert.equal(server.blob(id), null);
+    assert.equal(a.files.get(a.state(id).audio_file_path), 'first');
+    await a.notes.updateNoteStorageScope(id, 'sync');
+    await a.pull();
+    assert.equal(await a.db.getSignOutDataAtRiskCount(USER), 1, 'only here until then');
+    await a.sync();
+    await a.sync();
+    assert.equal(server.blob(id), 'first');
+    assert.equal(a.state(id).audio_object_id, server.notes.get(id).blob.id);
+    assert.equal(await a.db.getSignOutDataAtRiskCount(USER), 0);
+});
+
 test('the trash: a restored note has its sound again, here and on the server', async () => {
     const server = fakeServer();
     const a = device(server);

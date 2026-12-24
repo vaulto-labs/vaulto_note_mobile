@@ -1221,6 +1221,13 @@ class SyncService {
 
                 if (local.pending_server_delete) {
                     if (serverNote && !serverConfirmedDelete) continue;
+                    // Its recording went with it: the file here is the only copy,
+                    // and goes up anew if the note is synced again. Left marked as
+                    // synced it never did, and signing out erased it unasked.
+                    await setNoteAudioSyncState(this.currentUserId, local.id, {
+                        audio_synced: 0, audio_remote: 0, audio_local_size: null, audio_server_size: null,
+                        audio_object_id: null, audio_delete_object_id: null,
+                    });
                     await updateSyncStateLocal(this.currentUserId, 'notes', local.id, {
                         pending_server_delete: false,
                         dirty: false,
