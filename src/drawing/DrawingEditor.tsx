@@ -675,7 +675,6 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             }
         });
     }, [player.playAt, t]);
-    const soundOn = !!player.playback && (player.playback.playing || player.playback.loading);
     const handleListenTap = useCallback((x: number, y: number, radius: number) => {
         const ink = stateRef.current.content.strokes;
         const index = timedStrokeAt(ink, x, y, radius);
@@ -687,12 +686,9 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         }
         const tapped = { rec: stroke.rec as number, at: stroke.at };
         setMoment(tapped);
-        // With words to read the sound waits for its button; already playing, it
-        // moves to the tapped moment. Without words a tap plays at once.
-        if (soundOn || !quoteAt(spoken, tapped)) {
-            playMoment(tapped);
-        }
-    }, [playMoment, soundOn, spoken, t]);
+        // The words appear under the page and the sound plays from there at once.
+        playMoment(tapped);
+    }, [playMoment, t]);
     const toggleListening = () => {
         if (listening) {
             setListening(false);
