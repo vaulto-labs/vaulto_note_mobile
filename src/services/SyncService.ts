@@ -469,7 +469,7 @@ class SyncService {
         let readableImprovements: ImprovementSyncMeta[] = [];
         try {
             readableImprovements = (await getImprovementsByIdsLocal(effectiveUserId, pendingImprovementIds))
-                .map((imp) => ({ id: imp.id, note_id: imp.note_id, dirty: !!imp.dirty, deleted: !!imp.deleted }));
+                .map((imp) => ({ id: imp.id, note_id: imp.note_id, dirty: !!imp.dirty, deleted: !!imp.deleted, synced: imp.synced }));
         } catch (e) {
             console.warn('[SyncService] Could not read pending versions to count them', e);
         }

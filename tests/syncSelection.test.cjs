@@ -21,6 +21,8 @@ test('push: edits, deletions and server deletions of device-only notes', () => {
     assert.equal(sel.improvementNeedsPush({ dirty: true }, undefined, false), false, 'no parent');
     assert.equal(sel.improvementNeedsPush({ dirty: true }, { pending_server_delete: true }, false), false);
     assert.equal(sel.improvementNeedsPush({ deleted: true }, {}, false), true);
+    assert.equal(sel.improvementNeedsPush({ deleted: true, synced: 0 }, {}, false), true);
+    assert.equal(sel.improvementNeedsPush({ deleted: true, synced: 1 }, {}, false), false, 'the server has the deletion');
     assert.equal(sel.improvementNeedsPush({ dirty: true }, { is_protected: true }, false), false);
 });
 

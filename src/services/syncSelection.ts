@@ -74,16 +74,21 @@ export const noteNeedsPush = (note: NoteFlags, e2ee: boolean): boolean => (
     && !!(note.dirty || note.deleted || note.pending_delete || note.pending_server_delete)
 );
 
-/** A version change waiting to go up; a version without its note never goes. */
+/**
+ * A version change waiting to go up; a version without its note never goes. A
+ * deleted version stays in the database once the server took the deletion
+ * (synced): counted as unsent, "nothing left to send" would never come and an
+ * encryption change waiting for it would never finish.
+ */
 export const improvementNeedsPush = (
-    improvement: { dirty?: boolean; deleted?: boolean },
+    improvement: { dirty?: boolean; deleted?: boolean; synced?: number },
     parent: NoteFlags | undefined,
     e2ee: boolean,
 ): boolean => (
     !!parent
     && isSyncableNote(parent, e2ee)
     && !parent.pending_server_delete
-    && !!(improvement.dirty || improvement.deleted)
+    && !!(improvement.dirty || (improvement.deleted && !improvement.synced))
 );
 
 type AudioFlags = NoteFlags & AudioCopyFlags & {
