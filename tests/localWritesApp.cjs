@@ -26,8 +26,10 @@ const compiled = (file) => {
 /**
  * `hook.before(sql, params)` runs ahead of every statement: it can wait (another
  * writer gets in) or throw (a full disk). `extra` replaces modules, by path under src.
+ * `mountsHooks`: the caller runs the hooks itself, on a React of its own.
+ * `native(name)` stands in for the React Native and Expo packages not listed here.
  */
-function phone({ extra = {} } = {}) {
+function phone({ extra = {}, mountsHooks = false, native = null } = {}) {
     const cache = new Map();
     const secrets = new Map();
     const values = new Map();
@@ -128,6 +130,7 @@ function phone({ extra = {} } = {}) {
                     if (fs.existsSync(base + suffix)) return load(base + suffix);
                 }
             }
+            if (native && /^(expo|react-native|@expo|@shopify|@react-n)/.test(request)) return overrides[request] = native(request);
             return localRequire(request);
         };
         vm.runInThisContext(`(function(require, module, exports) { ${compiled(resolved)}\n})`, { filename: resolved })(requireApp, module, module.exports);
@@ -136,15 +139,16 @@ function phone({ extra = {} } = {}) {
     const db = load('src/services/DatabaseService.ts');
     const { syncService } = load('src/services/SyncService.ts');
     syncService.scheduleAutoSync = () => {};
-    const notes = load('src/hooks/useNotes.ts').useNotes();
+    const notes = mountsHooks ? null : load('src/hooks/useNotes.ts').useNotes();
     /** End-to-end encryption on, with its key on this phone. */
     const turnOnE2EE = () => {
         load('src/crypto/e2ee.ts').setMasterKey(new Uint8Array(randomBytes(32)));
         load('src/crypto/encryption.ts').setCryptoMode('e2ee');
     };
     const row = (sql, ...params) => database.prepare(sql).get(...params);
+    const change = (sql, ...params) => database.prepare(sql).run(...params);
     const text = async (id) => (await db.getNoteById(USER, id))?.content;
-    return { db, notes, load, hook, statements, row, text, turnOnE2EE, close: () => database.close() };
+    return { db, notes, load, hook, statements, row, change, text, turnOnE2EE, close: () => database.close() };
 }
 
 module.exports = { phone, USER };

@@ -2,9 +2,8 @@
  * Fast typing into a new note (smoke test of 1.0.126): text typed while the
  * note is being created is saved after the create, the latest text wins and
  * there is never a second note; the keyboard primer (a visible field over the
- * editor) hands over only after a pause in the typing, forwards text that
- * arrives later, and an editor page that does not hold its text yet cannot
- * replace it.
+ * editor) keeps the text while it has the focus, and an editor page that does
+ * not hold its text yet cannot replace it.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,13 +11,10 @@ const assert = require('node:assert/strict');
 const { createThenCatchUp, waitWhile } = require('../.test-build/newNoteSave/createThenCatchUp');
 const {
     primerHandoffWait,
-    primerTextAtWordBoundary,
     primerSettleWait,
     PRIMER_SETTLE_MIN_MS,
     PRIMER_SETTLE_QUIET_MS,
     PRIMER_SETTLE_MAX_MS,
-    primerTextToForward,
-    PRIMER_QUIET_MS,
     primerTextToHtml,
     editorTextCoversPrimer,
     editorFlushTimeoutMs,
@@ -209,71 +205,20 @@ test('a writer that never settles stops after maxRounds', async () => {
 
 // ---- Keyboard primer handover ----------------------------------------------
 
-test('nothing typed, primer focused: it keeps the keyboard until something is typed (A1)', () => {
-    // Redroid check of 6a974b4: the empty primer handed over when the page got
-    // ready, just as typing began, and "r stone light moon" was lost.
-    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: null }), null);
-    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: null, primerFocused: true }), null);
-    // Typed, then deleted: still the keyboard's field, still waiting.
-    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: 990 }), null);
-    // Ten seconds later, still nothing typed: still waiting (no timer moves focus).
-    assert.equal(primerHandoffWait({ now: 11000, text: '', lastTypedAt: null }), null);
+test('the focused primer keeps the note, typed or not, whatever the pause', () => {
+    // Redroid checks: an empty primer that handed over as the page got ready
+    // lost "r stone light moon" (6a974b4), one that did at a pause of 1.2 s
+    // after a word reordered the next ones (5b2e018). Every moment, both in
+    // primerTypingOrder.test.cjs.
+    for (const text of ['', 'X', 'Buy mil', 'Buy milk ', 'Done.', 'line\n']) {
+        assert.equal(primerHandoffWait({ text }), null);
+        assert.equal(primerHandoffWait({ text, primerFocused: true }), null);
+    }
 });
 
-test('nothing typed, focus went nowhere: the empty primer hands over at once', () => {
-    assert.equal(primerHandoffWait({ now: 1000, text: '', lastTypedAt: null, primerFocused: false }), 0);
-});
-
-test('the first keys typed as the page gets ready stay in the primer until a pause (A1)', () => {
-    // Page ready at 1000, first key at 1000: the handover waits for the pause.
-    assert.equal(primerHandoffWait({ now: 1000, text: 'A', lastTypedAt: 1000 }), null);
-    assert.equal(primerHandoffWait({ now: 1500, text: 'Amber river ', lastTypedAt: 1500 }), PRIMER_QUIET_MS);
-    assert.equal(primerHandoffWait({ now: 2700, text: 'Amber river ', lastTypedAt: 1500 }), 0);
-});
-
-test('typing in progress: the handover waits for a 1.2 s pause', () => {
-    assert.equal(PRIMER_QUIET_MS, 1200);
-    const now = 5000;
-    // A key 100 ms ago: wait until the typing has been quiet long enough.
-    assert.equal(primerHandoffWait({ now, text: 'Buy milk ', lastTypedAt: now - 100 }), PRIMER_QUIET_MS - 100);
-    // Quiet for long enough: now.
-    assert.equal(primerHandoffWait({ now, text: 'Buy milk ', lastTypedAt: now - PRIMER_QUIET_MS }), 0);
-});
-
-test('typing that never pauses keeps the primer: focus never moves mid-burst', () => {
-    // Ten seconds of continuous typing: still waiting for a pause.
-    const now = 11000;
-    assert.equal(primerHandoffWait({ now, text: 'a b c d ', lastTypedAt: now - 1 }), PRIMER_QUIET_MS - 1);
-});
-
-test('short pauses between bursts (0.3 s, 0.8 s, 1.1 s) do not hand over; 1.2 s does', () => {
-    const lastTypedAt = 3000;
-    const text = 'Alpha bravo ';
-    assert.ok(primerHandoffWait({ now: lastTypedAt + 300, text, lastTypedAt }) > 0);
-    assert.ok(primerHandoffWait({ now: lastTypedAt + 800, text, lastTypedAt }) > 0);
-    assert.ok(primerHandoffWait({ now: lastTypedAt + 1100, text, lastTypedAt }) > 0);
-    assert.equal(primerHandoffWait({ now: lastTypedAt + 1200, text, lastTypedAt }), 0);
-});
-
-test('a pause in the middle of a word does not hand over (the keyboard is still composing it)', () => {
-    const lastTypedAt = 3000;
-    // "X" then a pause: handing over here doubled it ("XXray").
-    assert.equal(primerHandoffWait({ now: lastTypedAt + 10000, text: 'X', lastTypedAt }), null);
-    assert.equal(primerHandoffWait({ now: lastTypedAt + 10000, text: 'Buy mil', lastTypedAt }), null);
-    // The word ended: a space, a line break or punctuation.
-    assert.equal(primerHandoffWait({ now: lastTypedAt + 1500, text: 'Xray ', lastTypedAt }), 0);
-    assert.equal(primerHandoffWait({ now: lastTypedAt + 1500, text: 'Xray\n', lastTypedAt }), 0);
-    assert.equal(primerHandoffWait({ now: lastTypedAt + 1500, text: 'Done.', lastTypedAt }), 0);
-});
-
-test('word boundary detection', () => {
-    assert.equal(primerTextAtWordBoundary(''), true);
-    assert.equal(primerTextAtWordBoundary('word '), true);
-    assert.equal(primerTextAtWordBoundary('word,'), true);
-    assert.equal(primerTextAtWordBoundary('word?'), true);
-    assert.equal(primerTextAtWordBoundary('word'), false);
-    assert.equal(primerTextAtWordBoundary('слово'), false);
-    assert.equal(primerTextAtWordBoundary('123'), false);
+test('without the focus the primer hands over at once', () => {
+    assert.equal(primerHandoffWait({ text: '', primerFocused: false }), 0);
+    assert.equal(primerHandoffWait({ text: 'Buy mil', primerFocused: false }), 0);
 });
 
 test('primer text becomes editor paragraphs, escaped', () => {
@@ -290,22 +235,6 @@ test('an editor report older than the primer text does not replace it', () => {
     assert.equal(editorTextCoversPrimer('Quick brown fox', 'Quick brown fox'), true);
     assert.equal(editorTextCoversPrimer('Quick\n\nbrown fox jumps', 'Quick\nbrown fox'), true);
     assert.equal(editorTextCoversPrimer('anything', ''), true);
-});
-
-test('primer text arriving after the handover is forwarded once', () => {
-    let state = { forwarded: 'Smoke126 quick typ' };
-    let step = primerTextToForward(state.forwarded, 'Smoke126 quick type');
-    assert.deepEqual(step, { insert: 'e', forwarded: 'Smoke126 quick type' });
-    step = primerTextToForward(step.forwarded, 'Smoke126 quick type Kiwi');
-    assert.equal(step.insert, ' Kiwi');
-    // The same text reported again types nothing.
-    assert.equal(primerTextToForward(step.forwarded, step.forwarded).insert, '');
-});
-
-test('an autocorrected word is not typed twice', () => {
-    const step = primerTextToForward('teh', 'the');
-    assert.deepEqual(step, { insert: '', forwarded: 'the' });
-    assert.equal(primerTextToForward(step.forwarded, 'the cat').insert, ' cat');
 });
 
 test('a save waits for the primer text to settle, within bounds', () => {

@@ -1,79 +1,77 @@
 /**
  * A new note opens with the keyboard up on a "primer" input, because Android
- * does not raise the keyboard for a WebView focused from code. Once the editor
- * page is ready the primer hands over: what was typed into it goes into the
- * note and the editor takes focus.
+ * does not raise the keyboard for a WebView focused from code. The primer is a
+ * visible field laid over the editor in the same font: what is typed shows at
+ * once and is reported to the screen as the note's content (saved, one note).
  *
- * History (smoke test of 1.0.126, then the APK check of the first fix):
- * - The handover happened a fixed 350 ms after the page was ready, in the
- *   middle of a burst of typing: keystrokes that arrived while focus moved went
- *   nowhere, and a fast typist lost the tail of the first words.
- * - Waiting for a pause fixed the timing, but the primer was an invisible 1×1
- *   field: everything typed before the handover stayed invisible ("Start
- *   typing…" for 10+ s on a slow page) until the editor was tapped.
+ * The primer owns the typing until the typing is really over. It gives the note
+ * to the editor page only when
+ * - it lost the focus (the title was tapped, the keyboard was put away), or
+ * - the page is needed: a toolbar button, a drawing, a text loaded by the app
+ *   (undo, a transcript, another version), or a line begun with "- ", "1. ",
+ *   "# ", "[ ] ", "> ", which only the page turns into a list or a heading.
+ * Leaving the note needs no page at all: the primer's text is what is saved.
  *
- * Now the primer is a visible field laid over the editor in the same font, so
- * what is typed shows at once; its text is reported to the screen as the note
- * content (saved, one note). It hands over only at a pause (1.2 s) at the end
- * of a word, and text that still reaches it during the handover is forwarded.
- * Empty and focused, it keeps the keyboard until something is typed (or the
- * page, the title or a toolbar button is used): an empty primer that handed
- * over as soon as the page was ready moved focus exactly when the user began
- * typing, and the keys in flight were lost (redroid check of 6a974b4: "Amber
- * rive" of "Amber river stone light moon").
+ * Why not at a pause in the typing. Two things carry keys to the page: the
+ * keyboard (once Android focus moved) and this app (keys that still reached the
+ * primer), and nothing orders one against the other or against the script that
+ * puts the text in. Until 1.0.128 the handover came after 1.2 s of quiet at the
+ * end of a word, which is how people type on a busy phone. The page needed
+ * 0.9-3.4 s for it; keys typed meanwhile were dropped (no caret yet) or went in
+ * at the start of the page, where the browser puts the caret of a field focused
+ * before its selection is set: "ne otwo three ... ZZtyp" of "ZZtyp one two
+ * three ..." (redroid check of 5b2e018, 5 of 5 notes; earlier variants of the
+ * same: a fixed 350 ms, any pause, an empty primer).
+ *
+ * Where a handover is needed with the keyboard up (a toolbar button), the page
+ * goes first: it gets the text, the caret and its focus, and says so. Keys go
+ * on reaching the primer and are repeated in the page as edits
+ * (primerEdit). Android focus moves only then, at a quiet moment.
  */
 
-export const PRIMER_QUIET_MS = 1200;
-
-export interface PrimerHandoffTiming {
-    now: number;
+export interface PrimerHandoffState {
     /** The primer's text. */
     text: string;
-    /** Last change of the primer's text, or null when nothing was typed. */
-    lastTypedAt: number | null;
     /** Whether the primer holds the keyboard focus (default true). */
     primerFocused?: boolean;
-    quietMs?: number;
 }
 
 /**
- * Whether the keyboard is done with the word in front of the caret. Keyboards
- * (Gboard, AOSP) keep the word being typed "composing" until a space, a line
- * break or punctuation; a handover in the middle of one carried the composing
- * word on into the editor while the primer had already handed its start over,
- * and the note began with that start twice ("XXray", redroid check of f74097a).
+ * Whether the primer hands the note over by itself once the editor page is
+ * ready: 0 means now, null means not while it has the focus, however long the
+ * pause and whatever the text.
  */
-export const primerTextAtWordBoundary = (text: string): boolean => (
-    text === '' || /[\s.,;:!?…)\]}"'»”’-]$/u.test(text)
+export const primerHandoffWait = ({ primerFocused = true }: PrimerHandoffState): number | null => (
+    primerFocused ? null : 0
 );
 
+/** Quiet time after the last key before Android focus moves to the page. */
+export const PRIMER_FOCUS_QUIET_MS = 300;
+
+/** How long the page has to answer the handover before it is asked again. */
+export const PRIMER_HANDOVER_ANSWER_MS = 4000;
+const MAX_HANDOVER_REQUESTS = 8;
+
 /**
- * Milliseconds to wait before handing over (the editor page is ready); 0 means
- * now, null means not until more is typed. An empty primer that has the focus
- * waits for typing: the keyboard is up on it, and the user may be starting to
- * type right now. Empty and without focus (focus went nowhere) it hands over
- * at once. With text, the handover waits for a pause in the typing and for the
- * end of a word. There is no upper bound: the primer shows and saves what is typed, so
- * a user who never pauses loses nothing by staying in it, while moving focus
- * mid-burst dropped keys and moving it mid-word doubled the word's start.
+ * Whether the page is asked again after `requests` unanswered handovers. A busy
+ * page answers late, and the script does its work once (`token`); only a page
+ * that stays silent for half a minute is given up on.
  */
-export const primerHandoffWait = ({
-    now,
-    text,
-    lastTypedAt,
-    primerFocused = true,
-    quietMs = PRIMER_QUIET_MS,
-}: PrimerHandoffTiming): number | null => {
-    if (text === '') {
-        return primerFocused ? null : 0;
-    }
-    if (lastTypedAt === null) {
-        return 0;
-    }
-    if (!primerTextAtWordBoundary(text)) {
+export const primerAsksAgain = (requests: number): boolean => requests < MAX_HANDOVER_REQUESTS;
+
+/**
+ * Milliseconds until Android focus may move from the primer to the page; null
+ * means not before the page says it holds the text and the caret.
+ */
+export const primerFocusMoveWait = ({ landed, lastTypedAt, now }: {
+    landed: boolean;
+    lastTypedAt: number | null;
+    now: number;
+}): number | null => {
+    if (!landed) {
         return null;
     }
-    return Math.max(0, lastTypedAt + quietMs - now);
+    return lastTypedAt === null ? 0 : Math.max(0, lastTypedAt + PRIMER_FOCUS_QUIET_MS - now);
 };
 
 export const PRIMER_SETTLE_MIN_MS = 250;
@@ -127,19 +125,82 @@ export const primerHandoverLanded = (payload: unknown): boolean => {
 };
 
 /**
- * What to type into the note for the primer's `current` text, given the text
- * already typed into it (`forwarded`). Only an extension is forwarded: when
- * the keyboard rewrote earlier text (autocorrect), that part is already in the
- * note and is not typed twice.
+ * Whether a report of the editor's HTML is only the page as it was before the
+ * handover (`gate.before`). The report is React state: it stays there, and is
+ * looked at on every render, until the page is asked again, which waits for a
+ * gap in the typing. Taken for an edit once the primer's text had landed, it
+ * emptied the note, and an empty note is deleted (redroid check of 755662c).
+ * The first different report opens the gate.
  */
-export const primerTextToForward = (
-    forwarded: string,
-    current: string,
-): { insert: string; forwarded: string } => {
-    if (current.length > forwarded.length && current.startsWith(forwarded)) {
-        return { insert: current.slice(forwarded.length), forwarded: current };
+export const isReportFromBeforeHandover = (gate: { before: string | null }, html: string): boolean => {
+    if (gate.before === null) {
+        return false;
     }
-    return { insert: '', forwarded: current };
+    if (html === gate.before) {
+        return true;
+    }
+    gate.before = null;
+    return false;
+};
+
+export interface PrimerEdit {
+    /** Where the change starts in the previous text. */
+    start: number;
+    removed: string;
+    inserted: string;
+    /** Length of the previous text. */
+    length: number;
+    /** The characters right before `start`, to find the place again. */
+    before: string;
+}
+
+const isLowSurrogate = (text: string, index: number): boolean => {
+    const code = text.charCodeAt(index);
+    return code >= 0xdc00 && code <= 0xdfff;
+};
+
+/**
+ * The change between two texts of the primer as one edit: typing, a deletion, a
+ * word the keyboard rewrote (autocorrect, composing), a paste. Null when they
+ * are equal.
+ */
+export const primerEdit = (previous: string, current: string): PrimerEdit | null => {
+    if (previous === current) {
+        return null;
+    }
+    const shorter = Math.min(previous.length, current.length);
+    let start = 0;
+    while (start < shorter && previous[start] === current[start]) start += 1;
+    // Never half an emoji.
+    if (start > 0 && (isLowSurrogate(previous, start) || isLowSurrogate(current, start))) start -= 1;
+    let tail = 0;
+    while (tail < shorter - start && previous[previous.length - 1 - tail] === current[current.length - 1 - tail]) tail += 1;
+    if (tail > 0 && isLowSurrogate(previous, previous.length - tail)) tail -= 1;
+    return {
+        start,
+        removed: previous.slice(start, previous.length - tail),
+        inserted: current.slice(start, current.length - tail),
+        length: previous.length,
+        before: previous.slice(Math.max(0, start - 12), start),
+    };
+};
+
+const LINE_SHORTCUT = '^(\\s*(?:[-+*>]|\\[[ xX]?\\])|\\d+\\.|#{1,6}) ';
+
+/**
+ * The line (from 0) that the change to `current` made a list, a heading or a
+ * quote by typing the space after its marker, and the caret; null when none.
+ */
+export const primerShortcutAt = (previous: string, current: string): { line: number; caret: number } | null => {
+    const edit = primerEdit(previous, current);
+    if (!edit || !edit.inserted.endsWith(' ')) {
+        return null;
+    }
+    const caret = edit.start + edit.inserted.length;
+    const start = current.lastIndexOf('\n', caret - 1) + 1;
+    return new RegExp(`${LINE_SHORTCUT}$`).test(current.slice(start, caret))
+        ? { line: current.slice(0, start).split('\n').length - 1, caret }
+        : null;
 };
 
 const escapeHtml = (value: string): string => value
@@ -159,6 +220,14 @@ export const primerTextToHtml = (text: string): string => {
         .join('');
 };
 
+/** The primer's text with a drawing under the line of the caret (null: at the end). */
+export const primerTextWithDrawing = (text: string, src: string, caret: number | null): string => {
+    const lineEnd = caret === null ? -1 : text.indexOf('\n', caret);
+    const above = lineEnd < 0 ? text : text.slice(0, lineEnd);
+    const below = lineEnd < 0 ? '' : text.slice(lineEnd + 1);
+    return `${above ? primerTextToHtml(above) : ''}<img src="${escapeHtml(src)}">${primerTextToHtml(below)}`;
+};
+
 const comparable = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /**
@@ -169,3 +238,259 @@ const comparable = (text: string): string => text.replace(/\s+/g, ' ').trim();
 export const editorTextCoversPrimer = (editorText: string, primerText: string): boolean => (
     comparable(editorText).startsWith(comparable(primerText))
 );
+
+const plainParagraphs = (html: string): string | null => {
+    const text = html.replace(/<\/?p>|<br\s*\/?>/gi, ' ');
+    return text.includes('<') ? null : comparable(text);
+};
+
+/**
+ * Whether `html`, given to the editor while the primer holds the note, is only
+ * the primer's own text coming back. For the screen's own state (`reported`
+ * given) that is also a text the primer reported before, or the start of what
+ * has been typed since; a load asked for in so many words (undo) goes back to
+ * such a text on purpose.
+ */
+export const isPrimerEcho = (html: string, primerHtml: string, reported?: readonly string[]): boolean => {
+    const loaded = plainParagraphs(html);
+    if (loaded === null) {
+        return false;
+    }
+    const current = plainParagraphs(primerHtml) ?? '';
+    return loaded === current
+        || (reported !== undefined
+            && (current.startsWith(loaded) || reported.some((item) => plainParagraphs(item) === loaded)));
+};
+
+export const PRIMER_HANDOVER_MESSAGE_TYPE = 'vaulto-primer-handover';
+
+// Page side. `flat(doc)`: the document as the primer sees it, a line per text
+// block, with the document position of every offset (its length included).
+const PRIMER_PAGE_HELPERS = `
+    const flat = (doc) => {
+      let text = '';
+      const at = [];
+      let first = true;
+      let end = 0;
+      doc.descendants((node, pos) => {
+        if (!node.isTextblock) return true;
+        if (!first) { text += '\\n'; at.push(end); }
+        first = false;
+        node.forEach((child, offset) => {
+          const value = child.isText ? child.text : (child.type.name === 'hardBreak' ? '\\n' : '\\ufffc');
+          for (let i = 0; i < value.length; i += 1) at.push(pos + 1 + offset + i);
+          text += value;
+        });
+        end = pos + 1 + node.content.size;
+        return false;
+      });
+      at.push(end);
+      return { text, at };
+    };
+    const select = (tr, from, to) => {
+      const Any = view.state.selection.constructor;
+      const caret = Any.findFrom(tr.doc.resolve(from), 1, true) || Any.findFrom(tr.doc.resolve(from), -1, true);
+      if (!caret) return tr;
+      return tr.setSelection(to > from ? caret.constructor.create(tr.doc, from, to) : caret.constructor.create(tr.doc, from));
+    };
+    const typeLines = (text) => {
+      text.split(/\\r\\n|\\r|\\n/).forEach((line, index) => {
+        if (index > 0) {
+          if (typeof editor.commands.enter === 'function') editor.commands.enter();
+          else editor.commands.splitBlock();
+        }
+        if (line) view.dispatch(view.state.tr.insertText(line).scrollIntoView());
+      });
+    };`;
+
+/**
+ * The primer's text into a new note, idempotent: a page that already holds it
+ * (it may have loaded with the text as its initial content) is left as is, a
+ * page holding the start of it (or nothing) gets the whole text, and anything
+ * else keeps the primer text in front of it. With `focus`, the page also puts
+ * its caret where the primer's was (`selection`, else the end). The page's own
+ * focus is set together with the selection (view.focus): the browser's focus()
+ * alone puts the caret at the start of the page. A handover asked for again
+ * (same `token`) that already ran changes nothing: a drawing put in since makes
+ * the page's text differ from the primer's.
+ */
+export const buildPrimerHandoverJs = ({ token, text, focus, selection = null }: {
+    token: number;
+    text: string;
+    focus: boolean;
+    selection?: { start: number; end: number } | null;
+}): string => `
+(() => {
+  const report = (payload) => {
+    try {
+      window.ReactNativeWebView?.postMessage(JSON.stringify({ type: '${PRIMER_HANDOVER_MESSAGE_TYPE}', payload }));
+    } catch (error) {}
+  };
+  try {
+    const editor = document.querySelector('.ProseMirror')?.editor;
+    if (!editor) { report({ action: 'no-editor' }); return; }
+    const view = editor.view;${PRIMER_PAGE_HELPERS}
+    if (view.vaultoPrimerHandover === ${token}) { report({ action: 'none', again: true }); return; }
+    const text = ${JSON.stringify(text)};
+    const selection = ${JSON.stringify(selection)};
+    const doc = view.state.doc;
+    const current = doc.textBetween(0, doc.content.size, '\\n', ' ');
+    let action = 'none';
+    // Exact text, spaces included: a parsed HTML copy drops a trailing space.
+    const paragraphs = () => text.split(/\\r\\n|\\r|\\n/).map((line) => (
+      view.state.schema.nodes.paragraph.create(null, line ? view.state.schema.text(line) : null)
+    ));
+    if (text && !current.startsWith(text)) {
+      const tr = view.state.tr;
+      if (text.startsWith(current)) {
+        tr.replaceWith(0, doc.content.size, paragraphs());
+        action = 'replace';
+      } else {
+        tr.insert(0, paragraphs());
+        action = 'prepend';
+      }
+      view.dispatch(tr);
+    }
+    const now = flat(view.state.doc);
+    const last = now.at.length - 1;
+    // Without a selection (a text loaded by the app): the end of the note.
+    const from = selection ? Math.min(selection.start, last) : last;
+    const to = selection ? Math.min(Math.max(selection.end, selection.start), last) : last;
+    view.dispatch(select(view.state.tr, now.at[from], now.at[to]).setMeta('addToHistory', false).scrollIntoView());
+    if (${focus ? 'true' : 'false'}) view.focus();
+    view.vaultoPrimerHandover = ${token};
+    report({ action, before: current.length, typed: text.length, after: view.state.doc.textContent.length, focused: view.hasFocus() });
+  } catch (error) {
+    report({ action: 'error', message: String(error && error.message || error) });
+  }
+})();
+true;
+`;
+
+/**
+ * Asked of the page right before Android focus moves: remember where the
+ * primer's typing ended. A key that reached the primer in that very moment
+ * comes to the page after keys typed straight into it, and belongs before them
+ * (`late` below). Focus waits for the answer (`token`), however long: the page
+ * takes keys ahead of the scripts still waiting for it, so moving on while it
+ * is busy (3.4 s seen) puts the next words before the last ones. The primer
+ * keeps the typing meanwhile; a page mounted anew is asked again.
+ */
+export const buildPrimerMarkJs = (token: number): string => `
+(() => {
+  const view = document.querySelector('.ProseMirror')?.editor?.view;
+  if (view) view.vaultoPrimerMark = view.state.selection.head;
+  window.ReactNativeWebView?.postMessage(JSON.stringify({ type: '${PRIMER_HANDOVER_MESSAGE_TYPE}', payload: { action: 'mark', token: ${token} } }));
+})();
+true;
+`;
+
+/**
+ * An edit made in the primer after its text went to the page, repeated there.
+ * Typing at the end goes in at the page's caret (after a player or a drawing
+ * the command inserted), or with `late` at the mark. Anything else is found by
+ * its place in the text, or by its distance from the caret (the mark) when the
+ * page's text changed around it.
+ */
+export const buildPrimerEditJs = (edit: PrimerEdit, late = false): string => `
+(() => {
+  try {
+    const editor = document.querySelector('.ProseMirror')?.editor;
+    if (!editor) return;
+    const view = editor.view;${PRIMER_PAGE_HELPERS}
+    const edit = ${JSON.stringify(edit)};
+    const mark = ${late ? 'view.vaultoPrimerMark' : 'undefined'};
+    const late = typeof mark === 'number' && mark <= view.state.doc.content.size;
+    // The keys typed into the page after the mark, and its caret, stay behind it.
+    const insertLate = (tr, pos, text) => {
+      text.split(/\\r\\n|\\r|\\n/).forEach((line, index) => {
+        if (index > 0) {
+          const depth = tr.doc.resolve(pos).depth > 1 ? 2 : 1;
+          tr.split(pos, depth);
+          pos += depth * 2;
+        }
+        if (line) { tr.insertText(line, pos); pos += line.length; }
+      });
+      view.vaultoPrimerMark = pos;
+      view.dispatch(tr.scrollIntoView());
+    };
+    const append = (text) => {
+      if (late) insertLate(view.state.tr, mark, text);
+      else typeLines(text);
+    };
+    if (!edit.removed && edit.start === edit.length) { append(edit.inserted); return; }
+    const now = flat(view.state.doc);
+    let start = edit.start;
+    const context = edit.before + edit.removed;
+    if (now.text.substr(start - edit.before.length, context.length) !== context) {
+      const end = now.at.indexOf(late ? mark : view.state.selection.head);
+      start = end - (edit.length - edit.start);
+      if (end < 0 || start < 0 || now.text.substr(start, edit.removed.length) !== edit.removed) {
+        console.warn('A primer edit did not find its place');
+        if (edit.inserted) append(edit.inserted);
+        return;
+      }
+    }
+    const from = now.at[start];
+    const tr = view.state.tr;
+    if (edit.removed) tr.delete(from, now.at[start + edit.removed.length]);
+    if (late) {
+      const after = tr.mapping.map(mark);
+      if (from === after) { insertLate(tr, from, edit.inserted); return; }
+      if (edit.inserted) tr.insertText(edit.inserted, from);
+      view.vaultoPrimerMark = tr.mapping.map(mark);
+      view.dispatch(tr.scrollIntoView());
+      return;
+    }
+    if (/[\\r\\n]/.test(edit.inserted)) {
+      view.dispatch(select(tr, from, from));
+      typeLines(edit.inserted);
+      return;
+    }
+    if (edit.inserted) tr.insertText(edit.inserted, from);
+    view.dispatch(tr.scrollIntoView());
+  } catch (error) {
+    console.warn('Repeating a primer edit failed', error);
+  }
+})();
+true;
+`;
+
+/**
+ * Line `line` of the handed text, begun with a marker in the primer: its space
+ * is typed again, for the page's own input rules to make the list. The caret
+ * stays before the same text. Nothing happens if the line no longer has it.
+ */
+export const buildPrimerShortcutJs = (line: number): string => `
+(() => {
+  try {
+    const editor = document.querySelector('.ProseMirror')?.editor;
+    if (!editor) return;
+    const view = editor.view;${PRIMER_PAGE_HELPERS}
+    let index = 0;
+    let found = null;
+    view.state.doc.descendants((node, pos, parent) => {
+      if (!node.isTextblock) return true;
+      if (index === ${line} && node.type.name === 'paragraph' && parent === view.state.doc) found = { node, pos };
+      index += 1;
+      return false;
+    });
+    const marker = found && new RegExp(${JSON.stringify(LINE_SHORTCUT)}).exec(found.node.textContent);
+    if (!marker) return;
+    const before = flat(view.state.doc);
+    const caret = before.at.indexOf(view.state.selection.head);
+    const at = found.pos + 1 + marker[1].length;
+    const tr = view.state.tr.delete(at, at + 1);
+    view.dispatch(select(tr, at, at));
+    if (!view.someProp('handleTextInput', (type) => type(view, at, at, ' '))) {
+      view.dispatch(view.state.tr.insertText(' ', at));
+    }
+    const after = flat(view.state.doc);
+    const place = after.at[after.at.length - (before.at.length - caret)];
+    if (caret >= 0 && place !== undefined) view.dispatch(select(view.state.tr, place, place).setMeta('addToHistory', false).scrollIntoView());
+  } catch (error) {
+    console.warn('A primer shortcut failed', error);
+  }
+})();
+true;
+`;

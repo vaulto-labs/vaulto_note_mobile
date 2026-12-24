@@ -12,6 +12,10 @@
 - When the server is briefly unavailable, a recording gets one more quick cloud try before the phone's speech model takes over or it waits for a background retry. It is not charged twice.
 
 ### Fixed
+- An open note now shows text that arrives for it: a transcript that was still being made when you went back, or an edit from another device. Typing over it no longer replaces that text; both are kept.
+- The last letters typed just before switching to another version of a note are saved, and words typed after a transcript are still there when you come back from a version.
+- Words typed into a new note in its first seconds are no longer lost or put in the wrong order when the phone is busy.
+- In a new note, a drawing made or text typed after Enter in the title before the editor has finished loading is kept.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
 - After the connection drops in the middle of a recording's transfer, audio sync goes on by itself; it used to wait until the app was restarted. A slow transfer that is still moving is not cut off.
