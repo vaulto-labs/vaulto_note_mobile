@@ -924,11 +924,16 @@ function audioApp() {
             deleteAudioFile: async (uri) => { deleted.push(uri); files.delete(uri); },
             sweepAudioTransferLeftovers: async () => 0,
             syncUploadBytes: async () => null,
+            canStoreAudio: async () => true,
+            getFileSize: async (uri) => files.get(uri)?.length ?? 0,
+            prepareAudioUpload: async (uri) => ({
+                sha256: 'a'.repeat(64), head: 'AAAA', size: Buffer.from(files.get(uri), 'base64').length,
+            }),
         },
     };
     const target = { url: 'https://qa.invalid/b', enc_scheme: 'e2ee', enc_epoch: 1, size_bytes: 232, sha256: null, duration: 9 };
     const audioApi = {
-        getDownloadUrl: async (id) => { downloads.push(id); if (blob.before) await blob.before(); return { ...target }; },
+        getDownloadUrl: async (id) => { downloads.push(id); if (blob.before) await blob.before(id); return { ...target }; },
         getUploadUrl: async (id) => { uploadUrls.push(id); throw new Error('nothing may be uploaded in these tests'); },
         commit: async () => { throw new Error('nothing may be committed in these tests'); },
     };
@@ -945,7 +950,7 @@ function audioApp() {
     } });
     // The download is E2EE: storing it yields the 200 bytes of recording B.
     a.load('src/crypto/e2ee.ts').hasMasterKey = () => true; // unlocked
-    return { ...a, files, deleted, downloads, uploadUrls, blob, target, measured };
+    return { ...a, files, deleted, downloads, uploadUrls, blob, target, measured, audio: audio.AudioService, fsCalls };
 }
 
 const A_PATH = 'file:///audio/recording_a.m4a';
@@ -1014,6 +1019,7 @@ test('a recording made here and not yet uploaded is never replaced by the server
     const a = audioApp();
     try {
         await seedSyncedCopy(a, { audio_synced: 0, audio_sha256: null });
+        await a.db.setNoteAudioSyncState(USER, 'v1', { audio_local_size: null }); // never on the server
         a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
         await a.syncService.syncNow('auto', false, false);
         await a.syncService.syncAudioNowAndWait(false);
@@ -1068,11 +1074,9 @@ test('a copy kept before sizes were stored is measured before a transition re-up
         await a.db.setNoteAudioSyncState(USER, 'v1', { audio_local_size: null, audio_server_size: null });
         a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
         await a.syncService.syncNow('auto', false, false);
-        let stored = await a.note('v1');
-        assert.equal(stored.audio_local_size, null);
-        assert.equal(stored.audio_server_size, 200);
+        assert.deepEqual(a.measured, [A_PATH], 'measured once, when the server names its size');
         await a.syncService.ensureAllRemoteAudioAvailable(USER);
-        stored = await a.note('v1');
+        const stored = await a.note('v1');
         assert.equal(a.files.get(stored.audio_file_path), a.blob.base64, 'recording B was fetched first');
         assert.deepEqual(a.deleted, [A_PATH]);
     } finally { await a.close(); }
@@ -1214,8 +1218,212 @@ test('replaced by audio without the E2EE frame: the copy here stays and it is no
     } finally { await a.close(); }
 });
 
+// Upgrading from 1.0.128 and older: no sizes, and the row may carry the
+// server's hash of recording B beside file A.
+async function seedUpgradedCopy(a, extra) {
+    await seedSyncedCopy(a, extra);
+    await a.db.setNoteAudioSyncState(USER, 'v1', { audio_local_size: null, audio_server_size: null });
+}
+
+test('upgrade: the hash of B kept beside file A does not hide that A was replaced', async () => {
+    const a = audioApp();
+    try {
+        await seedUpgradedCopy(a, { audio_sha256: 'b'.repeat(64) });
+        a.server.respond = async () => response({ server_changes: [replacedOnServer({ audio_sha256: 'b'.repeat(64) })] });
+        await a.syncService.syncNow('auto', false, false);
+        await a.db.markAllDirty(USER);
+        await a.syncService.syncAudioNowAndWait(true);
+        const stored = await a.note('v1');
+        assert.equal(a.files.get(stored.audio_file_path), a.blob.base64, 'recording B');
+        assert.deepEqual(a.uploadUrls, [], 'A never goes up over it');
+    } finally { await a.close(); }
+});
+
+test('upgrade: a replacement the old version passed over is found before the copy goes up again', async () => {
+    for (const server of ['replaced', 'same', 'gone']) {
+        const a = audioApp();
+        try {
+            await seedUpgradedCopy(a, { audio_sha256: 'b'.repeat(64) });
+            if (server === 'same') a.target.size_bytes = 132;
+            if (server === 'gone') a.blob.before = () => { throw Object.assign(new Error('404'), { response: { status: 404 } }); };
+            await a.db.markAllDirty(USER);
+            await a.syncService.syncAudioNowAndWait(true);
+            const stored = await a.note('v1');
+            assert.equal(a.files.get(stored.audio_file_path), server === 'replaced' ? a.blob.base64 : recordingA, server);
+            assert.deepEqual(a.uploadUrls, server === 'replaced' ? [] : ['v1'], server);
+        } finally { await a.close(); }
+    }
+});
+
+test('upgrade: hundreds of synced notes are not measured, downloaded or sent by a sync that brings none of them', async () => {
+    const a = audioApp();
+    try {
+        a.files.set(A_PATH, recordingA);
+        for (let i = 0; i < 300; i++) {
+            await a.db.saveNoteLocal(USER, {
+                id: `v${i}`, title: '', content: 'x', version: 3, updated_at: '2026-12-18T19:00:00.000Z', synced: 1, dirty: false,
+                has_audio: true, audio_file_path: A_PATH, audio_synced: 1, audio_remote: 1, audio_sha256: 'a'.repeat(64),
+            });
+        }
+        a.server.respond = async () => response({});
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncAudioNowAndWait(true);
+        assert.deepEqual([a.measured, a.downloads, a.uploadUrls, a.fsCalls], [[], [], [], []]);
+        // A full pull (signing in again) names every note: each file is measured once, nothing is transferred.
+        a.server.respond = async () => response({ server_changes: Array.from({ length: 300 }, (_, i) => (
+            { ...replacedOnServer({ audio_size_bytes: 132 }), id: `v${i}` })) });
+        for (let pull = 0; pull < 2; pull++) await a.syncService.syncNow('auto');
+        await a.syncService.syncAudioNowAndWait(true);
+        assert.equal(a.measured.length, 300);
+        assert.deepEqual([a.downloads, a.uploadUrls, a.fsCalls], [[], [], []]);
+    } finally { await a.close(); }
+});
+
+test('a replacement learned only after everything was marked dirty: the copy is replaced, not sent', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        await a.db.markAllDirty(USER);
+        assert.equal((await a.note('v1')).audio_synced, 0);
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        await a.syncService.syncAudioNowAndWait(true);
+        assert.equal(a.files.get((await a.note('v1')).audio_file_path), a.blob.base64);
+        assert.deepEqual(a.uploadUrls, []);
+    } finally { await a.close(); }
+});
+
+test('a replacement seen in a version conflict is known before the next audio pass', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a, { dirty: true, synced: 0, audio_synced: 0 });
+        a.server.respond = async () => response({
+            updated: [replacedOnServer({ version: 4 })],
+            conflicts: [{ id: 'v1', error: 'version_conflict', server_version: 4 }],
+        });
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncAudioNowAndWait(true);
+        const stored = await a.note('v1');
+        assert.equal(a.files.get(stored.audio_file_path), a.blob.base64);
+        assert.ok(stored.dirty, 'the text retry is still to go');
+        assert.deepEqual(a.uploadUrls, []);
+    } finally { await a.close(); }
+});
+
+test('a replacement learned while a long audio pass runs is seen when the pass reaches the note', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a, { audio_synced: 0 });
+        await a.db.saveNoteLocal(USER, {
+            id: 'a0', title: '', content: 'First', version: 1, updated_at: '2026-12-19T19:00:00.000Z', synced: 1, dirty: false,
+            has_audio: true, audio_remote: 1,
+        });
+        a.blob.before = async (id) => {
+            if (id === 'a0') await a.db.setNoteAudioSyncState(USER, 'v1', { audio_server_size: 200 });
+        };
+        // The order of the list is the database's: the first note must be read first.
+        a.database.exec("CREATE TABLE t AS SELECT * FROM notes ORDER BY id; DELETE FROM notes; INSERT INTO notes SELECT * FROM t; DROP TABLE t");
+        await a.syncService.syncAudioNowAndWait(true);
+        assert.deepEqual(a.downloads, ['a0', 'v1']);
+        assert.deepEqual(a.uploadUrls, []);
+    } finally { await a.close(); }
+});
+
+const removedOnServer = () => serverNote('v1', 4, 'Voice note', { has_audio: false, audio_available: false, server_seq: 17 });
+
+test('audio removed on another device: a recording that never went up stays and is sent', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        a.files.set('file:///audio/take_c.m4a', recordingA);
+        await a.db.saveNoteLocal(USER, { ...await a.note('v1'), audio_file_path: 'file:///audio/take_c.m4a' });
+        a.server.respond = async () => response({ server_changes: [removedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        const stored = await a.note('v1');
+        assert.equal(stored.audio_file_path, 'file:///audio/take_c.m4a');
+        assert.ok(stored.has_audio);
+        assert.deepEqual(a.deleted, []);
+        await a.syncService.syncAudioNowAndWait(true);
+        assert.deepEqual(a.uploadUrls, ['v1'], 'the only copy goes up');
+    } finally { await a.close(); }
+});
+
+test('audio removed on another device: a copy marked for upload again goes too', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a, { audio_synced: 0 });
+        a.server.respond = async () => response({ server_changes: [removedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        assert.ok(!(await a.note('v1')).has_audio);
+        assert.deepEqual(a.deleted, [A_PATH]);
+    } finally { await a.close(); }
+});
+
+test('audio removed on another device: the file of a recording made here stays', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        await a.db.saveVoiceRecordingLocal(USER, {
+            id: 'r1', note_id: 'v1', file_path: A_PATH, duration: 4, transcription: 'A', created_at: '2026-12-18T19:00:00.000Z',
+        });
+        a.server.respond = async () => response({ server_changes: [removedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        assert.ok(!(await a.note('v1')).audio_file_path, 'the note has no audio of its own any more');
+        assert.deepEqual(a.deleted, [], 'recording r1 still plays');
+    } finally { await a.close(); }
+});
+
+test('audio removed on another device while the note is edited here: the file is not deleted under the note', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        a.server.respond = async () => {
+            await a.editLocally('v1', 'Typed meanwhile');
+            return response({ server_changes: [removedOnServer()] });
+        };
+        await a.syncService.syncNow('auto');
+        const stored = await a.note('v1');
+        assert.equal(stored.content, 'Typed meanwhile');
+        assert.equal(stored.audio_file_path, A_PATH);
+        assert.deepEqual(a.deleted, []);
+    } finally { await a.close(); }
+});
+
+test('a text merge does not put back the file the audio pass replaced meanwhile', async () => {
+    const a = audioApp();
+    try {
+        await seedUpgradedCopy(a);
+        const measure = a.audio.storedAudioPlainSize;
+        a.audio.storedAudioPlainSize = async (uri) => {
+            // The audio pass stores recording B while this merge is under way.
+            await a.db.setNoteAudioSyncState(USER, 'v1', { audio_file_path: 'file:///audio/b.m4a', audio_synced: 1, audio_local_size: 200, audio_server_size: 200 });
+            return measure(uri);
+        };
+        a.server.respond = async () => response({ server_changes: [replacedOnServer({ version: 4, content_ciphertext: 'New text' })] });
+        await a.syncService.syncNow('auto', false, false);
+        assert.equal((await a.note('v1')).audio_file_path, 'file:///audio/b.m4a');
+        assert.ok(a.syncService.lastSyncSeq < 16, 'the text is pulled again');
+        await a.syncService.syncNow('auto', false, false);
+        const stored = await a.note('v1');
+        assert.deepEqual([stored.content, stored.audio_file_path], ['New text', 'file:///audio/b.m4a']);
+    } finally { await a.close(); }
+});
+
+test('recordings recovered after an encryption reset go up again: the reset erased them on the server', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        await a.db.archiveSyncedNotesAfterReset(USER);
+        await a.db.promoteResetArchiveToSync(USER);
+        const stored = await a.note('v1');
+        assert.deepEqual([stored.audio_file_path, stored.audio_remote, stored.audio_local_size], [A_PATH, 0, null]);
+        await a.syncService.syncAudioNowAndWait(true);
+        assert.deepEqual(a.uploadUrls, ['v1'], 'not skipped as already there');
+    } finally { await a.close(); }
+});
+
 /** The real AudioService over a file system in memory, the native module played by OpenSSL. */
-function nativeAudioApp() {
+function nativeAudioApp({ nativeFiles = true } = {}) {
     const nodeCrypto = require('node:crypto');
     const files = new Map();
     const wholeReads = [];
@@ -1265,7 +1473,7 @@ function nativeAudioApp() {
     const describe = () => ({ audio_size_bytes: remote.blob.length, audio_enc_scheme: 'e2ee' });
     const a = app({ overrides: {
         'react-native': {
-            Platform: { OS: 'android' }, NativeModules: { VaultoAudioFileCrypto: module }, PermissionsAndroid: {},
+            Platform: { OS: 'android' }, NativeModules: nativeFiles ? { VaultoAudioFileCrypto: module } : {}, PermissionsAndroid: {},
             AppState: { addEventListener: () => ({ remove() {} }) },
         },
         'expo-audio': {},
@@ -1356,6 +1564,16 @@ test('replaced + E2EE + native files: sizes are exact, B is fetched, A never goe
         assert.equal((await a.note('v1')).audio_synced, 1);
         assert.deepEqual(a.wholeReads, []);
     } finally { await a.close(); }
+});
+
+test('what this phone can store: 12 MB without the native module, long recordings with it', async () => {
+    for (const nativeFiles of [true, false]) {
+        const a = nativeAudioApp({ nativeFiles });
+        try {
+            assert.equal(await a.AudioService.canStoreAudio(12 * MiB), true);
+            assert.equal(await a.AudioService.canStoreAudio(12 * MiB + 1), nativeFiles);
+        } finally { await a.close(); }
+    }
 });
 
 test('audio columns are added to a database from either branch, and opening it again changes nothing', async () => {

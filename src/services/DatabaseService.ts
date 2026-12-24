@@ -7,7 +7,7 @@ import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMast
 import '../crypto/nativeTextGcm';
 import { getMasterKey, hasMasterKey } from '../crypto/e2ee';
 import { ReadTextCache, cachedDecrypt } from '../crypto/readTextCache';
-import type { ImprovementSyncMeta, NoteSyncMeta } from './syncSelection';
+import { AUDIO_COPY_UNMEASURED, type ImprovementSyncMeta, type NoteSyncMeta } from './syncSelection';
 
 import { AudioService } from './AudioService';
 import { sanitizeStepLabel } from '../i18n/variantLabels';
@@ -682,6 +682,17 @@ export const saveNoteLocal = async (
          * row is inserted as usual.
          */
         expectedUpdatedAt?: string | null;
+        /** The same for the note's own audio file ('' for none): the audio pass replaces it without moving updated_at. */
+        expectedAudioPath?: string;
+        /**
+         * What the save says about the note's audio. The upload state belongs to
+         * the sync engine, and a screen's copy of the note may predate it.
+         * 'stored': nothing; the file, its length and upload state stay as stored
+         * (has_audio is still the caller's). 'file': the note's file is the
+         * caller's, the upload state of the same file stays as stored.
+         * Omitted (the sync engine): everything is the caller's.
+         */
+        audio?: 'stored' | 'file';
     } = {},
 ): Promise<boolean> => {
     userId = currentLocalOwner(userId);
@@ -755,6 +766,13 @@ export const saveNoteLocal = async (
             : note.encrypted_transcription;
 
         const updatedAt = note.updated_at || new Date().toISOString();
+        const { expectedAudioPath } = options;
+        const keepsAudio = options.audio === 'stored';
+        const ownsAudioState = options.audio === undefined;
+        const conditions = [
+            ...(casStamp !== undefined ? ["COALESCE(notes.updated_at, '') = ?"] : []),
+            ...(expectedAudioPath !== undefined ? ["COALESCE(notes.audio_file_path, '') = ?"] : []),
+        ];
         const result = await withDbRetry('save note', (database) => (
             database.runAsync(
                 `INSERT INTO notes (
@@ -768,8 +786,8 @@ export const saveNoteLocal = async (
                     encrypted_title=excluded.encrypted_title,
                     encrypted_content=excluded.encrypted_content,
                     updated_at=excluded.updated_at,
-                    audio_file_path=excluded.audio_file_path,
-                    audio_duration=excluded.audio_duration,
+                    ${keepsAudio ? '' : `audio_file_path=excluded.audio_file_path,
+                    audio_duration=excluded.audio_duration,`}
                     encrypted_transcription=excluded.encrypted_transcription,
                     has_audio=excluded.has_audio,
                     is_pinned=excluded.is_pinned,
@@ -783,17 +801,17 @@ export const saveNoteLocal = async (
                     pending_server_delete=excluded.pending_server_delete,
                     version=excluded.version,
                     is_protected=excluded.is_protected,
-                    -- A different recording invalidates the upload state no matter
+                    ${keepsAudio ? '' : `-- A different recording invalidates the upload state no matter
                     -- what the caller passed (UI paths just spread the old note).
-                    audio_synced=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN excluded.audio_synced ELSE 0 END,
-                    audio_sha256=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN excluded.audio_sha256 ELSE NULL END,
+                    audio_synced=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN ${ownsAudioState ? 'excluded' : 'notes'}.audio_synced ELSE 0 END,
+                    audio_sha256=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN ${ownsAudioState ? 'excluded' : 'notes'}.audio_sha256 ELSE NULL END,
                     -- Only the sync engine sets it (setNoteAudioSyncState); another file is asked about again.
                     audio_too_large=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_too_large ELSE 0 END,
-                    audio_local_size=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_local_size ELSE NULL END,
-                    audio_remote=excluded.audio_remote,
+                    audio_local_size=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_local_size ELSE NULL END,`}
+                    ${ownsAudioState ? 'audio_remote=excluded.audio_remote,' : ''}
                     -- A caller that does not know the content date keeps the stored one.
                     content_updated_at=COALESCE(?, notes.content_updated_at, excluded.content_updated_at)
-                ${casStamp !== undefined ? "WHERE COALESCE(notes.updated_at, '') = ?" : ''}
+                ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
                 `,
                 [
                     // The owner as of the write, not as of the call: the guest session
@@ -809,10 +827,11 @@ export const saveNoteLocal = async (
                     note.content_updated_at || updatedAt,
                     note.content_updated_at || null,
                     ...(casStamp !== undefined ? [casStamp] : []),
+                    ...(expectedAudioPath !== undefined ? [expectedAudioPath || ''] : []),
                 ]
             )
         ));
-        return casStamp === undefined || (result?.changes ?? 0) > 0;
+        return conditions.length === 0 || (result?.changes ?? 0) > 0;
     } catch (e) {
         console.error('[DatabaseService] Failed to save note', e);
         if (options.throwOnError) {
@@ -1293,6 +1312,21 @@ export const getNoteSyncMetaLocal = async (userId: string): Promise<NoteSyncMeta
     }
 };
 
+/** The same flags of one note, as stored right now; null when it is gone or cannot be read. */
+export const getNoteSyncMetaByIdLocal = async (userId: string, noteId: string): Promise<NoteSyncMeta | null> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return null;
+    try {
+        const row = await withDbRetry('get one note sync flags', (database) => (
+            database.getFirstAsync<any>(`SELECT ${NOTE_META_COLUMNS} FROM notes WHERE id = ? AND user_id = ?`, [noteId, userId])
+        ));
+        return row ? noteMetaOf(row) : null;
+    } catch (e) {
+        console.error('[DatabaseService] Failed to read note sync flags', e);
+        return null;
+    }
+};
+
 /** Sync flags of every version of the owner (deleted ones included), without the texts. */
 export const getImprovementSyncMetaLocal = async (userId: string): Promise<ImprovementSyncMeta[]> => {
     userId = currentLocalOwner(userId);
@@ -1680,10 +1714,14 @@ export const promoteResetArchiveToSync = async (userId: string): Promise<number>
                )`,
             [userId, userId],
         );
+        // The reset erased the server's audio: these files are the only copies.
+        // With audio_remote left set the upload was skipped as "the same bytes
+        // are already on the server", and the recording never reached it again.
         const result = await database.runAsync(
             `UPDATE notes
              SET storage_scope = 'sync', reset_archived = 0,
-                 dirty = 1, synced = 0, audio_synced = 0
+                 dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0,
+                 audio_local_size = NULL, audio_server_size = NULL
              WHERE user_id = ? AND reset_archived = 1`,
             [userId],
         );
@@ -1827,8 +1865,8 @@ export const purgeUnreadableLocalOnlyNotesForUser = async (userId: string): Prom
 };
 
 /** localAudioStale (syncSelection) in SQL. */
-const STALE_AUDIO_SQL = `(COALESCE(audio_file_path, '') != '' AND COALESCE(audio_synced, 0) != 0
-    AND audio_local_size IS NOT NULL AND audio_server_size IS NOT NULL
+const STALE_AUDIO_SQL = `(COALESCE(audio_file_path, '') != '' AND COALESCE(audio_remote, 0) != 0
+    AND audio_local_size >= 0 AND audio_server_size IS NOT NULL
     AND audio_local_size != audio_server_size)`;
 
 /**
@@ -1866,9 +1904,15 @@ export const markAllDirty = async (userId: string): Promise<void> => {
             // under the new scheme. Except a synced copy another device has
             // since replaced (localAudioStale): uploading it would bring the
             // replaced recording back everywhere; it is downloaded again.
+            // A synced copy from before the sizes were kept is marked as one
+            // (AUDIO_COPY_UNMEASURED): once audio_synced is gone nothing else
+            // tells it from a recording made here, and it is compared with the
+            // server's before it goes up.
             await database.runAsync(
                 `UPDATE notes SET dirty = 1, synced = 0,
-                     audio_synced = CASE WHEN ${STALE_AUDIO_SQL} THEN audio_synced ELSE 0 END
+                     audio_synced = CASE WHEN ${STALE_AUDIO_SQL} THEN audio_synced ELSE 0 END,
+                     audio_local_size = CASE WHEN COALESCE(audio_file_path, '') != '' AND COALESCE(audio_synced, 0) != 0
+                         THEN COALESCE(audio_local_size, ${AUDIO_COPY_UNMEASURED}) ELSE audio_local_size END
                  WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')`,
                 [userId],
             );

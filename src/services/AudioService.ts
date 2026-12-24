@@ -15,7 +15,7 @@ import { getMasterKey } from '../crypto/e2ee';
 import { isUnsupportedAudioFile, keyHex, nativeAudioFiles, readPlainHead, readStoredHead, type AudioFileResult } from '../crypto/nativeAudioFile';
 import { audioExtension } from '../utils/audioFormat';
 import { base64ByteLength } from './syncSelection';
-import { AudioTooLargeError, checkAudioSize, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
+import { AudioTooLargeError, audioSizeLimit, checkAudioSize, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
 import * as Crypto from 'expo-crypto';
 import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
 import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
@@ -743,6 +743,11 @@ class AudioServiceClass {
         return v3StoredAudioBytes(size, async (position, length) => atob(
             await FileSystem.readAsStringAsync(sourceUri, { encoding: 'base64', position, length }),
         ));
+    }
+
+    /** Whether storeDownloadedAudio can take in audio of this size (the JS fallback holds it whole in memory). */
+    async canStoreAudio(sizeBytes: number): Promise<boolean> {
+        return sizeBytes <= audioSizeLimit(!!await nativeAudioFiles());
     }
 
     /**

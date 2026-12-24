@@ -93,24 +93,25 @@ test('the same-bytes skip keeps a server size already known, so a replaced copy 
  await service.uploadNoteAudio('own-qa',{id:'n',audio_file_path:'private/stored',audio_remote:1,audio_sha256:'f'.repeat(64),audio_server_size:999});
  const state=calls.states[0][2];
  assert.equal(state.audio_local_size,fixtures.m4a.length);assert.ok(!('audio_server_size' in state),'not overwritten');
- assert.equal(selectionExports.localAudioStale({audio_file_path:'private/stored',audio_synced:1,audio_local_size:state.audio_local_size,audio_server_size:999}),true);
+ assert.equal(selectionExports.localAudioStale({audio_file_path:'private/stored',audio_synced:1,audio_remote:1,audio_local_size:state.audio_local_size,audio_server_size:999}),true);
 });
 
 const dlMethod = source.slice(source.indexOf('    private async downloadNoteAudio('),source.indexOf('    private async applyServerImprovements('));
 const dlCode = ts.transpileModule('class Harness {\n'+dlMethod+'\n}\nexports.Harness=Harness;', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
 function download(target, stored, decrypt, opts={}) {
- const calls={decrypts:[],written:[],states:[],deleted:[]};
+ const calls={decrypts:[],written:[],states:[],deleted:[],fetched:[],urls:0};
  const exports={};
  vm.runInNewContext(dlCode,{
   exports, console:{log:()=>{},warn:()=>{}},
   hasMasterKey:()=>true,
   AUDIO_NOT_E2EE_ERROR:'Audio is not end-to-end encrypted',
   getErrorMessage:(error)=>error?.message ?? String(error),
-  audioApi:{getDownloadUrl:async()=>({url:'https://qa.invalid',duration:3,...target})},
-  FileSystem:{cacheDirectory:'cache/',downloadAsync:async()=>({status:200}),readAsStringAsync:async()=>stored,deleteAsync:async()=>{}},
+  audioApi:{getDownloadUrl:async()=>{calls.urls+=1;return {url:'https://qa.invalid',duration:3,...target};}},
+  FileSystem:{cacheDirectory:'cache/',downloadAsync:async(...args)=>{calls.fetched.push(args);return {status:200};},readAsStringAsync:async()=>stored,deleteAsync:async()=>{}},
   // storeDownloadedAudio decrypts (an E2EE blob must be VAE1) and stores file to file;
   // here it stands for the JS fallback: decrypt, hash the plain base64, write.
   AudioService:{
+   canStoreAudio:async(size)=>size<=(opts.canStore ?? Infinity),
    storeDownloadedAudio:async(uri,scheme,...rest)=>{
     assert.equal(uri,'cache/audiodl_n.bin');assert.equal(rest.length,0);
     const plain=scheme==='e2ee'?await (async(...args)=>{calls.decrypts.push(args);return decrypt(...args);})(stored):stored;
@@ -167,6 +168,17 @@ test('a stale copy is replaced only while the note still holds it; a recording t
  const moved=download({enc_scheme:'none',sha256:null},'PLAIN',null,{applied:false});
  await moved.service.downloadNoteAudio('own-qa',stale);
  assert.deepEqual(moved.calls.deleted,['file:///dl.m4a']);
+});
+test('audio this phone cannot take in is not downloaded at every pass, a smaller one is',async()=>{
+ const known=download({enc_scheme:'none',size_bytes:20*MiB},'PLAIN',null,{canStore:12*MiB});
+ assert.equal(await known.service.downloadNoteAudio('own-qa',{id:'n',audio_server_size:20*MiB}),false);
+ assert.deepEqual([known.calls.urls,known.calls.fetched],[0,[]]);
+ const learned=download({enc_scheme:'none',size_bytes:20*MiB},'PLAIN',null,{canStore:12*MiB});
+ assert.equal(await learned.service.downloadNoteAudio('own-qa',{id:'n'}),false);
+ assert.deepEqual([learned.calls.urls,learned.calls.fetched,learned.calls.states],[1,[],[]]);
+ const small=download({enc_scheme:'none',size_bytes:5},'PLAIN',null,{canStore:12*MiB});
+ assert.equal(await small.service.downloadNoteAudio('own-qa',{id:'n'}),true);
+ assert.equal(small.calls.fetched.length,1);
 });
 test('a legacy blob with a server hash is still verified against it',async()=>{
  const ok=download({enc_scheme:'e2ee',sha256:'h:PLAIN'},'CIPHER',async()=>'PLAIN');

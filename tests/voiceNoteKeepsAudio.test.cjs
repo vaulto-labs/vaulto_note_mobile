@@ -238,6 +238,33 @@ phoneTest('audio found in a conflict: its plaintext size is recorded, the server
     }
 });
 
+// The audio pass writes the row beside the editor and reloads the list only at its end.
+phoneTest('a text save from an older copy keeps the audio file and upload state stored meanwhile', async (p) => {
+    const audioOf = (row) => [row.audio_file_path, row.audio_duration, row.audio_synced, row.audio_remote, row.audio_sha256, row.audio_local_size];
+    await p.db.saveNoteLocal(USER, local({ has_audio: true, audio_file_path: 'file:///a.enc', audio_duration: 4 }));
+    await p.notes.fetchNotes();
+    await p.db.setNoteAudioSyncState(USER, 'v', { audio_synced: 1, audio_remote: 1, audio_sha256: 'hash-a', audio_local_size: 100, audio_server_size: 100 });
+    await p.notes.updateNote('v', { content: 'Typed after the upload' });
+    assert.deepEqual(audioOf(p.stored('v')), ['file:///a.enc', 4, 1, 1, 'hash-a', 100], 'not marked for upload again');
+    // Another phone's recording took its place; the old file is gone.
+    await p.notes.fetchNotes();
+    await p.db.setNoteAudioSyncState(USER, 'v', { audio_file_path: 'file:///b.enc', audio_duration: 9, audio_sha256: 'hash-b', audio_local_size: 200, audio_server_size: 200 });
+    await p.notes.updateNote('v', { content: 'Typed after the download' });
+    assert.deepEqual(audioOf(p.stored('v')), ['file:///b.enc', 9, 1, 1, 'hash-b', 200]);
+    assert.equal(p.stored('v').has_audio, 1);
+});
+
+phoneTest('a new recording is this phone\'s change, and what the server holds stays known', async (p) => {
+    await p.db.saveNoteLocal(USER, local({ has_audio: true, audio_file_path: 'file:///a.enc' }));
+    await p.notes.fetchNotes();
+    await p.db.setNoteAudioSyncState(USER, 'v', { audio_synced: 1, audio_remote: 1, audio_sha256: 'hash-a', audio_local_size: 100, audio_server_size: 100 });
+    await p.notes.updateNote('v', { audio: { filePath: 'file:///c.enc', duration: 3 } });
+    const row = p.stored('v');
+    assert.deepEqual([row.audio_file_path, row.audio_synced, row.audio_remote, row.audio_sha256, row.audio_local_size], ['file:///c.enc', 0, 1, null, null]);
+    await p.notes.updateNote('v', { has_audio: false, audio_file_path: '', audio_duration: 0 });
+    assert.deepEqual([p.stored('v').audio_file_path, p.stored('v').has_audio, p.stored('v').audio_remote], [null, 0, 1], 'the removal is known to be of server audio');
+});
+
 test('the editor save never says "no audio": only deleting a recording does', () => {
     const screen = fs.readFileSync(path.join(root, 'src/screens/NoteEditScreen.tsx'), 'utf8');
     const from = screen.indexOf('const saveNote = useCallback(async');

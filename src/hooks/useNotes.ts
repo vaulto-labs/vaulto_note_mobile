@@ -821,7 +821,12 @@ export const useNotes = () => {
                 privacy: nextPrivacy,
                 pending_server_delete: pendingServerDelete,
             };
-            await saveNoteLocal(userId, updatedLocal);
+            // The copy in memory may predate the audio pass (it moves no stamp and
+            // reloads the list only at its end): a save of the text written from it
+            // put back the file that pass had just replaced, or marked a synced
+            // copy for upload over another phone's newer recording.
+            const changesAudio = updates.audio !== undefined || updates.audio_file_path !== undefined;
+            await saveNoteLocal(userId, updatedLocal, { audio: changesAudio ? 'file' : 'stored' });
             // The daily reminder and the summary of the day: only a change of what the note says.
             if (contentUpdatedAt !== existing.content_updated_at) {
                 noteWritten(`${titleToUse}\n${richContentToPlainText(contentToUse)}\n${transcription ?? ''}`);

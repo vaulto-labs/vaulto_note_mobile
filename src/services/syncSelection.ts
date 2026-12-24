@@ -86,11 +86,8 @@ export const improvementNeedsPush = (
     && !!(improvement.dirty || improvement.deleted)
 );
 
-type AudioFlags = NoteFlags & {
+type AudioFlags = NoteFlags & AudioCopyFlags & {
     has_audio?: boolean;
-    audio_file_path?: string | null;
-    audio_synced?: number | boolean;
-    audio_remote?: number | boolean;
     audio_too_large?: number | null;
 };
 
@@ -113,7 +110,7 @@ export const audioTransferable = (note: AudioFlags, e2ee: boolean): boolean => (
 /** A local recording not yet in server storage (and not one the server refused for its size). */
 export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean, syncLimitBytes = 0): boolean => (
     audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_file_path && !note.audio_synced
-    && !audioSyncRefused(note, syncLimitBytes)
+    && !audioSyncRefused(note, syncLimitBytes) && !localAudioStale(note)
 );
 
 /**
@@ -154,21 +151,46 @@ export const serverAudioPlainSize = (
 type AudioCopyFlags = {
     audio_file_path?: string | null;
     audio_synced?: number | boolean;
+    audio_remote?: number | boolean;
     audio_local_size?: number | null;
     audio_server_size?: number | null;
 };
 
 /**
- * A local file that is a synced copy of server audio another device has since
+ * audio_local_size of a file that was in sync with the server before the sizes
+ * were kept (1.0.128 and older) and is marked for upload again: a copy, its
+ * size still to be measured. DatabaseService.markAllDirty writes it in SQL.
+ */
+export const AUDIO_COPY_UNMEASURED = -1;
+
+/**
+ * The local file is a copy of audio the server had (uploaded or downloaded by
+ * this phone), whether or not an encryption change marked it for upload again.
+ * Another file in the note clears audio_local_size (DatabaseService.saveNoteLocal),
+ * so a recording made here and never uploaded is not a copy.
+ */
+export const isServerAudioCopy = (note: AudioCopyFlags): boolean => (
+    !!note.audio_file_path && (!!note.audio_synced || note.audio_local_size != null)
+);
+
+/** A copy whose size is not known yet: it cannot be compared with the server's. */
+export const audioCopyUnmeasured = (note: AudioCopyFlags): boolean => (
+    isServerAudioCopy(note) && (note.audio_local_size ?? AUDIO_COPY_UNMEASURED) < 0
+);
+
+/**
+ * A local file that is a copy of server audio another device has since
  * replaced (a re-recording, or a deleted recording whose next one took its
  * place). It must be downloaded again and never uploaded back: that would
- * restore the replaced recording on every device. A recording not yet
- * uploaded (audio_synced=0) is never stale: it is this device's change.
+ * restore the replaced recording on every device. That holds for a copy marked
+ * for upload again too (audio_synced=0 after a key or mode change): this phone
+ * may learn of the replacement only afterwards. A recording never uploaded has
+ * no audio_local_size and is never stale: it is this device's change.
  */
 export const localAudioStale = (note: AudioCopyFlags): boolean => (
-    !!note.audio_file_path
-    && !!note.audio_synced
-    && note.audio_local_size != null
+    isServerAudioCopy(note)
+    && !!note.audio_remote
+    && !audioCopyUnmeasured(note)
     && note.audio_server_size != null
     && note.audio_local_size !== note.audio_server_size
 );
