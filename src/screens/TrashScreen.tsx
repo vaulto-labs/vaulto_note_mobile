@@ -105,7 +105,8 @@ export const TrashScreen = () => {
     const renderEntry = (entry: TrashEntry) => {
         const title = stripStoredTitleMarkdown(entry.title || '').trim();
         const text = richContentToPlainText(entry.content || '').replace(/\s+/g, ' ').trim();
-        const voice = !title && !text && (entry.recordings.length > 0 || !!entry.audio_file_path);
+        // By its length too: the recording itself may still be on its way from the server.
+        const voice = !title && !text && (entry.recordings.length > 0 || !!entry.audio_file_path || !!entry.audio_duration);
         // A drawing has no text of its own: label it as the list does, not a blank card.
         const drawing = !voice && !title && !text && (entry.content || '').includes(DRAWING_MARKER);
         const duration = formatDuration(entry.recordings[0]?.duration ?? entry.audio_duration);

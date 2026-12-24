@@ -30,8 +30,11 @@ function fakeServer({ ids = true } = {}) {
     };
     server.commitFromElsewhere = (id, bytes, duration = 9) => commit(notes.get(id), bytes, duration);
     server.blob = (id) => notes.get(id)?.blob?.bytes ?? null;
+    server.down = false; // true: no connection at all
+    server.edit = (id, content) => { const n = notes.get(id); Object.assign(n, { content, version: n.version + 1, seq: ++server.seq, updated_at: new Date(Date.now() + 1000).toISOString() }); };
     server.client = {
         post: async (url, body) => {
+            if (server.down) throw timeout();
             if (url === '/sync/notes') {
                 if (server.failSync) throw server.failSync;
                 const updated = [];
@@ -72,6 +75,7 @@ function fakeServer({ ids = true } = {}) {
             return { data: view(n) };
         },
         get: async (url) => {
+            if (server.down) throw timeout();
             const n = notes.get(/^\/sync\/notes\/([^/]+)\/audio\/download-url$/.exec(url)[1]);
             if (!n?.blob) throw answer(404, 'Note has no synced audio');
             const v = view(n);
@@ -82,6 +86,7 @@ function fakeServer({ ids = true } = {}) {
         },
         delete: async (url, { params }) => {
             const [, id] = /^\/sync\/notes\/([^/]+)\/audio\/object$/.exec(url);
+            if (server.down) throw timeout();
             server.deletes.push(params.if_object);
             if (server.fail === 'lost answer') { server.fail = null; await server.client.delete(url, { params }); throw timeout(); }
             if (server.fail) throw server.fail;
@@ -108,7 +113,7 @@ function device(server, { disk, files = new Map() } = {}) {
         getFileSize: async (file) => (files.has(file) ? files.get(file).length : file.includes('audioup_') ? 1 : 0),
         storedAudioPlainSize: async (file) => files.get(file)?.length ?? null,
         syncUploadBytes: async () => null,
-        canStoreAudio: async () => true,
+        canStoreAudio: async () => a.canStore !== false,
         sweepAudioTransferLeftovers: async () => 0,
         prepareAudioUpload: async (file, temp) => {
             if (!files.has(file)) throw new Error('no such file');
@@ -132,7 +137,13 @@ function device(server, { disk, files = new Map() } = {}) {
                 AudioTransferError: class extends Error {},
                 cancelAudioTransfers: () => {},
                 uploadAudio: async (url, temp) => { await a.duringUpload?.(); server.uploads.set(url, a.temp.get(temp)); return { status: 200 }; },
-                downloadAudio: async (url, temp) => { a.downloads += 1; a.temp.set(temp, server.blob(url.slice(4))); return { status: 200 }; },
+                downloadAudio: async (url, temp) => {
+                    a.downloads += 1;
+                    const bytes = server.blob(url.slice(4));
+                    await a.duringDownload?.();
+                    a.temp.set(temp, bytes);
+                    return { status: 200 };
+                },
             },
             'expo-file-system/legacy': { cacheDirectory: '/cache/', deleteAsync: async () => {} },
         },

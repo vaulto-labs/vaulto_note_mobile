@@ -1054,6 +1054,8 @@ export const setNoteAudioSyncState = async (
         where += " AND COALESCE(audio_file_path, '') = ?";
         params.push(expectFilePath || '');
     }
+    // A downloaded file is not for a note deleted meanwhile: it belongs in the trash (storeTrashedNoteAudio).
+    if (state.audio_file_path) where += ' AND COALESCE(deleted, 0) = 0';
     try {
         const result = await withDbRetry('set audio sync state', (database) => (
             database.runAsync(`UPDATE notes SET ${assignments.join(', ')} WHERE ${where}`, params)
@@ -2115,6 +2117,10 @@ const STALE_AUDIO_SQL = `(COALESCE(audio_file_path, '') != '' AND COALESCE(audio
     AND audio_local_size >= 0 AND audio_server_size IS NOT NULL
     AND audio_local_size != audio_server_size)`;
 
+/** deletionAwaitsAudio (syncSelection) in SQL; whether the note syncs at all is the caller's. */
+const TRASH_AWAITS_AUDIO_SQL = `(COALESCE(deleted, 0) = 1 AND has_audio = 1 AND COALESCE(audio_remote, 0) != 0
+    AND COALESCE(pending_server_delete, 0) = 0 AND (COALESCE(audio_file_path, '') = '' OR ${STALE_AUDIO_SQL}))`;
+
 /**
  * Whether a stored audio file is still a recording of this account: a voice
  * recording row or a note's own audio. The sync then keeps it on disk.
@@ -2532,6 +2538,111 @@ export const getTrashEntries = async (userId: string): Promise<TrashEntry[]> => 
     return entries;
 };
 
+const readTrashRow = (userId: string, id: string): Promise<{ payload: string } | null> => (
+    withDbRetry('read trash entry', (database) => database.getFirstAsync<{ payload: string }>(
+        'SELECT payload FROM trash WHERE id = ? AND user_id = ?', [id, userId],
+    ))
+);
+
+/** Whether the trash still has the note: only then is its recording worth waiting for. */
+export const isNoteInTrash = async (userId: string, id: string): Promise<boolean> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return false;
+    return !!(await readTrashRow(userId, id));
+};
+
+/** The deletion of a trashed note no longer waits for its recording (syncSelection.deletionAwaitsAudio): it may go up. */
+export const releaseTrashedNote = async (userId: string, id: string): Promise<void> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return;
+    await withDbRetry('release trashed note', (database) => database.runAsync(
+        'UPDATE notes SET has_audio = 0 WHERE id = ? AND user_id = ? AND deleted = 1', [id, userId],
+    ));
+};
+
+/**
+ * The recording a deleted note was waiting for has come: the trash entry takes
+ * it as the note's audio, and in the same transaction the deletion may go up.
+ * `stored` false: the note does not wait any more (restored, deleted for good),
+ * and the file is the caller's to remove. `replaced`: the older copy the entry
+ * had, when nothing plays it. Throws while the entry is locked (no key yet).
+ */
+export const storeTrashedNoteAudio = async (
+    userId: string,
+    id: string,
+    audio: { path: string; duration: number | null },
+): Promise<{ stored: boolean; replaced?: string }> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return { stored: false };
+    const waiting = await withDbRetry('trashed note awaits audio', (database) => database.getFirstAsync<{ audio_file_path: string | null }>(
+        `SELECT audio_file_path FROM notes WHERE id = ? AND user_id = ? AND ${TRASH_AWAITS_AUDIO_SQL}`, [id, userId],
+    ));
+    if (!waiting) return { stored: false };
+    const stale = waiting.audio_file_path || '';
+    const row = await readTrashRow(userId, id);
+    let entry: TrashEntry | null = null;
+    try {
+        if (row) entry = JSON.parse(await decrypt(row.payload)) as TrashEntry;
+    } catch (error) {
+        if (getCryptoMode() === 'e2ee' && !hasMasterKey()) throw error;
+    }
+    // Gone, not readable with any key left here, or with audio of its own: nothing to wait for.
+    if (!row || !entry || (entry.audio_file_path || '') !== stale) {
+        await releaseTrashedNote(userId, id);
+        return { stored: false };
+    }
+    const payload = await encrypt(JSON.stringify({
+        ...entry, audio_file_path: audio.path, audio_duration: audio.duration ?? entry.audio_duration,
+    }));
+    let stored = false;
+    await withDbTransaction('store trashed audio', async (database) => {
+        stored = false;
+        const released = await database.runAsync(
+            `UPDATE notes SET has_audio = 0, audio_file_path = NULL, audio_duration = 0, audio_synced = 0, audio_sha256 = NULL,
+                    audio_local_size = NULL, audio_object_id = NULL
+              WHERE id = ? AND user_id = ? AND COALESCE(audio_file_path, '') = ? AND ${TRASH_AWAITS_AUDIO_SQL}`,
+            [id, userId, stale],
+        );
+        if ((released?.changes ?? 0) === 0) return;
+        const saved = await database.runAsync(
+            'UPDATE trash SET payload = ? WHERE id = ? AND user_id = ? AND payload = ?', [payload, id, userId, row.payload],
+        );
+        if ((saved?.changes ?? 0) === 0) throw new Error('The trash entry changed');
+        stored = true;
+    });
+    const replaced = stored && stale && !entry.recordings.some((recording) => recording.file_path === stale) ? stale : undefined;
+    return { stored, replaced };
+};
+
+/** Whether the trashed note's deletion has not gone up, waiting for the recording: it can come back as itself. */
+export const trashedNoteAwaitsAudio = async (userId: string, id: string): Promise<boolean> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return false;
+    return !!(await withDbRetry('trashed note awaits audio', (database) => database.getFirstAsync<{ found: number }>(
+        `SELECT 1 AS found FROM notes WHERE id = ? AND user_id = ? AND ${TRASH_AWAITS_AUDIO_SQL}`, [id, userId],
+    )));
+};
+
+/**
+ * Restores a note whose deletion never went up: the same note, with its
+ * recording still on the server to be downloaded, leaves the trash. False:
+ * the recording has come into the trash meanwhile, restore from there.
+ */
+export const reviveTrashedNote = async (userId: string, id: string): Promise<boolean> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return false;
+    let revived = false;
+    await withDbTransaction('revive trashed note', async (database) => {
+        const result = await database.runAsync(
+            `UPDATE notes SET deleted = 0, dirty = 1, synced = 0, updated_at = ? WHERE id = ? AND user_id = ? AND ${TRASH_AWAITS_AUDIO_SQL}`,
+            [new Date().toISOString(), id, userId],
+        );
+        revived = (result?.changes ?? 0) > 0;
+        if (revived) await database.runAsync('DELETE FROM trash WHERE id = ? AND user_id = ?', [id, userId]);
+    });
+    return revived;
+};
+
 /** Removes the entry; its audio files stay (a restored note now owns them). */
 export const removeTrashEntry = async (userId: string, id: string): Promise<void> => {
     userId = currentLocalOwner(userId);
@@ -2543,7 +2654,8 @@ export const removeTrashEntry = async (userId: string, id: string): Promise<void
 
 /**
  * Deletes entries for good, with their audio files: all of them, the given
- * ids, or those older than the retention period.
+ * ids, or those older than the retention period. A deletion that waited for
+ * the note's recording waits no more: the next sync erases it on the server.
  */
 export const purgeTrash = async (
     userId: string,
@@ -2558,22 +2670,34 @@ export const purgeTrash = async (
         (options.ids ? options.ids.includes(entry.id) : true)
         && (cutoff === null || new Date(entry.deleted_at).getTime() < cutoff)
     ));
+    const purged: string[] = [];
     for (const entry of doomed) {
-        await purgeAudioFiles(trashAudioPaths(entry), 'trash');
+        // First: from here on no recording comes into the entry. One may have come since it was read.
+        await releaseTrashedNote(userId, entry.id);
+        const row = await readTrashRow(currentLocalOwner(userId), entry.id);
+        if (!row) continue; // restored since: the note owns the files
+        const latest = await decrypt(row.payload).then((text) => JSON.parse(text) as TrashEntry, () => entry);
+        await purgeAudioFiles([...trashAudioPaths(entry), ...trashAudioPaths(latest)], 'trash');
         await removeTrashEntry(userId, entry.id);
+        purged.push(entry.id);
     }
     // Recordings that waited for text in those notes are gone for good: so are their queue entries.
-    if (doomed.length) {
-        const parts = await removePendingTranscriptionsForNotes(userId, doomed.map((entry) => entry.id)).catch(() => [] as string[]);
+    if (purged.length) {
+        const parts = await removePendingTranscriptionsForNotes(userId, purged).catch(() => [] as string[]);
         for (const path of parts) await AudioService.deleteAudioFile(path).catch(() => undefined);
     }
     if (cutoff !== null) {
         // Rows that no longer decrypt never appear above; drop them once expired.
-        await withDbRetry('purge unreadable trash', (database) => database.runAsync(
-            'DELETE FROM trash WHERE user_id = ? AND deleted_at < ?',
-            [userId, new Date(cutoff).toISOString()],
-        ));
+        const expired = [userId, new Date(cutoff).toISOString()];
+        await withDbRetry('purge unreadable trash', async (database) => {
+            await database.runAsync(
+                `UPDATE notes SET has_audio = 0 WHERE user_id = ? AND deleted = 1 AND has_audio = 1
+                    AND id IN (SELECT id FROM trash WHERE user_id = ? AND deleted_at < ?)`,
+                [userId, ...expired],
+            );
+            await database.runAsync('DELETE FROM trash WHERE user_id = ? AND deleted_at < ?', expired);
+        });
     }
-    return doomed.length;
+    return purged.length;
 };
 

@@ -203,6 +203,23 @@ export const localAudioStale = (note: AudioCopyFlags): boolean => (
     && note.audio_local_size !== note.audio_server_size
 );
 
+/**
+ * A deleted note whose recording the trash does not have yet: this phone never
+ * downloaded it, or holds an older one than the server. The server erases a
+ * note's recording together with the note, so the deletion goes up only once
+ * the audio pass has brought the recording into the trash. A note deleted for
+ * good, or whose recording cannot come, has no has_audio left and waits for
+ * nothing. The same in SQL: DatabaseService.TRASH_AWAITS_AUDIO_SQL.
+ */
+export const deletionAwaitsAudio = (note: AudioFlags, e2ee: boolean): boolean => (
+    !!note.deleted && isSyncableNote(note, e2ee) && !note.pending_server_delete && serverAudioMissingHere(note)
+);
+
+/** The server has a recording of the note that this phone does not (or not the current one). */
+export const serverAudioMissingHere = (note: Pick<AudioFlags, 'has_audio'> & AudioCopyFlags): boolean => (
+    !!note.has_audio && !!note.audio_remote && (!note.audio_file_path || localAudioStale(note))
+);
+
 /** Changes not yet on the server: notes, versions and recordings. */
 export const countUnsynced = (
     notes: NoteSyncMeta[],
