@@ -16,7 +16,6 @@
  */
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useAuth } from '../hooks/useAuth';
 import { useEncryption } from '../context/EncryptionContext';
@@ -39,28 +38,15 @@ import { appAlert } from '../components/AppAlert';
 import {
     intakeRecoverySteps,
     intakesToRecover,
-    parseIntakeJournal,
     staleIncomingFiles,
     withIntake,
     withoutIntake,
     type IntakeEntry,
 } from '../utils/recordingIntake';
+import { readIntakes as read, serialized, writeIntakes as write } from './recordingIntakeStore';
 
-const KEY = 'vaulto_recording_intake_v1';
 /** Raw copies the journal no longer names are kept this long, then swept. */
 const INCOMING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
-let writes: Promise<unknown> = Promise.resolve();
-const serialized = <T>(operation: () => Promise<T>): Promise<T> => {
-    const result = writes.then(operation, operation);
-    writes = result.catch(() => undefined);
-    return result;
-};
-const read = async (): Promise<IntakeEntry[]> => parseIntakeJournal(await AsyncStorage.getItem(KEY));
-const write = async (entries: IntakeEntry[]) => {
-    if (entries.length) await AsyncStorage.setItem(KEY, JSON.stringify(entries));
-    else await AsyncStorage.removeItem(KEY);
-};
 
 /** Sources being handled in this process right now: the start-up recovery leaves them alone. */
 const inFlight = new Set<string>();

@@ -162,6 +162,7 @@ function transcription(options = {}) {
     '../utils/speechLanguage': { knownLanguages: () => ['ru'], misheardLanguage: (text) => (state.misheard && text === 'Kupiłem kurczaka' ? 'pl' : ''), retryLanguage: () => 'ru' },
     './localSpeechSpeed': { recordLocalTranscription: async (elapsedMs, audioMs) => { calls.timings.push({ elapsedMs, audioMs }); } },
     '../utils/transcriptionKeepAlive': load('src/utils/transcriptionKeepAlive.ts'),
+    '../utils/filesInUse': { holdFile: () => () => {} },
     './transcriptionForeground': {
       shouldKeepAliveForUpload: (size) => size >= (state.keepAliveBytes ?? 1_000_000),
       withTranscriptionKeepAlive: async (task) => {

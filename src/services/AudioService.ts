@@ -21,6 +21,7 @@ import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/reco
 import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
 import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordingMode, noteRecordingPart } from './recordingJournal';
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
+import { eraseTemporaryFiles } from './temporaryFiles';
 
 export const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000; // 5 minutes in milliseconds
 
@@ -897,6 +898,21 @@ class AudioServiceClass {
         await sweep(`${cache}audio-share/`, () => true);
         await sweep(cache, (name) => /^(meeting_|diag_|preview_|embed_).*\.(m4a|wav|mp3|aac|ogg|flac|webm|amr)$/i.test(name));
         return removed;
+    }
+
+    /**
+     * "Delete from device": every decrypted temporary file (services/temporaryFiles)
+     * and, with `storedRecordings` (no account has data left here), whatever
+     * stored recordings remain without a note.
+     */
+    async eraseLeftovers(options: { storedRecordings: boolean; keepIncoming?: ReadonlySet<string> }): Promise<void> {
+        if (Platform.OS === 'web') return;
+        await eraseTemporaryFiles({ recording: !!this.recording, keepIncoming: options.keepIncoming });
+        if (!options.storedRecordings) return;
+        const dir = await this.getAudioDir();
+        for (const name of await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[])) {
+            await FileSystem.deleteAsync(`${dir}${encodeURIComponent(name)}`, { idempotent: true }).catch(() => undefined);
+        }
     }
 
     async cleanupTempFiles(prefixes: string[] = ['temp']): Promise<void> {

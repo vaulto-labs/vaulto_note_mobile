@@ -126,7 +126,7 @@ function app() {
             storage, setPendingDecryptSync: async () => {}, clearPendingDecryptSync: async () => {},
             clearSyncLockBannerDismissed: async () => {},
         },
-        [path.join(root, 'src/services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {} } },
+        [path.join(root, 'src/services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, eraseLeftovers: async () => {} } },
         [path.join(root, 'src/services/SyncService.ts')]: { syncService: sync },
         [path.join(root, 'src/services/keyBackup.ts')]: { backupKey: async () => null, removeKeyBackup: async () => {}, restoreKey: async () => null },
         [path.join(root, 'src/widgets/widgetBridge.ts')]: { clearWidgetSnapshots: async () => {} },

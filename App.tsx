@@ -2,7 +2,7 @@
 // for. Nothing else is imported bare here: Metro inlines requires (metro.config.js),
 // and a bare import next to a named one of the same module is not eager.
 import './src/launchSetup';
-import { startupMark } from './src/utils/startupTrace';
+import { startupMark, startupStartedAt } from './src/utils/startupTrace';
 import { i18nReady } from './src/i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
@@ -20,13 +20,14 @@ import { AppAlertHost } from './src/components/AppAlert';
 import * as SplashScreen from 'expo-splash-screen';
 import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
 import { launchPrefsLoaded } from './src/utils/launchPrefs';
-import { markFirstScreenReady, onFirstScreenLaidOut } from './src/utils/firstScreen';
+import { afterFirstScreen, markFirstScreenReady, onFirstScreenLaidOut } from './src/utils/firstScreen';
 import { useAuth } from './src/hooks/useAuth';
 import { useEncryption } from './src/context/EncryptionContext';
 import { useNotesContext } from './src/contexts/NotesContext';
 import { hasMasterKey } from './src/crypto/e2ee';
 import NetInfo from '@react-native-community/netinfo';
 import { setNetworkStateSource } from './src/utils/errorMessage';
+import { sweepLeftoverFiles } from './src/services/temporaryFiles';
 import { installSessionExpiredPrompt } from './src/navigation/sessionExpiredPrompt';
 import { BOOT_HARD_TIMEOUT_MS, BOOT_TIMEOUT_MS, isBootReady, notesHydratedMark } from './src/utils/bootGate';
 
@@ -40,6 +41,12 @@ setNetworkStateSource(() => networkUp);
 
 // A session that could not be renewed asks for a sign-in in plain words.
 installSessionExpiredPrompt();
+
+// Decrypted files a killed run left in the cache go, well after the first screen.
+const LEFTOVERS_AFTER_SCREEN_MS = 5000;
+afterFirstScreen(() => {
+    void sweepLeftoverFiles(startupStartedAt()).catch((error) => console.warn('[App] Leftover files not swept', error));
+}, LEFTOVERS_AFTER_SCREEN_MS);
 
 // Before the first render: called later, the native splash can already be gone and
 // the app shows a blank screen until it is ready.
