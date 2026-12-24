@@ -12,13 +12,13 @@ function fakeServer({ ids = true } = {}) {
     const uploads = new Map();
     const server = {
         ids, notes, deletes: [], pushes: [], fail: null, failSync: null, deletedBlobs: [],
-        seq: 0, made: 0,
+        seq: 0, made: 0, hash: null, // (bytes) => the checksum reported (none: as with E2EE)
     };
     const answer = (status, detail) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data: typeof detail === 'object' && detail?.raw ? detail.raw : { detail } } });
     const view = (n) => ({
         id: n.id, title: n.title, content_ciphertext: n.content, transcription_ciphertext: null, deleted: n.deleted,
         version: n.version, updated_at: n.updated_at, server_seq: n.seq, has_audio: n.has_audio, audio_duration: n.duration ?? null,
-        audio_available: !!n.blob, audio_size_bytes: n.blob?.bytes.length ?? null, audio_sha256: null, audio_enc_scheme: n.blob ? 'none' : null,
+        audio_available: !!n.blob, audio_size_bytes: n.blob?.bytes.length ?? null, audio_sha256: n.blob && server.hash ? server.hash(n.blob.bytes) : null, audio_enc_scheme: n.blob ? 'none' : null,
         ...(server.ids ? { audio_object_id: n.blob?.id ?? null } : {}),
     });
     const drop = (n) => { if (n.blob) server.deletedBlobs.push(n.blob.bytes); n.blob = null; };
@@ -144,6 +144,13 @@ function device(server, { disk, files = new Map() } = {}) {
         await new Promise((resolve) => setTimeout(resolve, 2));
         while (a.syncService.audioSyncInProgress) await new Promise((resolve) => setTimeout(resolve, 2));
         await a.notes.fetchNotes(); // the list reloads after a sync (an effect, not run here)
+    };
+    /** The text sync alone: the audio pass has not run yet. */
+    a.pull = async () => {
+        a.syncService.audioSyncInProgress = true;
+        await a.syncService.syncNow('auto');
+        a.syncService.audioSyncInProgress = false;
+        await a.notes.fetchNotes();
     };
     /** The pauses after a failure are over. */
     a.later = () => a.syncService.resetAudioRetries();

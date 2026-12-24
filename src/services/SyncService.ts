@@ -1709,6 +1709,7 @@ class SyncService {
         const state: {
             audio_remote?: number;
             has_audio?: boolean;
+            audio_duration?: number;
             audio_local_size?: number | null;
             audio_server_size?: number | null;
             audio_object_id?: string | null;
@@ -1718,9 +1719,15 @@ class SyncService {
         if (serverSize != null && serverSize !== (existing.audio_server_size ?? null)) state.audio_server_size = serverSize;
         if (!existing.audio_remote) state.audio_remote = 1;
         // Not over an audio removal not yet sent (dirty, the blob known here):
-        // the push would then keep the removed recording on the server.
-        if (!existing.audio_file_path && !existing.has_audio && !(existing.dirty && existing.audio_remote)) {
+        // the push would then keep the removed recording on the server. But a
+        // recording of another size is not the removed one: another phone has
+        // put it there since, and "no audio" would delete it.
+        const replacedSinceRemoval = serverSize != null && existing.audio_server_size != null && serverSize !== existing.audio_server_size;
+        if (!existing.audio_file_path && !existing.has_audio
+            && (!(existing.dirty && existing.audio_remote) || replacedSinceRemoval)) {
             state.has_audio = true;
+            // Its length: the next push must not write that of the removed one over it.
+            if (serverNote.audio_duration != null) state.audio_duration = serverNote.audio_duration;
         }
         // A copy from before the sizes were kept: measure it now (a few bytes of
         // the file, once), so the size comparison sees a replacement. The hashes

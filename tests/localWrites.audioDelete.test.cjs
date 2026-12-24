@@ -419,6 +419,44 @@ test('a recording made before the server had ids learns its id from a pull, a re
     assert.equal(a.state(replaced.id).audio_object_id, null);
 });
 
+for (const [name, learn] of Object.entries({
+    'known here': async (a) => a.pull(),
+    'not known here yet': async () => undefined,
+})) {
+    test(`a recording without an id deleted, another phone's newer one ${name}: that one stays`, async () => {
+        const server = fakeServer({ ids: false });
+        const a = device(server);
+        const { id, file } = await a.voiceNote();
+        server.ids = true;
+        server.commitFromElsewhere(id, 'newer one', 11);
+        await learn(a);
+        if (name === 'not known here yet') server.notes.get(id).version += 1; // that phone's text went with it
+        await a.deleteRecording(id, file);
+        for (let pass = 0; pass < 3; pass++) await a.sync();
+        assert.equal(server.blob(id), 'newer one');
+        assert.equal(server.notes.get(id).has_audio, true);
+        assert.equal(server.notes.get(id).duration, 11);
+        assert.equal(a.files.get(a.state(id).audio_file_path), 'newer one');
+        assert.equal(a.state(id).audio_duration, 11);
+        assert.equal(a.state(id).dirty, 0);
+        assert.equal(server.deletes.length, 0);
+    });
+}
+
+test('a recording of the same size but another hash is another recording: its id is not taken', async () => {
+    const server = fakeServer();
+    const a = device(server);
+    const { id, file } = await a.voiceNote('first');
+    server.commitFromElsewhere(id, 'FIRST');
+    server.hash = (bytes) => `sha:${bytes}`;
+    await a.sync();
+    await a.deleteRecording(id, file);
+    await a.sync();
+    await a.sync();
+    assert.equal(server.blob(id), 'FIRST');
+    assert.equal(a.files.get(a.state(id).audio_file_path), 'FIRST');
+});
+
 test('the trash: a restored note has its sound again, here and on the server', async () => {
     const server = fakeServer();
     const a = device(server);

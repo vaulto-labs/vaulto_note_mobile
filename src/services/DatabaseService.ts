@@ -1070,6 +1070,11 @@ export const setNoteAudioSyncState = async (
  * audio and the server named its copy, that copy is to be deleted there too.
  * Written before the file goes, so an app killed in between still sends it.
  * audio_remote is cleared: the note has no other audio on the server.
+ *
+ * A copy without an id (its recording was synced before the server gave ids)
+ * that is known to be stale: the server holds another phone's recording by now,
+ * so only the copy goes from the note and that recording comes in its place.
+ * "No audio" would have made the server drop it.
  */
 export const queueNoteAudioDelete = async (userId: string, noteId: string, filePath: string): Promise<void> => {
     userId = currentLocalOwner(userId);
@@ -1079,6 +1084,12 @@ export const queueNoteAudioDelete = async (userId: string, noteId: string, fileP
             `UPDATE notes SET audio_delete_object_id = audio_object_id, audio_object_id = NULL,
                     audio_remote = 0, audio_server_size = NULL
               WHERE id = ? AND user_id = ? AND audio_file_path = ? AND audio_object_id IS NOT NULL`,
+            [noteId, userId, filePath],
+        ));
+        await withDbRetry('let go of a stale copy', (database) => database.runAsync(
+            `UPDATE notes SET audio_file_path = NULL, has_audio = 1, audio_synced = 0, audio_sha256 = NULL,
+                    audio_too_large = 0, audio_local_size = NULL
+              WHERE id = ? AND user_id = ? AND audio_file_path = ? AND audio_object_id IS NULL AND ${STALE_AUDIO_SQL}`,
             [noteId, userId, filePath],
         ));
     } catch (e) {
