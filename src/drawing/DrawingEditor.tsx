@@ -26,6 +26,7 @@ import { ColorPanel } from './ColorPanel';
 import { DrawingDocument, InkRecording } from './drawingFormat';
 import { AudioRecording } from '../services/AudioService';
 import { clock, hasTimedInk, playFrom, strokesAhead, timedStrokeAt } from './inkAudio';
+import { InkMoment, SpokenRecording, hasSpokenInk, quoteAt, spokenPhrases } from './inkSpeech';
 import { useInkPlayer, useInkRecorder } from './useInkAudio';
 import { shareDrawing } from './drawingShare';
 import { PDF_MAX_PAGES, pdfImportAvailable, pickPdf, pickPhoto, placePdfPages } from './insertImages';
@@ -68,6 +69,8 @@ type Props = {
      * Without it the drawing offers no recording.
      */
     onRecordingFinish?: (recording: AudioRecording) => Promise<string | null>;
+    /** The note's recordings with their transcripts: tapped ink shows what was being said. */
+    noteRecordings?: SpokenRecording[];
     /** The note's text as Markdown, which the drawing assistant reads along with the page. */
     getNoteText?: () => Promise<string>;
     /** Text the drawing assistant writes into the note (Markdown), added when the drawing closes. */
@@ -163,6 +166,8 @@ const LOST_WINDOW_MS = 400;
 
 /** Width a header button takes, with its gap. */
 const HEADER_BUTTON_WIDTH = 48;
+/** Lines of the transcript quote under the canvas while listening. */
+const SPEECH_LINES = 3;
 
 /** Stroke start ≈ lift time minus its samples × this (ms); capped for long strokes. */
 const SAMPLE_MS = 6;
@@ -255,7 +260,7 @@ const prefsReady = loadDrawingPrefs().then((saved) => {
     prefsLoaded = true;
 });
 
-export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAutosave, onClose, onRecordingFinish, getNoteText, onWriteNote, aiOnDeviceOnly, aiNeedsAccount }) => {
+export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAutosave, onClose, onRecordingFinish, noteRecordings, getNoteText, onWriteNote, aiOnDeviceOnly, aiNeedsAccount }) => {
     const { t } = useTranslation();
     const { width, height, fontScale } = useWindowDimensions();
     const insets = useSafeAreaInsets();
@@ -342,6 +347,8 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     });
     const player = useInkPlayer();
     const [listening, setListening] = useState(false);
+    /** The moment of the last tapped ink while listening, for its quote. */
+    const [moment, setMoment] = useState<InkMoment | null>(null);
     useEffect(() => {
         recognizedRef.current = activeDocument?.recognized;
         recordingsRef.current = (activeDocument?.recordings || []).slice();
@@ -636,6 +643,24 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         recordingIndex.current = -1;
         saveRecordingRef.current(await recorder.stop(), index);
     };
+    // What was said, read only while listening: drawing does not pay for it.
+    const spoken = useMemo(
+        () => (listening && noteRecordings ? spokenPhrases(recordingsRef.current, noteRecordings) : []),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [listening, noteRecordings, recordingsVersion]
+    );
+    const showsSpeech = useMemo(() => listening && hasSpokenInk(strokes, spoken), [listening, strokes, spoken]);
+    // Derived, so the words appear by themselves if the transcript arrives after the tap.
+    const quote = useMemo(() => quoteAt(spoken, moment), [spoken, moment]);
+    const playMoment = useCallback(({ rec, at }: InkMoment) => {
+        void player.playAt(rec, recordingsRef.current[rec]?.path || '', playFrom(at)).then((played) => {
+            if (!played) {
+                // Recordings stay on the device they were made on (only a note's first one syncs).
+                setTip(t('drawing.listenUnavailable', 'This recording is not on this device'));
+            }
+        });
+    }, [player.playAt, t]);
+    const soundOn = !!player.playback && (player.playback.playing || player.playback.loading);
     const handleListenTap = useCallback((x: number, y: number, radius: number) => {
         const ink = stateRef.current.content.strokes;
         const index = timedStrokeAt(ink, x, y, radius);
@@ -645,13 +670,14 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             setTip(t('drawing.listenMiss', 'Tap ink written during a recording'));
             return;
         }
-        void player.playAt(stroke.rec as number, recording.path, playFrom(stroke.at)).then((played) => {
-            if (!played) {
-                // Recordings stay on the device they were made on (only a note's first one syncs).
-                setTip(t('drawing.listenUnavailable', 'This recording is not on this device'));
-            }
-        });
-    }, [player.playAt, t]);
+        const tapped = { rec: stroke.rec as number, at: stroke.at };
+        setMoment(tapped);
+        // With words to read the sound waits for its button; already playing, it
+        // moves to the tapped moment. Without words a tap plays at once.
+        if (soundOn || !quoteAt(spoken, tapped)) {
+            playMoment(tapped);
+        }
+    }, [playMoment, soundOn, spoken, t]);
     const toggleListening = () => {
         if (listening) {
             setListening(false);
@@ -660,9 +686,13 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         }
         closePopover();
         setSelection(EMPTY_SELECTION);
+        setMoment(null);
         setListening(true);
         canvasRef.current?.applyTool({ mode: 'listen', tool: inkTool, color: current.color, size });
-        setTip(t('drawing.listenTip', 'Tap ink to hear that moment'));
+        // With a transcript the bar under the page says what a tap does.
+        if (!noteRecordings || !hasSpokenInk(strokes, spokenPhrases(recordingsRef.current, noteRecordings))) {
+            setTip(t('drawing.listenTip', 'Tap ink to hear that moment'));
+        }
     };
     // While a recording plays, ink written after that moment is faint.
     const playbackRec = player.playback?.rec;
@@ -1538,11 +1568,38 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                 <Text style={[styles.selectionText, { color: colors.textSecondary, fontVariant: ['tabular-nums'] }]}>
                     {player.playback
                         ? `${clock(player.playback.positionMs)} / ${clock(player.playback.durationMs)}`
-                        : t('drawing.listenTip', 'Tap ink to hear that moment')}
+                        : showsSpeech ? clock(moment?.at ?? 0) : t('drawing.listenTip', 'Tap ink to hear that moment')}
                 </Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={toggleListening} style={styles.selectionButton} accessibilityRole="button" accessibilityLabel={t('drawing.listenDone', 'Stop listening')}>
                 <MaterialCommunityIcons name="close" size={20} color={colors.textSecondary} />
+            </TouchableOpacity>
+        </View>
+    );
+
+    // Under the canvas, not over it, and there from the start of listening at a
+    // fixed height: a tap never covers or moves the ink.
+    const speechBar = showsSpeech && (
+        <View style={[styles.speechBar, { borderTopColor: colors.border }]}>
+            <View style={[styles.speechQuote, { minHeight: SPEECH_LINES * 20 * fontScale }]} accessibilityLiveRegion="polite">
+                <Text style={[styles.speechText, { color: quote ? colors.text : colors.textSecondary }]} numberOfLines={SPEECH_LINES}>
+                    {quote
+                        ? t('drawing.speechQuote', '“{{quote}}”', { quote })
+                        : moment
+                            ? t('drawing.speechNone', 'No text for this moment')
+                            : t('drawing.speechTip', 'Tap ink to see what was being said')}
+                </Text>
+            </View>
+            <TouchableOpacity
+                onPress={() => moment && playMoment(moment)}
+                disabled={!moment}
+                style={[styles.selectionButton, !moment && styles.disabled]}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !moment }}
+                accessibilityLabel={t('drawing.listenFromHere', 'Listen from here')}
+            >
+                <MaterialCommunityIcons name="play-circle-outline" size={24} color={colors.primary} />
+                {isTablet && <Text style={[styles.selectionText, { color: colors.primary }]}>{t('drawing.listenFromHere', 'Listen from here')}</Text>}
             </TouchableOpacity>
         </View>
     );
@@ -1786,6 +1843,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                             )}
                             {popoverView}
                         </View>
+                        {speechBar}
                         {/* Below the canvas, not over it: the native ink layer takes touches there. Below, not
                             above: the page is drawn from its top edge, so the canvas only grows or shrinks
                             at the bottom when the hint comes and goes, and the ink stays where it is. */}
@@ -1898,6 +1956,17 @@ const styles = createStyles(() => ({
         paddingVertical: 6,
         borderTopWidth: StyleSheet.hairlineWidth,
     },
+    speechBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        paddingStart: 16,
+        paddingEnd: 6,
+        paddingVertical: 8,
+        borderTopWidth: StyleSheet.hairlineWidth,
+    },
+    speechQuote: { flex: 1, justifyContent: 'center' },
+    speechText: { fontSize: 15, lineHeight: 20 },
     aiHintText: { flex: 1, fontSize: 14, lineHeight: 19 },
     aiHintClose: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
     modeButton: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 44, borderRadius: 12, paddingHorizontal: 10 },
