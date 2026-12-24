@@ -8,7 +8,8 @@
  * to the editor page only when
  * - it lost the focus (the title was tapped, the keyboard was put away), or
  * - the page is needed: a toolbar button, a drawing, a text loaded by the app
- *   (undo, a transcript, another version).
+ *   (undo, a transcript, another version), or a line begun with "- ", "1. ",
+ *   "# ", "[ ] ", "> ", which only the page turns into a list or a heading.
  * Leaving the note needs no page at all: the primer's text is what is saved.
  *
  * Why not at a pause in the typing. Two things carry keys to the page: the
@@ -182,6 +183,24 @@ export const primerEdit = (previous: string, current: string): PrimerEdit | null
         length: previous.length,
         before: previous.slice(Math.max(0, start - 12), start),
     };
+};
+
+const LINE_SHORTCUT = '^(\\s*(?:[-+*>]|\\[[ xX]?\\])|\\d+\\.|#{1,6}) ';
+
+/**
+ * The line (from 0) that the change to `current` made a list, a heading or a
+ * quote by typing the space after its marker, and the caret; null when none.
+ */
+export const primerShortcutAt = (previous: string, current: string): { line: number; caret: number } | null => {
+    const edit = primerEdit(previous, current);
+    if (!edit || !edit.inserted.endsWith(' ')) {
+        return null;
+    }
+    const caret = edit.start + edit.inserted.length;
+    const start = current.lastIndexOf('\n', caret - 1) + 1;
+    return new RegExp(`${LINE_SHORTCUT}$`).test(current.slice(start, caret))
+        ? { line: current.slice(0, start).split('\n').length - 1, caret }
+        : null;
 };
 
 const escapeHtml = (value: string): string => value
@@ -432,6 +451,45 @@ export const buildPrimerEditJs = (edit: PrimerEdit, late = false): string => `
     view.dispatch(tr.scrollIntoView());
   } catch (error) {
     console.warn('Repeating a primer edit failed', error);
+  }
+})();
+true;
+`;
+
+/**
+ * Line `line` of the handed text, begun with a marker in the primer: its space
+ * is typed again, for the page's own input rules to make the list. The caret
+ * stays before the same text. Nothing happens if the line no longer has it.
+ */
+export const buildPrimerShortcutJs = (line: number): string => `
+(() => {
+  try {
+    const editor = document.querySelector('.ProseMirror')?.editor;
+    if (!editor) return;
+    const view = editor.view;${PRIMER_PAGE_HELPERS}
+    let index = 0;
+    let found = null;
+    view.state.doc.descendants((node, pos, parent) => {
+      if (!node.isTextblock) return true;
+      if (index === ${line} && node.type.name === 'paragraph' && parent === view.state.doc) found = { node, pos };
+      index += 1;
+      return false;
+    });
+    const marker = found && new RegExp(${JSON.stringify(LINE_SHORTCUT)}).exec(found.node.textContent);
+    if (!marker) return;
+    const before = flat(view.state.doc);
+    const caret = before.at.indexOf(view.state.selection.head);
+    const at = found.pos + 1 + marker[1].length;
+    const tr = view.state.tr.delete(at, at + 1);
+    view.dispatch(select(tr, at, at));
+    if (!view.someProp('handleTextInput', (type) => type(view, at, at, ' '))) {
+      view.dispatch(view.state.tr.insertText(' ', at));
+    }
+    const after = flat(view.state.doc);
+    const place = after.at[after.at.length - (before.at.length - caret)];
+    if (caret >= 0 && place !== undefined) view.dispatch(select(view.state.tr, place, place).setMeta('addToHistory', false).scrollIntoView());
+  } catch (error) {
+    console.warn('A primer shortcut failed', error);
   }
 })();
 true;

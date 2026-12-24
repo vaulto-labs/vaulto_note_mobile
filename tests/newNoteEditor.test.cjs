@@ -188,6 +188,61 @@ test('nothing runs after the note is closed', async (t) => {
     assert.equal(app.page.scripts, scripts);
 });
 
+test('"- " and "1. " make lists, whatever the page takes and however the typing pauses', async (t) => {
+    for (const lag of [5, 900, 3400]) {
+        for (const gap of [20, 350, 700]) {
+            const app = await openNewNote(t, { lag });
+            await app.ready();
+            await app.type('Shop\n', 40);
+            await app.type('- milk one', gap);
+            // Focus is on the page by now, or still waits for it to catch up.
+            await app.run(3000 + lag * 12);
+            await app.type(' two\neggs', gap);
+            await app.run(2000 + lag * 40);
+            assert.equal(app.focused(), 'page', `page ${lag}, keys ${gap}`);
+            const list = '<p>Shop</p><ul><li><p>milk one two</p></li><li><p>eggs</p></li></ul>';
+            assert.equal(app.page.html(), list, `page ${lag}, keys ${gap}`);
+            assert.equal(app.saved(), list, `page ${lag}, keys ${gap}`);
+            app.unmount();
+            t.mock.timers.reset();
+        }
+    }
+});
+
+test('lists typed before the page is up become lists when it is', async (t) => {
+    const app = await openNewNote(t);
+    await app.type('- milk\n- eggs\n5-7 pm\n1. call');
+    await app.run(400);
+    assert.equal(plain(app.saved()), '- milk\n- eggs\n5-7 pm\n1. call');
+    await app.ready();
+    await app.run(1500);
+    await app.type(' Ann');
+    await app.run(1500);
+    const lists = '<ul><li><p>milk</p></li><li><p>eggs</p></li></ul><p>5-7 pm</p><ol><li><p>call Ann</p></li></ol>';
+    assert.equal(app.page.html(), lists);
+    assert.equal(app.saved(), lists);
+});
+
+test('a word corrected and letters deleted in a new list item', async (t) => {
+    const app = await openNewNote(t, { lag: 60 });
+    await app.ready();
+    await app.type('- mlik');
+    // Still in the primer: the keyboard rewrites the word, then a backspace.
+    await app.setPrimer('- milk');
+    await app.setPrimer('- milk ');
+    await app.setPrimer('- milk');
+    await app.run(3000);
+    assert.equal(app.page.html(), '<ul><li><p>milk</p></li></ul>');
+});
+
+test('text without a marker stays in the primer while it has the focus', async (t) => {
+    const app = await openNewNote(t);
+    await app.ready();
+    await app.type('a - b 1. c #tag -5 ');
+    await app.run(8000);
+    assert.equal(app.focused(), app.primer);
+});
+
 test('a page that stops answering: the note stays in the primer and is saved from there', async (t) => {
     const app = await openNewNote(t, { lag: 600_000 });
     await app.ready();

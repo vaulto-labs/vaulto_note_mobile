@@ -60,6 +60,7 @@ import {
     buildPrimerEditJs,
     buildPrimerHandoverJs,
     buildPrimerMarkJs,
+    buildPrimerShortcutJs,
     editorTextCoversPrimer,
     isPrimerEcho,
     isReportFromBeforeHandover,
@@ -69,6 +70,7 @@ import {
     primerHandoffWait,
     primerHandoverLanded,
     primerSettleWait,
+    primerShortcutAt,
     primerTextToHtml,
     primerTextWithDrawing,
 } from '../utils/keyboardPrimer';
@@ -1716,6 +1718,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
         command();
     };
+    const onHandedOverPageRef = useRef(onHandedOverPage);
+    onHandedOverPageRef.current = onHandedOverPage;
 
     /**
      * A text loaded by the app (undo, a transcript, another version) replaces
@@ -1749,6 +1753,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const handlePrimerText = useCallback((typed: string) => {
         const text = primerPrefixRef.current + typed;
         const forwarded = primerForwardedRef.current;
+        const shortcut = forwarded === null ? primerShortcutAt(primerTextRef.current, text) : null;
         primerTextRef.current = text;
         primerLastTypedAtRef.current = Date.now();
         setPrimerHasText(text.length > 0);
@@ -1768,6 +1773,14 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
         tellPrimerFocus(true);
         mirrorPrimerText(text);
+        if (shortcut) {
+            // The field reports its caret only after the text.
+            const caret = shortcut.caret - primerPrefixRef.current.length;
+            primerSelectionRef.current = { start: caret, end: caret };
+            onHandedOverPageRef.current(() => {
+                primerLatestRef.current.editorApi.injectJS?.(buildPrimerShortcutJs(shortcut.line));
+            });
+        }
     }, [mirrorPrimerText, scheduleFocusMove, tellPrimerFocus]);
 
     /** The field is there and the page is not: what is typed has to go to the field. */
