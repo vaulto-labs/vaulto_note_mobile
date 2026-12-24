@@ -1510,6 +1510,43 @@ test('a recording another phone replaces while the protected ones are checked is
     } finally { p.close(); }
 });
 
+for (const what of ['text', 'recording']) test(`a sync that began before encryption went off sends no protected ${what} in the clear`, async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        // Changed here and not sent yet.
+        p.database.prepare(what === 'text'
+            ? "UPDATE notes SET dirty = 1, synced = 0 WHERE id = 'p1'"
+            : "UPDATE notes SET audio_synced = 0, audio_local_size = NULL, audio_sha256 = NULL WHERE id = 'p1'").run();
+        const uploads = [];
+        const { set } = p.server.audio;
+        p.server.audio.set = (id, data) => { uploads.push([id, isSealedAudio(data)]); return set.call(p.server.audio, id, data); };
+        const { e2eeApi } = a.load('src/api/e2ee.ts');
+        const { disableAtSnapshot } = e2eeApi;
+        let pass;
+        e2eeApi.disableAtSnapshot = async (...args) => {
+            const state = await disableAtSnapshot(...args);
+            // While the answer is on its way a regular pass begins; it reads the notes slowly.
+            let passDone = false;
+            p.hook.sql = async (sql) => {
+                const until = async (check) => { for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10)); };
+                if (/^\s*SELECT/.test(sql)) await until(() => a.crypto.getCryptoMode() === 'local');
+                else if (/^UPDATE notes SET .*storage_scope = \?/.test(sql)) await until(() => passDone);
+            };
+            pass = (what === 'text' ? a.syncService.syncNow('auto') : a.syncService.syncAudioNowAndWait()).finally(() => { passDone = true; });
+            return state;
+        };
+        assert.equal((await a.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] })).purged, true, what);
+        await pass;
+        p.hook.sql = null;
+        assertSecretNeverSent(p);
+        assert.deepEqual(uploads.filter(([id, sealed]) => id === 'p1' && !sealed), [], what);
+        a.kill();
+        await assertSecretHere(p, { isProtected: true, scope: 'local_only' });
+    } finally { p.close(); }
+});
+
 /** What older apps left on the server: a deleted note whose versions are still there, encrypted. */
 const orphaned = (p, a, note = 'd1', versions = ['dv1']) => {
     const now = new Date().toISOString();
