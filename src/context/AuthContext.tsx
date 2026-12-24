@@ -484,8 +484,9 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
             }
         }
         // "Keep on Device" includes the key needed to read those notes (and
-        // their versions/trash). It stays in SecureStore, scoped to this user.
-        if (previousUserId && !keepLocalNotes) {
+        // their versions/trash). It stays in SecureStore, scoped to this user,
+        // and goes only with the data it opens.
+        if (previousUserId && shouldWipeLocal) {
             await storage.removeStoredMasterKey(previousUserId);
         }
         if (previousUserId) {
