@@ -10440,6 +10440,7 @@ export const NoteEditScreen = () => {
                     onSave={handleDrawingSave}
                     onAutosave={handleDrawingAutosave}
                     onClose={handleDrawingClose}
+                    noteRecordings={voiceRecordings}
                     getNoteText={getNoteTextForDrawing}
                     onWriteNote={handleDrawingNoteWrite}
                     aiOnDeviceOnly={isProtected || !isAuthenticated || isGuest}
