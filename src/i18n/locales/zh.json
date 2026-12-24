@@ -874,7 +874,13 @@
       "image": "以图片发送…",
       "audio": "发送录音…",
       "audioMissing": "此设备上还没有这段录音。请先打开一次以下载，然后重试。",
-      "audioFailed": "无法准备录音。"
+      "audioFailed": "无法准备录音。",
+      "audioPreparing": "正在准备录音…",
+      "audioNoSpace": "此设备上没有足够的可用空间来准备录音。请释放一些空间，然后重试。",
+      "audioLocked": "此录音的密钥目前不可用。如果加密已锁定，请在设置中解锁，然后重试。",
+      "audioUnreadable": "无法读取录音：文件已损坏或使用其他密钥加密。",
+      "audioTooLarge": "此录音太大，无法从此设备发送。",
+      "audioSkippedCount": "未发送的录音：{{count}}。它们无法读取，或太大而无法从此设备发送。"
     },
     "firstActions": {
       "findTasks": "查找任务",
@@ -1458,7 +1464,22 @@
     "vaultOriginal": "原文",
     "vaultTranscript": "转写",
     "vaultVersions": "其他版本",
-    "vaultRecordings": "录音"
+    "vaultRecordings": "录音",
+    "exportAudioSkippedCount": "未包含在导出中的录音：{{count}}。它们仍保留在此设备上的 Vaulto 中。",
+    "exportAudioSkippedNote": "“{{note}}”",
+    "exportAudioSkippedNoteCount": "“{{note}}”（录音：{{count}}）",
+    "exportAudioSkippedTooLarge": "太大，无法在此设备上导出",
+    "exportAudioSkippedTooLargeSize": "太大，无法在此设备上导出（{{size}}）",
+    "exportAudioSkippedUnreadable": "无法读取",
+    "exportAudioSkippedMore": "……还有：{{count}}",
+    "exportNoSpace": "手机上没有足够的可用空间来导出。请释放一些空间，或不含录音导出。",
+    "importZipTooLarge": "“{{name}}”太大，无法在此设备上导入。",
+    "importEntriesTooLarge": "已跳过过大的文件：{{count}} 个。",
+    "importZipTruncated": "“{{name}}”只导入了一部分：其中的笔记超过了一次可导入的数量。",
+    "exportAudioSkippedNotOnDevice": "此设备上没有文件（尚未下载或已丢失）",
+    "exportAudioSkippedTotal": "未包含在导出中的录音：{{count}}。",
+    "importUnreadable": "无法读取“{{name}}”。",
+    "importNotImported": "未导入的笔记或文件：{{count}}。"
   },
   "notify": {
     "remindersChannel": "任务提醒",

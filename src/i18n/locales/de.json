@@ -877,7 +877,13 @@
       "image": "Als Bild senden…",
       "audio": "Aufnahme senden…",
       "audioMissing": "Die Aufnahme ist noch nicht auf diesem Gerät. Öffne sie einmal, um sie herunterzuladen, und versuche es erneut.",
-      "audioFailed": "Die Aufnahme konnte nicht vorbereitet werden."
+      "audioFailed": "Die Aufnahme konnte nicht vorbereitet werden.",
+      "audioPreparing": "Aufnahme wird vorbereitet…",
+      "audioNoSpace": "Nicht genug freier Speicher auf diesem Gerät, um die Aufnahme vorzubereiten. Gib Speicher frei und versuche es erneut.",
+      "audioLocked": "Der Schlüssel für diese Aufnahme ist gerade nicht verfügbar. Falls die Verschlüsselung gesperrt ist, entsperre sie in den Einstellungen und versuche es erneut.",
+      "audioUnreadable": "Die Aufnahme konnte nicht gelesen werden: Die Datei ist beschädigt oder mit einem anderen Schlüssel verschlüsselt.",
+      "audioTooLarge": "Diese Aufnahme ist zu groß, um sie von diesem Gerät zu senden.",
+      "audioSkippedCount": "Nicht gesendete Aufnahmen: {{count}}. Sie konnten nicht gelesen werden oder sind zu groß, um sie von diesem Gerät zu senden."
     },
     "firstActions": {
       "findTasks": "Aufgaben finden",
@@ -1464,7 +1470,22 @@
     "vaultOriginal": "Original",
     "vaultTranscript": "Transkript",
     "vaultVersions": "Weitere Versionen",
-    "vaultRecordings": "Aufnahmen"
+    "vaultRecordings": "Aufnahmen",
+    "exportAudioSkippedCount": "Nicht im Export enthaltene Aufnahmen: {{count}}. Sie bleiben in Vaulto auf diesem Gerät.",
+    "exportAudioSkippedNote": "„{{note}}“",
+    "exportAudioSkippedNoteCount": "„{{note}}“ (Aufnahmen: {{count}})",
+    "exportAudioSkippedTooLarge": "zu groß für den Export auf diesem Gerät",
+    "exportAudioSkippedTooLargeSize": "zu groß für den Export auf diesem Gerät ({{size}})",
+    "exportAudioSkippedUnreadable": "konnte nicht gelesen werden",
+    "exportAudioSkippedMore": "…und weitere: {{count}}",
+    "exportNoSpace": "Nicht genug freier Speicher auf diesem Telefon für den Export. Gib Speicher frei oder exportiere ohne Aufnahmen.",
+    "importZipTooLarge": "„{{name}}“ ist zu groß, um auf diesem Gerät importiert zu werden.",
+    "importEntriesTooLarge": "Zu große Dateien wurden übersprungen: {{count}}.",
+    "importZipTruncated": "Aus „{{name}}“ wurde nur ein Teil importiert: Die Datei enthält mehr Notizen, als auf einmal importiert werden können.",
+    "exportAudioSkippedNotOnDevice": "keine Datei auf diesem Gerät (noch nicht heruntergeladen oder verloren)",
+    "exportAudioSkippedTotal": "Nicht im Export enthaltene Aufnahmen: {{count}}.",
+    "importUnreadable": "„{{name}}“ konnte nicht gelesen werden.",
+    "importNotImported": "Nicht importierte Notizen oder Dateien: {{count}}."
   },
   "notify": {
     "remindersChannel": "Aufgaben-Erinnerungen",

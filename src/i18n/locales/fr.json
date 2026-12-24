@@ -878,7 +878,13 @@
       "image": "Envoyer en image…",
       "audio": "Envoyer l’enregistrement…",
       "audioMissing": "L’enregistrement n’est pas encore sur cet appareil. Ouvrez-le une fois pour le télécharger, puis réessayez.",
-      "audioFailed": "Impossible de préparer l’enregistrement."
+      "audioFailed": "Impossible de préparer l’enregistrement.",
+      "audioPreparing": "Préparation de l’enregistrement…",
+      "audioNoSpace": "Pas assez d’espace libre sur cet appareil pour préparer l’enregistrement. Libérez de l’espace, puis réessayez.",
+      "audioLocked": "La clé de cet enregistrement n’est pas disponible pour le moment. Si le chiffrement est verrouillé, déverrouillez-le dans les Paramètres, puis réessayez.",
+      "audioUnreadable": "Impossible de lire l’enregistrement : son fichier est endommagé ou chiffré avec une autre clé.",
+      "audioTooLarge": "Cet enregistrement est trop volumineux pour être envoyé depuis cet appareil.",
+      "audioSkippedCount": "Enregistrements non envoyés : {{count}}. Ils sont illisibles ou trop volumineux pour être envoyés depuis cet appareil."
     },
     "firstActions": {
       "findTasks": "Trouver les tâches",
@@ -1468,7 +1474,22 @@
     "vaultOriginal": "Original",
     "vaultTranscript": "Transcription",
     "vaultVersions": "Autres versions",
-    "vaultRecordings": "Enregistrements"
+    "vaultRecordings": "Enregistrements",
+    "exportAudioSkippedCount": "Enregistrements non inclus dans l’export : {{count}}. Ils restent dans Vaulto sur cet appareil.",
+    "exportAudioSkippedNote": "« {{note}} »",
+    "exportAudioSkippedNoteCount": "« {{note}} » (enregistrements : {{count}})",
+    "exportAudioSkippedTooLarge": "trop volumineux pour être exporté sur cet appareil",
+    "exportAudioSkippedTooLargeSize": "trop volumineux pour être exporté sur cet appareil ({{size}})",
+    "exportAudioSkippedUnreadable": "illisible",
+    "exportAudioSkippedMore": "…et d’autres : {{count}}",
+    "exportNoSpace": "Pas assez d’espace libre sur ce téléphone pour l’export. Libérez de l’espace ou exportez sans les enregistrements.",
+    "importZipTooLarge": "« {{name}} » est trop volumineux pour être importé sur cet appareil.",
+    "importEntriesTooLarge": "Fichiers trop volumineux ignorés : {{count}}.",
+    "importZipTruncated": "Seule une partie de « {{name}} » a été importée : il contient plus de notes que ce qui peut être importé en une fois.",
+    "exportAudioSkippedNotOnDevice": "aucun fichier sur cet appareil (pas encore téléchargé ou perdu)",
+    "exportAudioSkippedTotal": "Enregistrements non inclus dans l’export : {{count}}.",
+    "importUnreadable": "Impossible de lire « {{name}} ».",
+    "importNotImported": "Notes ou fichiers non importés : {{count}}."
   },
   "notify": {
     "remindersChannel": "Rappels de tâches",

@@ -74,6 +74,8 @@ function audioStore({ native = null } = {}) {
     './syncSelection': load('src/services/syncSelection.ts'),
     '../utils/recordingClock': load('src/utils/recordingClock.ts'),
     '../utils/recordingRecovery': load('src/utils/recordingRecovery.ts'),
+    './exportTemp': { clearExportTemp: async () => undefined },
+    './audioShareFiles': { sweepSharedAudio: async () => 0 },
     './recordingJournal': {
       loadRecoveryState: async () => ({ sessions: [], handled: {}, joins: {} }),
       noteRecordingHandled: async () => {},

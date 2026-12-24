@@ -877,7 +877,13 @@
       "image": "इमेज के रूप में भेजें…",
       "audio": "रिकॉर्डिंग भेजें…",
       "audioMissing": "रिकॉर्डिंग अभी इस डिवाइस पर नहीं है। इसे डाउनलोड करने के लिए एक बार खोलें, फिर दोबारा कोशिश करें।",
-      "audioFailed": "रिकॉर्डिंग तैयार नहीं हो सकी।"
+      "audioFailed": "रिकॉर्डिंग तैयार नहीं हो सकी।",
+      "audioPreparing": "रिकॉर्डिंग तैयार हो रही है…",
+      "audioNoSpace": "रिकॉर्डिंग तैयार करने के लिए इस डिवाइस पर पर्याप्त खाली जगह नहीं है। कुछ जगह खाली करें और दोबारा कोशिश करें।",
+      "audioLocked": "इस रिकॉर्डिंग की कुंजी अभी उपलब्ध नहीं है। अगर एन्क्रिप्शन लॉक है, तो उसे सेटिंग्स में अनलॉक करें और दोबारा कोशिश करें।",
+      "audioUnreadable": "रिकॉर्डिंग पढ़ी नहीं जा सकी: फ़ाइल खराब है या किसी दूसरी कुंजी से एन्क्रिप्ट की गई है।",
+      "audioTooLarge": "यह रिकॉर्डिंग इस डिवाइस से भेजने के लिए बहुत बड़ी है।",
+      "audioSkippedCount": "न भेजी गई रिकॉर्डिंग: {{count}}। वे पढ़ी नहीं जा सकीं या इस डिवाइस से भेजने के लिए बहुत बड़ी हैं।"
     },
     "firstActions": {
       "findTasks": "काम खोजें",
@@ -1464,7 +1470,22 @@
     "vaultOriginal": "मूल",
     "vaultTranscript": "ट्रांसक्रिप्ट",
     "vaultVersions": "अन्य संस्करण",
-    "vaultRecordings": "रिकॉर्डिंग"
+    "vaultRecordings": "रिकॉर्डिंग",
+    "exportAudioSkippedCount": "निर्यात में शामिल न हुई रिकॉर्डिंग: {{count}}। वे इस डिवाइस पर Vaulto में बनी रहती हैं।",
+    "exportAudioSkippedNote": "“{{note}}”",
+    "exportAudioSkippedNoteCount": "“{{note}}” (रिकॉर्डिंग: {{count}})",
+    "exportAudioSkippedTooLarge": "इस डिवाइस पर निर्यात के लिए बहुत बड़ी",
+    "exportAudioSkippedTooLargeSize": "इस डिवाइस पर निर्यात के लिए बहुत बड़ी ({{size}})",
+    "exportAudioSkippedUnreadable": "पढ़ी नहीं जा सकी",
+    "exportAudioSkippedMore": "…और: {{count}}",
+    "exportNoSpace": "एक्सपोर्ट के लिए इस फ़ोन में पर्याप्त खाली जगह नहीं है। कुछ जगह खाली करें या रिकॉर्डिंग के बिना एक्सपोर्ट करें।",
+    "importZipTooLarge": "“{{name}}” इस डिवाइस पर इम्पोर्ट करने के लिए बहुत बड़ी है।",
+    "importEntriesTooLarge": "बहुत बड़ी फ़ाइलें छोड़ दी गईं: {{count}}।",
+    "importZipTruncated": "“{{name}}” का केवल एक हिस्सा इम्पोर्ट हुआ: इसमें एक बार में इम्पोर्ट हो सकने से ज़्यादा नोट्स हैं।",
+    "exportAudioSkippedNotOnDevice": "इस डिवाइस पर फ़ाइल नहीं है (अभी डाउनलोड नहीं हुई या खो गई)",
+    "exportAudioSkippedTotal": "निर्यात में शामिल न हुई रिकॉर्डिंग: {{count}}।",
+    "importUnreadable": "“{{name}}” पढ़ी नहीं जा सकी।",
+    "importNotImported": "इम्पोर्ट न हुए नोट्स या फ़ाइलें: {{count}}।"
   },
   "notify": {
     "remindersChannel": "काम के रिमाइंडर",

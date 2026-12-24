@@ -1,7 +1,7 @@
 /**
  * Pure conversions for export/import (no app imports, so tests can load it).
  */
-import { splitFrontMatter } from './markdownVault';
+import { cutFileText, splitFrontMatter } from './markdownVault';
 
 export interface ImportedNote {
     title: string;
@@ -12,11 +12,10 @@ const MAX_TITLE = 100;
 
 /** A file name that works on every OS, unique within `used`. */
 export const safeFileName = (title: string, used: Set<string>, fallback = 'note'): string => {
-    const base = (title || '')
+    const base = cutFileText((title || '')
         .replace(/[\\/:*?"<>|#\u0000-\u001f]+/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 60)
+        .trim(), 60)
         .replace(/[. ]+$/, '') || fallback;
     let name = `${base}.md`;
     let counter = 2;
@@ -302,11 +301,10 @@ export const localDateStamp = (iso?: string | null): string => {
  * break file systems or share targets are dropped; letters of any script stay.
  */
 export const audioFileBaseName = (title: string, createdAt?: string | null, fallback = 'Vaulto recording'): string => {
-    const cleanTitle = (title || '')
+    const cleanTitle = cutFileText((title || '')
         .replace(/[\\/:*?"<>|#%&{}$!'`@=+\u0000-\u001f\u007f]+/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 60)
+        .trim(), 60)
         .replace(/[. ]+$/, '')
         .replace(/^[. ]+/, '');
     const stamp = localDateStamp(createdAt);
@@ -356,6 +354,36 @@ export const pickNoteAudioFiles = (sources: NoteAudioSources): string[] => {
 };
 
 /**
+ * How many recordings of a note have no file on this device (not downloaded
+ * yet, only on another device, or lost), so an export with recordings names
+ * them instead of leaving them out unsaid. `paths`: pickNoteAudioFiles;
+ * `present`: those of them whose file is here. A note marked with audio that
+ * has no path counts as one. A card in the text may still name the file the
+ * note's own audio had before it was downloaded again: with that audio here,
+ * one card of a missing file is taken for it unless another card names it.
+ */
+export const missingRecordingCount = (note: {
+    hasAudio?: boolean;
+    /** The note's audio is on the server. */
+    remote?: boolean;
+    mainPath?: string | null;
+    embeddedPaths?: Array<string | null | undefined>;
+    paths: string[];
+    present: string[];
+}): number => {
+    const here = new Set(note.present.map(normalizeAudioFilePath));
+    const missing = note.paths.filter((path) => !here.has(normalizeAudioFilePath(path)));
+    const main = normalizeAudioFilePath(note.mainPath);
+    if (!main) {
+        const unnamed = !!note.hasAudio && (!!note.remote || note.paths.length === 0);
+        return unnamed ? Math.max(1, missing.length) : missing.length;
+    }
+    const cards = new Set((note.embeddedPaths || []).map(normalizeAudioFilePath));
+    const staleCard = here.has(main) && !cards.has(main) && missing.some((path) => cards.has(normalizeAudioFilePath(path)));
+    return missing.length - (staleCard ? 1 : 0);
+};
+
+/**
  * File names for a note's recordings: "<base>.m4a" for one, "<base> - 1.m4a",
  * "<base> - 2.ogg"... for several. `used` (lower-cased names) keeps them
  * unique across notes in one archive.
@@ -390,3 +418,259 @@ export const formatApproxSize = (bytes: number): string => {
     if (mb < 1024) return `${Math.round(mb)} MB`;
     return `${(mb / 1024).toFixed(1)} GB`;
 };
+
+// ---------------------------------------------------------------------------
+// Export archive
+
+/**
+ * One file of an export ZIP, in the form the native writer takes
+ * (ZipWriterModule): text (deflated), base64 bytes, a file in the app cache
+ * copied a piece at a time (a recording only the JS side could decrypt), or a
+ * stored recording decrypted straight into the archive (`key` in hex, `size`
+ * and `crc` from ZipWriterModule.checkEncryptedAudio). `store`: already
+ * compressed (audio, PNG), written as is.
+ */
+export type ArchiveEntry =
+    | { path: string; kind: 'text'; data: string }
+    | { path: string; kind: 'base64'; data: string; store?: boolean }
+    | { path: string; kind: 'file'; data: string; store?: boolean; size?: number }
+    | { path: string; kind: 'encryptedAudio'; data: string; key: string; size: number; crc: number; store?: boolean };
+
+/**
+ * Why the archive cannot be written as planned, or null: a name an unzip tool
+ * would write outside its folder (as ZipWriter.checkPath refuses), or two
+ * names that are one file on Windows and macOS.
+ */
+export const archiveEntriesProblem = (entries: ArchiveEntry[]): string | null => {
+    const seen = new Set<string>();
+    for (const entry of entries) {
+        const path = entry.path || '';
+        if (!path || path.length > 1024 || path.startsWith('/') || path.endsWith('/') || /[\\\u0000]/.test(path) || /^[A-Za-z]:/.test(path)
+            || path.split('/').some((segment) => !segment || segment === '.' || segment === '..')) {
+            return `Bad entry name: ${path}`;
+        }
+        const key = path.toLowerCase();
+        if (seen.has(key)) return `Duplicate entry: ${path}`;
+        seen.add(key);
+    }
+    return null;
+};
+
+/** JSZip (the fallback without the native writer) holds every entry in memory: no file entries. */
+export const archiveFitsInJs = (entries: ArchiveEntry[]): boolean =>
+    entries.every((entry) => entry.kind === 'text' || entry.kind === 'base64');
+
+/** Per-entry headers and the central directory, generously. */
+const ARCHIVE_OVERHEAD_PER_ENTRY = 256;
+
+/**
+ * At most how many bytes the archive takes on disk: recordings and pictures
+ * stored as they are, text at worst undeflated (UTF-8, up to 3 bytes a char).
+ */
+export const archiveBytesUpperBound = (entries: ArchiveEntry[]): number => entries.reduce((sum, entry) => {
+    const body = entry.kind === 'text'
+        ? entry.data.length * 3
+        : entry.kind === 'base64'
+            ? Math.ceil((entry.data.length * 3) / 4)
+            : entry.size || 0;
+    return sum + body + ARCHIVE_OVERHEAD_PER_ENTRY + entry.path.length * 2;
+}, 1024);
+
+/** Room left for everything else on the phone, beyond the archive itself. */
+export const EXPORT_FREE_SPACE_MARGIN = 32 * 1024 * 1024;
+
+/**
+ * Whether the archive surely does not fit in `freeBytes` (what the system
+ * reports, null when unknown): the export then stops before writing anything
+ * and says why, instead of filling the disk and failing at the end.
+ */
+export const archiveWontFit = (entries: ArchiveEntry[], freeBytes: number | null | undefined): boolean => {
+    if (typeof freeBytes !== 'number' || !Number.isFinite(freeBytes) || freeBytes <= 0) return false;
+    return archiveBytesUpperBound(entries) + EXPORT_FREE_SPACE_MARGIN > freeBytes;
+};
+
+export const NO_SPACE = 'no_space';
+
+/** The error an export throws when the disk is full (or would be). */
+export const noSpaceError = (): Error => Object.assign(new Error(NO_SPACE), { code: 'NO_SPACE' });
+
+/**
+ * A full disk, from the native writer (NO_SPACE), the system's own text
+ * (ENOSPC, as expo-file-system passes it on) or noSpaceError.
+ */
+export const isNoSpaceError = (error: unknown): boolean => {
+    const value = error as { code?: unknown; message?: unknown } | null | undefined;
+    if (!value) return false;
+    if (value.code === 'NO_SPACE' || value.message === NO_SPACE) return true;
+    return typeof value.message === 'string' && /ENOSPC|No space left on device/i.test(value.message);
+};
+
+/**
+ * Whether decrypted recordings of `bytes` surely do not fit in `freeBytes`
+ * (null when unknown). Leaves room for the rest of the phone, but no more than
+ * the recordings' own size: a short one is still sent from a nearly full phone.
+ */
+export const sharedAudioWontFit = (bytes: number, freeBytes: number | null | undefined): boolean => {
+    if (typeof freeBytes !== 'number' || !Number.isFinite(freeBytes) || freeBytes <= 0) return false;
+    return bytes + Math.min(bytes, EXPORT_FREE_SPACE_MARGIN) > freeBytes;
+};
+
+export type ShareAudioProblem = 'noSpace' | 'locked' | 'missing' | 'tooLarge' | 'unreadable' | 'failed';
+
+/** Why a recording could not be sent, from the native code's error codes and the JS side's messages. */
+export const shareAudioProblem = (error: unknown): ShareAudioProblem => {
+    if (isNoSpaceError(error)) return 'noSpace';
+    const value = error as { code?: unknown; message?: unknown } | null | undefined;
+    const message = typeof value?.message === 'string' ? value.message : '';
+    if (/E2EE locked|Master key missing|key ?store|secure ?store/i.test(message)) return 'locked';
+    if (/ENOENT|No such file/i.test(message)) return 'missing';
+    if (recordingSkipReason(error) === 'tooLarge' || /OutOfMemoryError|Out of memory|Failed to allocate a \d+ byte allocation/i.test(message)) return 'tooLarge';
+    if (value?.code === 'BAD_TAG' || value?.code === 'UNSUPPORTED' || /invalid (ciphertext|tag|hex)|ghash tag|\bEIO\b|\bEACCES\b/i.test(message)) return 'unreadable';
+    return 'failed';
+};
+
+export type RecordingSkipReason = 'tooLarge' | 'unreadable' | 'notOnDevice';
+
+/** A recording that could not be added to an export. */
+export interface SkippedRecording {
+    /** The note's name in the archive (or the recording's fallback name). */
+    note: string;
+    reason: RecordingSkipReason;
+    /** The audio's size when known (too large). */
+    bytes?: number;
+}
+
+/** AudioTooLargeError (utils/audioSizeLimit) without importing it: anything else is "unreadable". */
+export const recordingSkipReason = (error: unknown): RecordingSkipReason => {
+    const value = error as { code?: unknown; message?: unknown } | null | undefined;
+    return value && (value.code === 'audio_too_large' || value.message === 'audio_too_large') ? 'tooLarge' : 'unreadable';
+};
+
+export interface SkippedRecordingsNotice {
+    /** Recordings left out in all. */
+    count: number;
+    /** Those of them with no file on this device. */
+    notOnDevice: number;
+    /** One line per note and reason, the first `maxListed` of them. */
+    listed: Array<{ note: string; reason: RecordingSkipReason; count: number; bytes: number }>;
+    /** Lines not listed. */
+    more: number;
+}
+
+/** What the user is told after an export that left recordings out; null when none was. */
+export const skippedRecordingsNotice = (skipped: SkippedRecording[] | undefined, maxListed = 5): SkippedRecordingsNotice | null => {
+    if (!skipped || skipped.length === 0) return null;
+    const lines: SkippedRecordingsNotice['listed'] = [];
+    const byKey = new Map<string, SkippedRecordingsNotice['listed'][number]>();
+    for (const item of skipped) {
+        const key = `${item.reason}\u0000${item.note}`;
+        const line = byKey.get(key);
+        if (line) {
+            line.count += 1;
+            line.bytes += item.bytes || 0;
+        } else {
+            const added = { note: item.note, reason: item.reason, count: 1, bytes: item.bytes || 0 };
+            byKey.set(key, added);
+            lines.push(added);
+        }
+    }
+    return { count: skipped.length, notOnDevice: skipped.filter((item) => item.reason === 'notOnDevice').length, listed: lines.slice(0, maxListed), more: Math.max(0, lines.length - maxListed) };
+};
+
+type Translate = (key: string, fallback: string, values?: Record<string, unknown>) => string;
+
+/**
+ * The notice in words: "Recordings not included: 2. They stay in Vaulto. —
+ * “Lecture” (2 recordings, 340 MB): too large for this device", in the
+ * user's language through `t`.
+ */
+export const formatSkippedRecordings = (notice: SkippedRecordingsNotice, t: Translate): string => {
+    const lines = notice.listed.map((line) => {
+        const what = line.count > 1
+            ? t('data.exportAudioSkippedNoteCount', '“{{note}}” (recordings: {{count}})', { note: line.note, count: line.count })
+            : t('data.exportAudioSkippedNote', '“{{note}}”', { note: line.note });
+        const why = line.reason === 'tooLarge'
+            ? (line.bytes > 0
+                ? t('data.exportAudioSkippedTooLargeSize', 'too large to export on this device ({{size}})', { size: formatApproxSize(line.bytes) })
+                : t('data.exportAudioSkippedTooLarge', 'too large to export on this device'))
+            : line.reason === 'notOnDevice'
+                ? t('data.exportAudioSkippedNotOnDevice', 'no file on this device (not downloaded yet, or lost)')
+                : t('data.exportAudioSkippedUnreadable', 'could not be read');
+        return `• ${what}: ${why}`;
+    });
+    if (notice.more > 0) lines.push(t('data.exportAudioSkippedMore', '…and more: {{count}}', { count: notice.more }));
+    return [
+        // "They stay on this device" is not said of recordings that are not on it.
+        notice.notOnDevice > 0
+            ? t('data.exportAudioSkippedTotal', 'Recordings not included in the export: {{count}}.', { count: notice.count })
+            : t('data.exportAudioSkippedCount', 'Recordings not included in the export: {{count}}. They stay in Vaulto on this device.', { count: notice.count }),
+        ...lines,
+    ].join('\n');
+};
+
+// ---------------------------------------------------------------------------
+// Import of a ZIP
+
+/** JSZip reads the whole archive into JS memory (base64 and its bytes): only small ones. */
+export const IMPORT_ZIP_JS_MAX_BYTES = 20 * 1024 * 1024;
+
+/** The text files an import reads from a ZIP; Takeout's HTML twins of Keep notes are skipped. */
+export const IMPORT_ZIP_SUFFIXES = ['.json', '.md', '.markdown', '.txt'];
+
+/** Limits of the native reader: one note's file, and all of them together. */
+export const IMPORT_ZIP_LIMITS = { maxEntryBytes: 5 * 1024 * 1024, maxTotalBytes: 32 * 1024 * 1024 };
+
+/** Whether an entry of an imported ZIP is a text file to parse (no folder, no macOS resource fork). */
+export const isImportableZipEntry = (name: string): boolean => {
+    if (!name || name.endsWith('/')) return false;
+    const segments = name.split('/');
+    if (segments.includes('__MACOSX')) return false;
+    const base = segments[segments.length - 1];
+    if (base.startsWith('._')) return false;
+    const lower = base.toLowerCase();
+    return IMPORT_ZIP_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+};
+
+export type ZipImportRoute = 'native' | 'js' | 'tooLarge';
+
+/**
+ * How to read an imported ZIP of `bytes` (null when unknown): natively when the
+ * reader is there, whatever its size; else with JSZip only when it is small
+ * enough for JS memory. An archive of unknown size is tried with JSZip, as before.
+ */
+export const zipImportRoute = (nativeReader: boolean, bytes: number | null | undefined): ZipImportRoute => {
+    if (nativeReader) return 'native';
+    if (typeof bytes === 'number' && bytes > IMPORT_ZIP_JS_MAX_BYTES) return 'tooLarge';
+    return 'js';
+};
+
+/** What an import could not read, for the user. */
+export interface ImportProblems {
+    /** ZIPs too large to read on this device (no native reader). */
+    tooLargeArchives: string[];
+    /** Text files inside archives over the size limit, left out. */
+    tooLargeEntries: number;
+    /** Archives with more text than the limits: the rest was not read. */
+    truncatedArchives: string[];
+    /** Files that are damaged or no ZIP at all. */
+    unreadableFiles: string[];
+    /** Notes and files left out one by one: damaged inside an archive, over the count limit, not saved. */
+    notImported: number;
+}
+
+export const emptyImportProblems = (): ImportProblems => ({
+    tooLargeArchives: [], tooLargeEntries: 0, truncatedArchives: [], unreadableFiles: [], notImported: 0,
+});
+
+/** The problems in words, one line each, through `t`; empty when none. */
+export const formatImportProblems = (problems: ImportProblems, t: Translate): string[] => [
+    ...problems.tooLargeArchives.map((name) => t('data.importZipTooLarge', '“{{name}}” is too large to import on this device.', { name })),
+    ...(problems.tooLargeEntries > 0
+        ? [t('data.importEntriesTooLarge', 'Files too large to import were skipped: {{count}}.', { count: problems.tooLargeEntries })]
+        : []),
+    ...problems.truncatedArchives.map((name) => t('data.importZipTruncated', 'Only part of “{{name}}” was imported: it holds more notes than can be imported at once.', { name })),
+    ...problems.unreadableFiles.map((name) => t('data.importUnreadable', '“{{name}}” could not be read.', { name })),
+    ...(problems.notImported > 0
+        ? [t('data.importNotImported', 'Notes or files not imported: {{count}}.', { count: problems.notImported })]
+        : []),
+];

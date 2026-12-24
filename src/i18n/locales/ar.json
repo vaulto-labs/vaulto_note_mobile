@@ -889,7 +889,13 @@
       "image": "إرسال كصورة…",
       "audio": "إرسال التسجيل…",
       "audioMissing": "التسجيل غير موجود على هذا الجهاز بعد. افتحه مرة لتنزيله ثم حاول مجددًا.",
-      "audioFailed": "تعذّر تجهيز التسجيل."
+      "audioFailed": "تعذّر تجهيز التسجيل.",
+      "audioPreparing": "جارٍ تجهيز التسجيل…",
+      "audioNoSpace": "لا توجد مساحة خالية كافية على هذا الجهاز لتجهيز التسجيل. حرّر بعض المساحة ثم حاول مجددًا.",
+      "audioLocked": "مفتاح هذا التسجيل غير متاح الآن. إذا كان التشفير مقفلاً، فافتح قفله من الإعدادات ثم حاول مجددًا.",
+      "audioUnreadable": "تعذّرت قراءة التسجيل: الملف تالف أو مشفّر بمفتاح آخر.",
+      "audioTooLarge": "هذا التسجيل كبير جدًا لإرساله من هذا الجهاز.",
+      "audioSkippedCount": "تسجيلات لم تُرسَل: {{count}}. تعذّرت قراءتها أو أنها كبيرة جدًا لإرسالها من هذا الجهاز."
     },
     "firstActions": {
       "findTasks": "البحث عن المهام",
@@ -1488,7 +1494,22 @@
     "vaultOriginal": "الأصل",
     "vaultTranscript": "النص المفرغ",
     "vaultVersions": "نسخ أخرى",
-    "vaultRecordings": "التسجيلات"
+    "vaultRecordings": "التسجيلات",
+    "exportAudioSkippedCount": "تسجيلات لم تُضمَّن في التصدير: {{count}}. تبقى في Vaulto على هذا الجهاز.",
+    "exportAudioSkippedNote": "«{{note}}»",
+    "exportAudioSkippedNoteCount": "«{{note}}» (التسجيلات: {{count}})",
+    "exportAudioSkippedTooLarge": "أكبر من أن يُصدَّر على هذا الجهاز",
+    "exportAudioSkippedTooLargeSize": "أكبر من أن يُصدَّر على هذا الجهاز ({{size}})",
+    "exportAudioSkippedUnreadable": "تعذّرت قراءته",
+    "exportAudioSkippedMore": "…والمزيد: {{count}}",
+    "exportNoSpace": "لا توجد مساحة خالية كافية على هذا الهاتف للتصدير. حرّر بعض المساحة أو صدّر بدون التسجيلات.",
+    "importZipTooLarge": "«{{name}}» كبير جدًا لاستيراده على هذا الجهاز.",
+    "importEntriesTooLarge": "تم تخطي ملفات كبيرة جدًا: {{count}}.",
+    "importZipTruncated": "تم استيراد جزء فقط من «{{name}}»: يحتوي على ملاحظات أكثر مما يمكن استيراده دفعة واحدة.",
+    "exportAudioSkippedNotOnDevice": "لا يوجد ملف على هذا الجهاز (لم يُنزَّل بعد أو فُقد)",
+    "exportAudioSkippedTotal": "تسجيلات غير مضمّنة في التصدير: {{count}}.",
+    "importUnreadable": "تعذّرت قراءة «{{name}}».",
+    "importNotImported": "ملاحظات أو ملفات لم تُستورد: {{count}}."
   },
   "notify": {
     "remindersChannel": "تذكيرات المهام",
