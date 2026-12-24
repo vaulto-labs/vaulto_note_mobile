@@ -71,6 +71,7 @@ function audioStore({ native = null } = {}) {
     'react-native': { Platform: { OS: 'android' }, NativeModules: {} },
     '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
     '../utils/audioFormat': format,
+    './syncSelection': load('src/services/syncSelection.ts'),
     '../utils/recordingClock': load('src/utils/recordingClock.ts'),
     '../utils/recordingRecovery': load('src/utils/recordingRecovery.ts'),
     './recordingJournal': {

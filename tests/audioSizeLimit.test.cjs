@@ -70,3 +70,44 @@ test('megabytes for the message', () => {
     assert.equal(megabytes(300 * MB), 300);
     assert.equal(megabytes(10), 1);
 });
+
+const { AUDIO_SYNC_MAX_BYTES, VAE1_OVERHEAD_BYTES, storedAudioUploadBytes, audioSyncLimitFrom } = require('../.test-build/audioSize/audioSizeLimit.js');
+
+test('upload size from the stored file alone: the files of the 24.12 report', () => {
+    // 100 MB WAV (104 864 044 bytes) was stored as 279 637 517 bytes of v3m text.
+    assert.equal(storedAudioUploadBytes(279_637_517, 'v3m.', false), 104_864_044);
+    assert.equal(storedAudioUploadBytes(279_637_517, 'v3m.', true), 104_864_044 + 32);
+    assert.ok(storedAudioUploadBytes(279_637_517, 'v3m.', true) > AUDIO_SYNC_MAX_BYTES);
+    // 28.8 MB WAV: the server stored 28 800 076 bytes (VAE1 = audio + 32). One
+    // byte of base64 padding is not told from the length: the least it can be.
+    const known = storedAudioUploadBytes(76_800_181, 'v3m.', true);
+    assert.ok(known <= 28_800_076 && known >= 28_800_076 - 2, String(known));
+    assert.equal(VAE1_OVERHEAD_BYTES, 32);
+});
+
+test('upload size is never above the real one (base64 padding hides up to 2 bytes)', () => {
+    for (const audio of [1, 2, 3, 4, 5, 1000, 1001, 1002, 64 * MB - 1, 64 * MB, 64 * MB + 1]) {
+        const base64 = Math.ceil(audio / 3) * 4;
+        for (const prefix of ['v3m.', 'v3d.', 'v3.']) {
+            const stored = prefix.length + 24 + 1 + (base64 + 16) * 2;
+            const known = storedAudioUploadBytes(stored, prefix, false);
+            assert.ok(known <= audio && known >= audio - 2, `${prefix} ${audio}: ${known}`);
+        }
+    }
+});
+
+test('no upload size for other formats or damaged lengths', () => {
+    assert.equal(storedAudioUploadBytes(1000, 'v2d.', false), null);
+    assert.equal(storedAudioUploadBytes(1000, 'RIFF', false), null);
+    assert.equal(storedAudioUploadBytes(30, 'v3m.', false), null);
+    assert.equal(storedAudioUploadBytes(279_637_518, 'v3m.', false), null);
+    assert.equal(storedAudioUploadBytes(NaN, 'v3m.', false), null);
+});
+
+test('the server limit from upload-url and from a 413', () => {
+    assert.equal(AUDIO_SYNC_MAX_BYTES, 64 * MB);
+    assert.equal(audioSyncLimitFrom(67_108_864), 67_108_864);
+    assert.equal(audioSyncLimitFrom('Uploaded audio exceeds the 67108864 byte limit.'), 67_108_864);
+    assert.equal(audioSyncLimitFrom('Audio exceeds the 1000 byte limit.'), 1000);
+    for (const value of [undefined, null, 0, -1, NaN, 'Note not found', {}]) assert.equal(audioSyncLimitFrom(value), null);
+});

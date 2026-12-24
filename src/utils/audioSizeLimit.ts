@@ -60,3 +60,41 @@ export const storedAudioBytes = (storedBytes: number): number =>
 
 /** Whole megabytes for the message, at least 1. */
 export const megabytes = (bytes: number): number => Math.max(1, Math.round(bytes / MB));
+
+/**
+ * What the gateway stores per recording (AUDIO_MAX_SIZE_BYTES in its
+ * config.py), until /audio/upload-url tells us its `max_size_bytes`. A larger
+ * recording stays on the phone: its note still syncs, the audio does not.
+ */
+export const AUDIO_SYNC_MAX_BYTES = 64 * MB;
+
+/** VAE1 framing around an E2EE upload: 'VAE1' (4) + nonce (12) + GCM tag (16). */
+export const VAE1_OVERHEAD_BYTES = 32;
+
+/**
+ * The bytes sync would upload for a stored file, from its length and the
+ * prefix it starts with (`v3m.`/`v3d.`/`v3.` + 24 hex nonce + `.` + hex of
+ * GCM(base64 of the audio)), without reading or decrypting the file: the audio
+ * itself in standard mode, plus the VAE1 framing for E2EE. Base64 padding
+ * hides up to 2 bytes, so this is the smallest size the file can hold: over the
+ * limit it is too large for sure. null for another format or a damaged length.
+ */
+export const storedAudioUploadBytes = (storedBytes: number, head: string, e2ee: boolean): number | null => {
+    const prefix = ['v3m.', 'v3d.', 'v3.'].find((p) => head.startsWith(p));
+    if (!prefix || !Number.isFinite(storedBytes)) return null;
+    const hexChars = storedBytes - prefix.length - 24 - 1;
+    if (hexChars <= 32 || hexChars % 2 !== 0) return null;
+    const base64Chars = hexChars / 2 - 16;
+    if (base64Chars <= 0 || base64Chars % 4 !== 0) return null;
+    const audioBytes = Math.max(1, (base64Chars / 4) * 3 - 2);
+    return audioBytes + (e2ee ? VAE1_OVERHEAD_BYTES : 0);
+};
+
+/** A limit the server reported (`max_size_bytes`, a 413's "… N byte limit."); null if none. */
+export const audioSyncLimitFrom = (value: unknown): number | null => {
+    if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
+    if (typeof value !== 'string') return null;
+    const match = /(\d+) byte limit/.exec(value);
+    return match ? audioSyncLimitFrom(Number(match[1])) : null;
+};
+

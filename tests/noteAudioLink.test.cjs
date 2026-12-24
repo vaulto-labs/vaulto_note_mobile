@@ -8,7 +8,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { linkRecordingAsNoteAudio, noteAudioSlotFree, repairsForUnlinkedAudio } = require('../.test-build/noteAudioLink/noteAudioLink');
+const { linkRecordingAsNoteAudio, noteAudioAfterRecordingDeleted, noteAudioSlotFree, repairsForUnlinkedAudio } = require('../.test-build/noteAudioLink/noteAudioLink');
 
 const rec = { filePath: 'file:///data/audio/a.enc', duration: 11 };
 
@@ -104,4 +104,53 @@ test('a lost recording of another length never takes the note audio', () => {
         { id: 'short', file_path: 'file:///s.wav', duration: 5, created_at: '2026-12-23T09:00:00Z' },
         { id: 'main', file_path: 'file:///m.wav', duration: 59, created_at: '2026-12-23T10:00:00Z' },
     ], note, present)?.id, 'main');
+});
+
+test('deleting the note\'s own recording makes the latest one left its audio, so the deleted one is not downloaded back', () => {
+    const note = { audio_file_path: 'file:///data/audio/a.enc', audio_remote: 1 };
+    const left = [
+        { file_path: 'file:///data/audio/b.enc', duration: 4, created_at: '2026-12-01T10:00:00Z' },
+        { file_path: 'file:///data/audio/c.enc', duration: 7, created_at: '2026-12-02T10:00:00Z' },
+    ];
+    // The path the list hands over may lack the file:// prefix.
+    assert.deepEqual(noteAudioAfterRecordingDeleted(note, '/data/audio/a.enc', left), {
+        has_audio: true, audio_file_path: 'file:///data/audio/c.enc', audio_duration: 7,
+    });
+    // Never the deleted path itself, whatever the list still holds.
+    assert.deepEqual(
+        noteAudioAfterRecordingDeleted(note, note.audio_file_path, [{ file_path: note.audio_file_path, duration: 3 }]),
+        { has_audio: false, audio_file_path: '', audio_duration: 0 },
+    );
+});
+
+test('deleting the note\'s own recording with no other file left clears the note audio', () => {
+    const note = { audio_file_path: 'file:///data/audio/a.enc', audio_remote: 1 };
+    assert.deepEqual(noteAudioAfterRecordingDeleted(note, note.audio_file_path, []), {
+        has_audio: false, audio_file_path: '', audio_duration: 0,
+    });
+});
+
+test('deleting another recording keeps the note audio as it is', () => {
+    const left = [{ file_path: 'file:///data/audio/a.enc', duration: 4 }];
+    assert.equal(noteAudioAfterRecordingDeleted({ audio_file_path: 'file:///data/audio/a.enc', audio_remote: 1 }, 'file:///data/audio/b.enc', left), null);
+    // Audio still to download from the server is not replaced either.
+    assert.equal(noteAudioAfterRecordingDeleted({ audio_file_path: '', audio_remote: 1 }, 'file:///data/audio/b.enc', left), null);
+    assert.equal(noteAudioAfterRecordingDeleted(null, 'file:///data/audio/b.enc', left), null);
+    assert.equal(noteAudioAfterRecordingDeleted({ deleted: 1, audio_file_path: 'file:///data/audio/b.enc' }, 'file:///data/audio/b.enc', left), null);
+});
+
+test('a note without audio of its own takes the latest recording left', () => {
+    const left = [{ file_path: 'file:///data/audio/a.enc', duration: NaN }];
+    assert.deepEqual(noteAudioAfterRecordingDeleted({ audio_file_path: null, audio_remote: 0 }, 'file:///data/audio/b.enc', left), {
+        has_audio: true, audio_file_path: 'file:///data/audio/a.enc', audio_duration: 0,
+    });
+});
+
+test('deleting the last recording made here keeps audio synced from another phone (it has no row)', () => {
+    const synced = { audio_file_path: 'file:///data/audio/downloaded.enc', audio_remote: 1 };
+    assert.equal(noteAudioAfterRecordingDeleted(synced, 'file:///data/audio/b.enc', []), null);
+    assert.equal(noteAudioAfterRecordingDeleted({ audio_file_path: '', audio_remote: 1 }, 'file:///data/audio/b.enc', []), null);
+    assert.deepEqual(noteAudioAfterRecordingDeleted({ audio_file_path: '', audio_remote: 0 }, 'file:///data/audio/b.enc', []), {
+        has_audio: false, audio_file_path: '', audio_duration: 0,
+    });
 });

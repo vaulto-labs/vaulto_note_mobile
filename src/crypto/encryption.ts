@@ -1,7 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import { utf8ToBytes } from '@noble/hashes/utils';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha';
-import { gcm } from '@noble/ciphers/aes';
+import { ctr, gcm } from '@noble/ciphers/aes';
 import { gcmDecryptCombined, gcmEncrypt } from './aesGcm';
 import {
     base64HeadToBytes,
@@ -164,6 +164,49 @@ export async function v3DecryptionKey(head: string): Promise<Uint8Array | null> 
     }
     if (head.startsWith(V3_DEVICE_PREFIX)) return getOrCreateDeviceKey();
     return null;
+}
+
+/**
+ * Bytes of the audio a stored v3 file holds (`prefix + hex(nonce) + '.' +
+ * hex(GCM(base64 of the audio))`, what encrypt() writes for a recording),
+ * from the file's length and two reads of a few bytes, never the whole file:
+ * the base64 text is as long as the ciphertext, and only its last two
+ * characters (padding or not) are decrypted, with the AES-CTR keystream GCM
+ * uses for them (counter block 2 + their block). Exact, unlike the length
+ * alone (base64 padding hides up to 2 bytes). There is no tag check: this
+ * measures the file, it does not vouch for it. null for another format;
+ * a v3m file while E2EE is locked rejects with 'E2EE locked'.
+ */
+export async function v3StoredAudioBytes(
+    storedBytes: number,
+    readAscii: (position: number, length: number) => Promise<string>,
+): Promise<number | null> {
+    if (!Number.isFinite(storedBytes)) return null;
+    const head = await readAscii(0, V3_MASTER_PREFIX.length + 25);
+    const prefix = [V3_MASTER_PREFIX, V3_DEVICE_PREFIX, V3_COMPAT_PREFIX].find((p) => head.startsWith(p));
+    if (!prefix) return null;
+    const nonceHex = head.slice(prefix.length, prefix.length + 24);
+    if (head[prefix.length + 24] !== '.' || !/^[0-9a-f]{24}$/i.test(nonceHex)) return null;
+    const dataStart = prefix.length + 25;
+    const hexChars = storedBytes - dataStart;
+    if (hexChars % 2 !== 0) return null;
+    const textLength = hexChars / 2 - 16; // ciphertext bytes: base64 characters
+    if (textLength <= 0 || textLength % 4 !== 0) return null;
+    const key = await v3DecryptionKey(prefix);
+    if (!key) return null;
+    const offset = textLength - 2;
+    const tailHex = await readAscii(dataStart + offset * 2, 4);
+    if (!/^[0-9a-f]{4}$/i.test(tailHex)) return null;
+    const counter = new Uint8Array(16);
+    counter.set(hexToBytes(nonceHex));
+    new DataView(counter.buffer).setUint32(12, 2 + Math.floor(offset / 16));
+    const within = offset % 16;
+    const input = new Uint8Array(within + 2);
+    input.set(hexToBytes(tailHex), within);
+    const tail = ctr(key, counter).decrypt(input).subarray(within);
+    const EQUALS = 0x3d;
+    const padding = tail[1] === EQUALS ? (tail[0] === EQUALS ? 2 : 1) : 0;
+    return (textLength / 4) * 3 - padding;
 }
 
 export async function encrypt(plaintext: string): Promise<string> {
@@ -447,26 +490,24 @@ export async function encryptAudioBase64ForSync(plainBase64: string): Promise<st
 const AUDIO_HEAD_CHARS = 24;
 const AUDIO_MIN_BYTES = AUDIO_MAGIC_BYTES.length + AUDIO_NONCE_SIZE + 16;
 
+/** What decryptAudioBase64FromSync rejects a payload without the VAE1 frame with. */
+export const AUDIO_NOT_E2EE_ERROR = 'Audio is not end-to-end encrypted';
+
 /**
- * Decrypts a downloaded audio payload (base64 of the stored bytes) back to the
- * base64 of the plain m4a. Payloads without the VAE1 magic are plaintext audio
- * from a non-encrypted account and pass through unchanged. Invalid base64,
- * a locked vault and a wrong key reject as the synchronous version threw.
- * With requireEncrypted (a blob the server labels e2ee and has no checksum
- * for) only a VAE1 payload is accepted, so its AES-GCM tag is what proves the
- * audio is ours: a plaintext substitute is refused instead of passed through.
+ * Decrypts a downloaded E2EE audio payload (base64 of the stored bytes, server
+ * enc_scheme 'e2ee') back to the base64 of the plain m4a. Only a VAE1 payload
+ * is accepted: this client always uploads E2EE audio framed, so plain audio
+ * here is a blob the server (or someone with its storage) put in place of the
+ * person's recording, and it is rejected rather than played as theirs. Audio
+ * stored without E2EE (enc_scheme 'none', older recordings) is not passed here.
+ * Invalid base64, a locked vault and a wrong key reject as before.
  */
-export async function decryptAudioBase64FromSync(
-    payloadBase64: string,
-    { requireEncrypted = false }: { requireEncrypted?: boolean } = {},
-): Promise<string> {
-    // Only the header is decoded before we know this is a VAE1 payload; a
-    // plaintext one is still checked in full, as decoding it used to do.
+export async function decryptAudioBase64FromSync(payloadBase64: string): Promise<string> {
+    // Only the header is decoded before we know this is a VAE1 payload.
     if (base64ShapeByteLength(payloadBase64) < AUDIO_MIN_BYTES
         || !hasAudioMagic(base64HeadToBytes(payloadBase64, AUDIO_HEAD_CHARS))) {
-        if (requireEncrypted) throw new Error('Audio is not encrypted');
         await checkBase64Async(payloadBase64);
-        return payloadBase64;
+        throw new Error(AUDIO_NOT_E2EE_ERROR);
     }
     const raw = await base64ToBytesAsync(payloadBase64);
     // Same order as before: invalid base64 first, then the key, then the tag.

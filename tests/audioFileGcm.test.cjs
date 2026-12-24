@@ -180,7 +180,7 @@ test('download: VAE1 or plain audio becomes the phone format', { skip: !javac },
     setup();
     const cases = [1, 27, 28, 48, 200_000].map((size) => {
         const raw = crypto.randomBytes(size);
-        // No E2EE on the account: the bytes are the audio (decryptAudioBase64FromSync passes them through).
+        // No E2EE on the account (enc_scheme 'none'): the bytes are the audio.
         const plainAudio = Buffer.concat([Buffer.from('RIFF'), raw]);
         return { raw, plainAudio, framed: file(undefined, jsSync(raw, master)), plain: file(undefined, plainAudio), a: file(), b: file() };
     });
@@ -206,6 +206,19 @@ test('download: VAE1 or plain audio becomes the phone format', { skip: !javac },
     assert.equal(jsLocalOpen(fs.readFileSync(asIs, 'utf8'), key), framedBytes.toString('base64'));
     assert.deepEqual(results.at(-1), { error: 'tag' });
     assert.ok(!fs.existsSync(wrong) && !fs.existsSync(`${wrong}.part`));
+});
+
+test('download: an E2EE blob without the VAE1 frame is rejected, not stored as plain audio', { skip: !javac }, () => {
+    setup();
+    const plainAudio = Buffer.concat([Buffer.from('RIFF'), crypto.randomBytes(5000)]);
+    const outputs = [];
+    const results = runAll([Buffer.alloc(0), Buffer.from('VAE1'), Buffer.from('VAE1' + 'x'.repeat(27)), plainAudio].map((bytes) => {
+        const out = file();
+        outputs.push(out);
+        return ['download', file(undefined, bytes), out, master.toString('hex'), key.toString('hex'), 'v3m.'];
+    }));
+    results.forEach((result) => assert.deepEqual(result, { error: 'not_e2ee' }));
+    outputs.forEach((out) => assert.ok(!fs.existsSync(out) && !fs.existsSync(`${out}.part`)));
 });
 
 test('re-encryption under a new key, in place, keeps the audio and its hash', { skip: !javac }, () => {

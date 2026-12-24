@@ -350,16 +350,18 @@ for (const mode of ['noble only', 'native AES-GCM']) {
     });
 }
 
-test('VAE1 decryption keeps the previous outcomes for plaintext, locked, foreign and broken payloads', async () => {
+test('VAE1 decryption rejects plaintext and keeps the previous outcomes for locked, foreign and broken payloads', async () => {
     const masterKey = new Uint8Array(crypto.randomBytes(32));
     const otherKey = new Uint8Array(crypto.randomBytes(32));
     const enc = encryption({ masterKey, native: nativeAes() });
     const locked = encryption({ masterKey: null, native: nativeAes() });
     const plainAudio = audioBase64(100000);
     const shortVae1 = Buffer.from('VAE1' + 'x'.repeat(27)).toString('base64'); // 31 bytes: too short to be VAE1
+    // E2EE audio is always uploaded framed: plain audio in its place was put
+    // there by someone else and is not played as the person's recording.
     for (const payload of [plainAudio, '', shortVae1, audioBase64(10)]) {
-        assert.equal(await enc.decryptAudioBase64FromSync(payload), vae1Reference.decrypt(payload, masterKey));
-        assert.equal(await locked.decryptAudioBase64FromSync(payload), payload, 'plaintext passes through while locked');
+        await assert.rejects(enc.decryptAudioBase64FromSync(payload), { message: 'Audio is not end-to-end encrypted' });
+        await assert.rejects(locked.decryptAudioBase64FromSync(payload), { message: 'Audio is not end-to-end encrypted' });
     }
     for (const size of [10, 100000]) {
         const foreign = vae1Reference.encrypt(audioBase64(size), otherKey, new Uint8Array(crypto.randomBytes(12)));
@@ -378,16 +380,45 @@ test('VAE1 decryption keeps the previous outcomes for plaintext, locked, foreign
     await assert.rejects(enc.encryptAudioBase64ForSync('QR=='), /base64/);
 });
 
-test('a blob the server labels e2ee without a checksum must be VAE1: a plaintext substitute is refused', async () => {
+test('an e2ee blob, with or without a server checksum, must be VAE1: a plaintext substitute is refused', async () => {
     const masterKey = new Uint8Array(crypto.randomBytes(32));
     const enc = encryption({ masterKey, native: nativeAes() });
     const audio = audioBase64(30 * 1024);
     const sealed = await enc.encryptAudioBase64ForSync(audio);
-    assert.equal(await enc.decryptAudioBase64FromSync(sealed, { requireEncrypted: true }), audio);
+    assert.equal(await enc.decryptAudioBase64FromSync(sealed), audio);
     for (const plain of [audio, '', Buffer.from('VAE1' + 'x'.repeat(27)).toString('base64')]) {
-        await assert.rejects(enc.decryptAudioBase64FromSync(plain, { requireEncrypted: true }), { message: 'Audio is not encrypted' });
+        await assert.rejects(enc.decryptAudioBase64FromSync(plain), { message: 'Audio is not end-to-end encrypted' });
     }
     const tampered = Buffer.from(sealed, 'base64');
     tampered[tampered.length - 1] ^= 1;
-    await assert.rejects(enc.decryptAudioBase64FromSync(tampered.toString('base64'), { requireEncrypted: true }), /ghash tag/);
+    await assert.rejects(enc.decryptAudioBase64FromSync(tampered.toString('base64')), /ghash tag/);
+});
+
+// Sync compares this with the server's size to tell a replaced recording: one
+// byte off and a good copy would be downloaded again (or a stale one kept).
+test('the audio size of a stored file is exact, from a few bytes at each end', async () => {
+    const secrets = new Map();
+    for (const masterKey of [null, new Uint8Array(crypto.randomBytes(32))]) {
+        const enc = encryption({ native: nativeAes(), masterKey, secrets });
+        if (masterKey) enc.setCryptoMode('e2ee');
+        for (const size of [1, 2, 3, 4, 10, 11, 12, 13, 22, 23, 24, 25, 1000, 65535, 200_001, 200_002]) {
+            const text = await enc.encrypt(crypto.randomBytes(size).toString('base64'));
+            assert.ok(text.startsWith(masterKey ? 'v3m.' : 'v3d.'));
+            let read = 0;
+            const measured = await enc.v3StoredAudioBytes(text.length, async (position, length) => {
+                read += length;
+                return text.slice(position, position + length);
+            });
+            assert.equal(measured, size);
+            assert.ok(read < 64, `read ${read} characters of ${text.length}`);
+        }
+    }
+    const enc = encryption({ native: nativeAes(), secrets });
+    const at = (text) => enc.v3StoredAudioBytes(text.length, async (p, n) => text.slice(p, p + n));
+    assert.equal(await at('v2d.' + 'ab'.repeat(100)), null, 'another format');
+    assert.equal(await at((await enc.encrypt('AAAA')).slice(0, -2)), null, 'a cut file');
+    const master = encryption({ native: nativeAes(), masterKey: new Uint8Array(32), secrets });
+    master.setCryptoMode('e2ee');
+    const locked = await master.encrypt('AAAA');
+    await assert.rejects(at(locked), /E2EE locked/);
 });

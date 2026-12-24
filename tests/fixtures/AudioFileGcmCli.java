@@ -40,6 +40,9 @@ public final class AudioFileGcmCli {
         } catch (AudioFileGcm.BadTagException e) {
             System.out.println("{\"error\":\"tag\"}");
             return;
+        } catch (AudioFileGcm.NotEncryptedException e) {
+            System.out.println("{\"error\":\"not_e2ee\"}");
+            return;
         }
         System.out.println("{\"sha256\":\"" + r.sha256 + "\",\"size\":" + r.size + ",\"head\":\"" + r.head + "\"}");
     }
