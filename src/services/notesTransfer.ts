@@ -10,7 +10,7 @@ import { extractAudioEmbedPaths } from '../utils/audioEmbeds';
 import { audioExtension, audioMimeType } from '../utils/audioFormat';
 import { storedAudioBytes } from '../utils/audioSizeLimit';
 import { AudioService } from './AudioService';
-import { drawingHasContent, drawingSrcsIn, parseDrawingSrc, buildDrawingSvg, type DrawingDocument } from '../drawing/drawingFormat';
+import { buildDrawingSvg, type DrawingDocument } from '../drawing/drawingFormat';
 import { DEFAULT_PAPER } from '../drawing/paper';
 import { renderDrawingForExport } from '../drawing/DrawingCanvas';
 import { getVoiceRecordingsLocal, noteHasVoiceRecordings } from './DatabaseService';
@@ -47,14 +47,15 @@ import {
     sharedAudioWontFit,
     summarizeExport,
 } from '../utils/noteTransferFormat';
+import { embeddedPictureFile, fillPictures, pictureLink, takeNotePictures, type NotePicture, type PictureFile } from '../utils/notePictures';
 import {
     buildVaultNote,
-    markDrawingImages,
     rewriteVaultLinks,
     VAULT_ATTACHMENTS_DIR,
     vaultFileName,
     vaultFileStem,
     vaultFolderName,
+    vaultLinkPath,
     vaultNoteTitle,
     type VaultSection,
 } from '../utils/markdownVault';
@@ -69,8 +70,10 @@ export interface ExportResult {
     skippedProtected: number;
     /** Recordings added to the ZIP (only when asked for). */
     audioFiles?: number;
-    /** Drawings added to the ZIP as pictures. */
+    /** Drawings (and pasted pictures) added to the ZIP as pictures. */
     drawings?: number;
+    /** Drawings and pictures that could not be added: the user is told of which notes. */
+    skippedPictures?: SkippedRecording[];
     /** Recordings asked for that could not be added: the user is told which. */
     skippedAudio?: SkippedRecording[];
 }
@@ -287,28 +290,24 @@ const exportedContent = (note: Note): string =>
 /**
  * `markdown`: the text with no audio cards (a device path must not leave the
  * phone); `withAudio(entries)`: the text with its cards linked to the
- * recordings added to the archive.
+ * recordings added to the archive. `pictures`: the drawings and pasted
+ * pictures, which go in as files; one on the web stays in the text as a link.
  */
 const exportedText = (note: Note) => {
     const title = stripStoredTitleMarkdown(note.title || '').trim();
-    const raw = richContentToMarkdown(exportedContent(note)).trim();
-    const markdown = rewriteExportAudioLinks(raw);
-    const withAudio = (entries: Array<{ path: string; entry: string }>) => rewriteExportAudioLinks(raw, entries);
-    return { title, markdown, withAudio };
+    const { html, pictures } = takeNotePictures(exportedContent(note), (picture) => picture.kind === 'link');
+    const links = pictures.map((picture) => (picture.kind === 'link' ? pictureLink(picture.alt, picture.url) : ''));
+    const raw = richContentToMarkdown(html).trim();
+    const withAudio = (entries: Array<{ path: string; entry: string }>) => fillPictures(rewriteExportAudioLinks(raw, entries), links);
+    return { title, markdown: withAudio([]), withAudio, pictures: pictures.filter((picture) => picture.kind !== 'link') };
 };
-
-/** Drawings with anything in them, in the exported version of the note. */
-const exportedDrawings = (note: Note): DrawingDocument[] =>
-    drawingSrcsIn(exportedContent(note))
-        .map((src) => parseDrawingSrc(src))
-        .filter((doc): doc is DrawingDocument => !!doc && drawingHasContent(doc));
 
 /**
  * A drawing as a picture, as "Share as PNG" in the drawing makes it: cropped
- * to the ink, light theme. Falls back to the SVG the note already carries if
- * the renderer is not available.
+ * to the ink, light theme. Falls back to an SVG if the renderer is not
+ * available.
  */
-const drawingPicture = (doc: DrawingDocument): { ext: 'png' | 'svg'; data: string; base64: boolean } => {
+const drawingPicture = (doc: DrawingDocument): PictureFile => {
     const paper = { ...(doc.paper || DEFAULT_PAPER), layout: 'canvas' as const };
     try {
         const [page] = renderDrawingForExport({ strokes: doc.strokes, texts: doc.texts || [], images: doc.images, paper }, doc.width, 'png');
@@ -316,24 +315,32 @@ const drawingPicture = (doc: DrawingDocument): { ext: 'png' | 'svg'; data: strin
     } catch (error) {
         console.warn('[NotesTransfer] Could not render a drawing, writing SVG', error);
     }
-    return { ext: 'svg', data: buildDrawingSvg({ ...doc, paper }), base64: false };
+    return { ext: 'svg', data: buildDrawingSvg({ ...doc, paper }, true), base64: false };
 };
 
 /**
  * What exportNotesAsZip would write, without writing it: shown to the user
  * before the export so a ZIP of texts is not mistaken for a full backup, and
  * so every note left out is accounted for. `recordedNoteIds`: notes with a
- * recording on this device (planNotesAudio).
+ * recording on this device (planNotesAudio). `vault`: exportNotesAsVault
+ * instead, which also writes transcripts, and a file for a voice note whose
+ * recording is not here (vaultNoteCount).
  */
-export const planNotesExport = (notes: Note[], recordedNoteIds?: string[]): ExportSummary => {
+export const planNotesExport = (notes: Note[], recordedNoteIds?: string[], vault = false): ExportSummary => {
     const recorded = recordedNoteIds ? new Set(recordedNoteIds) : null;
+    // summarizeExport asks for a note's pictures, then its text: read once.
+    let read: { note: Note; text: ReturnType<typeof exportedText> } | null = null;
+    const textOf = (note: Note) => {
+        if (read?.note !== note) read = { note, text: exportedText(note) };
+        return read.text;
+    };
     return summarizeExport(notes, {
         hasText: (note) => {
-            const { title, markdown } = exportedText(note);
-            return !!(title || markdown);
+            const { title, markdown } = textOf(note);
+            return !!(title || markdown || (vault && (note.transcription || '').trim()));
         },
-        drawings: (note) => exportedDrawings(note).length,
-        hasRecording: (note) => (recorded ? recorded.has(note.id) : !!note.has_audio),
+        drawings: (note) => textOf(note).pictures.length,
+        hasRecording: (note) => (recorded ? recorded.has(note.id) || (vault && !!note.has_audio) : !!note.has_audio),
     });
 };
 
@@ -371,12 +378,14 @@ const readPlainBase64 = async (path: string): Promise<string> => {
  * does not read (an old format) is decrypted in JS, within its memory limit,
  * into the export's temp folder. Without the native writer (iOS, old builds)
  * the archive is built with JSZip, and only recordings small enough for JS
- * memory go in. Every recording that cannot be added is noted in `skipped`;
- * a full disk stops the export (isNoSpaceError).
+ * memory go in. Every recording that cannot be added is noted in `skipped`,
+ * every drawing or picture in `skippedPictures`; a full disk stops the export
+ * (isNoSpaceError).
  */
 class ExportArchive {
     readonly entries: ArchiveEntry[] = [];
     readonly skipped: SkippedRecording[] = [];
+    readonly skippedPictures: SkippedRecording[] = [];
     /** Why the first of `skipped` could not be read. */
     firstError: unknown = null;
     private readonly native = nativeZipWriter();
@@ -387,7 +396,19 @@ class ExportArchive {
         this.entries.push({ path, kind: 'text', data });
     }
 
-    picture(path: string, picture: { data: string; base64: boolean }) {
+    /** A drawing or picture of `note` as a file; null, noted in `skippedPictures`, when it cannot be made. */
+    readPicture(picture: NotePicture, note: string): PictureFile | null {
+        try {
+            const file = picture.kind === 'drawing' ? picture.doc && drawingPicture(picture.doc) : embeddedPictureFile(picture.src);
+            if (file) return file;
+        } catch (error) {
+            console.warn('[NotesTransfer] Could not add a drawing', error);
+        }
+        this.skippedPictures.push({ note, reason: 'unreadable' });
+        return null;
+    }
+
+    picture(path: string, picture: PictureFile) {
         // PNG is already compressed.
         if (picture.base64) this.entries.push({ path, kind: 'base64', data: picture.data, store: true });
         else this.text(path, picture.data);
@@ -527,19 +548,24 @@ export const exportNotesAsZip = async (notes: Note[], options: ExportOptions = {
                 skippedProtected += 1;
                 continue;
             }
-            const { title, markdown, withAudio } = exportedText(note);
+            const { title, markdown, withAudio, pictures: notePictures } = exportedText(note);
             let stem = '';
             let mdName: string | null = null;
             if (title || markdown) {
-                mdName = safeFileName(title || markdown.split('\n')[0].replace(/^[#>*\-\s[\]x]+/, ''), used);
+                // A picture's web address is no name for a file.
+                const firstLine = markdown.replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, '').trim().split('\n')[0];
+                mdName = safeFileName(title || firstLine.replace(/^[#>*\-\s[\]x]+/, ''), used);
                 stem = mdName.replace(/\.md$/, '');
                 exported += 1;
             }
             // Drawings as pictures next to the text: "Sketch.md" and drawings/"Sketch.png".
-            const pictures = exportedDrawings(note).map(drawingPicture);
+            const drawingBase = stem || audioFileBaseName('', note.created_at, 'Vaulto drawing');
+            const pictures = notePictures
+                .map((picture) => archive.readPicture(picture, drawingBase))
+                .filter((picture): picture is PictureFile => !!picture);
             if (pictures.length > 0) {
                 const names = audioEntryNames(
-                    stem || audioFileBaseName('', note.created_at, 'Vaulto drawing'),
+                    drawingBase,
                     pictures.map((picture) => picture.ext),
                     usedDrawings,
                 );
@@ -571,7 +597,7 @@ export const exportNotesAsZip = async (notes: Note[], options: ExportOptions = {
             }
             if (mdName) archive.text(mdName, noteToMarkdownFile(title, linked.length > 0 ? withAudio(linked) : markdown, note.created_at));
         }
-        const result: ExportResult = { exported, skippedProtected, audioFiles, drawings, skippedAudio: archive.skipped };
+        const result: ExportResult = { exported, skippedProtected, audioFiles, drawings, skippedAudio: archive.skipped, skippedPictures: archive.skippedPictures };
         if (exported === 0 && audioFiles === 0 && drawings === 0) return { result, file: null };
         const stamp = new Date().toISOString().slice(0, 10);
         return { result, file: await publishArchive(archive, tempDir, `Vaulto-notes-${stamp}.zip`) };
@@ -591,11 +617,12 @@ export interface VaultExportOptions extends ExportOptions {
  * "Export for Obsidian": every readable note as its own Markdown file with
  * YAML front matter (title, created, updated, tags, id), in one folder the
  * user owns, so any local tool or AI can read it. Drawings are linked where
- * they are in the text, as pictures in attachments/; recordings are copied
- * there (decrypted) only with includeAudio; the transcript and, with
- * includeVersions, the other versions follow the text as sections.
- * Protected notes stay out, as in the plain export. Nothing leaves the device
- * except through the share sheet.
+ * they are in the text, as pictures in attachments/ (one that cannot be
+ * written leaves words there, and is named in the result); recordings are
+ * copied there (decrypted) only with includeAudio; the transcript and, with
+ * includeVersions, the other versions follow the text as sections, with their
+ * drawings. Protected notes stay out, as in the plain export. Nothing leaves
+ * the device except through the share sheet.
  */
 export const exportNotesAsVault = async (notes: Note[], options: VaultExportOptions): Promise<ExportResult> => {
     const { t } = options;
@@ -617,22 +644,26 @@ export const exportNotesAsVault = async (notes: Note[], options: VaultExportOpti
                 continue;
             }
             const title = stripStoredTitleMarkdown(note.title || '').trim();
-            const marked = markDrawingImages(exportedContent(note));
-            const draft = richContentToMarkdown(marked.html).trim();
-            const fileTitle = vaultNoteTitle(title, draft.replace(/!\[(?:audio|drawing|processing)\]\((?:[^()\n]|\([^()\n]*\))*\)/gi, ''));
+            const { html, pictures } = takeNotePictures(exportedContent(note));
+            const draft = richContentToMarkdown(html).trim();
+            const fileTitle = vaultNoteTitle(title, draft.replace(/!\[(?:audio|picture|processing)\]\((?:[^()\n]|\([^()\n]*\))*\)/gi, ''));
             // Attachments are named after the note: one safe path segment.
             const stem = fileTitle ? vaultFileStem(fileTitle) : audioFileBaseName('', note.created_at, 'Vaulto note');
 
             // Drawings: pictures next to the note, linked where each one was.
-            const drawingLinks = marked.srcs.map((src) => {
-                const doc = parseDrawingSrc(src);
-                if (!doc || !drawingHasContent(doc)) return null;
-                const picture = drawingPicture(doc);
-                const [name] = audioEntryNames(`${stem} - ${drawingAlt}`, [picture.ext], usedAttachments);
-                archive.picture(`${folder}/${VAULT_ATTACHMENTS_DIR}/${name}`, picture);
+            const linkPicture = (picture: NotePicture): string => {
+                if (picture.kind === 'link') return pictureLink(picture.alt, picture.url);
+                const file = archive.readPicture(picture, stem);
+                if (!file) return `*${t('data.vaultDrawingNotIncluded', 'Drawing (kept in Vaulto)')}*`;
+                const drawn = picture.kind === 'drawing';
+                const [name] = audioEntryNames(drawn ? `${stem} - ${drawingAlt}` : stem, [file.ext], usedAttachments);
+                archive.picture(`${folder}/${VAULT_ATTACHMENTS_DIR}/${name}`, file);
                 drawings += 1;
-                return `${VAULT_ATTACHMENTS_DIR}/${name}`;
-            });
+                return pictureLink(drawn ? drawingAlt : picture.alt, vaultLinkPath(`${VAULT_ATTACHMENTS_DIR}/${name}`));
+            };
+            const pictureLinks = pictures.map(linkPicture);
+            /** Other versions mostly hold the same drawings: one file for both. */
+            const linkBySrc = new Map(pictures.map((picture, index) => [picture.src, pictureLinks[index]]));
 
             // Recordings: copied only when asked for; each linked once.
             const audioMap = new Map<string, string>();
@@ -650,11 +681,10 @@ export const exportNotesAsVault = async (notes: Note[], options: VaultExportOpti
             }
             const missing = {
                 audioMissingText: t('data.vaultRecordingNotIncluded', 'Recording (kept in Vaulto)'),
-                drawingMissingText: t('data.vaultDrawingNotIncluded', 'Drawing (kept in Vaulto)'),
                 audioAlt,
-                drawingAlt,
             };
-            const { markdown: text, linkedAudio } = rewriteVaultLinks(draft, { ...missing, audio: audioMap, drawings: drawingLinks });
+            const { markdown: linkedText, linkedAudio } = rewriteVaultLinks(draft, { ...missing, audio: audioMap });
+            const text = fillPictures(linkedText, pictureLinks);
             const linkedKeys = new Set(linkedAudio.map((path) => normalizeAudioFilePath(path)));
             const recordings = Array.from(audioMap).filter(([path]) => !linkedKeys.has(normalizeAudioFilePath(path))).map(([, rel]) => rel);
 
@@ -668,18 +698,22 @@ export const exportNotesAsVault = async (notes: Note[], options: VaultExportOpti
                     ...live.filter((version) => version !== active).map((version) => ({ heading: labels[version.id] || '', content: version.content || '' })),
                 ];
                 versions = sources.map((source) => {
-                    const html = markDrawingImages(source.content).html;
-                    // Links into attachments are made once, for the shown text; versions only say what is missing.
-                    const { markdown } = rewriteVaultLinks(richContentToMarkdown(html).trim(), { ...missing, audio: audioMap });
-                    return { heading: source.heading, body: markdown };
+                    const version = takeNotePictures(source.content);
+                    const { markdown } = rewriteVaultLinks(richContentToMarkdown(version.html).trim(), { ...missing, audio: audioMap });
+                    const links = version.pictures.map((picture) => {
+                        const link = linkBySrc.get(picture.src) ?? linkPicture(picture);
+                        linkBySrc.set(picture.src, link);
+                        return link;
+                    });
+                    return { heading: source.heading, body: fillPictures(markdown, links) };
                 }).filter((version) => version.body);
             }
 
             const transcript = (note.transcription || '').trim();
             let body = text;
-            if (!body && !recordings.length && !versions.length && !transcript && !drawingLinks.some(Boolean)) {
+            if (!body && !recordings.length && !versions.length && !transcript) {
                 // A title alone is a note too; a voice note without text says that its recording is not here.
-                if (note.has_audio) body = `*${missing.audioMissingText}*`;
+                if (note.has_audio || (await noteAudioFiles(note, options.userId)).present.length > 0) body = `*${missing.audioMissingText}*`;
                 else if (!title) continue;
             }
             const name = vaultFileName(stem, usedNotes);
@@ -699,7 +733,7 @@ export const exportNotesAsVault = async (notes: Note[], options: VaultExportOpti
             }));
             exported += 1;
         }
-        const result: ExportResult = { exported, skippedProtected, audioFiles, drawings, skippedAudio: archive.skipped };
+        const result: ExportResult = { exported, skippedProtected, audioFiles, drawings, skippedAudio: archive.skipped, skippedPictures: archive.skippedPictures };
         if (exported === 0) return { result, file: null };
         return { result, file: await publishArchive(archive, tempDir, `${folder}.zip`) };
     });

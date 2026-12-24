@@ -1491,6 +1491,8 @@
     "importZipTruncated": "Solo se importó una parte de «{{name}}»: contiene más notas de las que se pueden importar a la vez.",
     "exportAudioSkippedNotOnDevice": "sin archivo en este dispositivo (aún no descargado o perdido)",
     "exportAudioSkippedTotal": "Grabaciones no incluidas en la exportación: {{count}}.",
+    "exportPicturesSkippedCount": "Dibujos e imágenes no incluidos en la exportación: {{count}}. Siguen en Vaulto en este dispositivo.",
+    "exportPicturesSkippedNoteCount": "«{{note}}» (imágenes: {{count}})",
     "importUnreadable": "No se pudo leer «{{name}}».",
     "importNotImported": "Notas o archivos no importados: {{count}}."
   },

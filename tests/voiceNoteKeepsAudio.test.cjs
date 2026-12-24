@@ -275,6 +275,6 @@ test('the editor save never says "no audio": only deleting a recording does', ()
     // The stored mark also keeps a voice note without text from the empty-note
     // deletion, read from the database: the screen's list may be narrowed by a search.
     const mark = save.indexOf('getNoteAudioMark(userId, noteId)');
-    assert.ok(mark > 0 && mark < save.indexOf('await deleteNote(noteId)'));
+    assert.ok(mark > 0 && mark < save.indexOf('await deleteNote(noteId, holdsOnlyWhatIsOpen)'));
     assert.equal(screen.match(/has_audio: false/g).length, 1);
 });

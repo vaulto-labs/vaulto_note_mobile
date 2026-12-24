@@ -195,14 +195,27 @@ public final class AudioFileGcm {
                 out.flush();
                 file.getFD().sync();
             }
-            if (!part.renameTo(dst)) {
-                if (dst.exists() && !dst.delete()) throw new IOException("Cannot replace the target file");
-                if (!part.renameTo(dst)) throw new IOException("Cannot rename to the target file");
-            }
+            // Never delete the target to make room: if the second try failed too,
+            // an in-place re-encryption would leave neither file.
+            if (!part.renameTo(dst)) throw new IOException("Cannot rename to the target file");
             done = true;
+            syncDirectory(dst.getParentFile());
             return result;
         } finally {
             if (!done) part.delete();
+        }
+    }
+
+    /**
+     * The rename itself on disk: after a power cut the old file must not come back
+     * under a key deleted meanwhile. Best effort (Android 8+): the data is synced.
+     */
+    private static void syncDirectory(File dir) {
+        if (dir == null) return;
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(dir.toPath(), java.nio.file.StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException | RuntimeException | LinkageError ignored) {
+            // The file system does not take it.
         }
     }
 

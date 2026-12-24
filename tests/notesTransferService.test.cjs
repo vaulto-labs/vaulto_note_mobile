@@ -70,7 +70,7 @@ const stubs = {
     '../utils/richContent': { richContentToMarkdown: (value) => value },
     '../utils/markdownUtils': { stripStoredTitleMarkdown: (value) => value },
     '../utils/audioEmbeds': { extractAudioEmbedPaths: (text) => [...text.matchAll(/!\[audio\]\(([^)]*)\)/g)].map((m) => m[1]) },
-    '../drawing/drawingFormat': { drawingHasContent: () => false, drawingSrcsIn: () => [], parseDrawingSrc: () => null, buildDrawingSvg: () => '' },
+    '../drawing/drawingFormat': { DRAWING_MARKER: '#vaulto-drawing=', drawingHasContent: () => false, parseDrawingSrc: () => null, buildDrawingSvg: () => '' },
     '../drawing/paper': { DEFAULT_PAPER: {} },
     '../drawing/DrawingCanvas': { renderDrawingForExport: () => [] },
     '../i18n/variantLabels': { buildVariantDisplayLabels: () => ({}) },

@@ -1506,6 +1506,8 @@
     "importZipTruncated": "Из «{{name}}» импортирована только часть: в нём больше заметок, чем можно импортировать за раз.",
     "exportAudioSkippedNotOnDevice": "нет файла на этом устройстве (ещё не скачан или утерян)",
     "exportAudioSkippedTotal": "Записи, не попавшие в экспорт: {{count}}.",
+    "exportPicturesSkippedCount": "Рисунки и картинки, не попавшие в экспорт: {{count}}. Они остаются в Vaulto на этом устройстве.",
+    "exportPicturesSkippedNoteCount": "«{{note}}» (картинок: {{count}})",
     "importUnreadable": "Не удалось прочитать «{{name}}».",
     "importNotImported": "Не импортировано заметок или файлов: {{count}}."
   },

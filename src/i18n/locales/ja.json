@@ -1481,6 +1481,8 @@
     "importZipTruncated": "「{{name}}」は一部だけインポートされました。一度にインポートできる数より多くのメモが含まれています。",
     "exportAudioSkippedNotOnDevice": "このデバイスにファイルがありません（未ダウンロードまたは消失）",
     "exportAudioSkippedTotal": "エクスポートに含まれなかった録音: {{count}}。",
+    "exportPicturesSkippedCount": "エクスポートに含まれなかった手書きと画像：{{count}}。このデバイスの Vaulto に残っています。",
+    "exportPicturesSkippedNoteCount": "「{{note}}」（画像：{{count}}）",
     "importUnreadable": "「{{name}}」を読み取れませんでした。",
     "importNotImported": "インポートされなかったメモまたはファイル: {{count}}。"
   },

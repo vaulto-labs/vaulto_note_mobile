@@ -241,7 +241,7 @@ test('order on "Share": the file is moved and written down before its length is 
 test('a note is never deleted as empty while its recordings are in the database', () => {
     const screen = read('src/screens/NoteEditScreen.tsx');
     const save = bodyOf(screen, 'const saveNote = useCallback(async', 'const handleBack');
-    before(save, 'noteHasVoiceRecordings(userId, noteId)', 'await deleteNote(noteId)', 'saveNote asks the database before deleting');
+    before(save, 'noteHasVoiceRecordings(userId, noteId)', 'await deleteNote(noteId, holdsOnlyWhatIsOpen)', 'saveNote asks the database before deleting');
     const notes = read('src/hooks/useNotes.ts');
     const write = bodyOf(notes, 'const writeNoteNow = async', 'const nextPrivacy');
     before(write, 'noteHasVoiceRecordings(userId, id)', 'await deleteNoteNow(id)', 'the write queue asks the database before deleting');
