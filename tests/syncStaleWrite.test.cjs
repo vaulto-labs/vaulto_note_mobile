@@ -16,7 +16,7 @@ const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 const USER = 'alice';
 
-function app() {
+function app(extraOverrides = {}) {
     const cache = new Map();
     const secrets = new Map();
     const values = new Map();
@@ -78,6 +78,7 @@ function app() {
             },
         },
         [path.join(root, 'src/api/audio.ts')]: { audioApi: {} },
+        ...extraOverrides,
     };
     function load(file) {
         const resolved = path.resolve(root, file);
@@ -500,5 +501,183 @@ test('a pending version that cannot be decrypted is not counted, as it is never 
         await a.syncService.syncNow('auto');
         const sent = a.server.requests[0].improvement_changes.map((c) => c.id);
         assert.deepEqual(sent, ['ok'], 'the unreadable version is not sent either');
+    } finally { await a.close(); }
+});
+
+// Audio another device replaced (re-recorded, or a deleted recording whose
+// next one took its place). The server raises server_seq but not the note
+// version, and E2EE notes carry no hash: the size tells the recordings apart.
+function audioApp() {
+    const files = new Map();
+    const deleted = [];
+    const downloads = [];
+    const fsCalls = [];
+    let nextFile = 0;
+    const blob = { base64: Buffer.alloc(200, 7).toString('base64') };
+    const audio = {
+        AudioService: {
+            readAudioBase64: async (uri) => {
+                if (!files.has(uri)) throw new Error('ENOENT ' + uri);
+                return files.get(uri);
+            },
+            writeAudioBase64: async (base64) => {
+                const uri = `file:///audio/dl_${++nextFile}.m4a`;
+                files.set(uri, base64);
+                return uri;
+            },
+            deleteAudioFile: async (uri) => { deleted.push(uri); files.delete(uri); },
+        },
+    };
+    const target = { url: 'https://qa.invalid/b', enc_scheme: 'e2ee', enc_epoch: 1, size_bytes: 232, sha256: null, duration: 9 };
+    const audioApi = {
+        getDownloadUrl: async (id) => { downloads.push(id); if (blob.before) await blob.before(); return { ...target }; },
+        getUploadUrl: async () => { throw new Error('nothing may be uploaded in these tests'); },
+        commit: async () => { throw new Error('nothing may be committed in these tests'); },
+    };
+    const fileSystem = {
+        cacheDirectory: 'file:///cache/',
+        downloadAsync: async (...args) => { fsCalls.push(args); return { status: 200 }; },
+        readAsStringAsync: async () => 'ciphertext',
+        deleteAsync: async () => {},
+    };
+    const a = app({
+        [path.join(root, 'src/services/AudioService.ts')]: audio,
+        [path.join(root, 'src/api/audio.ts')]: { audioApi },
+        'expo-file-system/legacy': fileSystem,
+    });
+    // The download is E2EE: decrypting yields the 200 bytes of recording B.
+    const crypto = a.load('src/crypto/encryption.ts');
+    crypto.decryptAudioBase64FromSync = async () => blob.base64;
+    a.load('src/crypto/e2ee.ts').hasMasterKey = () => true; // unlocked
+    return { ...a, files, deleted, downloads, blob, target };
+}
+
+const A_PATH = 'file:///audio/recording_a.m4a';
+const recordingA = Buffer.alloc(100, 1).toString('base64');
+
+// Device 2 holds A, downloaded earlier and in sync (100 plaintext bytes).
+async function seedSyncedCopy(a, extra = {}) {
+    a.files.set(A_PATH, recordingA);
+    await a.db.saveNoteLocal(USER, {
+        id: 'v1', title: '', content: 'Voice note', version: 3,
+        updated_at: '2026-12-18T19:00:00.000Z', synced: 1, dirty: false,
+        has_audio: true, audio_file_path: A_PATH, audio_duration: 4,
+        audio_synced: 1, audio_remote: 1, audio_sha256: 'a'.repeat(64),
+        ...extra,
+    });
+    await a.db.setNoteAudioSyncState(USER, 'v1', { audio_local_size: 100, audio_server_size: 100 });
+}
+
+// The same note, same version; the server now holds B (E2EE: 200 + 32 bytes, no hash).
+const replacedOnServer = (extra = {}) => serverNote('v1', 3, 'Voice note', {
+    has_audio: true, audio_available: true, audio_enc_scheme: 'e2ee', audio_enc_epoch: 1,
+    audio_size_bytes: 232, audio_sha256: null, audio_duration: 9, server_seq: 16, ...extra,
+});
+
+test('audio replaced on another device: the copy here is downloaded again, the old file removed', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncAudioNowAndWait(false);
+        const stored = await a.note('v1');
+        assert.deepEqual(a.downloads, ['v1'], 'the unchanged version did not hide the new recording');
+        assert.notEqual(stored.audio_file_path, A_PATH);
+        assert.equal(a.files.get(stored.audio_file_path), a.blob.base64, 'the note now plays recording B');
+        assert.deepEqual(a.deleted, [A_PATH]);
+        assert.equal(stored.audio_synced, 1);
+        assert.equal(stored.audio_local_size, 200);
+        assert.equal(stored.audio_server_size, 200);
+        assert.equal(stored.audio_sha256, null, 'no hash is kept for a file this device has not hashed');
+    } finally { await a.close(); }
+});
+
+test('a stale copy is never uploaded again by an encryption change, even before it is replaced', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        a.blob.before = () => { throw Object.assign(new Error('offline'), {}); };
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncAudioNowAndWait(false);
+        let stored = await a.note('v1');
+        assert.equal(stored.audio_file_path, A_PATH, 'kept until recording B is in hand');
+        assert.equal(stored.audio_server_size, 200);
+        assert.equal(stored.audio_sha256, 'a'.repeat(64), 'the hash stays the one of the file held here');
+
+        await a.syncService.markAllLocalAudioForResync(USER);
+        stored = await a.note('v1');
+        assert.equal(stored.audio_synced, 1, 'not marked for upload: it would replace B everywhere');
+        await assert.rejects(a.syncService.ensureAllRemoteAudioAvailable(USER), /audio_not_downloaded|AudioNotDownloaded/i,
+            'a transition waits for recording B');
+    } finally { await a.close(); }
+});
+
+test('a recording made here and not yet uploaded is never replaced by the server audio', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a, { audio_synced: 0, audio_sha256: null });
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        await a.syncService.syncAudioNowAndWait(false);
+        const stored = await a.note('v1');
+        assert.equal(stored.audio_file_path, A_PATH);
+        assert.equal(stored.audio_synced, 0, 'still waits to go up');
+        assert.deepEqual(a.downloads, []);
+        assert.deepEqual(a.deleted, []);
+    } finally { await a.close(); }
+});
+
+test('a recording made during the download is kept and the downloaded file dropped', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        a.blob.before = async () => {
+            a.files.set('file:///audio/new_take.m4a', recordingA);
+            const current = await a.note('v1');
+            await a.db.saveNoteLocal(USER, { ...current, audio_file_path: 'file:///audio/new_take.m4a' });
+        };
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        await a.syncService.syncAudioNowAndWait(false);
+        const stored = await a.note('v1');
+        assert.equal(stored.audio_file_path, 'file:///audio/new_take.m4a');
+        assert.equal(stored.audio_synced, 0);
+        assert.deepEqual(a.deleted, ['file:///audio/dl_1.m4a']);
+    } finally { await a.close(); }
+});
+
+test('the same recording re-encrypted on another device is not downloaded again', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        // A, now E2EE under a new key: 100 + 32 bytes.
+        a.server.respond = async () => response({ server_changes: [replacedOnServer({ audio_size_bytes: 132, audio_enc_epoch: 2 })] });
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncAudioNowAndWait(false);
+        const stored = await a.note('v1');
+        assert.equal(stored.audio_file_path, A_PATH);
+        assert.deepEqual(a.downloads, []);
+        await a.syncService.markAllLocalAudioForResync(USER);
+        assert.equal((await a.note('v1')).audio_synced, 0, 'an encryption change re-uploads it as before');
+    } finally { await a.close(); }
+});
+
+test('a copy kept before sizes were stored is measured before a transition re-uploads it', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        // As left by older versions: no local size, and the hash of B recorded for file A.
+        await a.db.setNoteAudioSyncState(USER, 'v1', { audio_local_size: null, audio_server_size: null });
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        let stored = await a.note('v1');
+        assert.equal(stored.audio_local_size, null);
+        assert.equal(stored.audio_server_size, 200);
+        await a.syncService.ensureAllRemoteAudioAvailable(USER);
+        stored = await a.note('v1');
+        assert.equal(a.files.get(stored.audio_file_path), a.blob.base64, 'recording B was fetched first');
+        assert.deepEqual(a.deleted, [A_PATH]);
     } finally { await a.close(); }
 });

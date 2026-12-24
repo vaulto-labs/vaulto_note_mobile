@@ -19,6 +19,8 @@ export type NoteSyncMeta = {
     audio_synced?: number;
     audio_remote?: number;
     audio_sha256?: string | null;
+    audio_local_size?: number | null;
+    audio_server_size?: number | null;
     synced?: number;
     dirty?: boolean;
     deleted?: boolean;
@@ -97,6 +99,51 @@ export const audioTransferable = (note: AudioFlags, e2ee: boolean): boolean => (
 /** A local recording not yet in server storage. */
 export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean): boolean => (
     audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_file_path && !note.audio_synced
+);
+
+/** 'VAE1' (4) + nonce (12) + GCM tag (16) around E2EE audio (crypto/encryption). */
+export const AUDIO_E2EE_FRAME_BYTES = 32;
+
+/** Bytes a base64 string decodes to (no whitespace, as the file APIs return it). */
+export const base64ByteLength = (base64: string): number => {
+    const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+    return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+};
+
+/**
+ * Plaintext bytes of the audio a sync payload or download target describes:
+ * the stored object less the E2EE frame. E2EE notes carry no hash, so this is
+ * how a device tells that another device replaced the recording.
+ */
+export const serverAudioPlainSize = (
+    sizeBytes: number | null | undefined,
+    encScheme: string | null | undefined,
+): number | null => {
+    if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes < 0) return null;
+    if (encScheme === 'e2ee') return sizeBytes >= AUDIO_E2EE_FRAME_BYTES ? sizeBytes - AUDIO_E2EE_FRAME_BYTES : null;
+    return sizeBytes;
+};
+
+type AudioCopyFlags = {
+    audio_file_path?: string | null;
+    audio_synced?: number | boolean;
+    audio_local_size?: number | null;
+    audio_server_size?: number | null;
+};
+
+/**
+ * A local file that is a synced copy of server audio another device has since
+ * replaced (a re-recording, or a deleted recording whose next one took its
+ * place). It must be downloaded again and never uploaded back: that would
+ * restore the replaced recording on every device. A recording not yet
+ * uploaded (audio_synced=0) is never stale: it is this device's change.
+ */
+export const localAudioStale = (note: AudioCopyFlags): boolean => (
+    !!note.audio_file_path
+    && !!note.audio_synced
+    && note.audio_local_size != null
+    && note.audio_server_size != null
+    && note.audio_local_size !== note.audio_server_size
 );
 
 /** Changes not yet on the server: notes, versions and recordings. */

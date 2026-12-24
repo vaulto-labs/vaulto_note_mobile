@@ -18,6 +18,8 @@ if (fs.existsSync(backendPath)) {
 }
 const formatExports = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(root+'/src/utils/audioFormat.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,{exports:formatExports});
+const selectionExports = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(root+'/src/services/syncSelection.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,{exports:selectionExports});
 const source = fs.readFileSync(root+'/src/services/SyncService.ts','utf8');
 const method = source.slice(source.indexOf('    private async uploadNoteAudio('),source.indexOf('    private async downloadNoteAudio('));
 const methodCode = ts.transpileModule('class Harness {\n'+method+'\n}\nexports.Harness=Harness;', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
@@ -25,12 +27,12 @@ function harness(payload, mode, status=200) {
  const calls={writes:[],deletes:[],commits:[],targets:[],states:[],uploads:[]};
  const exports={};
  vm.runInNewContext(methodCode,{
-  exports, ...formatExports, console:{log:()=>{},warn:()=>{}},
+  exports, ...formatExports, ...selectionExports, console:{log:()=>{},warn:()=>{}},
   getCryptoMode:()=>mode,
   AudioService:{readAudioBase64:async()=>payload},
   Crypto:{CryptoDigestAlgorithm:{SHA256:'SHA256'},digestStringAsync:async(_a,bytes)=>{assert.equal(bytes,payload);return 'f'.repeat(64);}},
   encryptAudioBase64ForSync:async bytes=>Buffer.from('encrypted:'+bytes).toString('base64'),
-  audioApi:{getUploadUrl:async(...args)=>{calls.targets.push(args);assert.ok(allowed.has(args[1]),'backend rejects '+args[1]);return {url:'https://qa.invalid',headers:{'Content-Type':args[1]},required_enc_scheme:mode==='e2ee'?'e2ee':'none',key_epoch:7,vault_generation:3,upload_id:'upload'};},commit:async(...args)=>{calls.commits.push(args);}},
+  audioApi:{getUploadUrl:async(...args)=>{calls.targets.push(args);assert.ok(allowed.has(args[1]),'backend rejects '+args[1]);return {url:'https://qa.invalid',headers:{'Content-Type':args[1]},required_enc_scheme:mode==='e2ee'?'e2ee':'none',key_epoch:7,vault_generation:3,upload_id:'upload'};},commit:async(...args)=>{calls.commits.push(args);return calls.commitReply;}},
   FileSystem:{cacheDirectory:'cache/',writeAsStringAsync:async(...args)=>calls.writes.push(args),uploadAsync:async(...args)=>{calls.uploads.push(args);return {status};},deleteAsync:async(...args)=>calls.deletes.push(args)},
   setNoteAudioSyncState:async(...args)=>calls.states.push(args),
  });
@@ -54,4 +56,14 @@ test('failed PUT deletes decoded temporary audio and does not commit or mark syn
  const {service,calls}=harness(fixtures.wav.toString('base64'),'off',503);
  await assert.rejects(service.uploadNoteAudio('own-qa',{id:'n',audio_file_path:'private/stored'}),/HTTP 503/);
  assert.equal(calls.deletes.length,1);assert.equal(calls.commits.length,0);assert.equal(calls.states.length,0);
+});
+test('an upload records the plaintext size of the audio it sent and of what the server now holds',async()=>{
+ const payload=fixtures.m4a.toString('base64');
+ for(const [mode,reply,expected] of [['off',undefined,12],['e2ee',{audio_size_bytes:44,audio_enc_scheme:'e2ee'},12],['off',{audio_size_bytes:12,audio_enc_scheme:'none'},12]]){
+  const {service,calls}=harness(payload,mode);calls.commitReply=reply;
+  await service.uploadNoteAudio('own-qa',{id:'n',audio_file_path:'private/stored'});
+  const [,,state,expectPath]=calls.states[0];
+  assert.equal(state.audio_local_size,12);assert.equal(state.audio_server_size,expected);
+  assert.equal(expectPath,'private/stored','only while the note still holds the uploaded file');
+ }
 });

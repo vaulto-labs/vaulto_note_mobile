@@ -57,3 +57,19 @@ test('incoming: the local text is read only for notes that are merged', () => {
     assert.equal(sel.incomingNeedsLocalCopy({ ...e, storage_scope: 'local_only' }, { version: 3 }, false, false), false);
     assert.equal(sel.incomingNeedsLocalCopy({ ...e, pending_server_delete: true }, { version: 3 }, false, false), false);
 });
+
+test('audio sizes: base64 length, E2EE frame removed, stale only for a synced copy', () => {
+    for (const n of [0, 1, 2, 3, 100, 101, 102]) {
+        assert.equal(sel.base64ByteLength(Buffer.alloc(n).toString('base64')), n);
+    }
+    assert.equal(sel.serverAudioPlainSize(232, 'e2ee'), 200);
+    assert.equal(sel.serverAudioPlainSize(200, 'none'), 200);
+    assert.equal(sel.serverAudioPlainSize(10, 'e2ee'), null, 'not a VAE1 frame');
+    assert.equal(sel.serverAudioPlainSize(null, 'none'), null);
+    const copy = { audio_file_path: 'a.m4a', audio_synced: 1, audio_local_size: 100, audio_server_size: 200 };
+    assert.equal(sel.localAudioStale(copy), true);
+    assert.equal(sel.localAudioStale({ ...copy, audio_server_size: 100 }), false);
+    assert.equal(sel.localAudioStale({ ...copy, audio_synced: 0 }), false, 'a recording made here wins');
+    assert.equal(sel.localAudioStale({ ...copy, audio_local_size: null }), false, 'unknown: not dropped');
+    assert.equal(sel.localAudioStale({ ...copy, audio_file_path: '' }), false);
+});

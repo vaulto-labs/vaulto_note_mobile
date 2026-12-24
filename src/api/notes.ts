@@ -50,6 +50,9 @@ export interface Note {
     audio_synced?: number;
     audio_remote?: number;
     audio_sha256?: string | null;
+    // Plaintext sizes of the synced audio (DatabaseService audio sync migration).
+    audio_local_size?: number | null;
+    audio_server_size?: number | null;
     is_pinned?: boolean;
     // Protected notes never leave the device unencrypted: no cloud AI, no cloud
     // transcription, and they sync only end-to-end encrypted (or not at all).
