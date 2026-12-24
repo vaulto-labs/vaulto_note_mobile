@@ -1487,6 +1487,8 @@
     "importZipTruncated": "Aus „{{name}}“ wurde nur ein Teil importiert: Die Datei enthält mehr Notizen, als auf einmal importiert werden können.",
     "exportAudioSkippedNotOnDevice": "keine Datei auf diesem Gerät (noch nicht heruntergeladen oder verloren)",
     "exportAudioSkippedTotal": "Nicht im Export enthaltene Aufnahmen: {{count}}.",
+    "exportPicturesSkippedCount": "Nicht im Export enthaltene Zeichnungen und Bilder: {{count}}. Sie bleiben in Vaulto auf diesem Gerät.",
+    "exportPicturesSkippedNoteCount": "„{{note}}“ (Bilder: {{count}})",
     "importUnreadable": "„{{name}}“ konnte nicht gelesen werden.",
     "importNotImported": "Nicht importierte Notizen oder Dateien: {{count}}."
   },

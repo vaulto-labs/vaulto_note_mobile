@@ -44,19 +44,6 @@ test('link paths are percent-encoded per segment', () => {
     assert.strictEqual(v.vaultLinkPath('attachments/Звонок.m4a'), 'attachments/%D0%97%D0%B2%D0%BE%D0%BD%D0%BE%D0%BA.m4a');
 });
 
-test('drawings become placeholders in order, and links to their pictures', () => {
-    const src1 = 'data:image/svg+xml;utf8,%3Csvg%3E%3C/svg%3E#vaulto-drawing=a';
-    const src2 = "data:image/svg+xml;utf8,%3Csvg%3E%3C/svg%3E#vaulto-drawing=b";
-    const html = `<p>Hi</p><img src="${src1}" alt="d"><p>mid</p><img alt='x' src='${src2}'><img src="photo.png">`;
-    const marked = v.markDrawingImages(html);
-    assert.deepStrictEqual(marked.srcs, [src1, src2]);
-    assert.strictEqual(marked.html, '<p>Hi</p><p>![drawing](vaulto-drawing:0)</p><p>mid</p><p>![drawing](vaulto-drawing:1)</p><img src="photo.png">');
-    const { markdown } = v.rewriteVaultLinks('Hi\n![drawing](vaulto-drawing:0)\nmid\n![drawing](vaulto-drawing:1)', {
-        drawings: ['attachments/Sketch - Drawing.png', null], drawingMissingText: 'Drawing (kept in Vaulto)', drawingAlt: 'Рисунок',
-    });
-    assert.strictEqual(markdown, 'Hi\n![Рисунок](attachments/Sketch%20-%20Drawing.png)\nmid\n*Drawing (kept in Vaulto)*');
-});
-
 test('recordings: device paths become relative links or a note, never stay in the text', () => {
     const audio = new Map([['/data/user/0/app/files/rec 1.m4a', 'attachments/Call 2026-12-01.m4a']]);
     const result = v.rewriteVaultLinks(
