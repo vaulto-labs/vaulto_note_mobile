@@ -115,6 +115,25 @@ export const primerHandoverLanded = (payload: unknown): boolean => {
     return action === 'replace' || action === 'prepend' || action === 'none';
 };
 
+/**
+ * Whether a report of the editor's HTML is only the page as it was before the
+ * handover (`gate.before`). The report is React state: it stays there, and is
+ * looked at on every render, until the page is asked again, which waits for a
+ * gap in the typing. Taken for an edit once the primer's text had landed, it
+ * emptied the note, and an empty note is deleted (redroid check of 755662c).
+ * The first different report opens the gate.
+ */
+export const isReportFromBeforeHandover = (gate: { before: string | null }, html: string): boolean => {
+    if (gate.before === null) {
+        return false;
+    }
+    if (html === gate.before) {
+        return true;
+    }
+    gate.before = null;
+    return false;
+};
+
 export interface PrimerEdit {
     /** Where the change starts in the previous text. */
     start: number;

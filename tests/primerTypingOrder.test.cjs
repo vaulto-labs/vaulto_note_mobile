@@ -357,6 +357,17 @@ test('the handover is idempotent and never overwrites what the page has', () => 
     assert.equal(other.text(), 'one\ntyped there');
 });
 
+test('the page as it was before the handover, looked at again after it, is not an edit', () => {
+    const gate = { before: '<p></p>' };
+    // Every render until the page is asked again (755662c: the note was deleted).
+    assert.equal(primer.isReportFromBeforeHandover(gate, '<p></p>'), true);
+    assert.equal(primer.isReportFromBeforeHandover(gate, '<p></p>'), true);
+    assert.equal(primer.isReportFromBeforeHandover(gate, '<p>one two</p>'), false);
+    // From then on an empty page is the user's deletion.
+    assert.equal(primer.isReportFromBeforeHandover(gate, '<p></p>'), false);
+    assert.equal(primer.isReportFromBeforeHandover({ before: null }, '<p></p>'), false);
+});
+
 // ---- A text loaded by the app -------------------------------------------------
 
 test('the screen echoing the primer is told from a text loaded by the app', () => {

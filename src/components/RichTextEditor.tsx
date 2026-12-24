@@ -62,6 +62,7 @@ import {
     buildPrimerMarkJs,
     editorTextCoversPrimer,
     isPrimerEcho,
+    isReportFromBeforeHandover,
     primerEdit,
     primerFocusMoveWait,
     primerHandoffWait,
@@ -1455,6 +1456,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const primerToldFocusRef = useRef(false);
     // HTML the primer reported, to tell its echo from a text loaded by the app.
     const primerReportedRef = useRef<string[]>([]);
+    // What the page showed before the handover (isReportFromBeforeHandover).
+    const primerReportGateRef = useRef<{ before: string | null }>({ before: null });
     // Commands given while the page was still loading: they run on the text
     // once it is there.
     const primerCommandsRef = useRef<(() => void)[]>([]);
@@ -1599,6 +1602,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
         primerForwardedRef.current = typed;
         primerLandedRef.current = false;
+        primerReportGateRef.current.before = typed ? normalizeEditorHtml(initialEditorHtmlRef.current) : null;
         flushPrimerMirror();
         primerOwnsContentRef.current = typed || null;
         // Backstop: should the page never answer, put the text in again and let
@@ -2056,7 +2060,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
 
         const normalizedEditorHtml = currentEditorHtml;
-        if (editorReportIsStale(normalizedEditorHtml)) {
+        if (editorReportIsStale(normalizedEditorHtml) || isReportFromBeforeHandover(primerReportGateRef.current, normalizedEditorHtml)) {
             return;
         }
         if (pendingProgrammaticHtmlRef.current !== null) {
@@ -2428,7 +2432,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 <View
                     collapsable={false}
                     pointerEvents={primerCleared ? 'none' : 'auto'}
-                    style={[styles.keyboardPrimerLayer, primerCleared && styles.keyboardPrimerCleared]}
+                    style={[
+                        styles.keyboardPrimerLayer,
+                        // Not on the field: Android resets a field's padding with its
+                        // background (the text jumped, and hid behind the toolbar).
+                        primerHasText && styles.keyboardPrimerFilled,
+                        primerCleared && styles.keyboardPrimerCleared,
+                    ]}
                 >
                 <TextInput
                     ref={keyboardPrimerRef}
@@ -2441,7 +2451,6 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                             lineHeight: Math.round(baseFontSize * 1.55),
                             paddingBottom: Math.max(0, Math.round(contentBottomPadding)),
                         },
-                        primerHasText && styles.keyboardPrimerFilled,
                     ]}
                     textAlignVertical="top"
                     underlineColorAndroid="transparent"
