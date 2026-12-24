@@ -12,6 +12,9 @@
 - When the server is briefly unavailable, a recording gets one more quick cloud try before the phone's speech model takes over or it waits for a background retry. It is not charged twice.
 
 ### Fixed
+- A recording deleted on this phone is deleted from the server by its own id (once the server supports it): a newer recording another device put in its place stays, and this phone gets it. The deletion is sent after a restart or without a connection too.
+- A recording deleted while it was still being uploaded no longer comes back on other devices (with the same server support).
+- A note restored from the trash gets back the sound that came from another phone, not only the recordings made here.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
 - After the connection drops in the middle of a recording's transfer, audio sync goes on by itself; it used to wait until the app was restarted. A slow transfer that is still moving is not cut off.

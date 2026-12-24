@@ -379,6 +379,12 @@ const openDb = async (): Promise<SQLite.SQLiteDatabase> => {
     // Both known and different: the local copy is stale (see syncSelection).
     await addColumn(database, notesColumns, 'notes', 'audio_local_size', 'INTEGER');
     await addColumn(database, notesColumns, 'notes', 'audio_server_size', 'INTEGER');
+    // audio_object_id: the server's id of the recording the local file is a copy of.
+    // audio_delete_object_id: of a recording deleted here, until the server confirms
+    //   that it is deleted there. Both stay empty with a server that gives no ids.
+    // No default and no backfill: adding them does not touch the rows.
+    await addColumn(database, notesColumns, 'notes', 'audio_object_id', 'TEXT');
+    await addColumn(database, notesColumns, 'notes', 'audio_delete_object_id', 'TEXT');
 
     // CONTENT DATE MIGRATION: when the text last changed, separate from
     // updated_at (which pins and version switches also move). Existing notes
@@ -711,6 +717,13 @@ export const forceReencryptionLocal = async (
     }
 };
 
+/**
+ * In saveNoteLocal's update: the note's file changes, the server has a copy of
+ * the old one, and no recording of the note plays the old file any more.
+ */
+const AUDIO_TAKEN_OUT_SQL = `(excluded.audio_file_path IS NOT notes.audio_file_path AND notes.audio_object_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM voice_recordings vr WHERE vr.note_id = notes.id AND vr.file_path = notes.audio_file_path))`;
+
 export const saveNoteLocal = async (
     userId: string,
     note: Note,
@@ -852,7 +865,13 @@ export const saveNoteLocal = async (
                     audio_sha256=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN ${ownsAudioState ? 'excluded' : 'notes'}.audio_sha256 ELSE NULL END,
                     -- Only the sync engine sets it (setNoteAudioSyncState); another file is asked about again.
                     audio_too_large=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_too_large ELSE 0 END,
-                    audio_local_size=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_local_size ELSE NULL END,`}
+                    audio_local_size=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_local_size ELSE NULL END,
+                    audio_object_id=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_object_id ELSE NULL END,`}
+                    ${options.audio === 'file' ? `-- The person's change took the recording out of the note: its copy
+                    -- on the server is deleted by id, in the same write.
+                    audio_delete_object_id=CASE WHEN ${AUDIO_TAKEN_OUT_SQL} THEN notes.audio_object_id ELSE notes.audio_delete_object_id END,
+                    audio_server_size=CASE WHEN ${AUDIO_TAKEN_OUT_SQL} THEN NULL ELSE notes.audio_server_size END,
+                    audio_remote=CASE WHEN ${AUDIO_TAKEN_OUT_SQL} THEN 0 ELSE notes.audio_remote END,` : ''}
                     ${ownsAudioState ? 'audio_remote=excluded.audio_remote,' : ''}
                     -- A caller that does not know the content date keeps the stored one.
                     content_updated_at=COALESCE(?, notes.content_updated_at, excluded.content_updated_at)
@@ -1007,6 +1026,8 @@ export const setNoteAudioSyncState = async (
         audio_too_large?: number;
         audio_local_size?: number | null;
         audio_server_size?: number | null;
+        audio_object_id?: string | null;
+        audio_delete_object_id?: string | null;
     },
     // Write only while the row still holds this file ('' for none): a
     // recording made since the caller read the row is not replaced.
@@ -1024,6 +1045,8 @@ export const setNoteAudioSyncState = async (
     if (state.audio_too_large !== undefined) { assignments.push('audio_too_large = ?'); params.push(Math.max(0, Math.floor(state.audio_too_large || 0))); }
     if (state.audio_local_size !== undefined) { assignments.push('audio_local_size = ?'); params.push(state.audio_local_size); }
     if (state.audio_server_size !== undefined) { assignments.push('audio_server_size = ?'); params.push(state.audio_server_size); }
+    if (state.audio_object_id !== undefined) { assignments.push('audio_object_id = ?'); params.push(state.audio_object_id); }
+    if (state.audio_delete_object_id !== undefined) { assignments.push('audio_delete_object_id = ?'); params.push(state.audio_delete_object_id); }
     if (assignments.length === 0) return false;
     params.push(noteId, userId);
     let where = 'id = ? AND user_id = ?';
@@ -1040,6 +1063,103 @@ export const setNoteAudioSyncState = async (
         console.error('[DatabaseService] Failed to set audio sync state', e);
         return false;
     }
+};
+
+/**
+ * The person is deleting the recording `filePath`: when it is the note's own
+ * audio and the server named its copy, that copy is to be deleted there too.
+ * Written before the file goes, so an app killed in between still sends it.
+ * audio_remote is cleared: the note has no other audio on the server.
+ */
+export const queueNoteAudioDelete = async (userId: string, noteId: string, filePath: string): Promise<void> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !userId || !filePath) return;
+    try {
+        await withDbRetry('queue audio delete', (database) => database.runAsync(
+            `UPDATE notes SET audio_delete_object_id = audio_object_id, audio_object_id = NULL,
+                    audio_remote = 0, audio_server_size = NULL
+              WHERE id = ? AND user_id = ? AND audio_file_path = ? AND audio_object_id IS NOT NULL`,
+            [noteId, userId, filePath],
+        ));
+    } catch (e) {
+        console.warn('[DatabaseService] Failed to queue the audio deletion', e);
+    }
+};
+
+/**
+ * An upload finished after its recording was deleted here: the server has just
+ * been given a deleted recording. Queued only when neither the note nor a
+ * recording of it plays that file any more. Resolves to whether it was queued.
+ */
+export const queueUploadedAudioDelete = async (
+    userId: string,
+    noteId: string,
+    filePath: string,
+    objectId: string,
+): Promise<boolean> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !userId || !filePath || !objectId) return false;
+    const result = await withDbRetry('queue uploaded audio delete', (database) => database.runAsync(
+        `UPDATE notes SET audio_delete_object_id = ?, audio_remote = 0, audio_server_size = NULL
+          WHERE id = ? AND user_id = ? AND COALESCE(deleted, 0) = 0 AND COALESCE(audio_file_path, '') != ?
+            AND NOT EXISTS (SELECT 1 FROM voice_recordings vr WHERE vr.note_id = notes.id AND vr.file_path = ?)`,
+        [objectId, noteId, userId, filePath, filePath],
+    ));
+    return (result?.changes ?? 0) > 0;
+};
+
+/**
+ * Ends the queued deletion of `objectId` (nothing when it is no longer the one
+ * queued). `recordingGone`: a note left without audio is sent once more, now
+ * saying so; while the deletion waited, the push kept has_audio.
+ */
+export const finishNoteAudioDelete = async (
+    userId: string,
+    noteId: string,
+    objectId: string,
+    { recordingGone = false }: { recordingGone?: boolean } = {},
+): Promise<boolean> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !userId) return false;
+    const resend = recordingGone
+        ? `, dirty = CASE WHEN COALESCE(has_audio, 0) = 0 THEN 1 ELSE dirty END,
+             synced = CASE WHEN COALESCE(has_audio, 0) = 0 THEN 0 ELSE synced END`
+        : '';
+    const result = await withDbRetry('finish audio delete', (database) => database.runAsync(
+        `UPDATE notes SET audio_delete_object_id = NULL${resend}
+          WHERE id = ? AND user_id = ? AND audio_delete_object_id = ?`,
+        [noteId, userId, objectId],
+    ));
+    return (result?.changes ?? 0) > 0;
+};
+
+/**
+ * The recording deleted here had already been replaced on the server by another
+ * device's: the note takes that one (the audio pass downloads it). A recording
+ * of this phone that had moved into the deleted one's place stays one of the
+ * note's recordings; a file no recording plays is never let go
+ * (`expectFilePath`: the note's file as the caller read it).
+ */
+export const takeReplacedNoteAudio = async (
+    userId: string,
+    noteId: string,
+    objectId: string,
+    expectFilePath: string,
+    audio: { size: number | null; duration: number | null },
+): Promise<boolean> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !userId) return false;
+    const result = await withDbRetry('take replaced audio', (database) => database.runAsync(
+        `UPDATE notes SET audio_delete_object_id = NULL, audio_object_id = NULL, audio_file_path = NULL,
+                has_audio = 1, audio_remote = 1, audio_synced = 0, audio_sha256 = NULL, audio_too_large = 0,
+                audio_local_size = NULL, audio_server_size = ?, audio_duration = COALESCE(?, audio_duration)
+          WHERE id = ? AND user_id = ? AND audio_delete_object_id = ? AND COALESCE(deleted, 0) = 0
+            AND COALESCE(audio_file_path, '') = ?
+            AND (COALESCE(audio_file_path, '') = '' OR EXISTS (
+                SELECT 1 FROM voice_recordings vr WHERE vr.note_id = notes.id AND vr.file_path = notes.audio_file_path))`,
+        [audio.size, audio.duration, noteId, userId, objectId, expectFilePath],
+    ));
+    return (result?.changes ?? 0) > 0;
 };
 
 export const deleteNoteLocal = async (userId: string, id: string): Promise<void> => {
@@ -1332,7 +1452,7 @@ const NOTE_META_COLUMNS = [
     'id', 'user_id', 'created_at', 'updated_at', 'content_updated_at', 'audio_file_path', 'audio_duration',
     'has_audio', 'synced', 'dirty', 'deleted', 'is_active', 'is_pinned', 'storage_scope', 'reset_archived',
     'privacy', 'pending_server_delete', 'version', 'is_protected', 'audio_synced', 'audio_remote', 'audio_sha256',
-    'audio_too_large', 'audio_local_size', 'audio_server_size',
+    'audio_too_large', 'audio_local_size', 'audio_server_size', 'audio_object_id', 'audio_delete_object_id',
 ].join(', ');
 
 /** The flags as processNotes normalises them, so decisions match a full read. */
@@ -1351,6 +1471,8 @@ const noteMetaOf = (n: any): NoteSyncMeta => ({
     audio_too_large: n.audio_too_large ?? 0,
     audio_local_size: n.audio_local_size ?? null,
     audio_server_size: n.audio_server_size ?? null,
+    audio_object_id: n.audio_object_id ?? null,
+    audio_delete_object_id: n.audio_delete_object_id ?? null,
     synced: n.synced ?? 1,
     dirty: !!n.dirty,
     deleted: !!n.deleted,
@@ -1819,7 +1941,8 @@ export const promoteResetArchiveToSync = async (userId: string): Promise<number>
             `UPDATE notes
              SET storage_scope = 'sync', reset_archived = 0,
                  dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0,
-                 audio_local_size = NULL, audio_server_size = NULL
+                 audio_local_size = NULL, audio_server_size = NULL,
+                 audio_object_id = NULL, audio_delete_object_id = NULL
              WHERE user_id = ? AND reset_archived = 1`,
             [userId],
         );
@@ -2298,7 +2421,7 @@ export const migrateGuestData = async (fromUserId: string, toUserId: string): Pr
     }
     try {
         await withDbTransaction('migrate', async (database) => {
-            await database.runAsync("UPDATE notes SET user_id = ?, dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE notes SET user_id = ?, dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0, audio_object_id = NULL, audio_delete_object_id = NULL WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [toUserId, fromUserId]);
             await database.runAsync("UPDATE notes SET user_id = ? WHERE user_id = ? AND storage_scope = 'local_only'", [toUserId, fromUserId]);
             await database.runAsync("UPDATE note_improvements SET user_id = ?, dirty = 1, synced = 0 WHERE user_id = ?", [toUserId, fromUserId]);
             await database.runAsync("UPDATE voice_recordings SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);

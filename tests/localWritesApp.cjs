@@ -25,13 +25,14 @@ const compiled = (file) => {
 
 /**
  * `hook.before(sql, params)` runs ahead of every statement: it can wait (another
- * writer gets in) or throw (a full disk). `extra` replaces modules, by path under src.
+ * writer gets in) or throw (a full disk). `extra` replaces modules, by path under src
+ * (null: the production module). `disk`: another phone()'s, for a relaunch.
  */
-function phone({ extra = {} } = {}) {
+function phone({ extra = {}, disk } = {}) {
     const cache = new Map();
-    const secrets = new Map();
-    const values = new Map();
-    const database = new DatabaseSync(':memory:');
+    const secrets = disk?.secrets ?? new Map();
+    const values = disk?.values ?? new Map();
+    const database = disk?.database ?? new DatabaseSync(':memory:');
     const hook = { before: null };
     const statements = [];
     const run = async (kind, sql, params = []) => {
@@ -111,7 +112,11 @@ function phone({ extra = {} } = {}) {
         [src('services/notifications.ts')]: { reconcileReminders: async () => {} },
         [src('services/noteActivity.ts')]: { noteWritten: () => {} },
     };
-    for (const [name, exports] of Object.entries(extra)) overrides[fs.existsSync(src(name)) ? src(name) : name] = exports;
+    for (const [name, exports] of Object.entries(extra)) {
+        const key = fs.existsSync(src(name)) ? src(name) : name;
+        if (exports === null) delete overrides[key];
+        else overrides[key] = exports;
+    }
     function load(file) {
         const resolved = path.resolve(root, file);
         if (overrides[resolved]) return overrides[resolved];
@@ -144,7 +149,7 @@ function phone({ extra = {} } = {}) {
     };
     const row = (sql, ...params) => database.prepare(sql).get(...params);
     const text = async (id) => (await db.getNoteById(USER, id))?.content;
-    return { db, notes, load, hook, statements, row, text, turnOnE2EE, close: () => database.close() };
+    return { db, notes, syncService, disk: { database, secrets, values }, load, hook, statements, row, text, turnOnE2EE, close: () => database.close() };
 }
 
 module.exports = { phone, USER };

@@ -1430,7 +1430,15 @@ export const useNotes = () => {
         try {
             const entry = (await getTrashEntries(userId)).find((item) => item.id === id);
             if (!entry) return null;
-            const mainRecording = entry.recordings[0];
+            // The note's own audio comes back as such: the one from another phone
+            // has no recording row, and taking the first recording instead left
+            // that sound out of the restored note.
+            const ownPath = entry.audio_file_path || '';
+            const ownListed = entry.recordings.find((recording) => recording.file_path === ownPath);
+            const ownUnlisted = !!ownPath && !ownListed
+                && (entry.recordings.length === 0
+                    || await AudioService.getFileSize(ownPath).then((size) => size > 0, () => false));
+            const mainRecording = ownUnlisted ? undefined : ownListed ?? entry.recordings[0];
             const mainAudio = mainRecording
                 ? { filePath: mainRecording.file_path, duration: mainRecording.duration, transcription: mainRecording.transcription }
                 : (entry.audio_file_path ? { filePath: entry.audio_file_path, duration: entry.audio_duration ?? 0 } : undefined);

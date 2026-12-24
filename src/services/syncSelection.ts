@@ -23,6 +23,8 @@ export type NoteSyncMeta = {
     audio_too_large?: number;
     audio_local_size?: number | null;
     audio_server_size?: number | null;
+    audio_object_id?: string | null;
+    audio_delete_object_id?: string | null;
     synced?: number;
     dirty?: boolean;
     deleted?: boolean;
@@ -106,6 +108,12 @@ export const audioSyncRefused = (note: { audio_too_large?: number | null }, limi
 export const audioTransferable = (note: AudioFlags, e2ee: boolean): boolean => (
     isSyncableNote(note, e2ee) && !note.deleted && !note.pending_delete && !note.pending_server_delete
 );
+
+/** A recording deleted here whose copy on the server is still to be deleted, by its id. */
+export const audioDeletePending = (
+    note: NoteFlags & { audio_delete_object_id?: string | null },
+    e2ee: boolean,
+): boolean => audioTransferable(note, e2ee) && !!note.audio_delete_object_id;
 
 /** A local recording not yet in server storage (and not one the server refused for its size). */
 export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean, syncLimitBytes = 0): boolean => (
