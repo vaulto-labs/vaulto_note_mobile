@@ -123,6 +123,13 @@ test('text, pictures and a large recording file: JSZip reads them back byte for 
     assert.ok(zipBytes.length < audio.length + 64 * 1024);
 });
 
+test('notes come before recordings and pictures: unzip refuses a deflated entry that starts past 4 GB', { skip: !javac && 'no JDK' }, async () => {
+    setup();
+    const dst = path.join(tmp, 'order.zip');
+    runAll([[dst, bytes('recordings/a.m4a', 'aa'), text('A.md', 'a'), bytes('recordings/b.m4a', 'bb'), text('B.md', 'b')]]);
+    assert.deepEqual(Object.keys(methods(fs.readFileSync(dst))), ['A.md', 'B.md', 'recordings/a.m4a', 'recordings/b.m4a']);
+});
+
 test('an empty recording file and a replaced archive', { skip: !javac && 'no JDK' }, async () => {
     setup();
     const empty = path.join(tmp, 'empty.audio');

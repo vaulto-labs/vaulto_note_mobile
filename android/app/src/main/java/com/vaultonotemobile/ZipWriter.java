@@ -9,6 +9,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -149,6 +150,12 @@ public final class ZipWriter {
             if (!names.add(entry.path.toLowerCase(Locale.ROOT))) throw new IllegalArgumentException("Duplicate entry: " + entry.path);
             if (entry.file != null && !entry.file.isFile()) throw new IOException("Missing file for " + entry.path);
         }
+        // Deflated entries (the notes) first. ZipOutputStream ends each with a data descriptor of
+        // 4-byte sizes, which Info-ZIP's unzip misreads past 4 GB: it took the whole archive for a
+        // ZIP bomb. Stored entries (recordings, pictures) have no descriptor and may lie anywhere.
+        List<Entry> ordered = new ArrayList<>(entries.size());
+        for (Entry entry : entries) if (!entry.store) ordered.add(entry);
+        for (Entry entry : entries) if (entry.store) ordered.add(entry);
         File parent = dst.getAbsoluteFile().getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("Cannot create " + parent);
         File part = new File(dst.getPath() + ".part");
@@ -157,7 +164,7 @@ public final class ZipWriter {
             long now = System.currentTimeMillis();
             byte[] buffer = new byte[BUFFER];
             try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(part), BUFFER))) {
-                for (Entry entry : entries) {
+                for (Entry entry : ordered) {
                     ZipEntry zipEntry = new ZipEntry(entry.path);
                     zipEntry.setTime(now);
                     if (entry.key != null) {
