@@ -201,3 +201,20 @@ test('the editor: a failed save is not taken for a saved one, and nothing it wou
     const autosave = source.slice(source.indexOf("console.error('Failed during debounced auto-save:'"));
     assert.match(autosave.slice(0, 200), /autosaveRetryRef\.current\?\.failed\(error\)/);
 });
+
+test('several notes deleted or pinned, one refused: the list shows what was done to the others', async () => {
+    const a = phone();
+    try {
+        const ids = [];
+        for (const content of ['one', 'two', 'three']) ids.push((await a.notes.createNote({ content })).id);
+        await a.notes.fetchNotes();
+        const failOn = (id, sql) => { a.hook.before = async (text, params) => { if (sql.test(text) && params.includes(id)) throw new Error(DISK_FULL); }; };
+        const listed = () => a.notes.getAllNotes();
+        failOn(ids[1], /^\s*UPDATE notes SET .*is_pinned/s);
+        await assert.rejects(a.notes.batchPinNotes(ids), saveError('local_storage_full'));
+        assert.equal(listed().find((note) => note.id === ids[0]).is_pinned, true);
+        failOn(ids[1], /^\s*INSERT INTO notes /);
+        await assert.rejects(a.notes.batchDeleteNotes(ids), saveError('local_storage_full'));
+        assert.deepEqual(listed().map((note) => note.id).sort(), [ids[1], ids[2]].sort());
+    } finally { a.close(); }
+});

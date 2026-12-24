@@ -1302,6 +1302,8 @@ export const useNotes = () => {
                 syncService.scheduleAutoSync();
             } catch (error) {
                 console.error('[useNotes] Failed to batch pin notes', error);
+                // Those before the failure are done: the list shows them as they are now.
+                await refreshFromLocal().catch(() => undefined);
                 throw error;
             }
         },
@@ -1319,6 +1321,8 @@ export const useNotes = () => {
                 syncService.scheduleAutoSync();
             } catch (error) {
                 console.error('[useNotes] Failed to batch unpin notes', error);
+                // Those before the failure are done: the list shows them as they are now.
+                await refreshFromLocal().catch(() => undefined);
                 throw error;
             }
         },
@@ -1335,6 +1339,8 @@ export const useNotes = () => {
                 syncService.scheduleAutoSync();
             } catch (error) {
                 console.error('[useNotes] Failed to batch delete notes', error);
+                // Those before the failure are done: the list shows them as they are now.
+                await refreshFromLocal().catch(() => undefined);
                 throw error;
             }
         },
