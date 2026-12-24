@@ -15,6 +15,10 @@
 - Words typed into a new note in its first seconds are no longer lost or put in the wrong order when the phone is busy.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
+- After the connection drops in the middle of a recording's transfer, audio sync goes on by itself; it used to wait until the app was restarted. A slow transfer that is still moving is not cut off.
+- Decrypted temporary copies of recordings left by an app that was closed while playing are removed at the next launch, and "Delete from device" erases all of them.
+- When the phone has no space left, a note that could not be saved says so and keeps your text on screen, instead of looking saved. It is saved again once there is room.
+- Pinning a note, or editing its versions, no longer brings back an older text, and text typed while encryption is being turned on is kept.
 - A recording larger than the server takes (64 MB) stays on this phone, and its note says so, instead of being uploaded again and again.
 - A sign-in that fails on the network no longer hides the notes on this phone or removes the encryption key that reads them.
 - Notes written before the app first reached the server come along when you sign in, instead of disappearing from the list. A move into the account that was interrupted is finished at the next launch.
@@ -34,6 +38,11 @@
 - With your own AI provider key, a refused transcription request (a wrong key, model or address) is not taken for unreadable audio: opening the note tries it again, and the message says to check the provider settings, with the provider's reason.
 - Exported notes no longer contain the phone's internal file paths of recordings: with recordings included, the text links to them inside the ZIP (recordings/…); otherwise the audio card is left out. Importing a ZIP (old or new) takes the text without audio cards.
 - Sharing a large audio file (for example a 30 MB WAV) no longer runs out of memory and crashes the app at every launch: recordings are encrypted, decrypted and synced from file to file instead of whole in memory.
+- Exports with recordings (the ZIP and Export for Obsidian) include long recordings again: they were silently left out above 12 MB. Recordings are decrypted and written into the ZIP from file to file, and if one still cannot be added, the export says which notes' recordings are missing and why.
+- An export with recordings no longer needs twice their size in free space: each recording is decrypted straight into the ZIP instead of into a temporary copy first. When the phone is out of space, the export says so (and suggests exporting without recordings) instead of reporting the recordings as unreadable.
+- Importing a large ZIP (an export with long recordings, a Google Takeout archive with photos) no longer runs out of memory: only the notes' text files are read from it. A file that cannot be imported is named, and notes left out (more than 1000 at once, damaged, not saved) are counted.
+- An export with recordings also names recordings that have no file on this device (not downloaded yet). The export's ZIP stays for an hour for the app it was given to (it was deleted after a minute), each in a folder of its own; a title cut in the middle of an emoji no longer fails the export.
+- "Send recording…" works for long recordings: they were refused above 12 MB. The recording is decrypted from file to file, the note shows that it is being prepared, and a full phone, a locked key, a damaged file or a recording not downloaded yet is said in words. The copy given to the other app stays for an hour, so a slow upload is not cut off.
 - After a fresh sign-in, the unlock result no longer reports fewer readable notes than the account has while the notes are still being downloaded.
 - A recording in "Text and audio" whose file was lost plays the note's re-downloaded audio again, and only when its length matches the note's.
 

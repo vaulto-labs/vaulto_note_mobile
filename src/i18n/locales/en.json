@@ -853,6 +853,7 @@
     "saveFailed": {
       "title": "Not saved",
       "message": "Your latest changes could not be saved. They are still here: try again, or stay and copy the text.",
+      "kept": "Your text is still here.",
       "retry": "Try again",
       "leave": "Leave without saving"
     },
@@ -877,7 +878,13 @@
       "image": "Send as image…",
       "audio": "Send recording…",
       "audioMissing": "The recording is not on this device yet. Open it once to download it, then try again.",
-      "audioFailed": "Could not prepare the recording."
+      "audioFailed": "Could not prepare the recording.",
+      "audioPreparing": "Preparing the recording…",
+      "audioNoSpace": "Not enough free space on this device to prepare the recording. Free up some space and try again.",
+      "audioLocked": "The key for this recording is not available right now. If encryption is locked, unlock it in Settings, then try again.",
+      "audioUnreadable": "The recording could not be read: its file is damaged or encrypted with another key.",
+      "audioTooLarge": "This recording is too large to send from this device.",
+      "audioSkippedCount": "Recordings not sent: {{count}}. They could not be read or are too large to send from this device."
     },
     "firstActions": {
       "findTasks": "Find tasks",
@@ -1354,6 +1361,8 @@
     "sessionExpired": "Your session has expired. Sign in again to continue.",
     "tooLong": "This is too long to send at once. Try a shorter part.",
     "audioTooLarge": "This audio file is too large for Vaulto to keep on this phone. Try a shorter file or split it into parts.",
+    "storageFull": "Not saved: there is no free space left on this phone. Free up some space and try again.",
+    "localSaveFailed": "Not saved: this phone could not store the change. Try again in a moment.",
     "outOfMemory": "There isn’t enough memory on this phone to process this audio file. Try a shorter file.",
     "tooManyRequests": "Too many requests right now. Try again in a minute.",
     "requestFailed": "Something went wrong. Please try again.",
@@ -1468,7 +1477,22 @@
     "vaultOriginal": "Original",
     "vaultTranscript": "Transcript",
     "vaultVersions": "Other versions",
-    "vaultRecordings": "Recordings"
+    "vaultRecordings": "Recordings",
+    "exportAudioSkippedCount": "Recordings not included in the export: {{count}}. They stay in Vaulto on this device.",
+    "exportAudioSkippedNote": "“{{note}}”",
+    "exportAudioSkippedNoteCount": "“{{note}}” (recordings: {{count}})",
+    "exportAudioSkippedTooLarge": "too large to export on this device",
+    "exportAudioSkippedTooLargeSize": "too large to export on this device ({{size}})",
+    "exportAudioSkippedUnreadable": "could not be read",
+    "exportAudioSkippedMore": "…and more: {{count}}",
+    "exportNoSpace": "Not enough free space on this phone for the export. Free up some space, or export without recordings.",
+    "importZipTooLarge": "“{{name}}” is too large to import on this device.",
+    "importEntriesTooLarge": "Files too large to import were skipped: {{count}}.",
+    "importZipTruncated": "Only part of “{{name}}” was imported: it holds more notes than can be imported at once.",
+    "exportAudioSkippedNotOnDevice": "no file on this device (not downloaded yet, or lost)",
+    "exportAudioSkippedTotal": "Recordings not included in the export: {{count}}.",
+    "importUnreadable": "“{{name}}” could not be read.",
+    "importNotImported": "Notes or files not imported: {{count}}."
   },
   "notify": {
     "remindersChannel": "Task reminders",

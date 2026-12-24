@@ -21,6 +21,9 @@ import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/reco
 import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
 import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordingMode, noteRecordingPart } from './recordingJournal';
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
+import { clearExportTemp } from './exportTemp';
+import { sweepSharedAudio } from './audioShareFiles';
+import { eraseTemporaryFiles } from './temporaryFiles';
 
 export const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000; // 5 minutes in milliseconds
 
@@ -672,6 +675,44 @@ class AudioServiceClass {
     }
 
     /**
+     * A stored recording as a plain audio file at `targetUri` (sharing it).
+     * Natively from file to file, whatever its size; a format only the JS code
+     * reads, or without the native module (iOS), through JS memory within its
+     * limit (AudioTooLargeError over it). Returns base64 of the first bytes, for
+     * utils/audioFormat. Nothing is left at `targetUri` on failure.
+     */
+    async decryptAudioTo(uri: string, targetUri: string): Promise<string> {
+        if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        const natively = await this.withStoredFile(sourceUri, (native, key) => native.decryptFile(sourceUri, targetUri, keyHex(key)));
+        if (natively) return natively.head;
+        // A locked key is said as such, before the size JS could take.
+        await v3DecryptionKey(await readStoredHead(sourceUri));
+        const plainBase64 = await this.readAudioBase64(sourceUri);
+        try {
+            await FileSystem.writeAsStringAsync(targetUri, plainBase64, { encoding: 'base64' });
+        } catch (error) {
+            await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => undefined);
+            throw error;
+        }
+        return plainBase64.slice(0, 64);
+    }
+
+    /**
+     * Runs `run` with a stored recording's file URI and its key (hex) when the
+     * native code reads it (the module is there and matched the JS code, the
+     * file is in the phone's v3 format): the notes export decrypts it straight
+     * into its ZIP (ZipWriterModule), with no decrypted copy on disk. Null when
+     * it does not, or when `run` rejects UNSUPPORTED: the caller then uses
+     * readAudioBase64 within its limit.
+     */
+    async withNativeAudioKey<T>(uri: string, run: (fileUri: string, keyHex: string) => Promise<T>): Promise<T | null> {
+        if (Platform.OS === 'web') return null;
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        return this.withStoredFile(sourceUri, async (_native, key) => run(sourceUri, keyHex(key)));
+    }
+
+    /**
      * Persist plaintext audio (base64) as a new encrypted local audio file and
      * return its path. Used when notes are imported (and by sync without the native module).
      */
@@ -872,7 +913,7 @@ class AudioServiceClass {
         const now = Date.now();
         let removed = 0;
         const recovery = await loadRecoveryState();
-        const sweep = async (dir: string, match: (name: string) => boolean, recorderOutput = false) => {
+        const sweep = async (dir: string, match: (name: string) => boolean, recorderOutput = false, maxAge = maxAgeMs) => {
             const info = await FileSystem.getInfoAsync(dir).catch(() => null);
             if (!info?.exists) return;
             const names = await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[]);
@@ -883,7 +924,7 @@ class AudioServiceClass {
                 const modified = stat && stat.exists && 'modificationTime' in stat ? (stat.modificationTime || 0) * 1000 : 0;
                 const stale = recorderOutput
                     ? shouldSweepRecorderOutput({ name, modifiedMs: modified }, recovery.handled[name] !== undefined, now)
-                    : !!modified && now - modified > maxAgeMs;
+                    : !!modified && now - modified > maxAge;
                 if (stale) {
                     await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
                     removed += 1;
@@ -893,10 +934,31 @@ class AudioServiceClass {
         const cache = FileSystem.cacheDirectory;
         await sweep(`${cache}Audio/`, isRecorderOutputName, true);
         await sweep(`${cache}shared/`, () => true);
-        // Decrypted copies handed to the share sheet (notesTransfer.shareNoteAudio).
-        await sweep(`${cache}audio-share/`, () => true);
+        // Decrypted recordings and export ZIPs handed to the share sheet.
+        removed += await sweepSharedAudio(now);
+        // A notes export or a share killed half-way: what it decrypted goes at once.
+        await clearExportTemp();
+        // Export ZIPs of earlier versions sat in the cache root and stayed if the app was killed before their timer.
+        await sweep(cache, (name) => /^Vaulto(-|%20| )notes.*\.zip$/i.test(name), false, Math.min(maxAgeMs, 60 * 60 * 1000));
         await sweep(cache, (name) => /^(meeting_|diag_|preview_|embed_).*\.(m4a|wav|mp3|aac|ogg|flac|webm|amr)$/i.test(name));
+        // Copies of imported files (a Vaulto export holds plain notes and recordings); earlier versions never deleted them.
+        await sweep(`${cache}DocumentPicker/`, () => true);
         return removed;
+    }
+
+    /**
+     * "Delete from device": every decrypted temporary file (services/temporaryFiles)
+     * and, with `storedRecordings` (no account has data left here), whatever
+     * stored recordings remain without a note.
+     */
+    async eraseLeftovers(options: { storedRecordings: boolean; keepIncoming?: ReadonlySet<string> }): Promise<void> {
+        if (Platform.OS === 'web') return;
+        await eraseTemporaryFiles({ recording: !!this.recording, keepIncoming: options.keepIncoming });
+        if (!options.storedRecordings) return;
+        const dir = await this.getAudioDir();
+        for (const name of await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[])) {
+            await FileSystem.deleteAsync(`${dir}${encodeURIComponent(name)}`, { idempotent: true }).catch(() => undefined);
+        }
     }
 
     async cleanupTempFiles(prefixes: string[] = ['temp']): Promise<void> {

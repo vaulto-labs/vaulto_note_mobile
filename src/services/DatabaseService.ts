@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { currentLocalOwner, localOwnerAliases } from '../utils/localOwner';
 import * as SQLite from 'expo-sqlite';
-import { Note, NoteImprovement, VoiceRecording } from '../api/notes';
+import { Note, NoteImprovement, NotePrivacy, StorageScope, VoiceRecording } from '../api/notes';
 import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext } from '../crypto/encryption';
 // Bare: installs the native batch decryption before the first read (Android).
 import '../crypto/nativeTextGcm';
@@ -14,8 +14,11 @@ import { sanitizeStepLabel } from '../i18n/variantLabels';
 import { compareByContentDateDesc } from '../utils/contentDate';
 import { clearPendingTranscriptions, movePendingTranscriptions, removePendingTranscriptionsForNotes } from './pendingTranscriptions';
 import { clearMeetingPartials } from './meetingPartialStore';
+import { eraseIntakes } from './recordingIntakeStore';
+import { fileNameOf } from '../utils/recordingRecovery';
 import { startupMark, startupMarked } from '../utils/startupTrace';
 import { recordingForNoteAudio, repairsForUnlinkedAudio } from '../utils/noteAudioLink';
+import { createTransactionGate } from '../utils/transactionGate';
 
 const STORAGE_KEY_PREFIX = 'vaulto_notes_local_store_';
 
@@ -446,7 +449,27 @@ const getDb = async () => {
     return db;
 };
 
-const withDbRetry = async <T>(
+// Every statement and every transaction goes through it (withDbRetry, withDbTransaction).
+const transactionGate = createTransactionGate();
+
+/** Never call it (or withDbTransaction) from inside an operation: see transactionGate.ts. */
+const withDbRetry = <T>(
+    label: string,
+    operation: (database: SQLite.SQLiteDatabase) => Promise<T>
+): Promise<T> => transactionGate.shared(() => runWithDbRetry(label, operation));
+
+/**
+ * All of `operation` or none of it, and nothing else: no other write of the app
+ * runs inside the transaction, so a rollback takes back only its own statements.
+ */
+const withDbTransaction = (
+    label: string,
+    operation: (database: SQLite.SQLiteDatabase) => Promise<void>
+): Promise<void> => transactionGate.exclusive(() => runWithDbRetry(label, (database) => (
+    database.withTransactionAsync(() => operation(database))
+)));
+
+const runWithDbRetry = async <T>(
     label: string,
     operation: (database: SQLite.SQLiteDatabase) => Promise<T>
 ): Promise<T> => {
@@ -585,6 +608,53 @@ export const decryptAndRescueAllNotes = async (
     }
 };
 
+/** The encrypted texts of a row, per table. */
+const CIPHERTEXT_COLUMNS = {
+    notes: ['encrypted_title', 'encrypted_content', 'encrypted_transcription'],
+    note_improvements: ['encrypted_title', 'encrypted_content'],
+} as const;
+
+/** How many times a row is read again when it keeps being edited meanwhile. */
+const REENCRYPT_ATTEMPTS = 5;
+
+/**
+ * Re-encrypts one row's texts with the current key. Compare-and-set: the row is
+ * written only while it still holds the texts that were read. An edit saved in
+ * between (the person goes on typing while encryption is being turned on) is
+ * read and re-encrypted instead of being replaced by the older copy.
+ * Resolves to whether the row was written (false: it is gone).
+ */
+const reencryptRow = async (userId: string, table: keyof typeof CIPHERTEXT_COLUMNS, row: any): Promise<boolean> => {
+    const columns = CIPHERTEXT_COLUMNS[table];
+    let current = row;
+    for (let attempt = 0; attempt < REENCRYPT_ATTEMPTS; attempt++) {
+        const rewrapped: (string | null)[] = [];
+        for (const column of columns) {
+            const stored = current[column];
+            // The text always (an unreadable or absent one throws: the row is skipped);
+            // the title stays a string, an absent transcription stays null.
+            if (column === 'encrypted_content') rewrapped.push(await encrypt(await decrypt(stored)));
+            else if (column === 'encrypted_title') rewrapped.push(await encrypt(stored ? await decrypt(stored) : ''));
+            else {
+                const text = stored ? await decrypt(stored) : '';
+                rewrapped.push(text ? await encrypt(text) : null);
+            }
+        }
+        const result = await withDbRetry(`re-encrypt ${table} ${row.id}`, (database) => database.runAsync(
+            `UPDATE ${table} SET ${columns.map((column) => `${column} = ?`).join(', ')}, dirty = 1, synced = 0, updated_at = ?
+              WHERE id = ? AND user_id = ? AND ${columns.map((column) => `${column} IS ?`).join(' AND ')}`,
+            [...rewrapped, new Date().toISOString(), row.id, userId, ...columns.map((column) => current[column] ?? null)],
+        ));
+        if ((result?.changes ?? 0) > 0) return true;
+        current = await withDbRetry(`re-read ${table} ${row.id}`, (database) => database.getFirstAsync<any>(
+            `SELECT ${columns.join(', ')} FROM ${table} WHERE id = ? AND user_id = ?`,
+            [row.id, userId],
+        ));
+        if (!current) return false;
+    }
+    throw new Error('The row kept changing');
+};
+
 export const forceReencryptionLocal = async (
     userId: string,
     onProgress?: (progress: LocalMigrationProgress) => void,
@@ -608,26 +678,12 @@ export const forceReencryptionLocal = async (
 
         reportProgress();
 
-        // Each note is updated atomically and independently.
-        // If the app crashes mid-loop, only already-processed notes are changed.
-        // On restart, unprocessed notes still have the old prefix and will be retried.
+        // Each row is updated atomically and independently.
+        // If the app crashes mid-loop, only already-processed rows are changed.
+        // On restart, unprocessed rows still have the old prefix and will be retried.
         for (const n of notesToProcess) {
             try {
-                const title = n.encrypted_title ? await decrypt(n.encrypted_title) : '';
-                const content = await decrypt(n.encrypted_content);
-                const transcription = n.encrypted_transcription ? await decrypt(n.encrypted_transcription) : undefined;
-
-                const encTitle = await encrypt(title);
-                const encContent = await encrypt(content);
-                const encTranscription = transcription ? await encrypt(transcription) : undefined;
-
-                await withDbRetry(`re-encrypt note ${n.id}`, (database) =>
-                    database.runAsync(
-                        "UPDATE notes SET encrypted_title = ?, encrypted_content = ?, encrypted_transcription = ?, dirty = 1, synced = 0, updated_at = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, encTranscription ?? null, new Date().toISOString(), n.id, userId]
-                    )
-                );
-                count++;
+                if (await reencryptRow(userId, 'notes', n)) count++;
             } catch (err) {
                 console.warn(`[DatabaseService] Failed to re-encrypt note ${n.id}, skipping`, err);
             } finally {
@@ -638,18 +694,7 @@ export const forceReencryptionLocal = async (
 
         for (const imp of improvementsToProcess) {
             try {
-                const title = imp.encrypted_title ? await decrypt(imp.encrypted_title) : '';
-                const content = await decrypt(imp.encrypted_content);
-
-                const encTitle = await encrypt(title);
-                const encContent = await encrypt(content);
-
-                await withDbRetry(`re-encrypt improvement ${imp.id}`, (database) =>
-                    database.runAsync(
-                        "UPDATE note_improvements SET encrypted_title = ?, encrypted_content = ?, dirty = 1, synced = 0, updated_at = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, new Date().toISOString(), imp.id, userId]
-                    )
-                );
+                await reencryptRow(userId, 'note_improvements', imp);
             } catch (err) {
                 console.warn(`[DatabaseService] Failed to re-encrypt improvement ${imp.id}, skipping`, err);
             } finally {
@@ -869,8 +914,9 @@ export const getSyncStampLocal = async (
 };
 
 /**
- * Writes only sync bookkeeping (version, flags, the retry timestamp) and never
- * the text, so a sync pass cannot put back an older copy of a row it read
+ * Writes only sync bookkeeping (version, flags, the retry timestamp) and a
+ * note's marks (pinned, protected, scope), never the text or the audio, so
+ * neither a sync pass nor a pin can put back an older copy of a row read
  * before a local edit. With expectedUpdatedAt the write is a compare-and-set:
  * it applies only if no local edit landed since that stamp was read.
  * Returns whether a row was updated.
@@ -886,6 +932,12 @@ export const updateSyncStateLocal = async (
         synced?: number;
         deleted?: boolean;
         pending_server_delete?: boolean;
+        // Notes only: the marks a person sets beside the text.
+        is_pinned?: boolean;
+        is_protected?: boolean;
+        storage_scope?: StorageScope;
+        privacy?: NotePrivacy;
+        content_updated_at?: string;
     },
     expectedUpdatedAt?: string | null,
 ): Promise<boolean> => {
@@ -916,6 +968,13 @@ export const updateSyncStateLocal = async (
     if (state.pending_server_delete !== undefined && table === 'notes') {
         assignments.push('pending_server_delete = ?');
         params.push(state.pending_server_delete ? 1 : 0);
+    }
+    if (table === 'notes') {
+        if (state.is_pinned !== undefined) { assignments.push('is_pinned = ?'); params.push(state.is_pinned ? 1 : 0); }
+        if (state.is_protected !== undefined) { assignments.push('is_protected = ?'); params.push(state.is_protected ? 1 : 0); }
+        if (state.storage_scope !== undefined) { assignments.push('storage_scope = ?'); params.push(state.storage_scope); }
+        if (state.privacy !== undefined) { assignments.push('privacy = ?'); params.push(state.privacy); }
+        if (state.content_updated_at !== undefined) { assignments.push('content_updated_at = ?'); params.push(state.content_updated_at); }
     }
     if (assignments.length === 0) return false;
     let where = 'id = ? AND user_id = ?';
@@ -1043,6 +1102,8 @@ export const saveImprovementLocal = async (
     options: {
         /** Compare-and-set, as in saveNoteLocal: overwrite only a row whose updated_at is still this value. */
         expectedUpdatedAt?: string | null;
+        /** Rethrow a failed write, as in saveNoteLocal. */
+        throwOnError?: boolean;
     } = {},
 ): Promise<boolean> => {
     userId = currentLocalOwner(userId);
@@ -1101,6 +1162,7 @@ export const saveImprovementLocal = async (
         return casStamp === undefined || (result?.changes ?? 0) > 0;
     } catch (e) {
         console.error('[DatabaseService] Failed to save improvement', e);
+        if (options.throwOnError) throw e;
         return false;
     }
 };
@@ -1637,7 +1699,29 @@ export const wipeLocalDatabase = async (userId?: string): Promise<void> => {
         for (const path of pendingParts) await AudioService.deleteAudioFile(path).catch(() => undefined);
         // Text of meetings still waiting for some parts.
         await clearMeetingPartials(userId ? voiceIds : undefined).catch(() => undefined);
+        // The data is gone; what else lies around must not fail the sign-out.
+        await eraseLeftoverFiles(userId).catch((error) => console.warn('[DatabaseService] Could not erase leftover files', error));
     } catch (e) { throw e; }
+};
+
+/**
+ * After a wipe: decrypted temporary copies, shared files still on their way
+ * into a note, and stored recordings no row names. Those come from a trash
+ * entry that no longer decrypts (its file is only named inside it) or from a
+ * process killed between writing the file and the row that names it. While
+ * another account still has data here, stored recordings stay: its texts or
+ * its locked trash may name them.
+ */
+const eraseLeftoverFiles = async (userId?: string): Promise<void> => {
+    const intakes = await eraseIntakes(userId ? [userId, currentLocalOwner(userId), ...localOwnerAliases(userId)] : undefined);
+    const others = await withDbRetry('wipe (other accounts)', (database) => database.getFirstAsync<{ found: number }>(
+        `SELECT 1 AS found FROM notes UNION ALL SELECT 1 AS found FROM voice_recordings
+         UNION ALL SELECT 1 AS found FROM trash LIMIT 1`,
+    ));
+    await AudioService.eraseLeftovers({
+        storedRecordings: !others && intakes.length === 0,
+        keepIncoming: new Set(intakes.map((entry) => fileNameOf(entry.sourceUri))),
+    });
 };
 
 /**
@@ -2188,15 +2272,14 @@ export const setActiveVariant = async (userId: string, parentNoteId: string, act
         return;
     }
     try {
-        await withDbRetry('set active', (database) => (
-            database.withTransactionAsync(async () => {
-                await database.runAsync('UPDATE notes SET is_active = 0, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [new Date().toISOString(), parentNoteId, userId]);
-                await database.runAsync('UPDATE note_improvements SET is_active = 0, dirty = 1, updated_at = ? WHERE note_id = ? AND user_id = ?', [new Date().toISOString(), parentNoteId, userId]);
-                if (activeChildId) await database.runAsync('UPDATE note_improvements SET is_active = 1, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [new Date().toISOString(), activeChildId, userId]);
-                else await database.runAsync('UPDATE notes SET is_active = 1, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [new Date().toISOString(), parentNoteId, userId]);
-            })
-        ));
-    } catch (e) {}
+        await withDbTransaction('set active', async (database) => {
+            const now = new Date().toISOString();
+            await database.runAsync('UPDATE notes SET is_active = ?, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [activeChildId ? 0 : 1, now, parentNoteId, userId]);
+            await database.runAsync('UPDATE note_improvements SET is_active = CASE WHEN id = ? THEN 1 ELSE 0 END, dirty = 1, updated_at = ? WHERE note_id = ? AND user_id = ?', [activeChildId, now, parentNoteId, userId]);
+        });
+    } catch (e) {
+        console.warn('[DatabaseService] Failed to set the active version', e);
+    }
 };
 
 /** Resolves to whether nothing is left behind under `fromUserId` (false: the move failed, try again). */
@@ -2214,15 +2297,13 @@ export const migrateGuestData = async (fromUserId: string, toUserId: string): Pr
         return true;
     }
     try {
-        await withDbRetry('migrate', (database) => (
-            database.withTransactionAsync(async () => {
-                await database.runAsync("UPDATE notes SET user_id = ?, dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE notes SET user_id = ? WHERE user_id = ? AND storage_scope = 'local_only'", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE note_improvements SET user_id = ?, dirty = 1, synced = 0 WHERE user_id = ?", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE voice_recordings SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE trash SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
-            })
-        ));
+        await withDbTransaction('migrate', async (database) => {
+            await database.runAsync("UPDATE notes SET user_id = ?, dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE notes SET user_id = ? WHERE user_id = ? AND storage_scope = 'local_only'", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE note_improvements SET user_id = ?, dirty = 1, synced = 0 WHERE user_id = ?", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE voice_recordings SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE trash SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
+        });
         await movePendingTranscriptions(fromUserId, toUserId).catch((error) => console.warn('[DatabaseService] Notes moved, but recording retries need migration', error));
         return true;
     } catch (e) {

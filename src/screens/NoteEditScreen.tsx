@@ -111,7 +111,7 @@ import { watchTranscriptionForResume } from '../services/transcriptionResume';
 import { getCryptoMode } from '../crypto/encryption';
 import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
 import { shareNoteAudio } from '../services/notesTransfer';
-import { pickNoteAudioFiles } from '../utils/noteTransferFormat';
+import { pickNoteAudioFiles, shareAudioProblem } from '../utils/noteTransferFormat';
 import { pickPlayableRecording } from '../utils/playableRecording';
 import { getLocalLLMModelStatus, isLocalLLMRuntimeAvailable } from '../services/LocalLLMService';
 import { Note, NotePrivacy, StorageScope, VoiceRecording } from '../api/notes';
@@ -205,6 +205,7 @@ import {
     type VariantHistory,
 } from '../utils/editHistory';
 import { getLocalizedPresetDescription, getLocalizedPresetLabel } from '../i18n/presetLabels';
+import { deleteSharedFileLater } from '../services/temporaryFiles';
 import { getMicHintSeen, getVersionSwipeHintSeen, setListenTipSeen, setMicHintSeen, setVersionSwipeHintSeen } from '../utils/storage';
 import {
     agentOptionIdForMode,
@@ -231,6 +232,9 @@ import { instantVoicePass } from '../utils/instantVoice';
 import { cleanDictation, type DictatedList } from '../utils/dictationCleanup';
 import { shouldAutoCleanEmptyNote } from '../utils/emptyNote';
 import { saveThenProceed } from '../utils/saveThenProceed';
+import { createAutosaveRetry } from '../utils/autosaveRetry';
+import { isLocalSaveError } from '../utils/localSaveError';
+import { createUnsavedWrites } from '../utils/unsavedWrites';
 import { createThenCatchUp, waitWhile } from '../utils/createThenCatchUp';
 import { editorFlushTimeoutMs } from '../utils/keyboardPrimer';
 import { sanitizeDisplayLabel, stripStoredTitleMarkdown } from '../utils/markdownUtils';
@@ -1074,6 +1078,8 @@ export const NoteEditScreen = () => {
     // One transient bottom slot is shared with Undo, the slow-device hint and
     // agent notices. A newer toast replaces the older one and restarts its timer.
     const [toastMessage, setToastMessage] = useState<string | null>(null);
+    // "Send recording…" is decrypting a long recording (handleShareAudio).
+    const [preparingAudioShare, setPreparingAudioShare] = useState(false);
     const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const dismissToast = useCallback(() => {
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -1236,6 +1242,7 @@ export const NoteEditScreen = () => {
     const handleExportMarkdownFile = async () => {
         setShowMenu(false);
         if (!ensurePrivateShareAllowed()) return;
+        let sharedUri: string | null = null;
         try {
             const dateStr = existingNote?.created_at
                 ? new Date(existingNote.created_at).toISOString().split('T')[0]
@@ -1253,6 +1260,7 @@ export const NoteEditScreen = () => {
                 .trim();
             const fullText = `${exportTitle ? '# ' + exportTitle + '\n\n' : ''}${exportBody}\n`;
 
+            sharedUri = fileUri;
             await FileSystem.writeAsStringAsync(fileUri, fullText, {
                 encoding: 'utf8',
             });
@@ -1269,6 +1277,9 @@ export const NoteEditScreen = () => {
         } catch (error) {
             console.error('Error exporting markdown:', error);
             appAlert(t("common.errorTitle"), t("edit.exportMarkdownFailed", "Failed to export markdown file"));
+        } finally {
+            // The note's plain text never stays around.
+            if (sharedUri) deleteSharedFileLater(sharedUri);
         }
     };
 
@@ -1282,14 +1293,42 @@ export const NoteEditScreen = () => {
     const handleShareAudio = async () => {
         setShowMenu(false);
         if (!ensurePrivateShareAllowed()) return;
+        const title = t('edit.share.audio', 'Send recording…');
+        const missing = () => t('edit.share.audioMissing', 'The recording is not on this device yet. Open it once to download it, then try again.');
+        // A short recording is ready at once: no progress flashing by.
+        const progressTimer = setTimeout(() => setPreparingAudioShare(true), 300);
+        const endProgress = () => {
+            clearTimeout(progressTimer);
+            setPreparingAudioShare(false);
+        };
         try {
-            const result = await shareNoteAudio({ title: exportTitle, createdAt: existingNote?.created_at, paths: noteAudioFiles() });
-            if (result === 'missing') {
-                appAlert(t('edit.share.audio', 'Send recording…'), t('edit.share.audioMissing', 'The recording is not on this device yet. Open it once to download it, then try again.'));
+            const result = await shareNoteAudio({
+                title: exportTitle,
+                createdAt: existingNote?.created_at,
+                paths: noteAudioFiles(),
+                onPrepared: endProgress,
+            });
+            if (result.status === 'missing') {
+                appAlert(title, missing());
+            } else if (result.status === 'busy') {
+                // Started from here before the note was reopened, or from another note.
+                showToast(t('edit.share.audioPreparing', 'Preparing the recording…'));
+            } else if (result.skipped > 0) {
+                appAlert(title, t('edit.share.audioSkippedCount', 'Recordings not sent: {{count}}. They could not be read or are too large to send from this device.', { count: result.skipped }));
             }
         } catch (error) {
             console.error('Error sharing audio:', error);
-            appAlert(t('common.errorTitle', 'Error'), t('edit.share.audioFailed', 'Could not prepare the recording.'));
+            const messages = {
+                noSpace: () => t('edit.share.audioNoSpace', 'Not enough free space on this device to prepare the recording. Free up some space and try again.'),
+                locked: () => t('edit.share.audioLocked', 'The key for this recording is not available right now. If encryption is locked, unlock it in Settings, then try again.'),
+                missing,
+                tooLarge: () => t('edit.share.audioTooLarge', 'This recording is too large to send from this device.'),
+                unreadable: () => t('edit.share.audioUnreadable', 'The recording could not be read: its file is damaged or encrypted with another key.'),
+                failed: () => t('edit.share.audioFailed', 'Could not prepare the recording.'),
+            };
+            appAlert(t('common.errorTitle', 'Error'), messages[shareAudioProblem(error)]());
+        } finally {
+            endProgress();
         }
     };
 
@@ -1303,6 +1342,7 @@ export const NoteEditScreen = () => {
                     quality: 0.9,
                     result: 'tmpfile',
                 });
+                deleteSharedFileLater(uri);
 
                 if (await Sharing.isAvailableAsync()) {
                     await Sharing.shareAsync(uri, {
@@ -1902,14 +1942,26 @@ export const NoteEditScreen = () => {
 
     // After the protection change the local note is re-read; mirror it now so the
     // menu and the AI gates do not wait for that round trip.
-    const applyProtection = useCallback(async (next: { isProtected: boolean; sync: boolean }) => {
+    // Not stored: the menu goes back to what the note really is, and says so.
+    const applyProtection = useCallback(async (next: { isProtected: boolean; sync: boolean }): Promise<boolean> => {
+        const before = { isProtected: isProtectedRef.current, scope: storageScope };
         setIsProtected(next.isProtected);
         isProtectedRef.current = next.isProtected;
         setStorageScope(next.sync ? 'sync' : 'local_only');
         if (localNoteId) {
-            await updateNoteProtection(localNoteId, next);
+            try {
+                await updateNoteProtection(localNoteId, next);
+            } catch (error) {
+                console.error('Failed to change the protection of a note', error);
+                setIsProtected(before.isProtected);
+                isProtectedRef.current = before.isProtected;
+                setStorageScope(before.scope);
+                appAlert(t('edit.saveFailed.title', 'Not saved'), getErrorMessage(error, ''));
+                return false;
+            }
         }
-    }, [localNoteId, updateNoteProtection]);
+        return true;
+    }, [localNoteId, storageScope, t, updateNoteProtection]);
 
     const confirm = useCallback((title: string, message: string, action: string, destructive = false) =>
         new Promise<boolean>((resolve) => {
@@ -1952,7 +2004,7 @@ export const NoteEditScreen = () => {
             if (ok) await applyProtection({ isProtected: true, sync: false });
             return;
         }
-        await applyProtection({ isProtected: true, sync: true });
+        if (!(await applyProtection({ isProtected: true, sync: true }))) return;
         if (!accountEncrypted) {
             appAlert(
                 t('edit.protected.syncWaitsTitle', 'Sync waits for encryption'),
@@ -3145,6 +3197,8 @@ export const NoteEditScreen = () => {
              * and what waits for "the text is in" must not wait for it.
              */
             onShown?: () => void;
+            /** Throw when the text did not reach the database: the caller is about to delete its other copy. */
+            mustSave?: boolean;
         }
     ): Promise<boolean> => {
         const persist = options?.persist ?? true;
@@ -3198,13 +3252,22 @@ export const NoteEditScreen = () => {
                     // effect must not act on the previous value.
                     const previousSavedContent = lastSavedContent.current;
                     lastSavedContent.current = sanitizedText;
+                    const noteId = localNoteIdRef.current;
+                    const unsavedKey = `${noteId}:original`;
                     try {
-                        await updateNote(localNoteIdRef.current, { content: sanitizedText });
+                        await updateNote(noteId, { content: sanitizedText });
+                        unsavedWritesRef.current.delete(unsavedKey);
                     } catch (error) {
                         // Not saved: claiming otherwise would let the
                         // duplicate-save check drop the retry.
                         lastSavedContent.current = previousSavedContent;
-                        throw error;
+                        if (!isLocalSaveError(error) || options?.mustSave) throw error;
+                        // The text stays in the editor, unsaved: the editor
+                        // says so and saves it again (autosaveRetry).
+                        if (activeVariantIdRef.current !== 'original') {
+                            unsavedWritesRef.current.set(unsavedKey, () => updateNoteRef.current(noteId, { content: sanitizedText }));
+                        }
+                        autosaveRetryRef.current?.failed(error);
                     }
                 }
                 return true;
@@ -3224,11 +3287,21 @@ export const NoteEditScreen = () => {
             }
             options?.onShown?.();
             if (persist && localNoteIdRef.current) {
-                try {
-                    await updateImprovement(localNoteIdRef.current, variantId, { content: sanitizedText });
+                const noteId = localNoteIdRef.current;
+                const unsavedKey = `${noteId}:${variantId}`;
+                const write = async () => {
+                    await updateImprovement(noteId, variantId, { content: sanitizedText });
                     improvementSavedRef.current[variantId] = sanitizedText;
+                };
+                try {
+                    await write();
+                    unsavedWritesRef.current.delete(unsavedKey);
                 } catch (error) {
                     console.error('Failed to save variant content update:', error);
+                    if (isLocalSaveError(error)) {
+                        if (activeVariantIdRef.current !== variantId) unsavedWritesRef.current.set(unsavedKey, write);
+                        autosaveRetryRef.current?.failed(error);
+                    }
                 }
             }
             return true;
@@ -3378,6 +3451,30 @@ export const NoteEditScreen = () => {
 
     // Debounced save
     const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    // updateNote is not memoized in useNotes; a ref keeps the callbacks below stable
+    // so their unmount-only cleanup does not fire on every provider render.
+    const updateNoteRef = useRef(updateNote);
+    updateNoteRef.current = updateNote;
+    /** Says that a save failed and tries again (utils/autosaveRetry); set while the editor is mounted. */
+    const autosaveRetryRef = useRef<ReturnType<typeof createAutosaveRetry> | null>(null);
+    /** Failed writes of what is not on screen: saveNote writes only what is shown, so it runs these first. */
+    const unsavedWritesRef = useRef(createUnsavedWrites());
+    /**
+     * A write beside the text (a recording's mark or transcript on its note)
+     * that must not end the flow around it: the words just paid for still have
+     * to reach the note. Not stored, it is tried again with the next saves.
+     */
+    const writeBesideText = async (key: string, write: () => Promise<unknown>): Promise<void> => {
+        try {
+            await write();
+            unsavedWritesRef.current.delete(key);
+        } catch (error) {
+            if (!isLocalSaveError(error)) throw error;
+            console.error('Failed to store a recording\'s details in its note:', error);
+            unsavedWritesRef.current.set(key, write);
+            autosaveRetryRef.current?.failed(error);
+        }
+    };
     const saveNoteRef = useRef<((options?: { skipEditorFlush?: boolean }) => Promise<void>) | null>(null);
 
 
@@ -4063,6 +4160,7 @@ export const NoteEditScreen = () => {
         if (!options?.skipEditorFlush) {
             await flushVisualEditorContent();
         }
+        await unsavedWritesRef.current.run();
 
         const activeVariant = activeVariantIdRef.current;
         if (activeVariant !== 'original') {
@@ -4271,10 +4369,43 @@ export const NoteEditScreen = () => {
     const debouncedSave = useCallback((_newContent: string, _newTitle: string) => {
         if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
         saveTimeoutRef.current = setTimeout(() => {
-            saveNoteRef.current?.().catch(error => {
-                console.error('Failed during debounced auto-save:', error);
-            });
+            saveNoteRef.current?.()
+                .then(() => autosaveRetryRef.current?.saved())
+                .catch(error => {
+                    console.error('Failed during debounced auto-save:', error);
+                    autosaveRetryRef.current?.failed(error);
+                });
         }, 500); // Reduced from 2000ms to 500ms for faster auto-save
+    }, []);
+
+    /** Why a save failed, when that is something the person can act on (no space), and that the text is still here. */
+    const saveFailedText = useCallback((error: unknown): string => (isLocalSaveError(error)
+        ? `${getErrorMessage(error)} ${t('edit.saveFailed.kept', 'Your text is still here.')}`
+        : t('edit.saveFailed.message', 'Your latest changes could not be saved. They are still here: try again, or stay and copy the text.')
+    ), [t]);
+
+    const notifyAutosaveFailedRef = useRef<(error: unknown) => void>(() => undefined);
+    notifyAutosaveFailedRef.current = (error) => {
+        haptics.warning();
+        showToast(saveFailedText(error), 6000);
+    };
+    useEffect(() => {
+        const retry = createAutosaveRetry({
+            notify: (error) => notifyAutosaveFailedRef.current(error),
+            retry: () => {
+                saveNoteRef.current?.()
+                    .then(() => retry.saved())
+                    .catch((error) => {
+                        console.error('Failed to save again:', error);
+                        retry.failed(error, true);
+                    });
+            },
+        });
+        autosaveRetryRef.current = retry;
+        return () => {
+            retry.stop();
+            autosaveRetryRef.current = null;
+        };
     }, []);
 
     // A save that failed when the user leaves the note or switches the version:
@@ -4292,10 +4423,10 @@ export const NoteEditScreen = () => {
         buttons.push({ text: t('common.cancel', 'Cancel'), style: 'cancel' });
         appAlert(
             t('edit.saveFailed.title', 'Not saved'),
-            t('edit.saveFailed.message', 'Your latest changes could not be saved. They are still here: try again, or stay and copy the text.'),
+            saveFailedText(error),
             buttons,
         );
-    }, [t]);
+    }, [saveFailedText, t]);
 
     const handleTitleChange = useCallback((text: string) => {
         const variantId = activeVariantIdRef.current;
@@ -4317,10 +4448,6 @@ export const NoteEditScreen = () => {
 
     const noteTitleRef = useRef(noteTitle);
     noteTitleRef.current = noteTitle;
-    // updateNote is not memoized in useNotes; a ref keeps the callbacks below stable
-    // so their unmount-only cleanup does not fire on every provider render.
-    const updateNoteRef = useRef(updateNote);
-    updateNoteRef.current = updateNote;
     /** Trimmed title this screen last wrote, to tell our own echo from a foreign rename. */
     const noteTitleSavedByScreenRef = useRef<string | null>(null);
 
@@ -4333,8 +4460,14 @@ export const NoteEditScreen = () => {
         const text = noteTitleRef.current;
         lastSavedTitle.current = text;
         noteTitleSavedByScreenRef.current = text.trim();
-        void updateNoteRef.current(noteId, { title: text }).catch((error: unknown) => {
+        const unsavedKey = `${noteId}:title`;
+        void updateNoteRef.current(noteId, { title: text }).then(() => {
+            unsavedWritesRef.current.delete(unsavedKey);
+        }).catch((error: unknown) => {
             console.error('Failed to save note title', error);
+            if (!isLocalSaveError(error)) return;
+            unsavedWritesRef.current.set(unsavedKey, () => updateNoteRef.current(noteId, { title: text }));
+            autosaveRetryRef.current?.failed(error);
         });
     }, []);
 
@@ -4791,6 +4924,8 @@ export const NoteEditScreen = () => {
         finalizePendingVariantDelete();
         if (activeVariantIdRef.current === improvementId) {
             await handleVariantSelect('original');
+            // Its unsaved text could not be stored and the alert is up: still open, so not deleted.
+            if (activeVariantIdRef.current === improvementId) return;
         }
         setHiddenVariantIds(prev => (prev.includes(improvementId) ? prev : [...prev, improvementId]));
         const timer = setTimeout(finalizePendingVariantDelete, readableTimeout(UNDO_WINDOW_MS));
@@ -4845,9 +4980,8 @@ export const NoteEditScreen = () => {
                             if (!noteId) return;
                             try {
                                 const versionContent = resolveVariantContent(improvementId);
-                                if (activeVariantIdRef.current !== 'original') {
-                                    await handleVariantSelect('original');
-                                }
+                                // Not switched: the open version could not be saved, and its alert is up.
+                                if (activeVariantIdRef.current !== 'original' && !(await handleVariantSelect('original'))) return;
                                 const previousContent = resolveVariantContent('original');
                                 if (areTextsEquivalent(previousContent, versionContent)) {
                                     showToast(t('edit.versions.madeMain', 'This version is now the main text'));
@@ -4867,6 +5001,8 @@ export const NoteEditScreen = () => {
                                 await setVariantContentWithOptions('original', versionContent, {
                                     persist: true,
                                     updateHistory: true,
+                                    // The version is deleted below.
+                                    mustSave: true,
                                 });
                                 // The promoted text now is the original; keeping it as a
                                 // version too would just duplicate it. Hide it now and delete
@@ -5067,7 +5203,7 @@ export const NoteEditScreen = () => {
                     ? !(nothingToSave || unchanged)
                     : improvementDraft !== improvementSaved || improvementTitleDraft !== improvementTitleSaved;
 
-                if (!hasChanges) {
+                if (!hasChanges && unsavedWritesRef.current.size() === 0) {
                     finishNavigation();
                     return;
                 }
@@ -5137,6 +5273,7 @@ export const NoteEditScreen = () => {
                     .then(() => (editMode === 'visual' ? saveNote() : undefined))
                     .catch(error => {
                         console.error('Error during background auto-save:', error);
+                        autosaveRetryRef.current?.failed(error);
                     });
             }
         });
@@ -5820,14 +5957,19 @@ export const NoteEditScreen = () => {
                                         : resolveImprovementVariantTitle(taskVariantId);
                                     const nextVariantTitle = variantTitleAfterAction(currentVariantTitle, suggestedTitle);
                                     if (localNoteIdRef.current && nextVariantTitle && nextVariantTitle !== currentVariantTitle) {
-                                        await updateImprovement(localNoteIdRef.current, taskVariantId, {
-                                            title: nextVariantTitle,
-                                        });
-                                        improvementTitleDraftsRef.current[taskVariantId] = nextVariantTitle;
-                                        improvementTitleSavedRef.current[taskVariantId] = nextVariantTitle;
-                                        if (activeVariantIdRef.current === taskVariantId) {
-                                            setTitle(nextVariantTitle);
-                                            currentTitleRef.current = nextVariantTitle;
+                                        try {
+                                            await updateImprovement(localNoteIdRef.current, taskVariantId, {
+                                                title: nextVariantTitle,
+                                            });
+                                            improvementTitleDraftsRef.current[taskVariantId] = nextVariantTitle;
+                                            improvementTitleSavedRef.current[taskVariantId] = nextVariantTitle;
+                                            if (activeVariantIdRef.current === taskVariantId) {
+                                                setTitle(nextVariantTitle);
+                                                currentTitleRef.current = nextVariantTitle;
+                                            }
+                                        } catch (titleError) {
+                                            // The old name stays; the AI's text below still goes in.
+                                            console.error('[NoteEditScreen] Failed to rename the edited version', titleError);
                                         }
                                     }
                                     await setVariantContentWithOptions(taskVariantId, newText, {
@@ -6322,8 +6464,7 @@ export const NoteEditScreen = () => {
         try {
             const summary = await generateImprovement(option, transcript);
             if (summary) {
-                await commitImprovement(option, summary, 'original');
-                haptics.success();
+                if (await commitImprovement(option, summary, 'original')) haptics.success();
             }
         } catch (error: any) {
             // A quiet retry (the rest of a meeting came later) does not pop errors.
@@ -6598,11 +6739,14 @@ export const NoteEditScreen = () => {
             // Stored: a kill from here on must not offer its parts back as an unfinished recording.
             // Every source file, whatever the recording turned out to be (a recovered
             // group saved as a plain note has no segments): otherwise it comes back.
-            await AudioService.markRecordingHandled([
+            // One without an intake entry (a meeting) has no other way back until its
+            // note exists: marked after that.
+            const markHandled = () => AudioService.markRecordingHandled([
                 recording.uri,
                 ...(recording.segments ?? []),
                 ...(recording.recoveredFrom ?? []),
             ]);
+            if (intakeKey) await markHandled();
             // A second recording may have finished encrypting while the first
             // one was creating this draft. Re-read its id after that write.
             while (isCreatingNote.current) await new Promise(r => setTimeout(r, 100));
@@ -6639,9 +6783,11 @@ export const NoteEditScreen = () => {
                     await handleCreatedNoteAutoScale(newNote.id, currentContentRef.current);
                 } catch (e) {
                     console.error('Failed to create note for voice:', e);
-                    // Critical: avoid orphan ciphertext files when note creation fails.
-                    await AudioService.deleteAudioFile(savedPath).catch(() => undefined);
-                    setErrorMessage('Failed to save note');
+                    // The intake entry names the encrypted copy: the next start makes the
+                    // note from it. Without an entry it would stay an orphan; the
+                    // recording itself is offered again (recordingRecovery).
+                    if (!intakeKey) await AudioService.deleteAudioFile(savedPath).catch(() => undefined);
+                    setErrorMessage(getErrorMessage(e, t('voice.finishError')));
                     setErrorShowSettingsAction(false);
                     setErrorModalVisible(true);
                     return;
@@ -6649,6 +6795,8 @@ export const NoteEditScreen = () => {
                     isCreatingNote.current = false;
                 }
             }
+
+            if (!intakeKey) await markHandled();
 
             // Kept although only silence was heard: the note says so.
             if (recording.noSpeech) {
@@ -6694,14 +6842,21 @@ export const NoteEditScreen = () => {
             // it, as createNote would have made it, so the sync uploads it
             // (utils/noteAudioLink). A note with its own audio keeps it.
             const noteContent = resolveOriginalNoteContentForPersistence();
-            const savedWithAudio = await updateNoteWith(currentNoteId, (latest) => ({
-                content: noteContent,
+            const noteWithRecording = currentNoteId;
+            const markWithAudio = (text: { content?: string }) => updateNoteWith(noteWithRecording, (latest) => ({
+                ...text,
                 has_audio: true,
                 ...(linkRecordingAsNoteAudio(latest, { filePath: savedPath, duration: recording.duration }) ?? {}),
             }));
-            if (!savedWithAudio) {
-                await updateNote(currentNoteId, { content: noteContent, has_audio: true });
-            }
+            let markTried = false;
+            await writeBesideText(`${noteWithRecording}:audio:${voiceId}`, async () => {
+                // Tried again later without the text: a newer one may be stored by then.
+                if (markTried) return void await markWithAudio({});
+                markTried = true;
+                if (!(await markWithAudio({ content: noteContent }))) {
+                    await updateNote(noteWithRecording, { content: noteContent, has_audio: true });
+                }
+            });
             setPlayingRecordingId(null);
 
             // No player is put into the note by itself: the recording stays one tap
@@ -7008,7 +7163,10 @@ export const NoteEditScreen = () => {
                     timings: timingsFromTranscription(rawTranscript, transcription),
                 });
                 setVoiceRecordings(await getVoiceRecordingsLocal(ownerId, currentNoteId));
-                await updateNote(currentNoteId, { encrypted_transcription: rawTranscript, has_audio: true });
+                const noteWithText = currentNoteId;
+                await writeBesideText(`${noteWithText}:transcription`, () => (
+                    updateNote(noteWithText, { encrypted_transcription: rawTranscript, has_audio: true })
+                ));
                 await removeAudioEmbedsForRecording(savedPath);
                 // The person left the note (or the screen shows another one) while it was
                 // being transcribed: the editor below is gone, and what it "inserts" never
@@ -7639,7 +7797,7 @@ export const NoteEditScreen = () => {
         option: AIImprovementOption,
         finalText: string,
         variantAtRequestStart: string,
-    ) => {
+    ): Promise<boolean> => {
         finalText = normalizeModelMarkdownForEditor(finalText);
         // Switching to the new version replaces the visible text on purpose;
         // the dictation guard must not read that as lost text.
@@ -7736,9 +7894,21 @@ export const NoteEditScreen = () => {
 
             // Refresh profile to update balance in UI after deduction
             refreshProfile?.().catch(() => {});
+            return true;
         } catch (error: any) {
+            if (isLocalSaveError(error)) {
+                // The result exists nowhere else: kept here while the person frees
+                // space, not asked of the AI again.
+                haptics.warning();
+                appAlert(t('edit.saveFailed.title', 'Not saved'), getErrorMessage(error), [
+                    { text: t('edit.saveFailed.retry', 'Try again'), onPress: () => { void commitImprovement(option, finalText, variantAtRequestStart); } },
+                    { text: t('common.cancel', 'Cancel'), style: 'cancel' },
+                ]);
+                return false;
+            }
             const prettyMessage = getErrorMessage(error, 'Failed to improve text. Check AI settings.');
             showPrettyQuotaNotification(error, prettyMessage);
+            return false;
         } finally {
             setTrackedIsAIProcessing(false);
             setActiveImprovementTask(null);
@@ -8050,6 +8220,7 @@ export const NoteEditScreen = () => {
         inlineNoticeMessage: agentNotice?.message ?? null,
         blockingModalVisible,
     });
+    const audioShareNoticeVisible = preparingAudioShare && !blockingModalVisible && transientResultSurface === null;
 
     // Handle initial recording passed from navigation
     useEffect(() => {
@@ -8378,9 +8549,9 @@ export const NoteEditScreen = () => {
             }
 
             if (localNoteId) {
-                await updateNote(localNoteId, {
-                    encrypted_transcription: text
-                });
+                await writeBesideText(`${localNoteId}:transcription`, () => (
+                    updateNote(localNoteId, { encrypted_transcription: text })
+                ));
             }
 
             await removeAudioEmbedsForRecording(targetRecording.file_path);
@@ -9969,12 +10140,14 @@ export const NoteEditScreen = () => {
                                         { key: 'share', icon: 'share', label: t('edit.share.sendText', 'Send text…'), run: handleShareText, allowed: canShareOrExport },
                                         { key: 'md', icon: 'file-present', label: t('edit.share.markdownFile', 'Send as Markdown file…'), run: handleExportMarkdownFile, allowed: canShareOrExport },
                                         { key: 'image', icon: 'image', label: t('edit.share.image', 'Send as image…'), run: handleExportImage, allowed: canShareOrExport },
-                                        { key: 'audio', icon: 'audiotrack', label: t('edit.share.audio', 'Send recording…'), run: handleShareAudio, allowed: canShareOrExport && noteAudioFiles().length > 0 },
+                                        { key: 'audio', icon: 'audiotrack', label: preparingAudioShare ? t('edit.share.audioPreparing', 'Preparing the recording…') : t('edit.share.audio', 'Send recording…'), run: handleShareAudio, allowed: canShareOrExport && noteAudioFiles().length > 0, busy: preparingAudioShare },
                                     ].filter((item) => item.allowed).map((item) => (
                                         <TouchableOpacity
                                             key={item.key}
-                                            style={styles.menuItem}
+                                            style={[styles.menuItem, item.busy && { opacity: 0.5 }]}
                                             accessibilityRole="button"
+                                            disabled={!!item.busy}
+                                            accessibilityState={{ disabled: !!item.busy, busy: !!item.busy }}
                                             onPress={() => {
                                                 setShowShareSheet(false);
                                                 void item.run();
@@ -10309,11 +10482,13 @@ export const NoteEditScreen = () => {
                             dismissible={transientResultSurface === 'inlineNotice' && agentNoticeActions.length > 0}
                             onDismiss={transientResultSurface === 'toast' ? dismissToast : dismissAgentNotice}
                         />
+                    ) : audioShareNoticeVisible ? (
+                        <InlineNotice docked busy message={t('edit.share.audioPreparing', 'Preparing the recording…')} />
                     ) : null}
                     {/* Always mounted: a toast over a long transcription hides it
                         for a moment without restarting its clock. */}
                     <AIProcessingIndicator
-                        suppressed={blockingModalVisible || transientResultSurface !== null}
+                        suppressed={blockingModalVisible || transientResultSurface !== null || audioShareNoticeVisible}
                         visible={aiIndicatorVisible}
                         tasks={[...(activeImprovementTask ? [activeImprovementTask] : []), ...activeAITasks]}
                         transcribing={isTranscribing}

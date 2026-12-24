@@ -76,6 +76,7 @@ function transcriptionService(state) {
     '../utils/speechLanguage': { knownLanguages: () => [], misheardLanguage: () => '', retryLanguage: () => '' },
     './localSpeechSpeed': { recordLocalTranscription: async () => {} },
     '../utils/transcriptionKeepAlive': load('src/utils/transcriptionKeepAlive.ts'),
+    '../utils/filesInUse': { holdFile: () => () => {} },
     './transcriptionForeground': { shouldKeepAliveForUpload: () => false, withTranscriptionKeepAlive: (task) => task(() => {}) },
     './LocalWhisperService': {
       getLocalWhisperModelStatus: async () => ({ isDownloaded: state.speechDownloaded }),

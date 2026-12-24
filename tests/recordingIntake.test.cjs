@@ -165,7 +165,7 @@ test('order in the recording flow: written down, stored, saved, queued, and only
     const queued = flow.indexOf('enqueuePendingTranscription(');
     // The slow steps come after the queue. Nothing in the flow asks about the cloud.
     assert.doesNotMatch(flow, /requestPrivateAIConsent|askCloudConsent|shouldAskCloudConsentEarly/);
-    for (const later of ['await updateNote(currentNoteId', 'await isDeviceOffline()', 'await transcribeRecording(protectedNote)', 'persistMeetingParts(']) {
+    for (const later of ['await writeBesideText(', 'await isDeviceOffline()', 'await transcribeRecording(protectedNote)', 'persistMeetingParts(']) {
         const at = flow.indexOf(later);
         assert.ok(at > queued, `queued before ${later}`);
     }

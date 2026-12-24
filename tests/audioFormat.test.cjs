@@ -74,6 +74,8 @@ function audioStore({ native = null } = {}) {
     './syncSelection': load('src/services/syncSelection.ts'),
     '../utils/recordingClock': load('src/utils/recordingClock.ts'),
     '../utils/recordingRecovery': load('src/utils/recordingRecovery.ts'),
+    './exportTemp': { clearExportTemp: async () => undefined },
+    './audioShareFiles': { sweepSharedAudio: async () => 0 },
     './recordingJournal': {
       loadRecoveryState: async () => ({ sessions: [], handled: {}, joins: {} }),
       noteRecordingHandled: async () => {},
@@ -82,6 +84,7 @@ function audioStore({ native = null } = {}) {
       noteRecordingPart: async () => {},
     },
     '../utils/backgroundRecording': load('src/utils/backgroundRecording.ts'),
+    './temporaryFiles': { eraseTemporaryFiles: async options => { calls.push(['erase', options]); } },
     '../crypto/encryption': {
       encrypt: async value => `sealed:${value}`,
       decrypt: async value => { assert.ok(value.startsWith('sealed:')); return value.slice(7); },
@@ -210,4 +213,13 @@ test('a raw OutOfMemoryError from the JS path becomes the too-large error, never
   service.encryptAudioPayload = async () => { throw new Error('java.lang.OutOfMemoryError: Failed to allocate a 153600376 byte allocation'); };
   await assert.rejects(service.saveAudioFile('file:///rec.m4a', false), (error) => sizeLimit.isAudioTooLarge(error));
   service.encryptAudioPayload = original;
+});
+
+test('erasing leftovers removes stored recordings only when no account has data left', async () => {
+  const { files, service } = audioStore();
+  files.set('file:///private/audio/a.wav', Buffer.from('x'));
+  await service.eraseLeftovers({ storedRecordings: false });
+  assert.equal(files.size, 1);
+  await service.eraseLeftovers({ storedRecordings: true });
+  assert.equal(files.size, 0);
 });

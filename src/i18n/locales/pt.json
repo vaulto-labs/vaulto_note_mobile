@@ -854,6 +854,7 @@
     "saveFailed": {
       "title": "Não salvo",
       "message": "Não foi possível salvar suas últimas alterações. Elas continuam aqui: tente novamente ou fique e copie o texto.",
+      "kept": "Seu texto continua aqui.",
       "retry": "Tentar novamente",
       "leave": "Sair sem salvar"
     },
@@ -878,7 +879,13 @@
       "image": "Enviar como imagem…",
       "audio": "Enviar gravação…",
       "audioMissing": "A gravação ainda não está neste dispositivo. Abra-a uma vez para baixá-la e tente novamente.",
-      "audioFailed": "Não foi possível preparar a gravação."
+      "audioFailed": "Não foi possível preparar a gravação.",
+      "audioPreparing": "Preparando a gravação…",
+      "audioNoSpace": "Não há espaço livre suficiente neste dispositivo para preparar a gravação. Libere espaço e tente novamente.",
+      "audioLocked": "A chave desta gravação não está disponível no momento. Se a criptografia estiver bloqueada, desbloqueie-a nas Configurações e tente novamente.",
+      "audioUnreadable": "Não foi possível ler a gravação: o arquivo está danificado ou criptografado com outra chave.",
+      "audioTooLarge": "Esta gravação é grande demais para ser enviada deste dispositivo.",
+      "audioSkippedCount": "Gravações não enviadas: {{count}}. Não foi possível lê-las ou elas são grandes demais para enviar deste dispositivo."
     },
     "firstActions": {
       "findTasks": "Encontrar tarefas",
@@ -1352,6 +1359,8 @@
     "sessionExpired": "Sua sessão expirou. Entre novamente para continuar.",
     "tooLong": "É longo demais para enviar de uma vez. Tente uma parte menor.",
     "audioTooLarge": "Este arquivo de áudio é grande demais para o Vaulto guardar neste telefone. Tente um arquivo mais curto ou divida-o em partes.",
+    "storageFull": "Não salvo: não há mais espaço livre neste telefone. Libere espaço e tente novamente.",
+    "localSaveFailed": "Não salvo: este telefone não conseguiu guardar a alteração. Tente novamente em instantes.",
     "outOfMemory": "Este telefone não tem memória suficiente para processar este arquivo de áudio. Tente um arquivo mais curto.",
     "tooManyRequests": "Muitas solicitações agora. Tente novamente em um minuto.",
     "requestFailed": "Algo deu errado. Tente novamente.",
@@ -1468,7 +1477,22 @@
     "vaultOriginal": "Original",
     "vaultTranscript": "Transcrição",
     "vaultVersions": "Outras versões",
-    "vaultRecordings": "Gravações"
+    "vaultRecordings": "Gravações",
+    "exportAudioSkippedCount": "Gravações não incluídas na exportação: {{count}}. Elas continuam no Vaulto neste dispositivo.",
+    "exportAudioSkippedNote": "“{{note}}”",
+    "exportAudioSkippedNoteCount": "“{{note}}” (gravações: {{count}})",
+    "exportAudioSkippedTooLarge": "grande demais para exportar neste dispositivo",
+    "exportAudioSkippedTooLargeSize": "grande demais para exportar neste dispositivo ({{size}})",
+    "exportAudioSkippedUnreadable": "não foi possível ler",
+    "exportAudioSkippedMore": "…e mais: {{count}}",
+    "exportNoSpace": "Não há espaço livre suficiente neste telefone para a exportação. Libere espaço ou exporte sem as gravações.",
+    "importZipTooLarge": "“{{name}}” é grande demais para importar neste dispositivo.",
+    "importEntriesTooLarge": "Arquivos grandes demais foram ignorados: {{count}}.",
+    "importZipTruncated": "Só parte de “{{name}}” foi importada: ele tem mais notas do que é possível importar de uma vez.",
+    "exportAudioSkippedNotOnDevice": "sem arquivo neste dispositivo (ainda não baixado ou perdido)",
+    "exportAudioSkippedTotal": "Gravações não incluídas na exportação: {{count}}.",
+    "importUnreadable": "Não foi possível ler “{{name}}”.",
+    "importNotImported": "Notas ou arquivos não importados: {{count}}."
   },
   "notify": {
     "remindersChannel": "Lembretes de tarefas",
