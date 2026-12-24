@@ -2429,16 +2429,26 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             // re-encrypted (minutes): the answer is applied to what is protected now,
             // and a note it does not cover is asked about before the server switches.
             // The server copy of a note kept here only is deleted below, so this phone
-            // must hold all of it.
+            // must hold all of it: as of `coveredAt`, the point up to which it has taken
+            // the server's changes. Once more has come in (another device replaced a
+            // recording: only its size is known here until it downloads), every note is
+            // checked again.
             const covered = new Set<string>();
-            for (;;) {
-                const protectedNow = await syncService.protectedNotesOnServer(userId);
-                await requireDecision(protectedNow);
-                const unchecked = protectedNow.filter((id) => !covered.has(id));
-                if (unchecked.length === 0) break;
-                if (protectedDecision?.choice === 'keep_local') await syncService.ensureNotesCompleteHere(userId, unchecked);
-                unchecked.forEach((id) => covered.add(id));
-            }
+            let coveredAt = -1;
+            const coverProtectedNotes = async (): Promise<number> => {
+                for (;;) {
+                    const seq = syncService.getServerSeqSnapshot();
+                    if (seq !== coveredAt) covered.clear();
+                    coveredAt = seq;
+                    const protectedNow = await syncService.protectedNotesOnServer(userId);
+                    await requireDecision(protectedNow);
+                    const unchecked = protectedNow.filter((id) => !covered.has(id));
+                    if (unchecked.length === 0) return coveredAt;
+                    if (protectedDecision?.choice === 'keep_local') await syncService.ensureNotesCompleteHere(userId, unchecked);
+                    unchecked.forEach((id) => covered.add(id));
+                }
+            };
+            await coverProtectedNotes();
 
             // --- STEP 2: flip account encryption OFF (bumps key epoch). After
             // this the server rejects ciphertext writes and accepts plaintext.
@@ -2454,9 +2464,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                     console.warn('[Encryption] Server encryption state changed before disable:', currentState);
                     throw encryptionError('encryption_changed', 'EncryptionChangedError');
                 }
+                // The server refuses if anything came after what was checked.
                 const state = await e2eeApi.disableAtSnapshot(
                     currentState.key_epoch,
-                    syncService.getServerSeqSnapshot(),
+                    await coverProtectedNotes(),
                     transitionToken,
                 );
                 serverDisabled = state.enc_mode === 'off';

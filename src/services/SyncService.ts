@@ -50,6 +50,7 @@ import {
     improvementNeedsPush,
     incomingNeedsLocalCopy,
     isProtectedOnServer,
+    keptWithoutServerCopy,
     isSyncableNote,
     noteNeedsPush,
     unprotectedElsewhere,
@@ -1007,6 +1008,16 @@ class SyncService {
                 await AsyncStorage.setItem(sentVersionsKey, JSON.stringify(sentVersions)).catch((error) => {
                     console.warn('[SyncService] Could not note the versions being sent', error);
                 });
+            }
+
+            // Encryption went on or off while the texts were being prepared: a
+            // protected note chosen for an encrypted account would go up as plain
+            // text. Nothing is sent; the next pass chooses again.
+            if (isE2ee() !== e2ee) {
+                console.log('[SyncService] The encryption mode changed while the changes were prepared; nothing is sent.');
+                if (throwOnError) throw syncError('encryption_changed', 'EncryptionChangedError');
+                this.scheduleAutoSync();
+                return;
             }
 
             const response = await notesApi.sync({
@@ -2075,6 +2086,9 @@ class SyncService {
      */
     private async uploadNoteAudio(userId: string, note: NoteSyncMeta): Promise<'uploaded' | 'too_large' | 'skipped'> {
         const scheme: 'none' | 'e2ee' = getCryptoMode() === 'e2ee' ? 'e2ee' : 'none';
+        // The pass may have begun while the account was still encrypted: a protected
+        // recording it chose then must not go up in the clear (the server takes it).
+        if (!audioTransferable(note, scheme === 'e2ee')) return 'skipped';
         const refuse = async (sizeBytes: number, limitBytes?: number | null): Promise<'too_large'> => {
             // The limit the refusal names holds for every recording. A 413 that
             // names none (or one this size is under) holds for this file only, in
@@ -2689,6 +2703,13 @@ class SyncService {
             if (serverNote.deleted) {
                 if (await editedMeanwhile(serverNote.id, existing)) {
                     deferEdited(serverNote);
+                    continue;
+                }
+                if (existing && keptWithoutServerCopy(existing)) {
+                    await updateSyncStateLocal(userId, 'notes', serverNote.id, {
+                        version: serverNote.version ?? existing.version,
+                        dirty: true,
+                    });
                     continue;
                 }
                 await hardDeleteNoteLocal(this.currentUserId, serverNote.id);

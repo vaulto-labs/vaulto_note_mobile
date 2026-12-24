@@ -1470,6 +1470,123 @@ test('a protected recording that could not be checked is neither replaced nor de
     } finally { p.close(); }
 });
 
+/** The recording of a note as another phone uploads it: a new object, the note's version does not move. */
+const replacedElsewhere = (p, a, id, sound) => {
+    const nonce = crypto.randomBytes(12);
+    p.server.audio.set(id, Buffer.concat([Buffer.from('VAE1'), nonce, nodeGcm(a.key, nonce, Buffer.from(sound))]));
+    p.server.notes.get(id).server_seq = ++p.server.seq;
+};
+
+test('a recording another phone replaces while the protected ones are checked is not deleted with the server copy', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        const second = await record(p, a, 'sound of another');
+        await a.db.saveNoteLocal(USER, { id: 'p2', title: 'Another', content: 'another text', is_protected: true, has_audio: true, audio_file_path: second, synced: 0, dirty: true });
+        await a.syncService.syncNowAndWait('manual', true);
+        await a.syncService.syncAudioNowAndWait();
+        const [checkedFirst] = await a.syncService.protectedNotesOnServer(USER);
+        let opened = 0;
+        p.hook.native = async (_op, dst) => {
+            if (!dst.includes('verify_') || ++opened !== 2) return;
+            // The first is checked, the second is being opened. A regular sync takes the
+            // change in; the connection goes before the new recording is here.
+            replacedElsewhere(p, a, checkedFirst, 'the new sound, longer');
+            p.server.audioDown = true;
+            await a.syncService.syncNow('auto');
+        };
+        const decision = { choice: 'keep_local', ids: ['p1', 'p2'] };
+        await assert.rejects(a.encryption.resetEncryption(decision), { message: 'protected_copy_incomplete' });
+        assert.ok(opened >= 2);
+        assert.equal(p.server.mode, 'e2ee');
+        assert.ok(!p.server.notes.get(checkedFirst).deleted && p.server.audio.has(checkedFirst));
+        p.server.audioDown = false;
+        assert.equal((await a.encryption.resetEncryption(decision)).purged, true);
+        assert.equal(p.server.notes.get(checkedFirst).deleted, true);
+        a.kill();
+        const b = launch(p);
+        assert.equal(await b.played((await b.note(checkedFirst)).audio_file_path), 'the new sound, longer');
+    } finally { p.close(); }
+});
+
+for (const what of ['text', 'recording']) test(`a sync that began before encryption went off sends no protected ${what} in the clear`, async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        // Changed here and not sent yet.
+        p.database.prepare(what === 'text'
+            ? "UPDATE notes SET dirty = 1, synced = 0 WHERE id = 'p1'"
+            : "UPDATE notes SET audio_synced = 0, audio_local_size = NULL, audio_sha256 = NULL WHERE id = 'p1'").run();
+        const uploads = [];
+        const { set } = p.server.audio;
+        p.server.audio.set = (id, data) => { uploads.push([id, isSealedAudio(data)]); return set.call(p.server.audio, id, data); };
+        const { e2eeApi } = a.load('src/api/e2ee.ts');
+        const { disableAtSnapshot } = e2eeApi;
+        let pass;
+        e2eeApi.disableAtSnapshot = async (...args) => {
+            const state = await disableAtSnapshot(...args);
+            // While the answer is on its way a regular pass begins; it reads the notes slowly.
+            let passDone = false;
+            p.hook.sql = async (sql) => {
+                const until = async (check) => { for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10)); };
+                if (/^\s*SELECT/.test(sql)) await until(() => a.crypto.getCryptoMode() === 'local');
+                else if (/^UPDATE notes SET .*storage_scope = \?/.test(sql)) await until(() => passDone);
+            };
+            pass = (what === 'text' ? a.syncService.syncNow('auto') : a.syncService.syncAudioNowAndWait()).finally(() => { passDone = true; });
+            return state;
+        };
+        assert.equal((await a.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] })).purged, true, what);
+        await pass;
+        p.hook.sql = null;
+        assertSecretNeverSent(p);
+        assert.deepEqual(uploads.filter(([id, sealed]) => id === 'p1' && !sealed), [], what);
+        a.kill();
+        await assertSecretHere(p, { isProtected: true, scope: 'local_only' });
+    } finally { p.close(); }
+});
+
+test('a note protected without encryption, so kept on this phone only, survives encryption turned on elsewhere', async () => {
+    const p = phone();
+    try {
+        Object.assign(p.server, { mode: 'off' });
+        const a = launch(p);
+        const { storage } = a.load('src/utils/storage.ts');
+        await storage.setCryptoMode('local', USER);
+        await storage.setSyncEnabled(true, USER);
+        await storage.setAutoEncryptionOptOut(USER, true);
+        await storage.setKeyEpoch(USER, 1);
+        await storage.setVaultGeneration(USER, 1);
+        a.syncService.syncEnabled = true;
+        await a.db.saveNoteLocal(USER, { id: 'p1', title: 'Secret title', content: 'synced before', synced: 0, dirty: true });
+        await a.db.saveImprovementLocal(USER, { id: 'pv1', note_id: 'p1', encrypted_content: await a.crypto.encrypt('secret summary'), synced: 0, dirty: true });
+        await a.syncService.syncNowAndWait('manual', true);
+        // "Protect": it stays here until encryption is on, the server copy goes; then it is edited.
+        await a.db.updateSyncStateLocal(USER, 'notes', 'p1', { is_protected: true, pending_server_delete: true, dirty: true, updated_at: new Date().toISOString() });
+        await a.syncService.syncNowAndWait('manual', true);
+        assert.equal(p.server.notes.get('p1').deleted, true);
+        await a.db.saveNoteLocal(USER, { ...await a.note('p1'), content: 'secret text', encrypted_content: await a.crypto.encrypt('secret text'), updated_at: new Date().toISOString(), synced: 0, dirty: false });
+        p.server.requests.length = 0;
+        a.kill();
+        // Another phone turns encryption on; here the account is unlocked.
+        const key = new Uint8Array(crypto.randomBytes(32));
+        const code = a.e2ee.recoveryCodeFromMasterKey(key);
+        Object.assign(p.server, { mode: 'e2ee', epoch: 2, bundle: await a.e2ee.wrapMasterKey(key, code, 'recovery_code') });
+        const b = launch(p);
+        assert.equal((await b.open()).status, 'locked');
+        await b.render().unlock(code);
+        const here = await b.note('p1');
+        assert.equal(here?.content, 'secret text');
+        assert.deepEqual(here.improvements.map((version) => version.content), ['secret summary']);
+        await b.syncService.syncNowAndWait('manual', true);
+        const there = p.server.notes.get('p1');
+        assert.ok(!there.deleted && /^v3m\./.test(there.content_ciphertext), 'and syncs, end-to-end encrypted');
+        assert.ok(!p.server.improvements.get('pv1').deleted);
+        assertSecretNeverSent(p);
+    } finally { p.close(); }
+});
+
 /** What older apps left on the server: a deleted note whose versions are still there, encrypted. */
 const orphaned = (p, a, note = 'd1', versions = ['dv1']) => {
     const now = new Date().toISOString();
