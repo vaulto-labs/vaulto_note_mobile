@@ -1633,6 +1633,13 @@
     "recognizeUnavailableTitle": "Handschrift nicht lesbar",
     "recognizeUnavailable": "Das Handschriftmodell für Ihre Sprache konnte nicht geladen werden. Prüfen Sie die Verbindung und versuchen Sie es erneut.",
     "recognizeNothing": "Kein Text in der Auswahl gefunden",
+    "handwriting": {
+      "language": "Sprache der Handschrift",
+      "sameAsApp": "Wie in der App",
+      "downloading": "{{language}} wird geladen (ca. 20 MB) …",
+      "offline": "Kein Internet: {{language}} konnte nicht geladen werden. Die bisherige Sprache bleibt aktiv.",
+      "failed": "{{language}} konnte nicht geladen werden. Versuchen Sie es später erneut. Die bisherige Sprache bleibt aktiv."
+    },
     "colorAndSize": "Farbe und Stärke",
     "size": "Stärke",
     "fingerDrawing": "Mit dem Finger zeichnen",

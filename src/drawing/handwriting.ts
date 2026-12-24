@@ -12,9 +12,17 @@ export type RecognizerLine = { strokes: number[][]; width: number; height: numbe
 
 /**
  * What the recognizer last read in a drawing and from which ink (`sig`), so it
- * reruns only when the writing changed. Stored with the drawing.
+ * reruns only when the writing changed. Stored with the drawing. `lang` is the
+ * model tag it was read with; drawings from older app versions carry none.
  */
-export type RecognizedInk = { sig: string; text: string };
+export type RecognizedInk = { sig: string; text: string; lang?: string };
+
+/**
+ * Whether a stored reading still stands for ink with signature `sig`: the same
+ * writing and, when `lang` is given, read in that language.
+ */
+export const isCurrentReading = (read: RecognizedInk | undefined, sig: string, lang?: string): boolean =>
+    !!read && read.sig === sig && (lang === undefined || read.lang === lang);
 
 /** Highlighters and straightened shapes are not writing. */
 export const isWritingStroke = (stroke: InkStroke): boolean =>

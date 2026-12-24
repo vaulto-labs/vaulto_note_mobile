@@ -38,7 +38,7 @@ export type DrawingDocument = {
      */
     recordings?: InkRecording[];
     /** Handwriting read on the device, for search and AI (see handwriting.ts). */
-    recognized?: { sig: string; text: string };
+    recognized?: { sig: string; text: string; lang?: string };
     /**
      * Where the tapped drawing sits in the editor document (not stored). A
      * pasted copy has the same id, so the edit goes back to this exact node.
@@ -218,7 +218,7 @@ export const parseDrawingSrc = (src: string | null | undefined): DrawingDocument
             }
         }
         const recognized = Array.isArray(parsed.r) && typeof parsed.r[0] === 'string' && typeof parsed.r[1] === 'string'
-            ? { sig: parsed.r[0], text: parsed.r[1] }
+            ? { sig: parsed.r[0], text: parsed.r[1], ...(typeof parsed.r[2] === 'string' ? { lang: parsed.r[2] } : {}) }
             : undefined;
         return {
             id: parsed.id,
@@ -447,8 +447,11 @@ export const buildDrawingSrc = (doc: DrawingDocument): string => {
         // Recordings [[path, seconds], ...] and stroke timings [stroke, recording, ms, ...];
         // a recording still being saved (no path yet) is left out with its timings.
         ...encodeRecordings(doc),
-        // Recognized handwriting [signature of the ink, text]; older versions drop it.
-        ...(doc.recognized && doc.recognized.text ? { r: [doc.recognized.sig, doc.recognized.text] } : {}),
+        // Recognized handwriting [signature of the ink, text, language if known]; older
+        // versions read the first two and drop the rest.
+        ...(doc.recognized && doc.recognized.text
+            ? { r: [doc.recognized.sig, doc.recognized.text, ...(doc.recognized.lang ? [doc.recognized.lang] : [])] }
+            : {}),
         // Always stored: a drawing without `p` predates pages and opens as a canvas.
         p: [
             PAPER_PATTERNS.indexOf((doc.paper || DEFAULT_PAPER).pattern),

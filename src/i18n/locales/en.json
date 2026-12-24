@@ -1637,6 +1637,13 @@
     "recognizeUnavailableTitle": "Can’t read handwriting",
     "recognizeUnavailable": "The handwriting model for your language could not be downloaded. Check the connection and try again.",
     "recognizeNothing": "No text found in the selection",
+    "handwriting": {
+      "language": "Handwriting language",
+      "sameAsApp": "Same as the app",
+      "downloading": "Downloading {{language}} (about 20 MB)…",
+      "offline": "No internet: {{language}} could not be downloaded. The previous language is still in use.",
+      "failed": "Could not download {{language}}. Try again later. The previous language is still in use."
+    },
     "colorAndSize": "Color and size",
     "size": "Size",
     "fingerDrawing": "Draw with finger",

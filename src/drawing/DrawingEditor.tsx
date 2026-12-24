@@ -39,8 +39,9 @@ import { StoredDrawingPrefs, getInkAiHintSeen, loadDrawingPrefs, markStylusSeenE
 import { PaperPicker } from './PaperPicker';
 import { pushRecentColor } from './colorMath';
 import { measureText } from './textLayout';
-import { RecognizedInk, groupIntoLines, inkSignature, labelForRecognized } from './handwriting';
-import { ensureModel, recognitionAvailable, recognizeDrawing, recognizeLines } from './recognizer';
+import { RecognizedInk, groupIntoLines, inkSignature, isCurrentReading, labelForRecognized } from './handwriting';
+import { chooseHandwritingLanguage, ensureModel, handwritingTag, recognitionAvailable, recognizeDrawing, recognizeLines } from './recognizer';
+import { HandwritingLanguageRow } from './HandwritingLanguageRow';
 import { appAlert } from '../components/AppAlert';
 import { getErrorMessage } from '../utils/errorMessage';
 import { UsageLimitError } from '../utils/aiLimitState';
@@ -323,6 +324,19 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     const canvasRef = useRef<DrawingCanvasHandle | null>(null);
     /** What the device last read in the writing (stored with the drawing for search and AI). */
     const recognizedRef = useRef<RecognizedInk | undefined>(undefined);
+    /** This drawing's session; `reread` once a handwriting language was picked in it. */
+    const reading = useRef({ reread: false });
+    const [languagePicks, setLanguagePicks] = useState(0);
+    const pickHandwritingLanguage = (choice: string) => {
+        const session = reading.current;
+        void chooseHandwritingLanguage(choice).then((switched) => {
+            // A download that ends after this drawing closed must not reread the next one.
+            if (switched && session === reading.current) {
+                session.reread = true;
+                setLanguagePicks((count) => count + 1);
+            }
+        });
+    };
     const [converting, setConverting] = useState(false);
     /** The drawing's recordings; the one in progress has no path until it is saved. */
     const recordingsRef = useRef<InkRecording[]>([]);
@@ -344,6 +358,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     const [listening, setListening] = useState(false);
     useEffect(() => {
         recognizedRef.current = activeDocument?.recognized;
+        reading.current = { reread: false };
         recordingsRef.current = (activeDocument?.recordings || []).slice();
         setRecordingsVersion((v) => v + 1);
         // The editor stays mounted between drawings: each one opens for writing.
@@ -358,7 +373,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         let cancelled = false;
         const timer = setTimeout(() => {
             const ink = stateRef.current.content.strokes;
-            recognizeDrawing(ink, recognizedRef.current).then((result) => {
+            recognizeDrawing(ink, recognizedRef.current, reading.current.reread).then((result) => {
                 if (!cancelled && result && result.sig === inkSignature(stateRef.current.content.strokes)) {
                     recognizedRef.current = result;
                 }
@@ -368,7 +383,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             cancelled = true;
             clearTimeout(timer);
         };
-    }, [open, strokes]);
+    }, [open, strokes, languagePicks]);
     // The canvas's handle is gone by the time the editor's unmount effect parks
     // the session (refs detach first); its last one still reads the scroll.
     const lastCanvas = useRef<DrawingCanvasHandle | null>(null);
@@ -1026,9 +1041,10 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         // Writing added in the last moment is read before saving (briefly; a
         // missing model or a slow read never holds the save up for long).
         const ink = stateRef.current.content.strokes;
-        if (recognitionAvailable() && recognizedRef.current?.sig !== inkSignature(ink)) {
+        const { reread } = reading.current;
+        if (recognitionAvailable() && !isCurrentReading(recognizedRef.current, inkSignature(ink), reread ? handwritingTag() : undefined)) {
             const result = await Promise.race([
-                recognizeDrawing(ink, recognizedRef.current),
+                recognizeDrawing(ink, recognizedRef.current, reread),
                 new Promise<null>((resolve) => setTimeout(() => resolve(null), SAVE_RECOGNIZE_WAIT_MS)),
             ]);
             if (result) {
@@ -1591,7 +1607,12 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     const popoverContent = popover === 'tool' && activeTool !== 'eraser'
         ? <ColorPanel color={current.color} recent={recent} onChange={setColor} display={shown} />
         : popover === 'paper'
-            ? <PaperPicker paper={paper} onChange={setPaper} />
+            ? (
+                <>
+                    <PaperPicker paper={paper} onChange={setPaper} />
+                    {recognitionAvailable() && <HandwritingLanguageRow onPick={pickHandwritingLanguage} />}
+                </>
+            )
             : null;
 
     const popoverView = popoverContent && (

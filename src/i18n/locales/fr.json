@@ -1641,6 +1641,13 @@
     "recognizeUnavailableTitle": "Écriture illisible",
     "recognizeUnavailable": "Le modèle d’écriture manuscrite pour votre langue n’a pas pu être téléchargé. Vérifiez la connexion et réessayez.",
     "recognizeNothing": "Aucun texte trouvé dans la sélection",
+    "handwriting": {
+      "language": "Langue de l’écriture",
+      "sameAsApp": "Comme l’application",
+      "downloading": "Téléchargement : {{language}} (environ 20 Mo)…",
+      "offline": "Pas de connexion : {{language}} n’a pas pu être téléchargé. La langue précédente reste utilisée.",
+      "failed": "Échec du téléchargement : {{language}}. Réessayez plus tard. La langue précédente reste utilisée."
+    },
     "colorAndSize": "Couleur et épaisseur",
     "size": "Épaisseur",
     "fingerDrawing": "Dessiner au doigt",
