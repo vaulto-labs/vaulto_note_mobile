@@ -248,6 +248,13 @@ const describeKnownFailure = (error: unknown): string | null => {
     if (/OutOfMemoryError|Failed to allocate a \d+ byte allocation/.test(message)) {
         return translate('errors.outOfMemory', 'There isn’t enough memory on this phone to process this audio file. Try a shorter file.');
     }
+    // A note that did not reach the phone's database (utils/localSaveError).
+    if (message === 'local_storage_full') {
+        return translate('errors.storageFull', 'Not saved: there is no free space left on this phone. Free up some space and try again.');
+    }
+    if (message === 'local_save_failed') {
+        return translate('errors.localSaveFailed', 'Not saved: this phone could not store the change. Try again in a moment.');
+    }
     if (name === 'ServerUnreachableError' || message === 'server_unreachable') {
         return translate('errors.unreachable', 'Could not reach the server. Try again in a moment.');
     }

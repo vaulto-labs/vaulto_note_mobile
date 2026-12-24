@@ -853,6 +853,7 @@
     "saveFailed": {
       "title": "Nicht gespeichert",
       "message": "Deine letzten Änderungen konnten nicht gespeichert werden. Sie sind noch hier: versuche es erneut oder bleib und kopiere den Text.",
+      "kept": "Dein Text ist noch hier.",
       "retry": "Erneut versuchen",
       "leave": "Ohne Speichern verlassen"
     },
@@ -1355,6 +1356,8 @@
     "sessionExpired": "Deine Sitzung ist abgelaufen. Melde dich erneut an, um weiterzumachen.",
     "tooLong": "Das ist zu lang für eine Anfrage. Versuche einen kürzeren Teil.",
     "audioTooLarge": "Diese Audiodatei ist zu groß, um sie in Vaulto auf diesem Telefon zu speichern. Versuche eine kürzere Datei oder teile sie in mehrere Teile auf.",
+    "storageFull": "Nicht gespeichert: Auf diesem Telefon ist kein Speicherplatz mehr frei. Gib Speicherplatz frei und versuche es erneut.",
+    "localSaveFailed": "Nicht gespeichert: Dieses Telefon konnte die Änderung nicht speichern. Versuche es gleich noch einmal.",
     "outOfMemory": "Auf diesem Telefon reicht der Speicher nicht, um diese Audiodatei zu verarbeiten. Versuche eine kürzere Datei.",
     "tooManyRequests": "Gerade zu viele Anfragen. Versuche es in einer Minute erneut.",
     "requestFailed": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",

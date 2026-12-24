@@ -854,6 +854,7 @@
     "saveFailed": {
       "title": "Non enregistré",
       "message": "Vos dernières modifications n'ont pas pu être enregistrées. Elles sont toujours là : réessayez, ou restez et copiez le texte.",
+      "kept": "Votre texte est toujours là.",
       "retry": "Réessayer",
       "leave": "Quitter sans enregistrer"
     },
@@ -1358,6 +1359,8 @@
     "sessionExpired": "Votre session a expiré. Reconnectez-vous pour continuer.",
     "tooLong": "C’est trop long pour un seul envoi. Essayez avec une partie plus courte.",
     "audioTooLarge": "Ce fichier audio est trop volumineux pour être conservé dans Vaulto sur ce téléphone. Essayez un fichier plus court ou découpez-le en plusieurs parties.",
+    "storageFull": "Non enregistré : il n’y a plus d’espace libre sur ce téléphone. Libérez de l’espace et réessayez.",
+    "localSaveFailed": "Non enregistré : ce téléphone n’a pas pu enregistrer la modification. Réessayez dans un instant.",
     "outOfMemory": "Ce téléphone n’a pas assez de mémoire pour traiter ce fichier audio. Essayez un fichier plus court.",
     "tooManyRequests": "Trop de demandes en ce moment. Réessayez dans une minute.",
     "requestFailed": "Un problème est survenu. Veuillez réessayer.",

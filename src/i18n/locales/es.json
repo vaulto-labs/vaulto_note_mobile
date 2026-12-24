@@ -854,6 +854,7 @@
     "saveFailed": {
       "title": "No guardado",
       "message": "No se pudieron guardar tus últimos cambios. Siguen aquí: inténtalo de nuevo o quédate y copia el texto.",
+      "kept": "Tu texto sigue aquí.",
       "retry": "Reintentar",
       "leave": "Salir sin guardar"
     },
@@ -1358,6 +1359,8 @@
     "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.",
     "tooLong": "Es demasiado largo para enviarlo de una vez. Prueba con una parte más corta.",
     "audioTooLarge": "Este archivo de audio es demasiado grande para guardarlo en Vaulto en este teléfono. Prueba con un archivo más corto o divídelo en partes.",
+    "storageFull": "No guardado: no queda espacio libre en este teléfono. Libera espacio e inténtalo de nuevo.",
+    "localSaveFailed": "No guardado: este teléfono no pudo guardar el cambio. Inténtalo de nuevo en un momento.",
     "outOfMemory": "Este teléfono no tiene memoria suficiente para procesar este archivo de audio. Prueba con un archivo más corto.",
     "tooManyRequests": "Demasiadas solicitudes ahora mismo. Inténtalo de nuevo en un minuto.",
     "requestFailed": "Algo salió mal. Inténtalo de nuevo.",

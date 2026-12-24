@@ -853,6 +853,7 @@
     "saveFailed": {
       "title": "Not saved",
       "message": "Your latest changes could not be saved. They are still here: try again, or stay and copy the text.",
+      "kept": "Your text is still here.",
       "retry": "Try again",
       "leave": "Leave without saving"
     },
@@ -1360,6 +1361,8 @@
     "sessionExpired": "Your session has expired. Sign in again to continue.",
     "tooLong": "This is too long to send at once. Try a shorter part.",
     "audioTooLarge": "This audio file is too large for Vaulto to keep on this phone. Try a shorter file or split it into parts.",
+    "storageFull": "Not saved: there is no free space left on this phone. Free up some space and try again.",
+    "localSaveFailed": "Not saved: this phone could not store the change. Try again in a moment.",
     "outOfMemory": "There isn’t enough memory on this phone to process this audio file. Try a shorter file.",
     "tooManyRequests": "Too many requests right now. Try again in a minute.",
     "requestFailed": "Something went wrong. Please try again.",
