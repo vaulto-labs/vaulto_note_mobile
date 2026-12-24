@@ -1,7 +1,7 @@
 /**
  * Pure conversions for export/import (no app imports, so tests can load it).
  */
-import { splitFrontMatter } from './markdownVault';
+import { cutFileText, splitFrontMatter } from './markdownVault';
 
 export interface ImportedNote {
     title: string;
@@ -12,11 +12,10 @@ const MAX_TITLE = 100;
 
 /** A file name that works on every OS, unique within `used`. */
 export const safeFileName = (title: string, used: Set<string>, fallback = 'note'): string => {
-    const base = (title || '')
+    const base = cutFileText((title || '')
         .replace(/[\\/:*?"<>|#\u0000-\u001f]+/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 60)
+        .trim(), 60)
         .replace(/[. ]+$/, '') || fallback;
     let name = `${base}.md`;
     let counter = 2;
@@ -302,13 +301,10 @@ export const localDateStamp = (iso?: string | null): string => {
  * break file systems or share targets are dropped; letters of any script stay.
  */
 export const audioFileBaseName = (title: string, createdAt?: string | null, fallback = 'Vaulto recording'): string => {
-    const cleanTitle = (title || '')
+    const cleanTitle = cutFileText((title || '')
         .replace(/[\\/:*?"<>|#%&{}$!'`@=+\u0000-\u001f\u007f]+/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 60)
-        // Half an emoji at the cut: encodeURIComponent throws on it.
-        .replace(/[\uD800-\uDBFF]$/, '')
+        .trim(), 60)
         .replace(/[. ]+$/, '')
         .replace(/^[. ]+/, '');
     const stamp = localDateStamp(createdAt);
@@ -355,6 +351,36 @@ export const pickNoteAudioFiles = (sources: NoteAudioSources): string[] => {
     recordings.forEach((recording) => add(recording.file_path));
     (sources.embeddedPaths || []).forEach(add);
     return picked;
+};
+
+/**
+ * How many recordings of a note have no file on this device (not downloaded
+ * yet, only on another device, or lost), so an export with recordings names
+ * them instead of leaving them out unsaid. `paths`: pickNoteAudioFiles;
+ * `present`: those of them whose file is here. A note marked with audio that
+ * has no path counts as one. A card in the text may still name the file the
+ * note's own audio had before it was downloaded again: with that audio here,
+ * one card of a missing file is taken for it unless another card names it.
+ */
+export const missingRecordingCount = (note: {
+    hasAudio?: boolean;
+    /** The note's audio is on the server. */
+    remote?: boolean;
+    mainPath?: string | null;
+    embeddedPaths?: Array<string | null | undefined>;
+    paths: string[];
+    present: string[];
+}): number => {
+    const here = new Set(note.present.map(normalizeAudioFilePath));
+    const missing = note.paths.filter((path) => !here.has(normalizeAudioFilePath(path)));
+    const main = normalizeAudioFilePath(note.mainPath);
+    if (!main) {
+        const unnamed = !!note.hasAudio && (!!note.remote || note.paths.length === 0);
+        return unnamed ? Math.max(1, missing.length) : missing.length;
+    }
+    const cards = new Set((note.embeddedPaths || []).map(normalizeAudioFilePath));
+    const staleCard = here.has(main) && !cards.has(main) && missing.some((path) => cards.has(normalizeAudioFilePath(path)));
+    return missing.length - (staleCard ? 1 : 0);
 };
 
 /**
@@ -503,7 +529,7 @@ export const shareAudioProblem = (error: unknown): ShareAudioProblem => {
     return 'failed';
 };
 
-export type RecordingSkipReason = 'tooLarge' | 'unreadable';
+export type RecordingSkipReason = 'tooLarge' | 'unreadable' | 'notOnDevice';
 
 /** A recording that could not be added to an export. */
 export interface SkippedRecording {
@@ -523,6 +549,8 @@ export const recordingSkipReason = (error: unknown): RecordingSkipReason => {
 export interface SkippedRecordingsNotice {
     /** Recordings left out in all. */
     count: number;
+    /** Those of them with no file on this device. */
+    notOnDevice: number;
     /** One line per note and reason, the first `maxListed` of them. */
     listed: Array<{ note: string; reason: RecordingSkipReason; count: number; bytes: number }>;
     /** Lines not listed. */
@@ -546,7 +574,7 @@ export const skippedRecordingsNotice = (skipped: SkippedRecording[] | undefined,
             lines.push(added);
         }
     }
-    return { count: skipped.length, listed: lines.slice(0, maxListed), more: Math.max(0, lines.length - maxListed) };
+    return { count: skipped.length, notOnDevice: skipped.filter((item) => item.reason === 'notOnDevice').length, listed: lines.slice(0, maxListed), more: Math.max(0, lines.length - maxListed) };
 };
 
 type Translate = (key: string, fallback: string, values?: Record<string, unknown>) => string;
@@ -565,12 +593,17 @@ export const formatSkippedRecordings = (notice: SkippedRecordingsNotice, t: Tran
             ? (line.bytes > 0
                 ? t('data.exportAudioSkippedTooLargeSize', 'too large to export on this device ({{size}})', { size: formatApproxSize(line.bytes) })
                 : t('data.exportAudioSkippedTooLarge', 'too large to export on this device'))
-            : t('data.exportAudioSkippedUnreadable', 'could not be read');
+            : line.reason === 'notOnDevice'
+                ? t('data.exportAudioSkippedNotOnDevice', 'no file on this device (not downloaded yet, or lost)')
+                : t('data.exportAudioSkippedUnreadable', 'could not be read');
         return `• ${what}: ${why}`;
     });
     if (notice.more > 0) lines.push(t('data.exportAudioSkippedMore', '…and more: {{count}}', { count: notice.more }));
     return [
-        t('data.exportAudioSkippedCount', 'Recordings not included in the export: {{count}}. They stay in Vaulto on this device.', { count: notice.count }),
+        // "They stay on this device" is not said of recordings that are not on it.
+        notice.notOnDevice > 0
+            ? t('data.exportAudioSkippedTotal', 'Recordings not included in the export: {{count}}.', { count: notice.count })
+            : t('data.exportAudioSkippedCount', 'Recordings not included in the export: {{count}}. They stay in Vaulto on this device.', { count: notice.count }),
         ...lines,
     ].join('\n');
 };
@@ -619,9 +652,15 @@ export interface ImportProblems {
     tooLargeEntries: number;
     /** Archives with more text than the limits: the rest was not read. */
     truncatedArchives: string[];
+    /** Files that are damaged or no ZIP at all. */
+    unreadableFiles: string[];
+    /** Notes and files left out one by one: damaged inside an archive, over the count limit, not saved. */
+    notImported: number;
 }
 
-export const emptyImportProblems = (): ImportProblems => ({ tooLargeArchives: [], tooLargeEntries: 0, truncatedArchives: [] });
+export const emptyImportProblems = (): ImportProblems => ({
+    tooLargeArchives: [], tooLargeEntries: 0, truncatedArchives: [], unreadableFiles: [], notImported: 0,
+});
 
 /** The problems in words, one line each, through `t`; empty when none. */
 export const formatImportProblems = (problems: ImportProblems, t: Translate): string[] => [
@@ -630,4 +669,8 @@ export const formatImportProblems = (problems: ImportProblems, t: Translate): st
         ? [t('data.importEntriesTooLarge', 'Files too large to import were skipped: {{count}}.', { count: problems.tooLargeEntries })]
         : []),
     ...problems.truncatedArchives.map((name) => t('data.importZipTruncated', 'Only part of “{{name}}” was imported: it holds more notes than can be imported at once.', { name })),
+    ...problems.unreadableFiles.map((name) => t('data.importUnreadable', '“{{name}}” could not be read.', { name })),
+    ...(problems.notImported > 0
+        ? [t('data.importNotImported', 'Notes or files not imported: {{count}}.', { count: problems.notImported })]
+        : []),
 ];

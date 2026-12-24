@@ -1484,7 +1484,11 @@
     "exportNoSpace": "Not enough free space on this phone for the export. Free up some space, or export without recordings.",
     "importZipTooLarge": "“{{name}}” is too large to import on this device.",
     "importEntriesTooLarge": "Files too large to import were skipped: {{count}}.",
-    "importZipTruncated": "Only part of “{{name}}” was imported: it holds more notes than can be imported at once."
+    "importZipTruncated": "Only part of “{{name}}” was imported: it holds more notes than can be imported at once.",
+    "exportAudioSkippedNotOnDevice": "no file on this device (not downloaded yet, or lost)",
+    "exportAudioSkippedTotal": "Recordings not included in the export: {{count}}.",
+    "importUnreadable": "“{{name}}” could not be read.",
+    "importNotImported": "Notes or files not imported: {{count}}."
   },
   "notify": {
     "remindersChannel": "Task reminders",

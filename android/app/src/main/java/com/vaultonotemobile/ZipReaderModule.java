@@ -18,7 +18,7 @@ import java.util.concurrent.Executors;
  * The text files of an imported ZIP read natively (ZipReader), off the JS and
  * UI threads, with the archive read in place: readTextEntries(uri,
  * {suffixes, maxEntries, maxEntryBytes, maxTotalBytes}) resolves with
- * {entries: [{name, text}], tooLarge, truncated}. Without this module (iOS,
+ * {entries: [{name, text}], tooLarge, unreadable, truncated}. Without this module (iOS,
  * old dev builds) the JS side reads small archives with JSZip.
  *
  * Errors: FAILED (not a ZIP, I/O, out of memory).
@@ -73,6 +73,7 @@ public class ZipReaderModule extends ReactContextBaseJavaModule {
                 WritableMap map = Arguments.createMap();
                 map.putArray("entries", entries);
                 map.putInt("tooLarge", result.tooLarge);
+                map.putInt("unreadable", result.unreadable);
                 map.putBoolean("truncated", result.truncated);
                 promise.resolve(map);
             } catch (OutOfMemoryError error) {

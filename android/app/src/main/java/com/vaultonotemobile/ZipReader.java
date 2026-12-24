@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
@@ -25,6 +26,8 @@ import java.util.zip.ZipFile;
  * (bigger ones are counted in tooLarge, so a crafted entry cannot fill memory
  * whatever its header claims) and up to maxTotalBytes and maxEntries in all
  * (then `truncated`). macOS resource forks (__MACOSX/, "._name") are no notes.
+ * A damaged entry (bad data or CRC) is counted in `unreadable` and the rest still
+ * read; what refused entries unpack to is bounded too (a ZIP bomb ends in `truncated`).
  * Text is decoded as UTF-8, as JSZip's async('string') did.
  *
  * No Android imports: tested on a desktop JVM (tests/zipReader.test.cjs).
@@ -48,6 +51,8 @@ public final class ZipReader {
         public final List<TextEntry> entries = new ArrayList<>();
         /** Matching entries over maxEntryBytes, left out. */
         public int tooLarge;
+        /** Matching entries whose data is damaged, left out. */
+        public int unreadable;
         /** The limits on count or total size were reached: entries after that were not read. */
         public boolean truncated;
     }
@@ -81,6 +86,7 @@ public final class ZipReader {
     private static Result readTexts(ZipFile zip, String[] suffixes, int maxEntries, long maxEntryBytes, long maxTotalBytes) throws IOException {
         Result result = new Result();
         long total = 0;
+        long[] unpacked = {0};
         byte[] buffer = new byte[BUFFER];
         try {
             Enumeration<? extends ZipEntry> all = zip.entries();
@@ -95,7 +101,17 @@ public final class ZipReader {
                     result.tooLarge += 1;
                     continue;
                 }
-                byte[] data = readCapped(zip, entry, maxEntryBytes, buffer);
+                if (unpacked[0] > maxTotalBytes * 4) {
+                    result.truncated = true;
+                    break;
+                }
+                byte[] data;
+                try {
+                    data = readCapped(zip, entry, maxEntryBytes, buffer, unpacked);
+                } catch (IOException damaged) {
+                    result.unreadable += 1;
+                    continue;
+                }
                 if (data == null) {
                     result.tooLarge += 1;
                     continue;
@@ -113,18 +129,23 @@ public final class ZipReader {
         return result;
     }
 
-    /** The entry's bytes, or null past `cap` (whatever size its header gave). */
-    private static byte[] readCapped(ZipFile zip, ZipEntry entry, long cap, byte[] buffer) throws IOException {
+    /** The entry's bytes, or null past `cap` (whatever size its header gave); `unpacked` counts all that was read. */
+    private static byte[] readCapped(ZipFile zip, ZipEntry entry, long cap, byte[] buffer, long[] unpacked) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.max(0, Math.min(entry.getSize(), Math.min(cap, BUFFER))));
         long read = 0;
+        CRC32 crc = new CRC32();
         try (InputStream in = zip.getInputStream(entry)) {
             int n;
             while ((n = in.read(buffer)) > 0) {
                 read += n;
+                unpacked[0] += n;
                 if (read > cap) return null;
                 out.write(buffer, 0, n);
+                crc.update(buffer, 0, n);
             }
         }
+        // ZipFile does not check it itself.
+        if (entry.getCrc() >= 0 && entry.getCrc() != crc.getValue()) throw new ZipException("Bad CRC: " + entry.getName());
         return out.toByteArray();
     }
 }

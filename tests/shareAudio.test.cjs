@@ -141,10 +141,27 @@ test('the copy outlives the chooser and later shares; it goes an hour later', as
     assert.equal(first.name, second.name);
     assert.notEqual(first.file, second.file);
     assert.ok(fs.existsSync(first.file) && fs.existsSync(second.file));
+    assert.ok(env.timers.length === 1 && env.timers[0].ms > HOUR, 'one timer for the earliest copy');
     assert.equal(await env.files.sweepSharedAudio(Date.now() + HOUR - 5000), 0);
-    assert.ok(env.timers.length === 2 && env.timers.every(({ ms }) => ms > HOUR));
     assert.equal(await env.files.sweepSharedAudio(Date.now() + HOUR + 1), 2);
     assert.deepEqual(env.inShareDir(), []);
+});
+
+test('killed after a share: the next start sets the timer again for a copy not yet an hour old', async (t) => {
+    const env = app(t);
+    const dir = path.join(env.cache, 'audio-share');
+    // Left by the killed process 50 minutes ago; no timer of ours knows about it.
+    fs.mkdirSync(path.join(dir, `${Date.now() - 50 * 60_000}-1`), { recursive: true });
+    assert.equal(await env.files.sweepSharedAudio(), 0);
+    assert.equal(env.timers.length, 1);
+    assert.ok(env.timers[0].ms > 9 * 60_000 && env.timers[0].ms <= 10 * 60_000 + 1000, String(env.timers[0].ms));
+    const realNow = Date.now;
+    Date.now = () => realNow() + env.timers[0].ms;
+    t.after(() => { Date.now = realNow; });
+    env.timers[0].run();
+    await settle();
+    assert.deepEqual(env.inShareDir(), []);
+    assert.equal(env.timers.length, 1, 'nothing left: no more timers');
 });
 
 test('the sweep takes old files of earlier versions and folders dated in the future', async (t) => {

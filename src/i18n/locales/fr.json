@@ -1470,7 +1470,11 @@
     "exportNoSpace": "Pas assez d’espace libre sur ce téléphone pour l’export. Libérez de l’espace ou exportez sans les enregistrements.",
     "importZipTooLarge": "« {{name}} » est trop volumineux pour être importé sur cet appareil.",
     "importEntriesTooLarge": "Fichiers trop volumineux ignorés : {{count}}.",
-    "importZipTruncated": "Seule une partie de « {{name}} » a été importée : il contient plus de notes que ce qui peut être importé en une fois."
+    "importZipTruncated": "Seule une partie de « {{name}} » a été importée : il contient plus de notes que ce qui peut être importé en une fois.",
+    "exportAudioSkippedNotOnDevice": "aucun fichier sur cet appareil (pas encore téléchargé ou perdu)",
+    "exportAudioSkippedTotal": "Enregistrements non inclus dans l’export : {{count}}.",
+    "importUnreadable": "Impossible de lire « {{name}} ».",
+    "importNotImported": "Notes ou fichiers non importés : {{count}}."
   },
   "notify": {
     "remindersChannel": "Rappels de tâches",

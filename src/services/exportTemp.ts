@@ -1,15 +1,13 @@
 import * as FileSystem from 'expo-file-system/legacy';
 
 /**
- * Where a notes export keeps its plaintext while it runs: recordings only the
- * JS code could decrypt (an old format; the native writer decrypts the others
- * straight into the ZIP) in export-tmp/, and the ZIP, while it is written
- * (.part) and once handed to the share sheet, in export-share/. Both are in the app's private cache, never in public
- * storage. export-tmp/ is cleared when the export ends, and on the next start
- * whatever an export killed half-way left there (AudioService.sweepStaleRawAudio).
+ * Where a notes export and "Send recording…" keep plaintext while they work:
+ * recordings decrypted to a file and the ZIP being written, in export-tmp/ of
+ * the app's private cache. A finished file is moved out to its own folder
+ * (audioShareFiles). Cleared when the last of them ends, and on the next start
+ * of whatever was killed half-way (AudioService.sweepStaleRawAudio).
  */
 export const exportTempDir = (): string | null => (FileSystem.cacheDirectory ? `${FileSystem.cacheDirectory}export-tmp/` : null);
-export const exportShareDir = (): string | null => (FileSystem.cacheDirectory ? `${FileSystem.cacheDirectory}export-share/` : null);
 
 let running = 0;
 
@@ -34,5 +32,3 @@ export const clearExportTemp = async (): Promise<void> => {
     if (!dir || running > 0) return;
     await FileSystem.deleteAsync(dir, { idempotent: true }).catch(() => undefined);
 };
-
-export const isExportRunning = (): boolean => running > 0;

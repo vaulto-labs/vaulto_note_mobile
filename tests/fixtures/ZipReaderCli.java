@@ -10,7 +10,7 @@ import java.util.Base64;
  * Test driver for ZipReader (tests/zipReader.test.cjs): one archive per line of
  * stdin, "zip<TAB>maxEntries<TAB>maxEntryBytes<TAB>maxTotalBytes", read for the
  * import's suffixes. One JSON line each: {"entries":[[name, text]...] (both
- * base64 of UTF-8), "tooLarge":n, "truncated":bool} or {"error":"io"}.
+ * base64 of UTF-8), "tooLarge":n, "unreadable":n, "truncated":bool} or {"error":"io"}.
  */
 public final class ZipReaderCli {
     private static final String[] SUFFIXES = {".json", ".md", ".markdown", ".txt"};
@@ -36,7 +36,7 @@ public final class ZipReaderCli {
                 if (i > 0) out.append(',');
                 out.append("[\"").append(b64(entry.name)).append("\",\"").append(b64(entry.text)).append("\"]");
             }
-            out.append("],\"tooLarge\":").append(result.tooLarge).append(",\"truncated\":").append(result.truncated).append('}');
+            out.append("],\"tooLarge\":").append(result.tooLarge).append(",\"unreadable\":").append(result.unreadable).append(",\"truncated\":").append(result.truncated).append('}');
             System.out.println(out);
         } catch (Exception e) {
             System.out.println("{\"error\":\"io\"}");

@@ -93,6 +93,9 @@ public class ZipWriterModule extends ReactContextBaseJavaModule {
         try {
             // Read on the calling thread: the bridge array is not ours after this call.
             list = entries(array);
+        } catch (OutOfMemoryError error) {
+            promise.reject("FAILED", "Out of memory", error);
+            return;
         } catch (Exception error) {
             promise.reject("BAD_ENTRY", error.getMessage(), error);
             return;

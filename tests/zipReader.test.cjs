@@ -144,6 +144,45 @@ test('names not in UTF-8 are read anyway; a file that is not a ZIP fails', { ski
     assert.equal(broken.error, 'io');
 });
 
+test('a damaged entry is counted and the other notes still come; its text is never taken', { skip: !javac && 'no JDK' }, async () => {
+    setup();
+    const build = async (compression) => {
+        const zip = new JSZip();
+        zip.file('a.md', 'first note');
+        zip.file('bad.md', 'damaged note '.repeat(50));
+        zip.file('b.md', 'last note');
+        const buffer = Buffer.from(await zip.generateAsync({ type: 'nodebuffer', compression }));
+        // The data of bad.md starts after its local header.
+        const at = buffer.indexOf('bad.md') + 6;
+        for (let i = 4; i < 12; i++) buffer[at + i] ^= 0xff;
+        const file = path.join(tmp, `damaged-${compression}.zip`);
+        fs.writeFileSync(file, buffer);
+        return file;
+    };
+    const files = [await build('DEFLATE'), await build('STORE')];
+    for (const result of runAll(files.map((file) => [file, 100, MB, 32 * MB]))) {
+        assert.deepEqual(result.entries, [['a.md', 'first note'], ['b.md', 'last note']]);
+        assert.equal(result.unreadable, 1);
+        assert.equal(result.truncated, false);
+    }
+});
+
+test('a bomb of many entries that lie about their size is given up, not unpacked to the end', { skip: !javac && 'no JDK' }, async () => {
+    setup();
+    const zip = new JSZip();
+    for (let i = 0; i < 12; i++) zip.file(`${i}.md`, 'z'.repeat(2 * MB));
+    const buffer = Buffer.from(await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+    for (let i = 0; i + 46 <= buffer.length; i++) {
+        if (buffer.readUInt32LE(i) === 0x02014b50) buffer.writeUInt32LE(10, i + 24);
+    }
+    const file = path.join(tmp, 'bomb.zip');
+    fs.writeFileSync(file, buffer);
+    const [result] = runAll([[file, 100, MB, MB]]);
+    assert.equal(result.entries.length, 0);
+    assert.equal(result.truncated, true);
+    assert.ok(result.tooLarge < 6, String(result.tooLarge));
+});
+
 test.after(() => {
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 });

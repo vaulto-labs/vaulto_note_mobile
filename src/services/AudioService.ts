@@ -20,7 +20,7 @@ import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/reco
 import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
 import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordingMode, noteRecordingPart } from './recordingJournal';
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
-import { clearExportTemp, exportShareDir, isExportRunning } from './exportTemp';
+import { clearExportTemp } from './exportTemp';
 import { sweepSharedAudio } from './audioShareFiles';
 
 export const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000; // 5 minutes in milliseconds
@@ -887,22 +887,15 @@ class AudioServiceClass {
         const cache = FileSystem.cacheDirectory;
         await sweep(`${cache}Audio/`, isRecorderOutputName, true);
         await sweep(`${cache}shared/`, () => true);
-        // Decrypted copies handed to the share sheet (notesTransfer.shareNoteAudio).
+        // Decrypted recordings and export ZIPs handed to the share sheet.
         removed += await sweepSharedAudio(now);
-        // A notes export killed half-way: its decrypted recordings go at once,
-        // the ZIPs it handed to the share sheet once the receiving app has long read them.
-        if (!isExportRunning()) {
-            await clearExportTemp();
-            const shareDir = exportShareDir();
-            if (shareDir) {
-                // A ZIP the writer never finished (.part) has no reader: it goes at once.
-                await sweep(shareDir, (name) => name.endsWith('.part'), false, 0);
-                await sweep(shareDir, () => true, false, Math.min(maxAgeMs, 60 * 60 * 1000));
-            }
-        }
+        // A notes export or a share killed half-way: what it decrypted goes at once.
+        await clearExportTemp();
         // Export ZIPs of earlier versions sat in the cache root and stayed if the app was killed before their timer.
         await sweep(cache, (name) => /^Vaulto(-|%20| )notes.*\.zip$/i.test(name), false, Math.min(maxAgeMs, 60 * 60 * 1000));
         await sweep(cache, (name) => /^(meeting_|diag_|preview_|embed_).*\.(m4a|wav|mp3|aac|ogg|flac|webm|amr)$/i.test(name));
+        // Copies of imported files (a Vaulto export holds plain notes and recordings); earlier versions never deleted them.
+        await sweep(`${cache}DocumentPicker/`, () => true);
         return removed;
     }
 

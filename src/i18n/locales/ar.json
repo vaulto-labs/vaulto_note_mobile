@@ -1490,7 +1490,11 @@
     "exportNoSpace": "لا توجد مساحة خالية كافية على هذا الهاتف للتصدير. حرّر بعض المساحة أو صدّر بدون التسجيلات.",
     "importZipTooLarge": "«{{name}}» كبير جدًا لاستيراده على هذا الجهاز.",
     "importEntriesTooLarge": "تم تخطي ملفات كبيرة جدًا: {{count}}.",
-    "importZipTruncated": "تم استيراد جزء فقط من «{{name}}»: يحتوي على ملاحظات أكثر مما يمكن استيراده دفعة واحدة."
+    "importZipTruncated": "تم استيراد جزء فقط من «{{name}}»: يحتوي على ملاحظات أكثر مما يمكن استيراده دفعة واحدة.",
+    "exportAudioSkippedNotOnDevice": "لا يوجد ملف على هذا الجهاز (لم يُنزَّل بعد أو فُقد)",
+    "exportAudioSkippedTotal": "تسجيلات غير مضمّنة في التصدير: {{count}}.",
+    "importUnreadable": "تعذّرت قراءة «{{name}}».",
+    "importNotImported": "ملاحظات أو ملفات لم تُستورد: {{count}}."
   },
   "notify": {
     "remindersChannel": "تذكيرات المهام",

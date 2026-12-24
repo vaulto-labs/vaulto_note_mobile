@@ -255,10 +255,12 @@ test('import of a ZIP reads only note text: no recordings, pictures, HTML or mac
 test('import problems in words', () => {
     const t = (key, fallback, values = {}) => fallback.replace(/\{\{(\w+)\}\}/g, (_m, name) => String(values[name]));
     assert.deepStrictEqual(f.formatImportProblems(f.emptyImportProblems(), t), []);
-    assert.deepStrictEqual(f.formatImportProblems({ tooLargeArchives: ['Big.zip'], tooLargeEntries: 2, truncatedArchives: ['Takeout.zip'] }, t), [
+    assert.deepStrictEqual(f.formatImportProblems({ tooLargeArchives: ['Big.zip'], tooLargeEntries: 2, truncatedArchives: ['Takeout.zip'], unreadableFiles: ['Bad.zip'], notImported: 3 }, t), [
         '“Big.zip” is too large to import on this device.',
         'Files too large to import were skipped: 2.',
         'Only part of “Takeout.zip” was imported: it holds more notes than can be imported at once.',
+        '“Bad.zip” could not be read.',
+        'Notes or files not imported: 3.',
     ]);
 });
 
@@ -281,6 +283,7 @@ test('skipped recordings: none -> no notice; grouped per note and reason; long l
     ]);
     assert.deepStrictEqual(notice, {
         count: 4,
+        notOnDevice: 0,
         listed: [
             { note: 'Lecture', reason: 'tooLarge', count: 2, bytes: 340 * mb },
             { note: 'Call', reason: 'unreadable', count: 1, bytes: 0 },
@@ -329,6 +332,10 @@ test('every locale has the skipped-recordings notice with its placeholders', () 
         importZipTooLarge: ['name'],
         importEntriesTooLarge: ['count'],
         importZipTruncated: ['name'],
+        exportAudioSkippedNotOnDevice: [],
+        exportAudioSkippedTotal: ['count'],
+        importUnreadable: ['name'],
+        importNotImported: ['count'],
     };
     const locales = fs.readdirSync(dir).filter((name) => name.endsWith('.json'));
     assert.strictEqual(locales.length, 10);
@@ -372,4 +379,42 @@ test('why a recording could not be sent', () => {
         [null, 'failed'],
     ];
     for (const [error, expected] of cases) assert.strictEqual(f.shareAudioProblem(error), expected, String(error?.message));
+});
+
+test('a title cut in the middle of an emoji leaves a name a link can be made of', () => {
+    const title = `${'x'.repeat(59)}🎙️ call`;
+    const name = f.safeFileName(title, new Set());
+    assert.strictEqual(name, `${'x'.repeat(59)}.md`);
+    assert.doesNotThrow(() => encodeURIComponent(f.audioFileBaseName(title)));
+    const entry = `recordings/${name.replace(/\.md$/, '')}.m4a`;
+    assert.strictEqual(f.rewriteExportAudioLinks('![audio](/a.m4a)', [{ path: '/a.m4a', entry }]), `![audio](${entry})`);
+    // Whole emoji stay.
+    assert.strictEqual(f.safeFileName('🎙️ call', new Set()), '🎙️ call.md');
+});
+
+test('recordings with no file on this device are counted', () => {
+    const count = (note) => f.missingRecordingCount({ paths: [], present: [], ...note });
+    assert.strictEqual(count({}), 0);
+    // Not downloaded yet: marked, on the server, no path.
+    assert.strictEqual(count({ hasAudio: true, remote: true }), 1);
+    assert.strictEqual(count({ hasAudio: true }), 1);
+    // Its card names the file of another phone: still one recording.
+    assert.strictEqual(count({ hasAudio: true, remote: true, paths: ['/other/a.m4a'], embeddedPaths: ['/other/a.m4a'] }), 1);
+    // Everything here, whatever the spelling.
+    assert.strictEqual(count({ hasAudio: true, mainPath: 'file:///d/a.m4a', paths: ['file:///d/a.m4a'], present: ['/d/a.m4a'] }), 0);
+    // The own file was lost; an added recording was lost.
+    assert.strictEqual(count({ hasAudio: true, mainPath: '/d/a.m4a', paths: ['/d/a.m4a'] }), 1);
+    assert.strictEqual(count({ hasAudio: true, mainPath: '/d/a.m4a', paths: ['/d/a.m4a', '/d/b.m4a'], present: ['/d/a.m4a'] }), 1);
+    // Downloaded again under a new name while the card still has the old one: nothing is missing...
+    assert.strictEqual(count({ hasAudio: true, mainPath: '/d/new.m4a', paths: ['/d/new.m4a', '/d/old.m4a'], present: ['/d/new.m4a'], embeddedPaths: ['/d/old.m4a'] }), 0);
+    // ...but a second card's recording is.
+    assert.strictEqual(count({ hasAudio: true, mainPath: '/d/a.m4a', paths: ['/d/a.m4a', '/d/b.m4a'], present: ['/d/a.m4a'], embeddedPaths: ['/d/a.m4a', '/d/b.m4a'] }), 1);
+});
+
+test('the notice does not say that a recording missing here stays on this device', () => {
+    const t = (key, fallback, values = {}) => fallback.replace(/\{\{(\w+)\}\}/g, (_m, name) => String(values[name]));
+    assert.strictEqual(f.formatSkippedRecordings(f.skippedRecordingsNotice([{ note: 'Call', reason: 'notOnDevice' }]), t), [
+        'Recordings not included in the export: 1.',
+        '• “Call”: no file on this device (not downloaded yet, or lost)',
+    ].join('\n'));
 });

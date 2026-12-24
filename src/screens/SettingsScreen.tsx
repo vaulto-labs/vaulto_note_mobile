@@ -447,7 +447,7 @@ export const SettingsScreen = () => {
         const notes = getAllNotes();
         // Recordings are opt-in: they make the ZIP much larger.
         setTransferBusy('export');
-        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, noteIds: [] as string[] }));
+        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, missing: 0, noteIds: [] as string[] }));
         setTransferBusy(null);
         const plan = planNotesExport(notes, audio.noteIds);
         const choice = exportChoice(plan, audio.files);
@@ -533,7 +533,7 @@ export const SettingsScreen = () => {
         const title = t('data.vaultTitle', 'Export for Obsidian');
         const notes = getAllNotes();
         setTransferBusy('vault');
-        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, noteIds: [] as string[] }));
+        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, missing: 0, noteIds: [] as string[] }));
         setTransferBusy(null);
         const plan = planNotesExport(notes, audio.noteIds);
         const choice = exportChoice(plan, audio.files);
@@ -545,7 +545,8 @@ export const SettingsScreen = () => {
         const audioSize = formatApproxSize(audio.bytes);
         const askAudio = (includeVersions: boolean) => {
             if (audio.files === 0) {
-                void runVaultExport(includeVersions, false);
+                // Recordings that are not on this device are named after the export.
+                void runVaultExport(includeVersions, audio.missing > 0);
                 return;
             }
             appAlert(
@@ -580,8 +581,9 @@ export const SettingsScreen = () => {
             const picked = await pickNotesToImport();
             if (!picked) return;
             const found = picked.notes;
-            const problems = formatImportProblems(picked.problems, (key, fallback, values) => t(key, fallback, values) as string);
+            const importProblems = () => formatImportProblems(picked.problems, (key, fallback, values) => t(key, fallback, values) as string);
             if (found.length === 0) {
+                const problems = importProblems();
                 appAlert(t('data.importTitle', 'Import notes'), [
                     ...problems,
                     ...(problems.length === 0 ? [t('data.importNothing', 'No notes found in these files. Supported: .md, .txt, .zip and Google Keep (Takeout).')] : []),
@@ -593,12 +595,13 @@ export const SettingsScreen = () => {
                 try {
                     await createNote({ title: note.title, content: note.content });
                     created += 1;
-                } catch {
-                    // Empty notes are rejected by createNote; skip them.
+                } catch (error) {
+                    // Empty notes are rejected by createNote: nothing is lost with them. Any other failure is told.
+                    if (!(error instanceof Error && error.message === 'Cannot create empty note')) picked.problems.notImported += 1;
                 }
             }
             haptics.success();
-            appAlert(t('data.importTitle', 'Import notes'), [t('data.importDone', 'Imported notes: {{count}}', { count: created }), ...problems].join('\n\n'));
+            appAlert(t('data.importTitle', 'Import notes'), [t('data.importDone', 'Imported notes: {{count}}', { count: created }), ...importProblems()].join('\n\n'));
         } catch (error) {
             appAlert(t('data.importTitle', 'Import notes'), getErrorMessage(error, t('data.importFailed', 'Could not import the notes.')));
         } finally {
