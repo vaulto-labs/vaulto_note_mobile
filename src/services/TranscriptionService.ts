@@ -821,7 +821,16 @@ async function transcribeAudioOnce(
         if (pause !== null && await mayRetryCloudNow()) {
             console.warn('[Transcription] gateway unavailable; one more try in', pause, 'ms', { status: cloud.httpStatus });
             await pauseBeforeCloudRetry(pause);
-            if (await mayRetryCloudNow()) cloud = (await send()).result;
+            if (await mayRetryCloudNow()) {
+                const again = (await send()).result;
+                // "Still running": the first request reached the gateway and is
+                // being worked on there (the connection dropped while it waited,
+                // or the gateway was killed mid-request and its claim waits out its
+                // TTL). Not a refusal: the first failure stays the answer, so the
+                // phone's model or the queue takes over as before, and the queue's
+                // later try gets the stored text under the same key.
+                if (again.success || again.errorCode !== 'idempotency_request_in_progress') cloud = again;
+            }
         }
         if (!cloud.success && isTooLongForCloud(cloud)) return tooLongForCloud();
         // The gateway down for a moment (502/503/504) counts as a lost connection.

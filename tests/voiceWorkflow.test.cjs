@@ -389,6 +389,15 @@ test('a gateway restarting (502/503/504, a dropped connection) gets one quick se
   assert.equal(back.text, 'Cloud transcript');
   assert.equal(dropped.calls.cloud, 2);
   assert.equal(dropped.calls.local, 0);
+  // The second try finds the first still running on the gateway (409 in progress):
+  // the first failure stays the answer, so the model (or the queue) takes over.
+  for (const downloaded of [true, false]) {
+    const busy = transcription({ statuses: [502, 409], code: 'idempotency_request_in_progress', downloaded, appState: 'active' });
+    const answer = await busy.service.transcribeAudio('file:///cache/a.m4a', 'ru', { idempotencyKey: 'rec-1' });
+    assert.equal(busy.calls.cloud, 2);
+    if (downloaded) assert.equal(busy.calls.local, 1);
+    else assert.equal(answer.httpStatus, 502, 'kept as a transport failure for the queue');
+  }
   // The provider check unreachable (nothing sent): tried again too.
   const provider = transcription({ providerUnavailable: true, downloaded: true, appState: 'active', duringPause: (s) => { s.providerUnavailable = false; } });
   assert.equal((await provider.service.transcribeAudio('file:///cache/a.m4a', 'ru')).text, 'Cloud transcript');
