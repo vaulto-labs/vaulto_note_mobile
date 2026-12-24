@@ -77,9 +77,6 @@ function flattenRecordingOptions(options: RecordingOptions): Partial<RecordingOp
  */
 const backgroundRecording = (): boolean => backgroundRecordingPlan({ platform: Platform.OS }).background;
 
-/** Base64 of the 4-byte VAE1 magic (AUDIO_E2EE_MAGIC) that starts an E2EE audio blob. */
-const VAE1_HEAD_BASE64 = 'VkFFMQ==';
-
 class AudioServiceClass {
     private recording: AudioRecorder | null = null;
     private playbackCopySequence = 0;
@@ -751,28 +748,17 @@ class AudioServiceClass {
     /**
      * A downloaded blob (VAE1 for E2EE, else the plain audio) stored as a new
      * encrypted local file. Returns its path and the SHA-256 of the audio's base64.
-     */
-    /**
-     * With requireEncrypted (an e2ee blob the server has no checksum for) only a
-     * VAE1 payload is accepted: its AES-GCM tag is then the integrity check, and a
-     * plaintext substitute is refused instead of passed through (decryptAudioBase64FromSync).
+     * An E2EE blob must be VAE1 (natively NOT_E2EE, in JS AUDIO_NOT_E2EE_ERROR):
+     * its AES-GCM tag proves it is ours, and a plaintext substitute is refused.
      */
     async storeDownloadedAudio(
         downloadUri: string,
         scheme: 'none' | 'e2ee',
-        { requireEncrypted = false }: { requireEncrypted?: boolean } = {},
     ): Promise<{ filePath: string; sha256: string }> {
         if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
         const size = await this.getFileSize(downloadUri);
         const native = size > 0 ? await nativeAudioFiles() : null;
         if (native) {
-            if (requireEncrypted) {
-                // VAE1 magic + nonce + tag at least; the native reader passes anything else through.
-                const head = size >= 32
-                    ? await FileSystem.readAsStringAsync(downloadUri, { encoding: 'base64', position: 0, length: 4 })
-                    : '';
-                if (head !== VAE1_HEAD_BASE64) throw new Error('Audio is not encrypted');
-            }
             let masterHex = '';
             if (scheme === 'e2ee') {
                 const masterKey = getMasterKey();
@@ -793,7 +779,7 @@ class AudioServiceClass {
         }
         checkAudioSize(size, false);
         const payloadBase64 = await FileSystem.readAsStringAsync(downloadUri, { encoding: 'base64' });
-        const plainBase64 = scheme === 'e2ee' ? await decryptAudioBase64FromSync(payloadBase64, { requireEncrypted }) : payloadBase64;
+        const plainBase64 = scheme === 'e2ee' ? await decryptAudioBase64FromSync(payloadBase64) : payloadBase64;
         const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
         return { filePath: await this.writeAudioBase64(plainBase64), sha256 };
     }

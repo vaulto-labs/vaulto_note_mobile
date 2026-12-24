@@ -55,6 +55,7 @@ import {
     getCryptoMode,
     isMasterCiphertext,
     isDeviceCiphertext,
+    AUDIO_NOT_E2EE_ERROR,
 } from '../crypto/encryption';
 import { hasMasterKey, subscribeMasterKey } from '../crypto/e2ee';
 import { storage, hasPendingDecryptSync, clearPendingDecryptSync } from '../utils/storage';
@@ -1637,14 +1638,21 @@ class SyncService {
                 throw new Error(`Audio download failed with HTTP ${result.status}`);
             }
             // Decrypted and stored natively from file to file (AudioService.storeDownloadedAudio).
-            // E2EE blobs from current clients carry no server checksum: then the
-            // payload must be VAE1 and its AES-GCM tag is the integrity check.
-            // Older uploads still have one and are verified against it as before.
-            const stored = await AudioService.storeDownloadedAudio(
-                tempUri,
-                target.enc_scheme === 'e2ee' ? 'e2ee' : 'none',
-                { requireEncrypted: target.enc_scheme === 'e2ee' && !target.sha256 },
-            );
+            // E2EE audio must be VAE1: its AES-GCM tag is the integrity check (the
+            // server keeps no checksum for it); older plain uploads are verified
+            // against the server's checksum below.
+            let stored: { filePath: string; sha256: string };
+            try {
+                stored = await AudioService.storeDownloadedAudio(tempUri, target.enc_scheme === 'e2ee' ? 'e2ee' : 'none');
+            } catch (error: any) {
+                if (error?.code !== 'NOT_E2EE' && getErrorMessage(error) !== AUDIO_NOT_E2EE_ERROR) throw error;
+                // Not this person's recording (no VAE1 frame): downloading it again
+                // every sync would only waste data. As after a 404, it is retried
+                // when the server reports the note's audio again.
+                console.warn(`[SyncService] Audio for note ${note.id} is not end-to-end encrypted; not stored.`);
+                await setNoteAudioSyncState(userId, note.id, { audio_remote: 0 });
+                return;
+            }
             filePath = stored.filePath;
             // Kept locally only, so a later pass does not upload the same bytes again.
             sha256 = stored.sha256;

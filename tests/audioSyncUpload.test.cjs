@@ -91,14 +91,16 @@ function download(target, stored, decrypt) {
  vm.runInNewContext(dlCode,{
   exports, console:{log:()=>{},warn:()=>{}},
   hasMasterKey:()=>true,
+  AUDIO_NOT_E2EE_ERROR:'Audio is not end-to-end encrypted',
+  getErrorMessage:(error)=>error?.message ?? String(error),
   audioApi:{getDownloadUrl:async()=>({url:'https://qa.invalid',duration:3,...target})},
   FileSystem:{cacheDirectory:'cache/',downloadAsync:async()=>({status:200}),readAsStringAsync:async()=>stored,deleteAsync:async()=>{}},
-  // storeDownloadedAudio decrypts (VAE1 required when asked) and stores file to file;
+  // storeDownloadedAudio decrypts (an E2EE blob must be VAE1) and stores file to file;
   // here it stands for the JS fallback: decrypt, hash the plain base64, write.
   AudioService:{
-   storeDownloadedAudio:async(uri,scheme,options={})=>{
-    assert.equal(uri,'cache/audiodl_n.bin');
-    const plain=scheme==='e2ee'?await (async(...args)=>{calls.decrypts.push(args);return decrypt(...args);})(stored,{requireEncrypted:!!options.requireEncrypted}):stored;
+   storeDownloadedAudio:async(uri,scheme,...rest)=>{
+    assert.equal(uri,'cache/audiodl_n.bin');assert.equal(rest.length,0);
+    const plain=scheme==='e2ee'?await (async(...args)=>{calls.decrypts.push(args);return decrypt(...args);})(stored):stored;
     calls.written.push(plain);
     return {filePath:'file:///dl.m4a',sha256:'h:'+plain};
    },
@@ -111,7 +113,7 @@ function download(target, stored, decrypt) {
 test('an E2EE download without a server hash is checked by decryption and hashed locally',async()=>{
  const {service,calls}=download({enc_scheme:'e2ee',sha256:null},'CIPHER',async()=>'PLAIN');
  await service.downloadNoteAudio('own-qa',{id:'n'});
- assert.equal(JSON.stringify(calls.decrypts[0]),JSON.stringify(['CIPHER',{requireEncrypted:true}]),'only a VAE1 payload is accepted');
+ assert.equal(JSON.stringify(calls.decrypts[0]),JSON.stringify(['CIPHER']));
  assert.deepEqual(calls.written,['PLAIN']);
  assert.equal(calls.states[0][2].audio_sha256,'h:PLAIN','local hash for the re-upload check');
 });
@@ -120,10 +122,17 @@ test('an E2EE download that fails its tag (or is not encrypted) writes nothing',
  await assert.rejects(service.downloadNoteAudio('own-qa',{id:'n'}),/Invalid ciphertext/);
  assert.deepEqual(calls.written,[]);assert.deepEqual(calls.states,[]);
 });
+for (const [label,fail] of [['JS',()=>{throw new Error('Audio is not end-to-end encrypted');}],['native',()=>{throw Object.assign(new Error('x'),{code:'NOT_E2EE'});}]]) test('an E2EE blob without the VAE1 frame ('+label+') is not stored and not downloaded again',async()=>{
+ for (const sha256 of [null,'h:PLAIN']) {
+  const {service,calls}=download({enc_scheme:'e2ee',sha256},'PLAIN',async()=>fail());
+  await service.downloadNoteAudio('own-qa',{id:'n'});
+  assert.deepEqual(calls.written,[]);
+  assert.equal(JSON.stringify(calls.states.map((s)=>s[2])),JSON.stringify([{audio_remote:0}]));
+ }
+});
 test('a legacy blob with a server hash is still verified against it',async()=>{
  const ok=download({enc_scheme:'e2ee',sha256:'h:PLAIN'},'CIPHER',async()=>'PLAIN');
  await ok.service.downloadNoteAudio('own-qa',{id:'n'});
- assert.equal(ok.calls.decrypts[0][1].requireEncrypted,false);
  assert.equal(ok.calls.written.length,1);
  const bad=download({enc_scheme:'none',sha256:'h:OTHER'},'PLAIN',async()=>{throw new Error('not called');});
  await assert.rejects(bad.service.downloadNoteAudio('own-qa',{id:'n'}),/checksum mismatch/);

@@ -350,16 +350,18 @@ for (const mode of ['noble only', 'native AES-GCM']) {
     });
 }
 
-test('VAE1 decryption keeps the previous outcomes for plaintext, locked, foreign and broken payloads', async () => {
+test('VAE1 decryption rejects plaintext and keeps the previous outcomes for locked, foreign and broken payloads', async () => {
     const masterKey = new Uint8Array(crypto.randomBytes(32));
     const otherKey = new Uint8Array(crypto.randomBytes(32));
     const enc = encryption({ masterKey, native: nativeAes() });
     const locked = encryption({ masterKey: null, native: nativeAes() });
     const plainAudio = audioBase64(100000);
     const shortVae1 = Buffer.from('VAE1' + 'x'.repeat(27)).toString('base64'); // 31 bytes: too short to be VAE1
+    // E2EE audio is always uploaded framed: plain audio in its place was put
+    // there by someone else and is not played as the person's recording.
     for (const payload of [plainAudio, '', shortVae1, audioBase64(10)]) {
-        assert.equal(await enc.decryptAudioBase64FromSync(payload), vae1Reference.decrypt(payload, masterKey));
-        assert.equal(await locked.decryptAudioBase64FromSync(payload), payload, 'plaintext passes through while locked');
+        await assert.rejects(enc.decryptAudioBase64FromSync(payload), { message: 'Audio is not end-to-end encrypted' });
+        await assert.rejects(locked.decryptAudioBase64FromSync(payload), { message: 'Audio is not end-to-end encrypted' });
     }
     for (const size of [10, 100000]) {
         const foreign = vae1Reference.encrypt(audioBase64(size), otherKey, new Uint8Array(crypto.randomBytes(12)));
@@ -378,16 +380,16 @@ test('VAE1 decryption keeps the previous outcomes for plaintext, locked, foreign
     await assert.rejects(enc.encryptAudioBase64ForSync('QR=='), /base64/);
 });
 
-test('a blob the server labels e2ee without a checksum must be VAE1: a plaintext substitute is refused', async () => {
+test('an e2ee blob, with or without a server checksum, must be VAE1: a plaintext substitute is refused', async () => {
     const masterKey = new Uint8Array(crypto.randomBytes(32));
     const enc = encryption({ masterKey, native: nativeAes() });
     const audio = audioBase64(30 * 1024);
     const sealed = await enc.encryptAudioBase64ForSync(audio);
-    assert.equal(await enc.decryptAudioBase64FromSync(sealed, { requireEncrypted: true }), audio);
+    assert.equal(await enc.decryptAudioBase64FromSync(sealed), audio);
     for (const plain of [audio, '', Buffer.from('VAE1' + 'x'.repeat(27)).toString('base64')]) {
-        await assert.rejects(enc.decryptAudioBase64FromSync(plain, { requireEncrypted: true }), { message: 'Audio is not encrypted' });
+        await assert.rejects(enc.decryptAudioBase64FromSync(plain), { message: 'Audio is not end-to-end encrypted' });
     }
     const tampered = Buffer.from(sealed, 'base64');
     tampered[tampered.length - 1] ^= 1;
-    await assert.rejects(enc.decryptAudioBase64FromSync(tampered.toString('base64'), { requireEncrypted: true }), /ghash tag/);
+    await assert.rejects(enc.decryptAudioBase64FromSync(tampered.toString('base64')), /ghash tag/);
 });

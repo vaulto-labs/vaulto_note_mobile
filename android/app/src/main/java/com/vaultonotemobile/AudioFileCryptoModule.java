@@ -61,6 +61,8 @@ public class AudioFileCryptoModule extends ReactContextBaseJavaModule {
                 promise.reject("UNSUPPORTED", error.getMessage(), error);
             } catch (AudioFileGcm.BadTagException error) {
                 promise.reject("BAD_TAG", "Invalid ciphertext", error);
+            } catch (AudioFileGcm.NotEncryptedException error) {
+                promise.reject("NOT_E2EE", error.getMessage(), error);
             } catch (OutOfMemoryError error) {
                 promise.reject("FAILED", "Out of memory", error);
             } catch (Exception error) {
