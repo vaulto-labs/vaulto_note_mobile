@@ -479,6 +479,11 @@
       "keep": "Garder uniquement sur ce téléphone",
       "waiting": "La désactivation du chiffrement attend votre réponse. D’ici là, rien n’est supprimé et ces notes ne sont pas synchronisées.",
       "cancelNote": "Si vous annulez, le chiffrement reste activé et rien ne change."
+    },
+    "keyRescue": {
+      "title": "Libérez de l’espace de stockage",
+      "body": "Le chiffrement de bout en bout est désactivé pour votre compte, mais ce téléphone n’a pas assez de place pour finir de rechiffrer ses notes et enregistrements. Ils s’ouvrent toujours et rien n’est perdu ; la synchronisation peut attendre que ce soit terminé. Libérez de l’espace, puis réessayez.",
+      "retry": "Réessayer"
     }
   },
   "languages": {

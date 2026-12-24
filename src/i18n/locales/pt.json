@@ -479,6 +479,11 @@
       "keep": "Manter só neste telefone",
       "waiting": "A desativação da criptografia aguarda sua resposta. Até lá, nada é excluído e essas notas não são sincronizadas.",
       "cancelNote": "Se você cancelar, a criptografia continua ativada e nada muda."
+    },
+    "keyRescue": {
+      "title": "Libere espaço no celular",
+      "body": "A criptografia de ponta a ponta está desativada na sua conta, mas este celular não tem espaço suficiente para terminar de recriptografar as notas e gravações. Todas ainda abrem e nada foi perdido; a sincronização pode esperar até isso terminar. Libere espaço e tente novamente.",
+      "retry": "Tentar novamente"
     }
   },
   "languages": {

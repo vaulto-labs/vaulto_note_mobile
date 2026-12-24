@@ -479,6 +479,11 @@
       "keep": "Conservar solo en este teléfono",
       "waiting": "La desactivación del cifrado espera tu respuesta. Hasta entonces no se elimina nada y estas notas no se sincronizan.",
       "cancelNote": "Si cancelas, el cifrado sigue activado y nada cambia."
+    },
+    "keyRescue": {
+      "title": "Libera espacio en el teléfono",
+      "body": "El cifrado de extremo a extremo está desactivado en tu cuenta, pero este teléfono no tiene espacio suficiente para terminar de volver a cifrar sus notas y grabaciones. Todas se siguen abriendo y no se ha perdido nada; la sincronización puede esperar hasta que termine. Libera espacio e inténtalo de nuevo.",
+      "retry": "Reintentar"
     }
   },
   "languages": {

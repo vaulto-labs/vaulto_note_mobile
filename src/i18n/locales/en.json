@@ -479,6 +479,11 @@
       "keep": "Keep only on this phone",
       "waiting": "Turning encryption off is waiting for your answer. Until then nothing is deleted, and these notes don’t sync.",
       "cancelNote": "If you cancel, encryption stays on and nothing changes."
+    },
+    "keyRescue": {
+      "title": "Free up storage space",
+      "body": "End-to-end encryption is off for your account, but this phone doesn’t have enough room to finish re-encrypting its notes and recordings. They all still open and nothing is lost; sync may wait until this is done. Free up some space and try again.",
+      "retry": "Try again"
     }
   },
   "languages": {

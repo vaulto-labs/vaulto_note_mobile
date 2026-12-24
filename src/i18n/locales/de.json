@@ -479,6 +479,11 @@
       "keep": "Nur auf diesem Telefon behalten",
       "waiting": "Das Ausschalten der Verschlüsselung wartet auf deine Antwort. Bis dahin wird nichts gelöscht und diese Notizen werden nicht synchronisiert.",
       "cancelNote": "Wenn du abbrichst, bleibt die Verschlüsselung an und nichts ändert sich."
+    },
+    "keyRescue": {
+      "title": "Speicherplatz freigeben",
+      "body": "Die Ende-zu-Ende-Verschlüsselung ist für dein Konto ausgeschaltet, aber auf diesem Telefon ist nicht genug Platz, um alle Notizen und Aufnahmen neu zu verschlüsseln. Sie lassen sich weiterhin öffnen, nichts ist verloren; die Synchronisierung wartet eventuell, bis das erledigt ist. Gib Speicherplatz frei und versuche es erneut.",
+      "retry": "Erneut versuchen"
     }
   },
   "languages": {

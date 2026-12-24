@@ -110,6 +110,13 @@ interface EncryptionContextType {
     resetEncryption: (decision?: ProtectedNotesDecision) => Promise<ResetEncryptionResult>;
     /** Turning encryption off, resumed after a restart, waits for an answer about protected notes. */
     protectedNotesQuestion: ProtectedNotesQuestion | null;
+    /**
+     * Encryption is off on the server, the key is here and opens everything, but
+     * the notes and recordings here could not all be moved off it (no space).
+     */
+    keyRescuePaused: boolean;
+    /** Goes on with that; throws what to tell the person when it does not finish. */
+    retryKeyRescue: () => Promise<void>;
     forceResetEncryption: () => Promise<ResetEncryptionResult>;
     keepResetArchiveLocal: () => Promise<void>;
     resumeStandardSyncAfterReset: () => Promise<void>;
@@ -200,6 +207,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     const encryptionMigrationInFlightRef = useRef(false);
     const disableTransitionInFlightRef = useRef(false);
     const [protectedNotesQuestion, setProtectedNotesQuestion] = useState<ProtectedNotesQuestion | null>(null);
+    const [keyRescuePaused, setKeyRescuePaused] = useState(false);
+    const keyRescueRetryRef = useRef<Promise<void> | null>(null);
     const encryptionReconciliationInFlightRef = useRef<Promise<void> | null>(null);
     // A launch check that got the server state but not its key bundle, on a
     // device that holds the key of that same generation (see loadStateInner):
@@ -255,6 +264,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         currentUserId: string,
         { markDirty = false, recordingsOnly = false }: { markDirty?: boolean; recordingsOnly?: boolean } = {},
     ): Promise<MasterKeyRescue> => {
+        let needsAnotherKey = false;
         try {
             const key = getMasterKey();
             const rescue = recordingsOnly
@@ -270,12 +280,18 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             if (unreadable === 0) return rescue;
             const keyIsTheBundles = !storedBundle
                 || (!!keyId && (bundleKeyId ?? await storage.getProvenKeyId(currentUserId)) === keyId);
-            if (!keyIsTheBundles) throw new Error(`${unreadable} items need another key`);
+            if (!keyIsTheBundles) {
+                needsAnotherKey = true;
+                throw new Error(`${unreadable} items need another key`);
+            }
             console.warn(`[Encryption] ${unreadable} damaged items cannot be opened with the key; going on without them.`);
             return rescue;
         } catch (error) {
             console.warn('[Encryption] Not everything is off the master key yet; keeping it.', error);
-            throw encryptionError('encryption_rescue_incomplete', 'EncryptionRescueIncompleteError');
+            throw Object.assign(
+                encryptionError('encryption_rescue_incomplete', 'EncryptionRescueIncompleteError'),
+                { needsAnotherKey },
+            );
         }
     }, []);
 
@@ -753,6 +769,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         localReady: () => void,
     ) => {
         setStatus('loading');
+        setKeyRescuePaused(false);
         // A key shown for another account (or a guest) must not follow into this one.
         setRecoveryCode(null);
         setRecoveryKeyNeedsSaving(false);
@@ -1150,7 +1167,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                         && serverState.key_epoch >= localEpoch
                     ) {
                     const localBundleBeforeDisable = await storage.getKeyBundle(userId);
-                    const hadE2EE = storedCryptoMode === 'e2ee' || !!localBundleBeforeDisable;
+                    const hadE2EE = storedCryptoMode === 'e2ee' || !!localBundleBeforeDisable || remoteDisableRescuePending;
                     if (hadE2EE) {
                         console.log('[Encryption] Account encryption disabled remotely — switching this device to plaintext.');
                         // Switch to local mode FIRST so encrypt() targets the device key.
@@ -1161,9 +1178,11 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                         // master key can still be restored, so notes that never reached
                         // the server are not stranded as undecryptable after we drop it.
                         let rescueCompleted = false;
+                        let keyHere = false;
+                        let needsAnotherKey = false;
                         try {
                             const keyRestored = await restoreMasterKey(userId);
-                            const keyHere = keyRestored && hasMasterKey();
+                            keyHere = keyRestored && hasMasterKey();
                             // A phone that never unlocked, or was signed out with its
                             // data deleted, has nothing to rescue: it must not ask for
                             // a passphrase that no longer opens anything.
@@ -1183,8 +1202,13 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                             rescueCompleted = true;
                         } catch (e) {
                             console.warn('[Encryption] Local rescue during remote-disable is incomplete; retaining the old key.', e);
+                            needsAnotherKey = !!(e as { needsAnotherKey?: boolean } | null)?.needsAnotherKey;
                         }
                         if (rescueCompleted) {
+                            // Only the rescue kept sync off since an earlier launch.
+                            if (remoteDisableRescuePending && !storedResetRecoveryPending) {
+                                shouldEnableSync = storedSyncEnabled !== false;
+                            }
                             await storage.setRemoteDisableRescuePending(userId, false);
                             await clearEncryptionTransitionToken(userId);
                             clearMasterKey();
@@ -1205,6 +1229,22 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                             await storage.setSyncEnabled(false, userId);
                             setSyncEnabled(false);
                             syncService.setSyncEnabled(false);
+                            scheduleDatabaseInit(userId);
+                            return;
+                        } else if (keyHere && hasMasterKey() && !needsAnotherKey) {
+                            // The key is on this phone and still open: what it reads stays
+                            // readable, new notes go under the device key, and there is
+                            // nothing to ask a passphrase for. Most likely no room for the
+                            // recordings' new copies: the person is told so, sync waits, and
+                            // it goes on by itself (retryKeyRescue, or the next launch).
+                            await storage.setRemoteDisableRescuePending(userId, true);
+                            setBundle(null);
+                            setHasRemoteKeyBundle(false);
+                            setSyncUnlocked(true);
+                            setStatus('ready');
+                            setSyncEnabled(false);
+                            syncService.setSyncEnabled(false);
+                            setKeyRescuePaused(true);
                             scheduleDatabaseInit(userId);
                             return;
                         } else {
@@ -1805,6 +1845,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 ? { bundle: await wrapMasterKey(presetMasterKey, normalizedSecret, mode, onKdf), masterKey: presetMasterKey }
                 : await createKeyBundle(normalizedSecret, mode, onKdf);
             await rescueBeforeReplacingKey(userId, masterKey);
+            // The old key has nothing left to open: that rescue is over too.
+            await storage.setRemoteDisableRescuePending(userId, false);
+            setKeyRescuePaused(false);
             // Kept on this phone before anything is encrypted with it: a key that is
             // only in memory would take every note with it when the app closes.
             await persistMasterKey(userId, masterKey);
@@ -1932,6 +1975,40 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         }
     }, [isAuthenticated, isGuest, userId, bundle, persistMasterKey, rescueBeforeReplacingKey, scheduleDatabaseInit, completeEncryptionMigration]);
 
+    // Encryption was turned off elsewhere: everything here moves off the old key,
+    // then the key goes and ordinary sync resumes. Throws while something still
+    // needs the key; nothing is lost then and it can be run again.
+    const finishRemoteDisableRescue = useCallback(async (
+        currentUserId: string,
+        stillCurrent: () => boolean = () => true,
+    ): Promise<void> => {
+        setCryptoMode('local');
+        setMode('local');
+        await storage.setCryptoMode('local', currentUserId);
+        await moveEverythingOffMasterKey(currentUserId);
+        // Another account was opened meanwhile: this one is finished at its next launch.
+        if (!stillCurrent()) return;
+        await storage.setRemoteDisableRescuePending(currentUserId, false);
+        setKeyRescuePaused(false);
+        await clearEncryptionTransitionToken(currentUserId);
+        clearMasterKey();
+        await storage.removeStoredMasterKey(currentUserId);
+        await storage.removeKeyBundle(currentUserId);
+        setBundle(null);
+        setHasRemoteKeyBundle(false);
+        setRecoveryCode(null);
+        setSyncUnlocked(true);
+        setStatus('ready');
+        const resumeSync = await storage.getSyncEnabled(currentUserId) !== false;
+        setSyncEnabled(resumeSync);
+        syncService.setSyncEnabled(resumeSync);
+        scheduleDatabaseInit(currentUserId);
+        if (resumeSync) {
+            void syncService.pullAllFromServer(currentUserId)
+                .catch((error) => console.warn('[Encryption] Standard sync refresh after local rescue failed:', error));
+        }
+    }, [moveEverythingOffMasterKey, clearEncryptionTransitionToken, scheduleDatabaseInit]);
+
     const unlock = useCallback(async (secret: string, onProgress?: EncryptionProgressCallback) => {
         if (!secret.trim()) {
             throw new Error('Access key is required.');
@@ -2011,29 +2088,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 // device. This passphrase is needed only to rescue this
                 // device's old local ciphertext; never re-enable E2EE or upload
                 // it until it has been rewrapped with the device key.
-                setCryptoMode('local');
-                setMode('local');
-                await storage.setCryptoMode('local', userId);
-                await moveEverythingOffMasterKey(userId);
-                await storage.setRemoteDisableRescuePending(userId, false);
-                await clearEncryptionTransitionToken(userId);
-                clearMasterKey();
-                await storage.removeStoredMasterKey(userId);
-                await storage.removeKeyBundle(userId);
-                setBundle(null);
-                setHasRemoteKeyBundle(false);
-                setRecoveryCode(null);
-                setSyncUnlocked(true);
-                setStatus('ready');
-                const storedSyncPreference = await storage.getSyncEnabled(userId);
-                const resumeSync = storedSyncPreference !== false;
-                setSyncEnabled(resumeSync);
-                syncService.setSyncEnabled(resumeSync);
-                scheduleDatabaseInit(userId);
-                if (resumeSync) {
-                    void syncService.pullAllFromServer(userId)
-                        .catch((error) => console.warn('[Encryption] Standard sync refresh after local rescue failed:', error));
-                }
+                await finishRemoteDisableRescue(userId);
                 reportProgress(100);
                 return;
             }
@@ -2081,7 +2136,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         moveEverythingOffMasterKey,
         rescueBeforeReplacingKey,
         completeEncryptionMigration,
-        clearEncryptionTransitionToken,
+        finishRemoteDisableRescue,
     ]);
 
     const changePin = useCallback(async (secret: string, onProgress?: EncryptionProgressCallback) => {
@@ -2138,7 +2193,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             throw encryptionError('reset_archive_choice_needed', 'ResetArchiveChoiceNeededError');
         }
         if (enabled && await storage.getRemoteDisableRescuePending(userId)) {
-            throw encryptionError('previous_key_needed', 'PreviousKeyNeededError');
+            // The key is here and only the space was missing: goes on now, or says so.
+            if (!keyRescuePaused) throw encryptionError('previous_key_needed', 'PreviousKeyNeededError');
+            await retryKeyRescueRef.current();
         }
         // Turned on for an account that should be encrypted by default: nothing
         // goes up until automatic setup has decided (as at launch).
@@ -2155,7 +2212,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         await storage.setSyncEnabled(enabled, userId);
         setSyncEnabled(enabled);
         syncService.setSyncEnabled(enabled);
-    }, [isAuthenticated, isGuest, userId]);
+    }, [isAuthenticated, isGuest, userId, keyRescuePaused]);
 
     const keepResetArchiveLocal = useCallback(async (): Promise<void> => {
         if (!userId) throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
@@ -2276,6 +2333,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             }
             await clearEncryptionTransitionToken(userId);
             await storage.setProtectedNotesDecision(userId, null);
+            // Nothing here needs the key any more: sync must not wait for a rescue at the next launch.
+            await storage.setRemoteDisableRescuePending(userId, false);
+            setKeyRescuePaused(false);
             await storage.removeKeyBundle(userId);
             await storage.removeStoredMasterKey(userId);
             clearMasterKey();
@@ -2494,7 +2554,8 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         clearEncryptionTransitionToken,
     ]);
 
-    const resumePendingDisable = useCallback(async () => {
+    /** What stopped it, null when it finished or there was nothing to resume. */
+    const resumePendingDisable = useCallback(async (): Promise<unknown> => {
         if (
             !userId
             || !isAuthenticated
@@ -2503,7 +2564,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             || !hasMasterKey()
             || disableTransitionInFlightRef.current
         ) {
-            return;
+            return null;
         }
         const [kind, token] = await Promise.all([
             storage.getEncryptionTransitionKind(userId),
@@ -2511,21 +2572,58 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         ]);
         if (kind !== 'disable' || !token) {
             setProtectedNotesQuestion(null);
-            return;
+            return null;
         }
         try {
             await resetSync('resume');
+            return null;
         } catch (error) {
             // Not begun on the server: encryption simply stays on, as after "Cancel".
             if (error instanceof ProtectedNotesDecisionNeededError && error.question.disableStarted) {
                 setProtectedNotesQuestion(error.question);
             }
+            // Off on the server, and this phone had no room for the rest of it.
+            if ((error as Error | null)?.name === 'EncryptionRescueIncompleteError' && getCryptoMode() === 'local') {
+                setKeyRescuePaused(true);
+            }
             console.warn('[Encryption] Pending encryption disable remains paused:', error);
+            return error;
         }
     }, [userId, isAuthenticated, isGuest, status, resetSync]);
 
     // The question of one account is never put to another.
     useEffect(() => setProtectedNotesQuestion(null), [userId]);
+
+    const retryKeyRescue = (): Promise<void> => {
+        const forUser = userId;
+        if (!forUser || !keyRescuePaused) return Promise.resolve();
+        keyRescueRetryRef.current ??= (async () => {
+            try {
+                // Turned off on this phone: the rest of that, the server's key included.
+                if (await storage.getEncryptionTransitionKind(forUser) === 'disable'
+                    && await storage.getEncryptionTransitionToken(forUser)) {
+                    const error = await resumePendingDisable();
+                    if (error && !(error instanceof ProtectedNotesDecisionNeededError)) throw error;
+                } else if (hasMasterKey() && loadedForUserRef.current === forUser) {
+                    await finishRemoteDisableRescue(forUser, () => loadedForUserRef.current === forUser);
+                }
+            } finally {
+                keyRescueRetryRef.current = null;
+            }
+        })();
+        return keyRescueRetryRef.current;
+    };
+    const retryKeyRescueRef = useRef(retryKeyRescue);
+    retryKeyRescueRef.current = retryKeyRescue;
+
+    // Space may have been freed in the system settings: go on when the app comes back.
+    useEffect(() => {
+        if (!keyRescuePaused) return;
+        const subscription = AppState.addEventListener('change', (nextState) => {
+            if (nextState === 'active') void retryKeyRescueRef.current().catch(() => undefined);
+        });
+        return () => subscription.remove();
+    }, [keyRescuePaused]);
 
     useEffect(() => {
         if (!userId || !isAuthenticated || isGuest) return;
@@ -2583,6 +2681,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 try {
                     await purgeVaultCopy(userId);
                     await storage.setRemoteDisableRescuePending(userId, false);
+                    setKeyRescuePaused(false);
                     await storage.clearEncryptionMigrationState(userId);
                     await clearPendingDecryptSync(userId);
                     await clearEncryptionTransitionToken(userId);
@@ -2930,11 +3029,13 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         setSyncEnabledPreference,
         resetEncryption,
         protectedNotesQuestion,
+        keyRescuePaused,
+        retryKeyRescue: () => retryKeyRescueRef.current(),
         forceResetEncryption,
         keepResetArchiveLocal,
         resumeStandardSyncAfterReset,
         lock,
-    }), [status, statusKey, stateKey, localReadyKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, autoEncryptionWaiting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetEncryption, protectedNotesQuestion, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
+    }), [status, statusKey, stateKey, localReadyKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, autoEncryptionWaiting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetEncryption, protectedNotesQuestion, keyRescuePaused, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
 
     return (
         <EncryptionContext.Provider value={value}>

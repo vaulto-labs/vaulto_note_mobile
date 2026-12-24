@@ -1582,3 +1582,59 @@ test('a note another phone brings back just before its version is deleted keeps 
         assert.deepEqual(note.improvements.map((version) => version.content), ['text of dv1']);
     } finally { p.close(); }
 });
+
+test('no space after encryption was turned off elsewhere: the notes stay open, no passphrase is asked for', async () => {
+    for (const goesOn of ['by itself', 'at the next launch', 'when sync is turned on']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            const files = await fill(p, a);
+            a.kill();
+            remotelyDisabled(p);
+            p.hook.native = (op) => { if (op === 'reencrypt') noSpace(); };
+            const b = launch(p);
+            let value = await b.open();
+            assert.equal(value.status, 'ready', 'not locked');
+            assert.deepEqual([value.keyRescuePaused, value.mode, value.syncLocked, value.syncEnabled], [true, 'local', false, false]);
+            assert.equal(secretOf(p, 'master_key').length, 1);
+            assert.equal((await b.note('l1')).content, 'never leaves this phone');
+            assert.equal(await b.played(files.local), 'sound of local');
+            await assert.rejects(value.retryKeyRescue(), incomplete);
+            await assert.rejects(value.setSyncEnabledPreference(true), incomplete);
+            assert.equal(b.render().status, 'ready');
+            assertNothingLocalSent(p);
+            // Offline the next day: still open.
+            b.kill();
+            p.server.offline = true;
+            const c = launch(p);
+            value = await c.open();
+            assert.deepEqual([value.status, value.syncEnabled], ['ready', false]);
+            assert.equal(await c.played(files.local), 'sound of local');
+            c.kill();
+            p.server.offline = false;
+            if (goesOn === 'at the next launch') p.hook.native = null;
+            const d = launch(p);
+            value = await d.open();
+            if (goesOn !== 'at the next launch') {
+                assert.equal(value.keyRescuePaused, true);
+                p.hook.native = null;
+                await (goesOn === 'by itself' ? value.retryKeyRescue() : value.setSyncEnabledPreference(true));
+            }
+            value = d.render();
+            assert.deepEqual([value.status, value.keyRescuePaused, value.syncEnabled], ['ready', false, true], goesOn);
+            d.kill();
+            await assertAllReadable(p, files);
+        } finally { p.close(); }
+    }
+});
+
+test('turning encryption off to the end leaves no paused rescue behind', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const { storage } = a.load('src/utils/storage.ts');
+        await storage.setRemoteDisableRescuePending(USER, true);
+        assert.equal((await a.encryption.resetEncryption()).purged, true);
+        assert.equal(await storage.getRemoteDisableRescuePending(USER), false);
+    } finally { p.close(); }
+});
