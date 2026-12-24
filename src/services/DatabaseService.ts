@@ -1086,6 +1086,8 @@ export const saveImprovementLocal = async (
     options: {
         /** Compare-and-set, as in saveNoteLocal: overwrite only a row whose updated_at is still this value. */
         expectedUpdatedAt?: string | null;
+        /** Rethrow a failed write, as in saveNoteLocal. */
+        throwOnError?: boolean;
     } = {},
 ): Promise<boolean> => {
     userId = currentLocalOwner(userId);
@@ -1144,6 +1146,7 @@ export const saveImprovementLocal = async (
         return casStamp === undefined || (result?.changes ?? 0) > 0;
     } catch (e) {
         console.error('[DatabaseService] Failed to save improvement', e);
+        if (options.throwOnError) throw e;
         return false;
     }
 };

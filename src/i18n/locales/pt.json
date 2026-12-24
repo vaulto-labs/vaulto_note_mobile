@@ -854,6 +854,7 @@
     "saveFailed": {
       "title": "Não salvo",
       "message": "Não foi possível salvar suas últimas alterações. Elas continuam aqui: tente novamente ou fique e copie o texto.",
+      "kept": "Seu texto continua aqui.",
       "retry": "Tentar novamente",
       "leave": "Sair sem salvar"
     },
@@ -1358,6 +1359,8 @@
     "sessionExpired": "Sua sessão expirou. Entre novamente para continuar.",
     "tooLong": "É longo demais para enviar de uma vez. Tente uma parte menor.",
     "audioTooLarge": "Este arquivo de áudio é grande demais para o Vaulto guardar neste telefone. Tente um arquivo mais curto ou divida-o em partes.",
+    "storageFull": "Não salvo: não há mais espaço livre neste telefone. Libere espaço e tente novamente.",
+    "localSaveFailed": "Não salvo: este telefone não conseguiu guardar a alteração. Tente novamente em instantes.",
     "outOfMemory": "Este telefone não tem memória suficiente para processar este arquivo de áudio. Tente um arquivo mais curto.",
     "tooManyRequests": "Muitas solicitações agora. Tente novamente em um minuto.",
     "requestFailed": "Algo deu errado. Tente novamente.",

@@ -4,6 +4,8 @@ import { AppState, NativeEventEmitter, NativeModules, Platform } from 'react-nat
 import * as FileSystem from 'expo-file-system/legacy';
 import i18n from 'i18next';
 import { appAlert } from '../components/AppAlert';
+import { getErrorMessage } from '../utils/errorMessage';
+import { isLocalSaveError } from '../utils/localSaveError';
 import { navigationRef } from '../navigation/deepLinks';
 import { finishIntake, journaledIntakeSources, readAudioDuration, recordIntake, releaseIntake, takeInSharedAudio, tooLargeMessage } from './recordingIntake';
 import { nativeAudioFiles } from '../crypto/nativeAudioFile';
@@ -129,6 +131,15 @@ const importShare = async (payload: SharedPayload) => {
         // Still written down: the next start imports it.
         if (audioPath) releaseIntake(audioPath);
         console.warn('[ShareIntake] Could not import shared content', error);
+        // Shared text is written down nowhere else: it stays here while the
+        // person frees space and tries again.
+        if (payload.kind === 'text' && isLocalSaveError(error)) {
+            haptics.warning();
+            appAlert(i18n.t('edit.saveFailed.title', 'Not saved'), getErrorMessage(error), [
+                { text: i18n.t('edit.saveFailed.retry', 'Try again'), onPress: () => { void importShare(payload); } },
+                { text: i18n.t('common.cancel', 'Cancel'), style: 'cancel' },
+            ]);
+        }
     }
 };
 

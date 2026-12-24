@@ -927,3 +927,28 @@ test('an audio file too large to keep, or a Java OutOfMemoryError, is said in wo
         if (file !== 'en.json') assert.notEqual(locale.errors.audioTooLarge, en.errors.audioTooLarge, `${file} is not translated`);
     }
 });
+
+test('a note the phone could not store is said in words in every language, a full disk by name', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const dir = path.join(__dirname, '../src/i18n/locales');
+    const en = JSON.parse(fs.readFileSync(path.join(dir, 'en.json'), 'utf8'));
+    const { LocalSaveError, isLocalSaveError } = require('../.test-build/errorPaths/localSaveError.js');
+    // As expo-sqlite words it.
+    const full = new LocalSaveError(new Error("Call to function 'NativeStatement.runAsync' has been rejected.\n→ Caused by: Error code 13: database or disk is full"));
+    assert.equal(getErrorMessage(full), en.errors.storageFull);
+    assert.equal(getErrorMessage(new LocalSaveError(new Error('database is locked'))), en.errors.localSaveFailed);
+    assert.equal(getErrorMessage(new LocalSaveError(null)), en.errors.localSaveFailed);
+    assert.ok(isLocalSaveError(full) && !isLocalSaveError(new Error('Note not found')) && !isLocalSaveError(null));
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+        const locale = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        for (const [copy, english] of [
+            [locale.errors.storageFull, en.errors.storageFull],
+            [locale.errors.localSaveFailed, en.errors.localSaveFailed],
+            [locale.edit.saveFailed.kept, en.edit.saveFailed.kept],
+        ]) {
+            assert.ok(typeof copy === 'string' && copy.trim().length > 0, `${file} lacks the copy`);
+            if (file !== 'en.json') assert.notEqual(copy, english, `${file} is not translated`);
+        }
+    }
+});

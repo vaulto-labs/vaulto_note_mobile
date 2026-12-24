@@ -48,6 +48,7 @@ import { createKeyedQueue, updateFromLatest } from '../utils/noteWriteQueue';
 import { waitForLaunchKey } from '../utils/launchKeyGate';
 import { afterFirstScreen } from '../utils/firstScreen';
 import { startupMark } from '../utils/startupTrace';
+import { LocalSaveError } from '../utils/localSaveError';
 
 /** Longest the first read of the notes waits for the key kept on this device. */
 const LAUNCH_KEY_WAIT_MS = 2500;
@@ -57,6 +58,32 @@ const FIRST_SYNC_AFTER_SCREEN_MS = 300;
 // Writes to one note run one at a time, whoever issues them (an editor, the
 // background transcription): each is a read-modify-write of the whole note.
 const noteWrites = createKeyedQueue();
+
+/**
+ * saveNoteLocal for what a person wrote: throws LocalSaveError when it did not
+ * reach the database (no space, the database is busy). Answering as if it were
+ * saved lost the text: the editor stopped holding it and nobody was told.
+ */
+const storeNote = async (userId: string, note: Note, options: Parameters<typeof saveNoteLocal>[2] = {}): Promise<void> => {
+    let stored = false;
+    try {
+        stored = await saveNoteLocal(userId, note, { ...options, throwOnError: true });
+    } catch (error) {
+        throw new LocalSaveError(error);
+    }
+    if (!stored) throw new LocalSaveError(null);
+};
+
+/** The same for a version. */
+const storeImprovement = async (userId: string, improvement: NoteImprovement): Promise<void> => {
+    let stored = false;
+    try {
+        stored = await saveImprovementLocal(userId, improvement, { throwOnError: true });
+    } catch (error) {
+        throw new LocalSaveError(error);
+    }
+    if (!stored) throw new LocalSaveError(null);
+};
 
 /** Nothing that a write builds on changed between two reads of a note. */
 const sameNoteState = (a: Note, b: Note): boolean => a.updated_at === b.updated_at
@@ -293,7 +320,7 @@ export const useNotes = () => {
                 is_protected,
                 pending_server_delete: false,
             };
-            await saveNoteLocal(userId, localNote);
+            await storeNote(userId, localNote);
             return localNote;
         },
         [normalizePrivacy, normalizeStorageScope, shouldSyncNote, userId]
@@ -347,7 +374,7 @@ export const useNotes = () => {
                 ...(storage_scope ? { storage_scope } : {}),
                 ...(privacy ? { privacy } : {}),
             };
-            await saveImprovementLocal(userId, improvement);
+            await storeImprovement(userId, improvement);
             return improvement;
         },
         [shouldSyncNote, userId]
@@ -822,7 +849,7 @@ export const useNotes = () => {
             // put back the file that pass had just replaced, or marked a synced
             // copy for upload over another phone's newer recording.
             const changesAudio = updates.audio !== undefined || updates.audio_file_path !== undefined;
-            await saveNoteLocal(userId, updatedLocal, { audio: changesAudio ? 'file' : 'stored' });
+            await storeNote(userId, updatedLocal, { audio: changesAudio ? 'file' : 'stored' });
             // The daily reminder and the summary of the day: only a change of what the note says.
             if (contentUpdatedAt !== existing.content_updated_at) {
                 noteWritten(`${titleToUse}\n${richContentToPlainText(contentToUse)}\n${transcription ?? ''}`);
@@ -869,8 +896,10 @@ export const useNotes = () => {
      * protection, recordings) goes to the local trash and the audio files stay
      * on disk until the trash is purged. The note itself is deleted as before,
      * including on the server; restoring creates it again.
+     * `markDeleted` runs once the snapshot is stored. If it fails the note stays
+     * as it is, with its recordings, and the snapshot goes.
      */
-    const moveToTrash = async (existing: Note) => {
+    const moveToTrash = async (existing: Note, markDeleted: () => Promise<void>) => {
         if (!userId) return;
         const recordings = await getVoiceRecordingsLocal(userId, existing.id);
         // An empty draft (the editor removes those when it closes) has nothing
@@ -880,7 +909,10 @@ export const useNotes = () => {
             || recordings.length > 0
             || !!existing.audio_file_path
             || (existing.improvements || []).some((imp) => !imp.deleted && hasMeaningfulRichContent(imp.content || ''));
-        if (!hasSomething) return;
+        if (!hasSomething) {
+            await markDeleted();
+            return;
+        }
         const entry: TrashEntry = {
             id: existing.id,
             title: existing.title || '',
@@ -916,6 +948,12 @@ export const useNotes = () => {
         } catch (error) {
             // Without a trash copy, deleting must not lose the audio silently.
             console.error('[useNotes] Could not move note to trash', error);
+            throw error;
+        }
+        try {
+            await markDeleted();
+        } catch (error) {
+            await removeTrashEntry(userId, entry.id).catch(() => undefined);
             throw error;
         }
         for (const recording of recordings) {
@@ -959,8 +997,6 @@ export const useNotes = () => {
                 return;
             }
 
-            await moveToTrash(existing);
-
             const marked: Note = {
                 ...existing,
                 deleted: true, // Soft delete
@@ -971,7 +1007,7 @@ export const useNotes = () => {
                 dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
                 updated_at: new Date().toISOString(),
             };
-            await saveNoteLocal(userId, marked);
+            await moveToTrash(existing, () => storeNote(userId, marked));
         } catch (err) {
             setError('Failed to delete note');
             console.error(err);
@@ -1141,8 +1177,7 @@ export const useNotes = () => {
                 dirty: shouldSyncNote(note) && !note.pending_server_delete,
             };
 
-            await saveImprovementLocal(userId, updated);
-
+            await storeImprovement(userId, updated);
 
             // Use freshest parent from DB to avoid overwriting recently changed title/content.
             const refreshedParent = await getNoteById(userId, noteId);
@@ -1313,8 +1348,6 @@ export const useNotes = () => {
                 for (const id of ids) {
                     const existing = notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
                     if (existing) {
-                        await moveToTrash(existing);
-
                         const marked: Note = {
                             ...existing,
                             deleted: true,
@@ -1325,7 +1358,7 @@ export const useNotes = () => {
                             dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
                             updated_at: new Date().toISOString(),
                         };
-                        await saveNoteLocal(userId, marked);
+                        await moveToTrash(existing, () => storeNote(userId, marked));
                     }
                 }
                 await refreshFromLocal();

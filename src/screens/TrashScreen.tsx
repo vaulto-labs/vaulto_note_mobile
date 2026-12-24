@@ -18,6 +18,7 @@ import { DRAWING_MARKER } from '../drawing/drawingFormat';
 import { rtlFlip, textAlignFor } from '../i18n/direction';
 import { UndoSnackbar } from '../components/UndoSnackbar';
 import { appAlert } from '../components/AppAlert';
+import { getErrorMessage } from '../utils/errorMessage';
 
 const daysLeft = (deletedAt: string): number => trashDaysLeft(deletedAt, TRASH_RETENTION_DAYS);
 
@@ -54,6 +55,10 @@ export const TrashScreen = () => {
             haptics.success();
             if (id) setRestored({ id });
             await reload();
+        } catch (error) {
+            // The entry stays in the trash.
+            console.error('[Trash] Could not restore a note', error);
+            appAlert(t('common.errorTitle', 'Error'), getErrorMessage(error, ''));
         } finally {
             setBusyId(null);
         }
