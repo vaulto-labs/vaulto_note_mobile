@@ -1467,6 +1467,27 @@ class SyncService {
     }
 
     /**
+     * Synced recordings whose file here is gone or cannot be opened (`unreadable`:
+     * found damaged by the caller) are downloaded again by the next audio pass, as
+     * on a new phone. The damaged file itself stays on disk. Returns how many.
+     */
+    public async dropUnusableAudioCopies(userId: string, unreadable: string[]): Promise<number> {
+        const damaged = new Set(unreadable);
+        let dropped = 0;
+        for (const note of await getNoteSyncMetaLocal(userId)) {
+            const path = note.audio_file_path;
+            if (!shouldSyncNote(note) || note.deleted || !note.has_audio || !note.audio_remote || !path) continue;
+            // A recording never uploaded is this phone's own: the server has another one.
+            if (!isServerAudioCopy(note)) continue;
+            if (!damaged.has(path) && await AudioService.getFileSize(path) > 0) continue;
+            if (await setNoteAudioSyncState(userId, note.id, {
+                audio_file_path: null, audio_synced: 0, audio_local_size: null,
+            }, path)) dropped++;
+        }
+        return dropped;
+    }
+
+    /**
      * Force local audio to be committed again under the new account mode. A
      * copy another device has since replaced is left alone: uploading it would
      * bring the replaced recording back on every device. It is downloaded
