@@ -1469,3 +1469,116 @@ test('a protected recording that could not be checked is neither replaced nor de
         assert.equal((await a.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] })).purged, true);
     } finally { p.close(); }
 });
+
+/** What older apps left on the server: a deleted note whose versions are still there, encrypted. */
+const orphaned = (p, a, note = 'd1', versions = ['dv1']) => {
+    const now = new Date().toISOString();
+    p.server.notes.set(note, { id: note, deleted: true, version: 2, server_seq: ++p.server.seq, content_ciphertext: '', title: null, updated_at: now });
+    for (const id of versions) {
+        p.server.improvements.set(id, { id, note_id: note, deleted: false, version: 1, server_seq: ++p.server.seq, content_ciphertext: seal(`text of ${id}`, a.key), encrypted_title: null, updated_at: now });
+    }
+};
+const versionDeletionsSent = (p) => p.server.requests.flatMap((request) => request.improvement_changes.filter((change) => change.deleted).map((change) => change.id));
+
+test('versions left behind by deleted notes are taken off the server, and encryption goes off', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const files = await fill(p, a);
+        await a.syncService.syncNowAndWait('manual', true);
+        await a.syncService.syncAudioNowAndWait();
+        orphaned(p, a, 'd1', ['dv1', 'dv2']);
+        // Never outside turning encryption off.
+        await a.syncService.syncNowAndWait('manual', true);
+        await a.syncService.pullAllFromServer(USER);
+        assert.deepEqual(versionDeletionsSent(p), []);
+        let modeAtDeletion = [];
+        aroundVersionDeletions(p, (change, request) => {
+            assert.equal(request.changes.length + request.improvement_changes.length, 1, 'one at a time');
+            modeAtDeletion.push(p.server.mode);
+        });
+        assert.deepEqual(await a.encryption.resetEncryption(), { purged: true, syncSucceeded: true });
+        assert.deepEqual(modeAtDeletion, ['e2ee', 'e2ee'], 'before the server switches');
+        assert.deepEqual(versionDeletionsSent(p), ['dv1', 'dv2']);
+        assert.equal(p.server.improvements.get('v1').content_ciphertext, 'summary', 'the version of a living note stays');
+        assert.deepEqual(p.server.encryptedLeft(), []);
+        a.kill();
+        await assertAllReadable(p, files);
+    } finally { p.close(); }
+});
+
+test('a version is left alone unless its note is certainly deleted, everywhere', async () => {
+    const cases = {
+        'the server does not name the note': (p) => p.server.notes.delete('d1'),
+        'the server does not list all this phone has synced': (p) => {
+            const { sync } = p.server;
+            p.server.sync = (request) => {
+                const answer = sync(request);
+                if (request.since_seq === 0) answer.server_changes = answer.server_changes.filter((note) => note.id !== 'n1');
+                return answer;
+            };
+        },
+        'this phone cannot say what it holds': (p) => { p.hook.sql = (sql) => { if (/FROM trash WHERE id IN/.test(sql)) throw new Error('disk I/O error'); }; },
+        'a recording here belongs to the note': (p) => {
+            p.database.exec('PRAGMA foreign_keys = OFF');
+            p.database.prepare("INSERT INTO voice_recordings (id, note_id, user_id, file_path, duration, created_at) VALUES ('r9', 'd1', 'other', 'file:///x', 1, '')").run();
+        },
+        'another device changed the version meanwhile': (p) => aroundVersionDeletions(p, (change) => { p.server.improvements.get(change.id).version++; }),
+        'the connection is lost': (p) => aroundVersionDeletions(p, () => { throw new Error('Network Error'); }),
+    };
+    for (const [name, arrange] of Object.entries(cases)) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            await a.db.saveNoteLocal(USER, { id: 'n1', content: 'synced text', synced: 0, dirty: true });
+            await a.syncService.syncNowAndWait('manual', true);
+            orphaned(p, a);
+            const text = p.server.improvements.get('dv1').content_ciphertext;
+            arrange(p);
+            await assert.rejects(a.encryption.resetEncryption(), undefined, name);
+            assert.equal(p.server.improvements.get('dv1').content_ciphertext, text, name);
+            assert.ok(!p.server.improvements.get('dv1').deleted, name);
+            assert.equal(p.server.mode, 'e2ee', name);
+            assert.equal(secretOf(p, 'master_key').length, 1, name);
+        } finally { p.close(); }
+    }
+});
+
+test('versions of a note in the trash wait for the person; once the trash is empty encryption goes off', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        orphaned(p, a);
+        await a.db.saveTrashEntry(USER, { id: 'd1', title: 'Trashed', content: 'may come back', recordings: [], deleted_at: new Date().toISOString() });
+        await assert.rejects(a.encryption.resetEncryption(), { message: 'versions_in_trash' });
+        assert.deepEqual(versionDeletionsSent(p), []);
+        assert.equal(p.server.mode, 'e2ee');
+        assert.equal(await a.load('src/utils/storage.ts').storage.getEncryptionTransitionToken(USER), null, 'nothing goes on by itself');
+        assert.equal(a.syncService.syncEnabled, true);
+        assert.match(a.load('src/utils/errorMessage.ts').getErrorMessage(new Error('versions_in_trash')), /trash/);
+        await a.db.removeTrashEntry(USER, 'd1');
+        assert.equal((await a.encryption.resetEncryption()).purged, true);
+        assert.equal(p.server.improvements.get('dv1').deleted, true);
+    } finally { p.close(); }
+});
+
+test('a note another phone brings back just before its version is deleted keeps the version', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        orphaned(p, a);
+        let revived = false;
+        aroundVersionDeletions(p, () => {
+            if (revived) return;
+            revived = true;
+            Object.assign(p.server.notes.get('d1'), { deleted: false, version: 3, server_seq: ++p.server.seq, content_ciphertext: seal('back again', a.key), title: null });
+        });
+        assert.equal((await a.encryption.resetEncryption()).purged, true);
+        assert.ok(revived);
+        assert.ok(!p.server.improvements.get('dv1').deleted);
+        assert.equal(p.server.improvements.get('dv1').content_ciphertext, 'text of dv1');
+        const note = await a.note('d1');
+        assert.equal(note.content, 'back again');
+        assert.deepEqual(note.improvements.map((version) => version.content), ['text of dv1']);
+    } finally { p.close(); }
+});

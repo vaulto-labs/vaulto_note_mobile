@@ -1402,7 +1402,8 @@
     "audioTooLongForCloud": "Esta gravação é longa demais para a transcrição na nuvem (mais de 30 minutos ou 25 MB). Baixe o modelo de fala para transcrevê-la no seu telefone.",
     "audioUnreadable": "Este arquivo não pode ser lido como áudio, então não pode ser transcrito. A gravação foi mantida; toque em Tentar novamente para tentar de novo.",
     "customProviderRefused": "Seu provedor de IA recusou a solicitação. Verifique a chave de API, o modelo e o endereço do servidor nas Configurações e toque em Tentar novamente.",
-    "protectedCopyIncomplete": "Este telefone ainda não tem a cópia completa de uma nota protegida, por isso nada foi excluído do servidor. Verifique a conexão e o espaço livre e tente de novo."
+    "protectedCopyIncomplete": "Este telefone ainda não tem a cópia completa de uma nota protegida, por isso nada foi excluído do servidor. Verifique a conexão e o espaço livre e tente de novo.",
+    "versionsInTrash": "Algumas notas excluídas na lixeira ainda têm versões de IA no servidor. Restaure essas notas ou esvazie a lixeira e desative a criptografia novamente. Nada mudou ainda."
   },
   "alerts": {
     "shareUnavailable": "Não é possível compartilhar neste dispositivo.",

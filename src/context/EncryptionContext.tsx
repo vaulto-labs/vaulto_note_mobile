@@ -2331,6 +2331,25 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             // Asked with the whole account in hand and before anything irreversible.
             await requireDecision(await syncService.protectedNotesOnServer(userId));
 
+            // Versions of notes deleted by older apps, still encrypted on the server:
+            // while one is there the account can never leave encryption.
+            if (!serverDisabled) {
+                let orphans: { deleted: number; inTrash: number };
+                try {
+                    orphans = await syncService.deleteOrphanedVersions(userId);
+                } catch (err) {
+                    console.warn('[Encryption] Versions of deleted notes could not be removed; encryption stays on.', err);
+                    if ((err as Error | null)?.name === 'EncryptionChangedError') throw err;
+                    throw encryptionError('encryption_server_failed', 'EncryptionServerError');
+                }
+                if (orphans.inTrash > 0) {
+                    // The note may still be restored: not ours to delete.
+                    await stopBeforeStart();
+                    throw encryptionError('versions_in_trash', 'VersionsInTrashError');
+                }
+                if (orphans.deleted > 0) await pullWholeAccount();
+            }
+
             // The recordings first: they are what a full phone has no room for, and
             // the account is still encrypted if this stops here. Either key reads
             // them on this phone, so nothing changes for the notes meanwhile.

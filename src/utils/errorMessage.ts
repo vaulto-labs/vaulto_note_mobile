@@ -203,6 +203,12 @@ const ENCRYPTION_FAILURES: { code: string; name: string; key: string; fallback: 
         fallback: 'Not all notes and recordings on this phone could be re-encrypted, so your encryption key was kept and nothing is lost. Free up some storage space and try again: it will continue where it stopped.',
     },
     {
+        code: 'versions_in_trash',
+        name: 'VersionsInTrashError',
+        key: 'errors.versionsInTrash',
+        fallback: 'Some deleted notes in the trash still have AI versions on the server. Restore those notes or empty the trash, then turn encryption off again. Nothing has changed yet.',
+    },
+    {
         code: 'wrong_passphrase',
         name: 'WrongPassphraseError',
         key: 'errors.wrongPassphrase',

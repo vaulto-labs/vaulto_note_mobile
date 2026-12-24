@@ -1399,7 +1399,8 @@
     "audioTooLongForCloud": "Diese Aufnahme ist zu lang für die Cloud-Transkription (über 30 Minuten oder 25 MB). Lade das Sprachmodell herunter, um sie auf deinem Telefon zu transkribieren.",
     "audioUnreadable": "Diese Datei lässt sich nicht als Audio lesen und kann daher nicht transkribiert werden. Die Aufnahme bleibt erhalten; tippe auf „Erneut versuchen“, um es noch einmal zu probieren.",
     "customProviderRefused": "Dein KI-Anbieter hat die Anfrage abgelehnt. Prüfe API-Schlüssel, Modell und Serveradresse in den Einstellungen und tippe dann auf „Erneut versuchen“.",
-    "protectedCopyIncomplete": "Auf diesem Telefon fehlt noch eine vollständige Kopie einer geschützten Notiz, deshalb wurde nichts vom Server gelöscht. Prüfe Verbindung und freien Speicher und versuche es erneut."
+    "protectedCopyIncomplete": "Auf diesem Telefon fehlt noch eine vollständige Kopie einer geschützten Notiz, deshalb wurde nichts vom Server gelöscht. Prüfe Verbindung und freien Speicher und versuche es erneut.",
+    "versionsInTrash": "Einige gelöschte Notizen im Papierkorb haben noch KI-Versionen auf dem Server. Stelle diese Notizen wieder her oder leere den Papierkorb und schalte die Verschlüsselung dann erneut aus. Bisher wurde nichts geändert."
   },
   "alerts": {
     "shareUnavailable": "Teilen ist auf diesem Gerät nicht verfügbar.",

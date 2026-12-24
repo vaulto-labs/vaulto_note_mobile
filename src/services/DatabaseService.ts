@@ -1629,6 +1629,32 @@ export const getImprovementSyncMetaLocal = async (userId: string, throwOnError =
 };
 
 /**
+ * Which of these note and version ids anything on this phone still names, in
+ * whatever state and for whichever account: a note (unsent, protected, on this
+ * phone only, deleted but not yet on the server, unreadable), a version or
+ * recording of it, or the trash (`trashed`). Rows are matched by id, never read
+ * or decrypted, and a failed read throws: unknown must not pass for "gone".
+ */
+export const findIdsKeptHere = async (ids: string[]): Promise<{ kept: Set<string>; trashed: Set<string> }> => {
+    const kept = new Set<string>();
+    const trashed = new Set<string>();
+    if (Platform.OS === 'web') return { kept: new Set(ids), trashed };
+    for (const chunk of chunksOf(Array.from(new Set(ids)))) {
+        const marks = chunk.map(() => '?').join(', ');
+        const rows = await withDbRetry('find notes kept here', (database) => database.getAllAsync<{ id: string; place: string }>(
+            `SELECT id, 'note' AS place FROM notes WHERE id IN (${marks})
+             UNION SELECT id, 'note' AS place FROM note_improvements WHERE id IN (${marks})
+             UNION SELECT note_id AS id, 'note' AS place FROM note_improvements WHERE note_id IN (${marks})
+             UNION SELECT note_id AS id, 'note' AS place FROM voice_recordings WHERE note_id IN (${marks})
+             UNION SELECT id, 'trash' AS place FROM trash WHERE id IN (${marks})`,
+            [...chunk, ...chunk, ...chunk, ...chunk, ...chunk],
+        ));
+        for (const row of rows) (row.place === 'trash' ? trashed : kept).add(row.id);
+    }
+    return { kept, trashed };
+};
+
+/**
  * Notes as stored, with how many rows could not be read on this read; throws
  * when the database itself cannot be read (getNotesLocal returns [] then,
  * which would look like "no notes"). Home-screen widgets use it to tell a

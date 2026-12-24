@@ -31,6 +31,7 @@ import {
     getImprovementSyncMetaLocal,
     getNotesByIdsLocal,
     getImprovementsByIdsLocal,
+    findIdsKeptHere,
 } from './DatabaseService';
 import {
     ImprovementSyncMeta,
@@ -799,6 +800,7 @@ class SyncService {
 
         console.log(`[SyncService] Starting sync for user ${this.currentUserId}. Reason: ${reason}`);
         this.passesStarted++;
+        this.versionsWithoutNote = false;
         // A full pass sends everything the hold kept back.
         if (uploadsHeldForSetup) this.uploadsHeld = true;
         else if (uploadLocalChanges) this.uploadsHeld = false;
@@ -1504,6 +1506,9 @@ class SyncService {
     // at-rest encryption is the bucket's responsibility.
     // -----------------------------------------------------------------------
 
+    /** The last pass got versions whose note is not on this phone: they hold the cursor back. */
+    private versionsWithoutNote = false;
+
     private audioSyncInProgress = false;
     /** The server's per-recording limit: its default until /audio/upload-url reports one. */
     private audioSyncLimitBytes = AUDIO_SYNC_MAX_BYTES;
@@ -1594,6 +1599,90 @@ class SyncService {
      */
     public async protectedNotesOnServer(userId: string): Promise<string[]> {
         return (await getNoteSyncMetaLocal(userId, true)).filter(isProtectedOnServer).map((note) => note.id);
+    }
+
+    /**
+     * For turning encryption off, right after a full pull and never otherwise:
+     * deletes from the server the versions whose note is deleted there. Older apps
+     * left them behind with the note; no device can show them, they hold the
+     * cursor back, stay encrypted, and the server never lets the account out.
+     *
+     * Only on proof: one full answer of the unchanged account names both the
+     * version and its note as deleted, and nothing on this phone, trash included,
+     * knows that note. A note that is merely missing, an answer that does not show
+     * all this phone has synced, a version another device changes meanwhile: left
+     * as they are. A failed request or read throws, with nothing more deleted.
+     * `inTrash`: versions left because their note is in the trash of this phone.
+     */
+    public async deleteOrphanedVersions(userId: string): Promise<{ deleted: number; inTrash: number }> {
+        const result = { deleted: 0, inTrash: 0 };
+        if (!this.versionsWithoutNote || !userId || userId !== this.currentUserId) return result;
+        if (!isE2ee() || !hasMasterKey()) return result;
+        const request = (changes: SyncImprovementChangeRequest[], sinceSeq: number) => notesApi.sync({
+            changes: [],
+            improvement_changes: changes,
+            since_seq: sinceSeq,
+            vault_generation: this.currentVaultGeneration,
+            transition_token: this.currentTransitionToken ?? undefined,
+        });
+        const sameAccountState = (answer: Awaited<ReturnType<typeof request>>) => (
+            answer.enc_mode === 'e2ee'
+            && !answer.transition_state
+            && answer.key_epoch === this.currentKeyEpoch
+            && (answer.vault_generation ?? 0) === this.currentVaultGeneration
+            && Array.isArray(answer.server_changes)
+            && Array.isArray(answer.improvement_changes)
+        );
+
+        const full = await request([], 0);
+        const cursor = full.next_cursor;
+        if (!sameAccountState(full) || cursor == null) {
+            console.warn('[SyncService] The account changed or was not listed whole; no version is deleted.');
+            return result;
+        }
+        const serverNotes = new Map(full.server_changes.map((note) => [note.id, note]));
+        const missing = (await getNoteSyncMetaLocal(userId, true)).find((note) => (
+            isSyncableNote(note, true) && note.synced === 1 && !note.dirty && !note.deleted
+            && (note.version ?? 0) > 0 && !serverNotes.has(note.id)
+        ));
+        if (missing) {
+            console.warn(`[SyncService] The server did not list note ${missing.id}, which is synced; no version is deleted.`);
+            return result;
+        }
+        const orphans = full.improvement_changes.filter((version) => (
+            !version.deleted && (version.version ?? 0) > 0 && serverNotes.get(version.note_id)?.deleted === true
+        ));
+        if (orphans.length === 0) return result;
+
+        for (const version of orphans) {
+            // An answer to an earlier deletion may have brought the note back.
+            if (serverNotes.get(version.note_id)?.deleted !== true) continue;
+            // Asked for each one, right before it goes.
+            const { kept, trashed } = await findIdsKeptHere([version.note_id, version.id]);
+            if (trashed.has(version.note_id)) {
+                result.inTrash++;
+                continue;
+            }
+            if (kept.size > 0) continue;
+            if (userId !== this.currentUserId) return result;
+            const answer = await request([versionDeletion({
+                ...version,
+                updated_at: rebasedClientTimestamp(Date.now(), version.updated_at),
+            }, this.currentKeyEpoch)], cursor);
+            const taken = (answer.improvement_updates || []).find((row) => row.id === version.id && row.deleted);
+            if (!taken) {
+                console.warn(`[SyncService] Version ${version.id} was not deleted; left as it is:`, answer.improvement_conflicts?.[0]?.error);
+            } else {
+                result.deleted++;
+            }
+            (answer.server_changes || []).forEach((note) => serverNotes.set(note.id, note));
+            // Another phone brought the note back (it held an unsent edit) between the
+            // answer above and this deletion: its version goes back too.
+            if (taken && serverNotes.get(version.note_id)?.deleted !== true) await this.putVersionBack(version, taken, request, cursor);
+            if (!sameAccountState(answer)) break;
+        }
+        console.log(`[SyncService] Deleted ${result.deleted} versions of deleted notes from the server; ${result.inTrash} have their note in the trash.`);
+        return result;
     }
 
     /** Undoes the deletion of a version with the text the server had; throws when it could not be put back. */
@@ -2322,6 +2411,7 @@ class SyncService {
                 // would violate the note_improvements -> notes foreign key and crash
                 // the sync loop. Defer this improvement's seq so it is retried once
                 // the parent note exists.
+                this.versionsWithoutNote = true;
                 if (improvement.server_seq != null) deferredSeqs.push(improvement.server_seq);
                 continue;
             }

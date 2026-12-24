@@ -15,6 +15,7 @@
 - Turning end-to-end encryption off, or moving to a new encryption key, no longer leaves recordings and the trash unreadable: everything on the phone is re-encrypted before the old key is deleted. If the phone runs out of space or the app is closed, the key stays and the next try goes on from there.
 - Turning end-to-end encryption off no longer brings back deleted versions, and notes kept only on this phone stay only there.
 - Turning end-to-end encryption off no longer gets stuck on protected notes: it asks first whether to remove their protection or keep them only on this phone. Deleting a note also deletes its versions from the server.
+- Turning end-to-end encryption off no longer fails for good because of AI versions that older versions of the app left on the server when their note was deleted. They are removed first, only when the note is certainly deleted; if it is still in this phone's trash, the app asks to restore it or empty the trash.
 - If another device edits a note while it is being deleted here, the note keeps its AI versions. A protected note is kept "only on this phone" only after its recording was opened to the end here, and a note protected at the last moment is asked about too.
 - Resetting encryption without the old key keeps notes written on this phone that had not been synced yet.
 - If turning encryption off is interrupted, notes and recordings open at once at the next start and the rest is re-encrypted in the background; a synced recording damaged on the phone is downloaded again first.
