@@ -34,6 +34,7 @@ import {
     NoteSyncMeta,
     audioNeedsUpload,
     audioTransferable,
+    countAudioKeptLocal,
     countUnsynced,
     improvementNeedsPush,
     incomingNeedsLocalCopy,
@@ -44,6 +45,7 @@ import { AudioService } from './AudioService';
 import { audioSyncMimeType } from '../utils/audioFormat';
 import { incomingContentUpdatedAt } from '../utils/contentDate';
 import { audioApi } from '../api/audio';
+import { AUDIO_SYNC_MAX_BYTES, audioSyncLimitFrom } from '../utils/audioSizeLimit';
 
 import {
     decrypt,
@@ -412,7 +414,13 @@ class SyncService {
         this.listeners.forEach(l => l());
     }
 
-    public async getSyncStatus(userId?: string | null): Promise<{ unsyncedCount: number }> {
+    /**
+     * unsyncedCount: what sync still has to send. audioKeptLocalCount:
+     * recordings the server refused for their size, so only this phone has
+     * them (sign-out counts them as at risk; an encryption change does not
+     * wait for them).
+     */
+    public async getSyncStatus(userId?: string | null): Promise<{ unsyncedCount: number; audioKeptLocalCount?: number }> {
         if (!this.syncEnabled) return { unsyncedCount: 0 };
         const effectiveUserId = userId ?? this.currentUserId;
         if (!effectiveUserId) return { unsyncedCount: 0 };
@@ -434,7 +442,10 @@ class SyncService {
         } catch (e) {
             console.warn('[SyncService] Could not read pending versions to count them', e);
         }
-        return { unsyncedCount: countUnsynced(notes, readableImprovements, e2ee) };
+        return {
+            unsyncedCount: countUnsynced(notes, readableImprovements, e2ee, this.audioSyncLimitBytes),
+            audioKeptLocalCount: countAudioKeptLocal(notes, e2ee, this.audioSyncLimitBytes),
+        };
     }
 
     public async hasUnsyncedChanges(userId?: string | null): Promise<boolean> {
@@ -1318,6 +1329,27 @@ class SyncService {
     // -----------------------------------------------------------------------
 
     private audioSyncInProgress = false;
+    /** The server's per-recording limit: its default until /audio/upload-url reports one. */
+    private audioSyncLimitBytes = AUDIO_SYNC_MAX_BYTES;
+    /**
+     * The server named its limit in this run (max_size_bytes, or a 413 that
+     * names it). Until then the default is a guess: a recording refused in an
+     * earlier run is asked about again, so a raised limit takes it even when it
+     * is the only recording to upload.
+     */
+    private audioSyncLimitKnown = false;
+    /**
+     * Recordings (note id → file) refused by a 413 that named no limit, e.g. a
+     * proxy's: it says nothing about other recordings, so the known limit is
+     * kept and only this file waits, until the next launch.
+     */
+    private audioRefusedThisRun = new Map<string, string>();
+    private audioLeftoversSwept = false;
+
+    /** The largest recording the server stores, as known now (for the note's "too large to sync"). */
+    public getAudioSyncLimitBytes(): number {
+        return this.audioSyncLimitBytes;
+    }
 
     public async syncAudioNowAndWait(allowUploads = true): Promise<void> {
         const startedAt = Date.now();
@@ -1376,8 +1408,14 @@ class SyncService {
 
         this.audioSyncInProgress = true;
         const userId = this.currentUserId;
-        let appliedDownload = false;
+        let audioStateChanged = false;
         try {
+            if (!this.audioLeftoversSwept) {
+                // Copies a killed transfer left in cache (100 MB for a 100 MB
+                // recording); none of ours is running while this pass holds the flag.
+                this.audioLeftoversSwept = true;
+                await AudioService.sweepAudioTransferLeftovers().catch(() => 0);
+            }
             // Flags only: the audio state needs no decrypted text.
             const e2ee = mode === 'e2ee';
             const notes = await getNoteSyncMetaLocal(userId);
@@ -1385,11 +1423,16 @@ class SyncService {
                 if (!audioTransferable(note, e2ee)) continue;
                 if (userId !== this.currentUserId) return; // user switched mid-pass
                 try {
-                    if (allowUploads && audioNeedsUpload(note, e2ee)) {
-                        await this.uploadNoteAudio(userId, note);
+                    const uploadLimit = this.audioSyncLimitKnown ? this.audioSyncLimitBytes : Number.MAX_SAFE_INTEGER;
+                    if (
+                        allowUploads && audioNeedsUpload(note, e2ee, uploadLimit)
+                        && this.audioRefusedThisRun.get(note.id) !== note.audio_file_path
+                    ) {
+                        // A refusal changes what the note says: the open note learns it.
+                        if (await this.uploadNoteAudio(userId, note) === 'too_large') audioStateChanged = true;
                     } else if (note.has_audio && !note.audio_file_path && note.audio_remote) {
                         await this.downloadNoteAudio(userId, note);
-                        appliedDownload = true;
+                        audioStateChanged = true;
                     }
                 } catch (error) {
                     console.warn(`[SyncService] Audio sync failed for note ${note.id}:`, getErrorMessage(error));
@@ -1397,26 +1440,89 @@ class SyncService {
             }
         } finally {
             this.audioSyncInProgress = false;
-            if (appliedDownload) {
+            if (audioStateChanged) {
                 this.notifyListeners();
             }
         }
     }
 
-    private async uploadNoteAudio(userId: string, note: NoteSyncMeta): Promise<void> {
+    /**
+     * Uploads a note's recording, or records that the server will not store it
+     * ('too_large': larger than its per-recording limit, AUDIO_MAX_SIZE_BYTES).
+     * That is known from the stored file's length before anything is encrypted
+     * or sent, else from the upload copy, from upload-url's `max_size_bytes`, or
+     * from a 413; the note keeps its audio on this phone and sync stops sending
+     * it (audio_too_large) until the recording changes or the limit grows.
+     */
+    private async uploadNoteAudio(userId: string, note: NoteSyncMeta): Promise<'uploaded' | 'too_large' | 'skipped'> {
         const scheme: 'none' | 'e2ee' = getCryptoMode() === 'e2ee' ? 'e2ee' : 'none';
+        const refuse = async (sizeBytes: number, limitBytes?: number | null): Promise<'too_large'> => {
+            // The limit the refusal names holds for every recording. A 413 that
+            // names none (or one this size is under) holds for this file only, in
+            // this run: lowering the limit to it would refuse every larger
+            // recording, and one proxy 413 would stop audio sync for good.
+            if (limitBytes && limitBytes < sizeBytes) {
+                this.audioSyncLimitBytes = limitBytes;
+                this.audioSyncLimitKnown = true;
+            } else if (!this.audioSyncLimitKnown || sizeBytes <= this.audioSyncLimitBytes) {
+                this.audioRefusedThisRun.set(note.id, note.audio_file_path ?? '');
+            }
+            await setNoteAudioSyncState(userId, note.id, { audio_too_large: Math.max(1, sizeBytes) });
+            console.warn(`[SyncService] Audio of note ${note.id} is too large to sync (${sizeBytes} bytes, limit ${this.audioSyncLimitBytes}); it stays on this phone`);
+            return 'too_large';
+        };
+        const tooLargeStatus = (error: any): boolean => error?.response?.status === 413;
+        const learnLimit = (value: unknown) => {
+            const serverLimit = audioSyncLimitFrom(value);
+            if (!serverLimit) return;
+            this.audioSyncLimitBytes = serverLimit;
+            this.audioSyncLimitKnown = true;
+        };
+        const limitInError = (error: any): number | null => {
+            const detail = error?.response?.data?.detail;
+            return audioSyncLimitFrom(typeof detail === 'string' ? detail : detail?.message);
+        };
+
+        // Before any work: a 100 MB recording took minutes to encrypt and upload
+        // only for the commit to answer 413, at every pass.
+        const atLeast = await AudioService.syncUploadBytes(note.audio_file_path!, scheme);
+        if (atLeast !== null && atLeast > this.audioSyncLimitBytes) {
+            if (this.audioSyncLimitKnown) return refuse(atLeast);
+            // The default limit is only a guess: ask upload-url, which stores
+            // nothing, whether it takes this size before encrypting anything.
+            let probe;
+            try {
+                probe = await audioApi.getUploadUrl(
+                    note.id,
+                    'application/octet-stream',
+                    atLeast,
+                    this.currentVaultGeneration,
+                    this.currentTransitionToken,
+                );
+            } catch (error) {
+                if (tooLargeStatus(error)) return refuse(atLeast, limitInError(error));
+                throw error;
+            }
+            learnLimit(probe.max_size_bytes);
+            if (this.audioSyncLimitKnown && atLeast > this.audioSyncLimitBytes) return refuse(atLeast);
+        }
+
         const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
         if (!cacheDir) throw new Error('No cache directory for audio upload');
         const tempUri = `${cacheDir}audioup_${note.id}.bin`;
         let sha256: string;
         let mimeType: string;
         let uploadId: string | undefined;
+        let uploadBytes = 0;
         try {
             // The bytes to upload, written natively from file to file (VAE1 for E2EE):
             // a long recording is never held in JS (AudioService.prepareAudioUpload).
             const prepared = await AudioService.prepareAudioUpload(note.audio_file_path!, tempUri, scheme);
             sha256 = prepared.sha256;
             mimeType = scheme === 'e2ee' ? 'application/octet-stream' : audioSyncMimeType(prepared.head);
+            // Exact: what the server will measure (a file in another format had no
+            // estimate). upload-url checks it, and answers with the limit it has now.
+            uploadBytes = await AudioService.getFileSize(tempUri);
 
             // Same bytes already on the server (e.g. re-login re-marked everything):
             // just record the fact instead of re-uploading.
@@ -1426,30 +1532,38 @@ class SyncService {
                 && note.audio_sha256
                 && note.audio_sha256 === sha256
             ) {
-                await setNoteAudioSyncState(userId, note.id, { audio_synced: 1, audio_sha256: sha256 });
-                return;
+                await setNoteAudioSyncState(userId, note.id, { audio_synced: 1, audio_sha256: sha256, audio_too_large: 0 });
+                return 'uploaded';
             }
 
-            const target = await audioApi.getUploadUrl(
-                note.id,
-                mimeType,
-                undefined,
-                this.currentVaultGeneration,
-                this.currentTransitionToken,
-            );
+            let target;
+            try {
+                target = await audioApi.getUploadUrl(
+                    note.id,
+                    mimeType,
+                    uploadBytes > 0 ? uploadBytes : undefined,
+                    this.currentVaultGeneration,
+                    this.currentTransitionToken,
+                );
+            } catch (error) {
+                if (tooLargeStatus(error) && uploadBytes > 0) return await refuse(uploadBytes, limitInError(error));
+                throw error;
+            }
+            learnLimit(target.max_size_bytes);
+            if (uploadBytes > this.audioSyncLimitBytes) return await refuse(uploadBytes);
             const audioEncryptionStateChanged = await this.reconcileEncryptionState(
                 target.required_enc_scheme === 'e2ee' ? 'e2ee' : 'off',
                 target.key_epoch,
                 target.vault_generation,
             );
             if (audioEncryptionStateChanged) {
-                return;
+                return 'skipped';
             }
             if (target.required_enc_scheme !== scheme) {
                 // Account encryption state changed under us; the text sync conflict
                 // path reconciles the mode, we just skip this round.
                 console.warn(`[SyncService] Audio upload skipped for note ${note.id}: server requires enc_scheme=${target.required_enc_scheme}`);
-                return;
+                return 'skipped';
             }
 
             uploadId = target.upload_id;
@@ -1464,27 +1578,35 @@ class SyncService {
             await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
         }
 
-        await audioApi.commit(note.id, {
-            upload_id: uploadId,
-            enc_scheme: scheme,
-            enc_epoch: scheme === 'e2ee' ? this.currentKeyEpoch : 0,
-            mime_type: mimeType,
-            // The hash is of the plaintext: under E2EE it would let the server
-            // match a recording against a known file and link copies across
-            // accounts. It stays on this device for the re-upload check; the
-            // AES-GCM tag protects the encrypted blob on download.
-            ...(scheme === 'e2ee' ? {} : { sha256 }),
-            duration: note.audio_duration ?? null,
-            vault_generation: this.currentVaultGeneration,
-            transition_token: this.currentTransitionToken ?? undefined,
-        });
+        try {
+            await audioApi.commit(note.id, {
+                upload_id: uploadId,
+                enc_scheme: scheme,
+                enc_epoch: scheme === 'e2ee' ? this.currentKeyEpoch : 0,
+                mime_type: mimeType,
+                // The hash is of the plaintext: under E2EE it would let the server
+                // match a recording against a known file and link copies across
+                // accounts. It stays on this device for the re-upload check; the
+                // AES-GCM tag protects the encrypted blob on download.
+                ...(scheme === 'e2ee' ? {} : { sha256 }),
+                duration: note.audio_duration ?? null,
+                vault_generation: this.currentVaultGeneration,
+                transition_token: this.currentTransitionToken ?? undefined,
+            });
+        } catch (error) {
+            // The server measured the object and deleted it: never send it again as is.
+            if (tooLargeStatus(error)) return refuse(uploadBytes || atLeast || 1, limitInError(error));
+            throw error;
+        }
 
         await setNoteAudioSyncState(userId, note.id, {
             audio_synced: 1,
             audio_remote: 1,
             audio_sha256: sha256,
+            audio_too_large: 0,
         });
         console.log(`[SyncService] Uploaded audio for note ${note.id} (${scheme})`);
+        return 'uploaded';
     }
 
     private async downloadNoteAudio(userId: string, note: NoteSyncMeta): Promise<void> {
@@ -1539,6 +1661,7 @@ class SyncService {
             audio_synced: 1,
             audio_remote: 1,
             audio_sha256: sha256,
+            audio_too_large: 0,
             has_audio: true,
             audio_duration: target.duration ?? note.audio_duration ?? null,
         });

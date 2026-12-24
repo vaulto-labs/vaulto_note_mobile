@@ -364,6 +364,10 @@ const openDb = async (): Promise<SQLite.SQLiteDatabase> => {
     await addColumn(database, notesColumns, 'notes', 'audio_synced', 'INTEGER DEFAULT 0');
     await addColumn(database, notesColumns, 'notes', 'audio_remote', 'INTEGER DEFAULT 0');
     await addColumn(database, notesColumns, 'notes', 'audio_sha256', 'TEXT');
+    // audio_too_large: bytes the server refused to store for this recording (its
+    // per-recording limit); local only. Sync stops sending it until the recording
+    // changes, and the note says the audio stays on this phone.
+    await addColumn(database, notesColumns, 'notes', 'audio_too_large', 'INTEGER DEFAULT 0');
 
     // CONTENT DATE MIGRATION: when the text last changed, separate from
     // updated_at (which pins and version switches also move). Existing notes
@@ -775,6 +779,8 @@ export const saveNoteLocal = async (
                     -- what the caller passed (UI paths just spread the old note).
                     audio_synced=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN excluded.audio_synced ELSE 0 END,
                     audio_sha256=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN excluded.audio_sha256 ELSE NULL END,
+                    -- Only the sync engine sets it (setNoteAudioSyncState); another file is asked about again.
+                    audio_too_large=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_too_large ELSE 0 END,
                     audio_remote=excluded.audio_remote,
                     -- A caller that does not know the content date keeps the stored one.
                     content_updated_at=COALESCE(?, notes.content_updated_at, excluded.content_updated_at)
@@ -911,6 +917,7 @@ export const setNoteAudioSyncState = async (
         audio_sha256?: string | null;
         has_audio?: boolean;
         audio_duration?: number | null;
+        audio_too_large?: number;
     }
 ): Promise<void> => {
     if (Platform.OS === 'web') return;
@@ -922,6 +929,7 @@ export const setNoteAudioSyncState = async (
     if (state.audio_sha256 !== undefined) { assignments.push('audio_sha256 = ?'); params.push(state.audio_sha256); }
     if (state.has_audio !== undefined) { assignments.push('has_audio = ?'); params.push(state.has_audio ? 1 : 0); }
     if (state.audio_duration !== undefined) { assignments.push('audio_duration = ?'); params.push(state.audio_duration ?? 0); }
+    if (state.audio_too_large !== undefined) { assignments.push('audio_too_large = ?'); params.push(Math.max(0, Math.floor(state.audio_too_large || 0))); }
     if (assignments.length === 0) return;
     params.push(noteId, userId);
     try {
@@ -1206,6 +1214,7 @@ const NOTE_META_COLUMNS = [
     'id', 'user_id', 'created_at', 'updated_at', 'content_updated_at', 'audio_file_path', 'audio_duration',
     'has_audio', 'synced', 'dirty', 'deleted', 'is_active', 'is_pinned', 'storage_scope', 'reset_archived',
     'privacy', 'pending_server_delete', 'version', 'is_protected', 'audio_synced', 'audio_remote', 'audio_sha256',
+    'audio_too_large',
 ].join(', ');
 
 /** The flags as processNotes normalises them, so decisions match a full read. */
@@ -1221,6 +1230,7 @@ const noteMetaOf = (n: any): NoteSyncMeta => ({
     audio_synced: n.audio_synced ?? 0,
     audio_remote: n.audio_remote ?? 0,
     audio_sha256: n.audio_sha256 ?? null,
+    audio_too_large: n.audio_too_large ?? 0,
     synced: n.synced ?? 1,
     dirty: !!n.dirty,
     deleted: !!n.deleted,
@@ -1988,7 +1998,7 @@ export const repairUnlinkedNoteAudio = async (userId: string): Promise<number> =
         for (const repair of repairs) {
             // The same conditions again: a save since the read wins.
             await withDbRetry('link note audio', (database) => database.runAsync(
-                `UPDATE notes SET audio_file_path = ?, audio_duration = ?, audio_synced = 0, audio_sha256 = NULL
+                `UPDATE notes SET audio_file_path = ?, audio_duration = ?, audio_synced = 0, audio_sha256 = NULL, audio_too_large = 0
                   WHERE id = ? AND user_id = ? AND has_audio = 1
                     AND (audio_file_path IS NULL OR audio_file_path = '') AND COALESCE(audio_remote, 0) = 0`,
                 [repair.audio_file_path, repair.audio_duration, repair.noteId, userId],

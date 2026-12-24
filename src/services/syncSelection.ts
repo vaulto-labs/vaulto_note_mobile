@@ -19,6 +19,8 @@ export type NoteSyncMeta = {
     audio_synced?: number;
     audio_remote?: number;
     audio_sha256?: string | null;
+    /** Bytes the server refused to store for this recording (0: none); see audioSyncRefused. */
+    audio_too_large?: number;
     synced?: number;
     dirty?: boolean;
     deleted?: boolean;
@@ -87,6 +89,18 @@ type AudioFlags = NoteFlags & {
     audio_file_path?: string | null;
     audio_synced?: number | boolean;
     audio_remote?: number | boolean;
+    audio_too_large?: number | null;
+};
+
+/**
+ * A recording the server will not store (larger than its per-recording limit):
+ * it stays on this phone and is not sent again, every pass, only to be refused.
+ * `limitBytes` is the largest limit known now (0: none learned): a server that
+ * raised its limit takes the recording on the next pass.
+ */
+export const audioSyncRefused = (note: { audio_too_large?: number | null }, limitBytes = 0): boolean => {
+    const refused = note.audio_too_large ?? 0;
+    return refused > 0 && refused > limitBytes;
 };
 
 /** A note whose audio may be transferred (not deleted, not on its way out). */
@@ -94,9 +108,22 @@ export const audioTransferable = (note: AudioFlags, e2ee: boolean): boolean => (
     isSyncableNote(note, e2ee) && !note.deleted && !note.pending_delete && !note.pending_server_delete
 );
 
-/** A local recording not yet in server storage. */
-export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean): boolean => (
+/** A local recording not yet in server storage (and not one the server refused for its size). */
+export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean, syncLimitBytes = 0): boolean => (
     audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_file_path && !note.audio_synced
+    && !audioSyncRefused(note, syncLimitBytes)
+);
+
+/**
+ * Recordings that exist only on this phone because the server refused their
+ * size: not "unsynced" (sync will not send them), but deleting this device's
+ * data loses them, so signing out must still warn about them.
+ */
+export const countAudioKeptLocal = (notes: NoteSyncMeta[], e2ee: boolean, syncLimitBytes = 0): number => (
+    notes.filter((note) => (
+        audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_file_path && !note.audio_synced
+        && audioSyncRefused(note, syncLimitBytes)
+    )).length
 );
 
 /** Changes not yet on the server: notes, versions and recordings. */
@@ -104,12 +131,13 @@ export const countUnsynced = (
     notes: NoteSyncMeta[],
     improvements: ImprovementSyncMeta[],
     e2ee: boolean,
+    syncLimitBytes = 0,
 ): number => {
     const notesById = new Map(notes.map((n) => [n.id, n]));
     let count = 0;
     for (const note of notes) {
         if (noteNeedsPush(note, e2ee)) count++;
-        if (audioNeedsUpload(note, e2ee)) count++;
+        if (audioNeedsUpload(note, e2ee, syncLimitBytes)) count++;
     }
     for (const improvement of improvements) {
         if (improvementNeedsPush(improvement, notesById.get(improvement.note_id), e2ee)) count++;

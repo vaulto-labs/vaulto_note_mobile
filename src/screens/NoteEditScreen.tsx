@@ -42,6 +42,9 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
 import { RootStackParamList } from '../navigation/types';
 import { useNotesContext } from '../contexts/NotesContext';
+import { syncService } from '../services/SyncService';
+import { audioSyncRefused } from '../services/syncSelection';
+import { megabytes } from '../utils/audioSizeLimit';
 import { useAuth } from '../hooks/useAuth';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { colors, isDarkScheme } from '../theme/colors';
@@ -9022,6 +9025,17 @@ export const NoteEditScreen = () => {
         allowCloud: pendingBannerStatus === 'audioOnly' && !onDeviceOnlyHere,
     } : null;
 
+    // The server would not store this recording (over its per-recording limit):
+    // said once on the note, instead of a silent upload at every sync pass.
+    const audioSyncLimitBytes = syncService.getAudioSyncLimitBytes();
+    const audioSyncNotice = existingNote?.has_audio && existingNote.audio_file_path
+        && audioSyncRefused(existingNote, audioSyncLimitBytes)
+        ? t('edit.audioTooLargeToSync', 'This recording is too large to sync ({{size}} MB, limit {{limit}} MB). It stays on this phone; the note’s text still syncs.', {
+            size: megabytes(existingNote.audio_too_large ?? 0),
+            limit: megabytes(audioSyncLimitBytes),
+        })
+        : null;
+
     const editorHeader = useMemo(() => (
         <View>
             <HeaderTitle
@@ -9153,6 +9167,14 @@ export const NoteEditScreen = () => {
                     )}
                 </View>
             )}
+            {audioSyncNotice && (
+                <View style={styles.noSpeech} accessibilityLiveRegion="polite">
+                    <View style={styles.noSpeechLine}>
+                        <MaterialIcons name="cloud-off" size={18} color={colors.textSecondary} />
+                        <Text style={[styles.noSpeechText, styles.pendingText]}>{audioSyncNotice}</Text>
+                    </View>
+                </View>
+            )}
             {topPlayer && (
                 <View style={styles.topPlayer}>
                     <AudioPlayer
@@ -9196,6 +9218,7 @@ export const NoteEditScreen = () => {
         closeTopPlayer,
         noSpeechPath,
         pendingBannerStatus,
+        audioSyncNotice,
         speechModel.ready,
         speechModel.activeNow,
         speechModel.onDeviceOnly,

@@ -57,3 +57,34 @@ test('incoming: the local text is read only for notes that are merged', () => {
     assert.equal(sel.incomingNeedsLocalCopy({ ...e, storage_scope: 'local_only' }, { version: 3 }, false, false), false);
     assert.equal(sel.incomingNeedsLocalCopy({ ...e, pending_server_delete: true }, { version: 3 }, false, false), false);
 });
+
+test('audio the server refused for its size is not sent again nor counted, until the limit grows', () => {
+    const MiB = 1024 * 1024;
+    const refused = { id: 'big', has_audio: true, audio_file_path: 'f', audio_synced: 0, audio_too_large: 100 * MiB + 32 };
+    assert.equal(sel.audioSyncRefused(refused, 64 * MiB), true);
+    assert.equal(sel.audioNeedsUpload(refused, true, 64 * MiB), false);
+    // No limit known: the mark alone holds.
+    assert.equal(sel.audioNeedsUpload(refused, true), false);
+    // Not counted: "Found unsynced changes, syncing…" every 30 s came from this note.
+    assert.equal(sel.countUnsynced([refused, { id: 'a', dirty: true }], [], true, 64 * MiB), 1);
+    // A server that now takes 128 MiB gets it on the next pass.
+    assert.equal(sel.audioNeedsUpload(refused, true, 128 * MiB), true);
+    assert.equal(sel.audioNeedsUpload({ ...refused, audio_too_large: 0 }, true, 64 * MiB), true);
+    // The note itself still syncs its text.
+    assert.equal(sel.noteNeedsPush({ ...refused, dirty: true }, true), true);
+});
+
+// Д-2 review: a recording the server refused is not "unsynced", but only this
+// phone has it, so sign-out (delete this device's data) must still warn.
+test('countAudioKeptLocal counts refused recordings that exist only on this phone', () => {
+    const { countAudioKeptLocal } = require('../.test-build/syncSelection/syncSelection.js');
+    const base = { has_audio: 1, audio_file_path: 'a', audio_synced: 0, synced: 1, storage_scope: 'sync' };
+    const notes = [
+        { ...base, id: 'big', audio_too_large: 100 },
+        { ...base, id: 'fits', audio_too_large: 10 },
+        { ...base, id: 'synced', audio_too_large: 100, audio_synced: 1 },
+        { ...base, id: 'none', audio_too_large: 0 },
+    ];
+    assert.equal(countAudioKeptLocal(notes, false, 50), 1);
+    assert.equal(countAudioKeptLocal(notes, false, 200), 0);
+});

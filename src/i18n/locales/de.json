@@ -849,6 +849,7 @@
     "playRecording": "Aufnahme abspielen",
     "listenWithText": "Mit Text anhören",
     "listenTip": "Tippe auf einen Satz, um ihn zu hören",
+    "audioTooLargeToSync": "Diese Aufnahme ist zu groß zum Synchronisieren ({{size}} MB, Limit {{limit}} MB). Sie bleibt auf diesem Telefon; der Text der Notiz wird weiter synchronisiert.",
     "saveFailed": {
       "title": "Nicht gespeichert",
       "message": "Deine letzten Änderungen konnten nicht gespeichert werden. Sie sind noch hier: versuche es erneut oder bleib und kopiere den Text.",

@@ -850,6 +850,7 @@
     "playRecording": "Reproducir grabación",
     "listenWithText": "Escuchar con el texto",
     "listenTip": "Toca una frase para escucharla",
+    "audioTooLargeToSync": "Esta grabación es demasiado grande para sincronizarse ({{size}} MB, límite {{limit}} MB). Se queda en este teléfono; el texto de la nota sí se sincroniza.",
     "saveFailed": {
       "title": "No guardado",
       "message": "No se pudieron guardar tus últimos cambios. Siguen aquí: inténtalo de nuevo o quédate y copia el texto.",
