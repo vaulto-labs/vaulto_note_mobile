@@ -1480,7 +1480,11 @@
     "exportAudioSkippedTooLarge": "أكبر من أن يُصدَّر على هذا الجهاز",
     "exportAudioSkippedTooLargeSize": "أكبر من أن يُصدَّر على هذا الجهاز ({{size}})",
     "exportAudioSkippedUnreadable": "تعذّرت قراءته",
-    "exportAudioSkippedMore": "…والمزيد: {{count}}"
+    "exportAudioSkippedMore": "…والمزيد: {{count}}",
+    "exportNoSpace": "لا توجد مساحة خالية كافية على هذا الهاتف للتصدير. حرّر بعض المساحة أو صدّر بدون التسجيلات.",
+    "importZipTooLarge": "«{{name}}» كبير جدًا لاستيراده على هذا الجهاز.",
+    "importEntriesTooLarge": "تم تخطي ملفات كبيرة جدًا: {{count}}.",
+    "importZipTruncated": "تم استيراد جزء فقط من «{{name}}»: يحتوي على ملاحظات أكثر مما يمكن استيراده دفعة واحدة."
   },
   "notify": {
     "remindersChannel": "تذكيرات المهام",

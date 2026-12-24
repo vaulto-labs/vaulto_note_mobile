@@ -201,6 +201,65 @@ test('archive entries: unsafe and duplicate names are refused before anything is
 test('archive entries: JSZip takes the export only without file entries', () => {
     assert.strictEqual(f.archiveFitsInJs([{ path: 'a.md', kind: 'text', data: '' }, { path: 'b.png', kind: 'base64', data: '' }]), true);
     assert.strictEqual(f.archiveFitsInJs([{ path: 'a.m4a', kind: 'file', data: '/x' }]), false);
+    assert.strictEqual(f.archiveFitsInJs([{ path: 'a.m4a', kind: 'encryptedAudio', data: '/x', key: '00', size: 1, crc: 0 }]), false);
+});
+
+test('free space: an archive that surely does not fit is refused up front; unknown free space is not', () => {
+    const mb = 1024 * 1024;
+    const entries = [
+        { path: 'Lecture.md', kind: 'text', data: 'x'.repeat(1000) },
+        { path: 'recordings/Lecture.m4a', kind: 'encryptedAudio', data: '/a', key: 'k', size: 300 * mb, crc: 1 },
+        { path: 'recordings/Call.m4a', kind: 'file', data: '/t', size: 2 * mb },
+        { path: 'drawings/S.png', kind: 'base64', data: 'A'.repeat(4000) },
+    ];
+    const bound = f.archiveBytesUpperBound(entries);
+    assert.ok(bound >= 302 * mb + 3000 + 3000 && bound < 303 * mb, String(bound));
+    assert.strictEqual(f.archiveWontFit(entries, 200 * mb), true);
+    assert.strictEqual(f.archiveWontFit(entries, bound + f.EXPORT_FREE_SPACE_MARGIN - 1), true);
+    assert.strictEqual(f.archiveWontFit(entries, bound + f.EXPORT_FREE_SPACE_MARGIN), false);
+    assert.strictEqual(f.archiveWontFit(entries, 10 * 1024 * mb), false);
+    for (const unknown of [null, undefined, NaN, 0, -1]) assert.strictEqual(f.archiveWontFit(entries, unknown), false);
+});
+
+test('a full disk is told apart from an unreadable recording', () => {
+    assert.strictEqual(f.isNoSpaceError(Object.assign(new Error('No space left on device'), { code: 'NO_SPACE' })), true);
+    assert.strictEqual(f.isNoSpaceError(f.noSpaceError()), true);
+    assert.strictEqual(f.isNoSpaceError(new Error('write failed: ENOSPC (No space left on device)')), true);
+    assert.strictEqual(f.isNoSpaceError({ code: 'ERR_FILESYSTEM', message: "Unable to write: java.io.IOException: No space left on device" }), true);
+    assert.strictEqual(f.isNoSpaceError(Object.assign(new Error('Invalid ciphertext'), { code: 'BAD_TAG' })), false);
+    assert.strictEqual(f.isNoSpaceError(new Error('audio_too_large')), false);
+    assert.strictEqual(f.isNoSpaceError(null), false);
+});
+
+test('import of a ZIP: natively at any size, JSZip only for small archives', () => {
+    const mb = 1024 * 1024;
+    assert.strictEqual(f.zipImportRoute(true, 900 * mb), 'native');
+    assert.strictEqual(f.zipImportRoute(true, null), 'native');
+    assert.strictEqual(f.zipImportRoute(false, 5 * mb), 'js');
+    assert.strictEqual(f.zipImportRoute(false, f.IMPORT_ZIP_JS_MAX_BYTES), 'js');
+    assert.strictEqual(f.zipImportRoute(false, f.IMPORT_ZIP_JS_MAX_BYTES + 1), 'tooLarge');
+    assert.strictEqual(f.zipImportRoute(false, null), 'js');
+    assert.strictEqual(f.IMPORT_ZIP_JS_MAX_BYTES, 20 * mb);
+});
+
+test('import of a ZIP reads only note text: no recordings, pictures, HTML or macOS forks', () => {
+    for (const name of ['Call.md', 'Notes/Ideas.MARKDOWN', 'Takeout/Keep/Trip.json', 'a.txt', 'Vaulto notes 2026-12-24/Лекция.md']) {
+        assert.strictEqual(f.isImportableZipEntry(name), true, name);
+    }
+    for (const name of ['recordings/Call.m4a', 'drawings/S.png', 'Takeout/Keep/Trip.html', 'dir/', '__MACOSX/Call.md', 'x/__MACOSX/a.md', 'x/._Call.md', '._a.txt', '']) {
+        assert.strictEqual(f.isImportableZipEntry(name), false, name);
+    }
+    assert.deepStrictEqual(f.IMPORT_ZIP_SUFFIXES, ['.json', '.md', '.markdown', '.txt']);
+});
+
+test('import problems in words', () => {
+    const t = (key, fallback, values = {}) => fallback.replace(/\{\{(\w+)\}\}/g, (_m, name) => String(values[name]));
+    assert.deepStrictEqual(f.formatImportProblems(f.emptyImportProblems(), t), []);
+    assert.deepStrictEqual(f.formatImportProblems({ tooLargeArchives: ['Big.zip'], tooLargeEntries: 2, truncatedArchives: ['Takeout.zip'] }, t), [
+        '“Big.zip” is too large to import on this device.',
+        'Files too large to import were skipped: 2.',
+        'Only part of “Takeout.zip” was imported: it holds more notes than can be imported at once.',
+    ]);
 });
 
 test('a recording left out is "too large" only for AudioTooLargeError', () => {
@@ -266,6 +325,10 @@ test('every locale has the skipped-recordings notice with its placeholders', () 
         exportAudioSkippedTooLargeSize: ['size'],
         exportAudioSkippedUnreadable: [],
         exportAudioSkippedMore: ['count'],
+        exportNoSpace: [],
+        importZipTooLarge: ['name'],
+        importEntriesTooLarge: ['count'],
+        importZipTruncated: ['name'],
     };
     const locales = fs.readdirSync(dir).filter((name) => name.endsWith('.json'));
     assert.strictEqual(locales.length, 10);

@@ -1456,7 +1456,11 @@
     "exportAudioSkippedTooLarge": "zu groß für den Export auf diesem Gerät",
     "exportAudioSkippedTooLargeSize": "zu groß für den Export auf diesem Gerät ({{size}})",
     "exportAudioSkippedUnreadable": "konnte nicht gelesen werden",
-    "exportAudioSkippedMore": "…und weitere: {{count}}"
+    "exportAudioSkippedMore": "…und weitere: {{count}}",
+    "exportNoSpace": "Nicht genug freier Speicher auf diesem Telefon für den Export. Gib Speicher frei oder exportiere ohne Aufnahmen.",
+    "importZipTooLarge": "„{{name}}“ ist zu groß, um auf diesem Gerät importiert zu werden.",
+    "importEntriesTooLarge": "Zu große Dateien wurden übersprungen: {{count}}.",
+    "importZipTruncated": "Aus „{{name}}“ wurde nur ein Teil importiert: Die Datei enthält mehr Notizen, als auf einmal importiert werden können."
   },
   "notify": {
     "remindersChannel": "Aufgaben-Erinnerungen",

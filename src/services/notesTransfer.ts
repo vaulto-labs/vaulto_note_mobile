@@ -17,6 +17,15 @@ import { exportShareDir, withExportTemp } from './exportTemp';
 import {
     archiveEntriesProblem,
     archiveFitsInJs,
+    archiveWontFit,
+    emptyImportProblems,
+    IMPORT_ZIP_LIMITS,
+    IMPORT_ZIP_SUFFIXES,
+    isImportableZipEntry,
+    isNoSpaceError,
+    noSpaceError,
+    zipImportRoute,
+    type ImportProblems,
     recordingSkipReason,
     type ArchiveEntry,
     type SkippedRecording,
@@ -238,13 +247,17 @@ export const planNotesExport = (notes: Note[], recordedNoteIds?: string[]): Expo
     });
 };
 
-type NativeZipWriter = { writeZip(dst: string, entries: ArchiveEntry[]): Promise<number> };
+type CheckedAudio = { head: string; size: number; crc: number };
+type NativeZipWriter = {
+    writeZip(dst: string, entries: ArchiveEntry[]): Promise<number>;
+    checkEncryptedAudio(src: string, keyHex: string): Promise<CheckedAudio>;
+};
 
 /** ZipWriterModule (Android): the archive written from file to file. Missing on iOS and old dev builds. */
 const nativeZipWriter = (): NativeZipWriter | null => {
     if (Platform.OS !== 'android') return null;
     const candidate = NativeModules.VaultoZipWriter as Partial<NativeZipWriter> | undefined;
-    return candidate?.writeZip ? candidate as NativeZipWriter : null;
+    return candidate?.writeZip && candidate.checkEncryptedAudio ? candidate as NativeZipWriter : null;
 };
 
 /** The share target reads a large archive for a while (an upload to Drive). */
@@ -255,11 +268,16 @@ let recordingSeq = 0;
 
 /**
  * The files of one export, written in one go at the end. With the native
- * writer recordings are decrypted natively into the export's temp folder
- * (app cache) and copied into the ZIP from there, so a recording of any size
- * goes in without being in JS memory. Without it (iOS, old builds) the archive
- * is built with JSZip, and only recordings small enough for JS memory go in.
- * Every recording that cannot be added is noted in `skipped`.
+ * writer a recording is decrypted straight from its stored file into its ZIP
+ * entry: no decrypted copy on disk, nothing in JS memory, any size. Its tag is
+ * checked first (checkEncryptedAudio), so a damaged recording is left out and
+ * named while the rest goes in; the writer checks it again as it writes and
+ * drops the whole archive if it fails then. Only a recording the native code
+ * does not read (an old format) is decrypted in JS, within its memory limit,
+ * into the export's temp folder. Without the native writer (iOS, old builds)
+ * the archive is built with JSZip, and only recordings small enough for JS
+ * memory go in. Every recording that cannot be added is noted in `skipped`;
+ * a full disk stops the export (isNoSpaceError).
  */
 class ExportArchive {
     readonly entries: ArchiveEntry[] = [];
@@ -279,25 +297,34 @@ class ExportArchive {
     }
 
     /**
-     * A recording decrypted for the archive: its format (for the entry's
+     * A recording checked for the archive: its format (for the entry's
      * extension) and `add(entryPath)` to put it in. Null, noted in `skipped`
-     * under `note`, when it cannot be read.
+     * under `note`, when it cannot be read. A full disk is thrown.
      */
     async recording(path: string, note: string): Promise<{ ext: string; add: (entryPath: string) => void } | null> {
         try {
-            if (this.native) {
-                const temp = `${this.tempDir}r${++recordingSeq}.audio`;
-                const natively = await AudioService.decryptAudioToFile(path, temp);
-                let ext: string;
-                if (natively) {
-                    ext = audioExtension(natively.head, path);
-                } else {
-                    // Native decryption unavailable: JS within its memory limit, then out of JS memory at once.
-                    const plain = await AudioService.readAudioBase64(path);
-                    ext = audioExtension(plain, path);
-                    await FileSystem.writeAsStringAsync(temp, plain, { encoding: FileSystem.EncodingType.Base64 });
+            const native = this.native;
+            if (native) {
+                const streamed = await AudioService.withNativeAudioKey(path, async (fileUri, key) => {
+                    const checked = await native.checkEncryptedAudio(fileUri, key);
+                    return { fileUri, key, checked };
+                });
+                if (streamed) {
+                    const { fileUri, key, checked } = streamed;
+                    return {
+                        ext: audioExtension(checked.head, path),
+                        add: (entryPath) => {
+                            this.entries.push({ path: entryPath, kind: 'encryptedAudio', data: fileUri, key, size: checked.size, crc: checked.crc, store: true });
+                        },
+                    };
                 }
-                return { ext, add: (entryPath) => { this.entries.push({ path: entryPath, kind: 'file', data: temp, store: true }); } };
+                // A format only the JS code reads: within its memory limit, out of JS memory at once.
+                const temp = `${this.tempDir}r${++recordingSeq}.audio`;
+                const plain = await AudioService.readAudioBase64(path);
+                const ext = audioExtension(plain, path);
+                const size = Math.ceil((plain.length * 3) / 4);
+                await FileSystem.writeAsStringAsync(temp, plain, { encoding: FileSystem.EncodingType.Base64 });
+                return { ext, add: (entryPath) => { this.entries.push({ path: entryPath, kind: 'file', data: temp, store: true, size }); } };
             }
             const plain = await AudioService.readAudioBase64(path);
             return {
@@ -305,6 +332,8 @@ class ExportArchive {
                 add: (entryPath) => { this.entries.push({ path: entryPath, kind: 'base64', data: plain, store: true }); },
             };
         } catch (error) {
+            // The archive would not fit either: said as such, not as an unreadable recording.
+            if (isNoSpaceError(error)) throw noSpaceError();
             console.warn('[NotesTransfer] Could not add a recording', error);
             const reason = recordingSkipReason(error);
             const bytes = (error as { sizeBytes?: unknown } | null)?.sizeBytes;
@@ -321,19 +350,29 @@ class ExportArchive {
         if (!dir) throw new Error('Export cache unavailable');
         await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => undefined);
         const uri = `${dir}${encodeURIComponent(fileName)}`;
-        if (this.native) {
-            const bytes = await this.native.writeZip(uri, this.entries);
-            return { uri, bytes };
+        // A ZIP that surely does not fit: said now, not after filling the disk.
+        const free = await FileSystem.getFreeDiskStorageAsync().catch(() => null);
+        if (archiveWontFit(this.entries, free)) throw noSpaceError();
+        try {
+            if (this.native) {
+                const bytes = await this.native.writeZip(uri, this.entries);
+                return { uri, bytes };
+            }
+            if (!archiveFitsInJs(this.entries)) throw new Error('Export archive needs the native writer');
+            const zip = new JSZip();
+            for (const entry of this.entries) {
+                if (entry.kind === 'text') zip.file(entry.path, entry.data);
+                else if (entry.kind === 'base64') zip.file(entry.path, entry.data, { base64: true, ...(entry.store ? { compression: 'STORE' as const } : {}) });
+            }
+            const base64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
+            await FileSystem.writeAsStringAsync(uri, base64, { encoding: FileSystem.EncodingType.Base64 });
+            return { uri, bytes: Math.floor((base64.length * 3) / 4) };
+        } catch (error) {
+            if (!isNoSpaceError(error)) throw error;
+            // Half a ZIP (JSZip path; the native writer deletes its own) frees the space it took.
+            await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+            throw noSpaceError();
         }
-        if (!archiveFitsInJs(this.entries)) throw new Error('Export archive needs the native writer');
-        const zip = new JSZip();
-        for (const entry of this.entries) {
-            if (entry.kind === 'text') zip.file(entry.path, entry.data);
-            else if (entry.kind === 'base64') zip.file(entry.path, entry.data, { base64: true, ...(entry.store ? { compression: 'STORE' as const } : {}) });
-        }
-        const base64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
-        await FileSystem.writeAsStringAsync(uri, base64, { encoding: FileSystem.EncodingType.Base64 });
-        return { uri, bytes: Math.floor((base64.length * 3) / 4) };
     }
 }
 
@@ -416,7 +455,7 @@ export const exportNotesAsZip = async (notes: Note[], options: ExportOptions = {
         const stamp = new Date().toISOString().slice(0, 10);
         return { result, file: await archive.write(`Vaulto-notes-${stamp}.zip`) };
     });
-    // The decrypted recordings are gone by now; the ZIP has its own copies.
+    // Recordings only the JS code could decrypt are gone from the temp folder by now; the ZIP has its own copies.
     if (built.file) await shareArchive(built.file);
     return built.result;
 };
@@ -538,7 +577,7 @@ export const exportNotesAsVault = async (notes: Note[], options: VaultExportOpti
         if (exported === 0) return { result, file: null };
         return { result, file: await archive.write(`${folder}.zip`) };
     });
-    // The decrypted recordings are gone by now; the ZIP has its own copies.
+    // Recordings only the JS code could decrypt are gone from the temp folder by now; the ZIP has its own copies.
     if (built.file) await shareArchive(built.file);
     return built.result;
 };
@@ -549,11 +588,62 @@ const parseEntry = (name: string, text: string): ImportedNote | null => {
     return null;
 };
 
+type NativeZipReader = {
+    readTextEntries(uri: string, options: { suffixes: string[]; maxEntries: number; maxEntryBytes: number; maxTotalBytes: number }):
+        Promise<{ entries: Array<{ name: string; text: string }>; tooLarge: number; truncated: boolean }>;
+};
+
+/** ZipReaderModule (Android): an imported ZIP read in place. Missing on iOS and old dev builds. */
+const nativeZipReader = (): NativeZipReader | null => {
+    if (Platform.OS !== 'android') return null;
+    const candidate = NativeModules.VaultoZipReader as Partial<NativeZipReader> | undefined;
+    return candidate?.readTextEntries ? candidate as NativeZipReader : null;
+};
+
+export interface ImportPick {
+    notes: ImportedNote[];
+    /** What could not be read: the user is told. */
+    problems: ImportProblems;
+}
+
+/**
+ * The text files of an imported ZIP: natively from the file whatever its size
+ * (an export with long recordings, a Takeout archive with photos), recordings
+ * and pictures never read; without the native reader with JSZip, which holds
+ * the whole archive in JS memory, so only when it is small. Null for an
+ * archive too large for that (the user is told).
+ */
+const readZipTexts = async (uri: string, size: number | null, room: number, problems: ImportProblems, name: string): Promise<Array<{ name: string; text: string }> | null> => {
+    const reader = nativeZipReader();
+    const route = zipImportRoute(!!reader, size);
+    if (route === 'tooLarge') {
+        problems.tooLargeArchives.push(name);
+        return null;
+    }
+    if (reader) {
+        // Room for entries that are not notes (Takeout's other JSON).
+        const read = await reader.readTextEntries(uri, { suffixes: IMPORT_ZIP_SUFFIXES, maxEntries: room * 3, ...IMPORT_ZIP_LIMITS });
+        problems.tooLargeEntries += read.tooLarge;
+        if (read.truncated) problems.truncatedArchives.push(name);
+        return read.entries.filter((entry) => isImportableZipEntry(entry.name));
+    }
+    const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+    const zip = await JSZip.loadAsync(base64, { base64: true });
+    const texts: Array<{ name: string; text: string }> = [];
+    for (const entry of Object.values(zip.files)) {
+        if (entry.dir || !isImportableZipEntry(entry.name)) continue;
+        texts.push({ name: entry.name, text: await entry.async('string') });
+    }
+    return texts;
+};
+
 /**
  * Lets the user pick files (.md, .txt, .zip, Google Keep Takeout .json or a
- * Takeout .zip) and returns the notes found. Nothing is created here.
+ * Takeout .zip) and returns the notes found, and what could not be read.
+ * Nothing is created here. Recordings and pictures in a ZIP (a Vaulto export)
+ * are not imported: only the notes' text.
  */
-export const pickNotesToImport = async (): Promise<ImportedNote[] | null> => {
+export const pickNotesToImport = async (): Promise<ImportPick | null> => {
     const picked = await DocumentPicker.getDocumentAsync({
         multiple: true,
         copyToCacheDirectory: true,
@@ -562,19 +652,22 @@ export const pickNotesToImport = async (): Promise<ImportedNote[] | null> => {
     if (picked.canceled) return null;
 
     const notes: ImportedNote[] = [];
+    const problems = emptyImportProblems();
     for (const asset of picked.assets) {
         const name = asset.name || asset.uri;
         try {
             if (/\.zip$/i.test(name) || asset.mimeType === 'application/zip') {
-                const base64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
-                const zip = await JSZip.loadAsync(base64, { base64: true });
-                for (const entry of Object.values(zip.files)) {
-                    if (entry.dir || notes.length >= MAX_IMPORT) continue;
+                let size = typeof asset.size === 'number' && asset.size > 0 ? asset.size : null;
+                if (size === null) {
+                    const info = await FileSystem.getInfoAsync(asset.uri).catch(() => null);
+                    size = info?.exists && 'size' in info && info.size ? info.size : null;
+                }
+                const texts = await readZipTexts(asset.uri, size, MAX_IMPORT - notes.length, problems, name);
+                for (const entry of texts || []) {
+                    if (notes.length >= MAX_IMPORT) break;
                     // Takeout ships HTML twins of every Keep note; the JSON is enough.
-                    if (/\.(json|md|markdown|txt)$/i.test(entry.name)) {
-                        const note = parseEntry(entry.name, await entry.async('string'));
-                        if (note) notes.push(note);
-                    }
+                    const note = parseEntry(entry.name, entry.text);
+                    if (note) notes.push(note);
                 }
             } else {
                 const note = parseEntry(name, await FileSystem.readAsStringAsync(asset.uri));
@@ -585,5 +678,5 @@ export const pickNotesToImport = async (): Promise<ImportedNote[] | null> => {
         }
         if (notes.length >= MAX_IMPORT) break;
     }
-    return notes.slice(0, MAX_IMPORT);
+    return { notes: notes.slice(0, MAX_IMPORT), problems };
 };

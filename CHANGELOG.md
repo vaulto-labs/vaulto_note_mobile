@@ -10,6 +10,8 @@
 - Exported notes no longer contain the phone's internal file paths of recordings: with recordings included, the text links to them inside the ZIP (recordings/…); otherwise the audio card is left out. Importing a ZIP (old or new) takes the text without audio cards.
 - Sharing a large audio file (for example a 30 MB WAV) no longer runs out of memory and crashes the app at every launch: recordings are encrypted, decrypted and synced from file to file instead of whole in memory.
 - Exports with recordings (the ZIP and Export for Obsidian) include long recordings again: they were silently left out above 12 MB. Recordings are decrypted and written into the ZIP from file to file, and if one still cannot be added, the export says which notes' recordings are missing and why.
+- An export with recordings no longer needs twice their size in free space: each recording is decrypted straight into the ZIP instead of into a temporary copy first. When the phone is out of space, the export says so (and suggests exporting without recordings) instead of reporting the recordings as unreadable.
+- Importing a large ZIP (an export with long recordings, a Google Takeout archive with photos) no longer runs out of memory: only the notes' text files are read from it. A file that cannot be imported is named.
 - After a fresh sign-in, the unlock result no longer reports fewer readable notes than the account has while the notes are still being downloaded.
 - A recording in "Text and audio" whose file was lost plays the note's re-downloaded audio again, and only when its length matches the note's.
 

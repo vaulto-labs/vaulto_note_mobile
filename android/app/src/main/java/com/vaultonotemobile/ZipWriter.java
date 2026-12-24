@@ -8,20 +8,31 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.zip.CRC32;
+import java.util.zip.CheckedOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
  * Writes the notes export ZIP from file to file (ZipWriterModule; the entries
- * are planned in src/services/notesTransfer.ts). Recordings are copied from
- * their decrypted temp files a piece at a time, so an archive of any size takes
- * a few hundred kilobytes: built in JS (JSZip, base64) every recording sat in
- * memory several times over and anything over 12 MB had to be left out.
+ * are planned in src/services/notesTransfer.ts). Recordings are decrypted
+ * straight from their stored files into their entries (AudioFileGcm.decryptTo),
+ * a piece at a time: an archive of any size takes a few hundred kilobytes of
+ * memory and, beyond the encrypted originals, only its own size on disk (no
+ * decrypted copy of each recording next to it). Built in JS (JSZip, base64)
+ * every recording sat in memory several times over and anything over 12 MB
+ * had to be left out.
+ *
+ * A recording's plain bytes reach the archive before its GCM tag is checked,
+ * so the tag is checked twice: by checkEncrypted, before the export plans the
+ * entry (a damaged recording is left out and named, the rest goes on), and
+ * while the entry is written; a failure there drops the whole unfinished
+ * archive. Unauthenticated plaintext never ends up in a finished ZIP.
  *
  * Text is deflated; audio and pictures (already compressed) are STORED, as JSZip
  * wrote them. Entry names are UTF-8 (ZipOutputStream sets the flag), and an
@@ -40,12 +51,23 @@ public final class ZipWriter {
         final byte[] data;
         final File file;
         final boolean store;
+        /** For an encrypted recording: its key and what checkEncrypted found (plain size, CRC-32). */
+        final byte[] key;
+        final long size;
+        final long crc;
 
-        private Entry(String path, byte[] data, File file, boolean store) {
+        private Entry(String path, byte[] data, File file, boolean store, byte[] key, long size, long crc) {
             this.path = path;
             this.data = data;
             this.file = file;
             this.store = store;
+            this.key = key;
+            this.size = size;
+            this.crc = crc;
+        }
+
+        private Entry(String path, byte[] data, File file, boolean store) {
+            this(path, data, file, store, null, -1, -1);
         }
 
         public static Entry text(String path, String text) {
@@ -59,6 +81,52 @@ public final class ZipWriter {
         public static Entry file(String path, File file, boolean store) {
             return new Entry(path, null, file, store);
         }
+
+        /**
+         * A recording in the phone's encrypted format, decrypted into the
+         * archive (stored) as it is written. `size` and `crc` are those
+         * checkEncrypted gave for it: STORED needs them up front.
+         */
+        public static Entry encryptedAudio(String path, File file, byte[] key, long size, long crc) {
+            if (key == null || size < 0 || crc < 0 || crc > 0xffffffffL) throw new IllegalArgumentException("Bad recording entry: " + path);
+            return new Entry(path, null, file, true, key, size, crc);
+        }
+    }
+
+    /** What checkEncrypted found: the audio (size, format head) and the CRC-32 of its plain bytes. */
+    public static final class Checked {
+        public final AudioFileGcm.Result audio;
+        public final long crc;
+
+        Checked(AudioFileGcm.Result audio, long crc) {
+            this.audio = audio;
+            this.crc = crc;
+        }
+    }
+
+    /**
+     * Decrypts a stored recording without writing it anywhere: the tag is
+     * checked (BadTagException otherwise) and the plain size and CRC-32 are
+     * counted for its STORED entry.
+     */
+    public static Checked checkEncrypted(File src, byte[] key) throws IOException, GeneralSecurityException {
+        CRC32 crc = new CRC32();
+        AudioFileGcm.Result audio = AudioFileGcm.decryptTo(src, key, new CheckedOutputStream(DISCARD, crc));
+        return new Checked(audio, crc.getValue());
+    }
+
+    private static final OutputStream DISCARD = new OutputStream() {
+        @Override public void write(int b) {}
+        @Override public void write(byte[] b, int off, int len) {}
+    };
+
+    /** Not enough free space (ENOSPC) anywhere in an error's causes: the user can do something about it. */
+    public static boolean isNoSpace(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            String message = t.getMessage();
+            if (message != null && (message.contains("ENOSPC") || message.contains("No space left on device"))) return true;
+        }
+        return false;
     }
 
     /** A name no unzip tool writes outside its folder: relative, "/" only, no "." or ".." segments. */
@@ -73,7 +141,7 @@ public final class ZipWriter {
     }
 
     /** Writes `entries` to `dst` (replaced only once the archive is complete); returns its size. */
-    public static long write(File dst, List<Entry> entries) throws IOException {
+    public static long write(File dst, List<Entry> entries) throws IOException, GeneralSecurityException {
         Set<String> names = new HashSet<>();
         for (Entry entry : entries) {
             checkPath(entry.path);
@@ -92,7 +160,19 @@ public final class ZipWriter {
                 for (Entry entry : entries) {
                     ZipEntry zipEntry = new ZipEntry(entry.path);
                     zipEntry.setTime(now);
-                    if (entry.store) {
+                    if (entry.key != null) {
+                        zipEntry.setMethod(ZipEntry.STORED);
+                        zipEntry.setSize(entry.size);
+                        zipEntry.setCompressedSize(entry.size);
+                        zipEntry.setCrc(entry.crc);
+                        zip.putNextEntry(zipEntry);
+                        // Plain bytes go into the .part before the tag is checked at the end of the
+                        // file: a bad tag throws here and the whole unfinished archive is deleted below.
+                        // A recording changed since checkEncrypted fails the size or CRC check
+                        // (closeEntry) the same way.
+                        AudioFileGcm.Result audio = AudioFileGcm.decryptTo(entry.file, entry.key, unclosable(zip));
+                        if (audio.size != entry.size) throw new IOException("Recording changed while archived: " + entry.path);
+                    } else if (entry.store) {
                         // STORED needs size and CRC up front: one read of the file to count them.
                         zipEntry.setMethod(ZipEntry.STORED);
                         CRC32 crc = new CRC32();
@@ -133,6 +213,15 @@ public final class ZipWriter {
         } finally {
             if (!done) part.delete();
         }
+    }
+
+    /** The ZIP stream as a target that never closes it (the decrypting writer does not, but to be sure). */
+    private static OutputStream unclosable(OutputStream out) {
+        return new OutputStream() {
+            @Override public void write(int b) throws IOException { out.write(b); }
+            @Override public void write(byte[] b, int off, int len) throws IOException { out.write(b, off, len); }
+            @Override public void close() {}
+        };
     }
 
     private static long copy(Entry entry, OutputStream out, byte[] buffer) throws IOException {

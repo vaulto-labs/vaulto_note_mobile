@@ -1,6 +1,7 @@
-// ZipWriter.java writes the notes export ZIP natively, recordings copied from
-// their decrypted temp files a piece at a time (no size limit, nothing in JS
-// memory). Its archives must open in JSZip (our own import), keep UTF-8 names,
+// ZipWriter.java writes the notes export ZIP natively, recordings decrypted
+// from their stored files straight into their entries (no size limit, nothing
+// in JS memory, no decrypted copy on disk); a recording whose tag fails never
+// leaves its plaintext in a finished archive. Its archives must open in JSZip (our own import), keep UTF-8 names,
 // store audio/PNG as is and deflate text, and never leave a half-written file
 // under the archive's name or write outside the folder it is unzipped into.
 // Needs a JDK (javac); skipped without one.
@@ -39,6 +40,7 @@ const setup = () => {
     fs.mkdirSync(outDir, { recursive: true });
     execFileSync(javac, ['-d', outDir,
         path.join(root, 'android/app/src/main/java/com/vaultonotemobile/ZipWriter.java'),
+        path.join(root, 'android/app/src/main/java/com/vaultonotemobile/AudioFileGcm.java'),
         path.join(root, 'tests/fixtures/ZipWriterCli.java')]);
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zipwriter-'));
 };
@@ -47,6 +49,27 @@ const b64 = (value) => Buffer.from(value).toString('base64');
 const text = (p, value) => `text:0:${b64(p)}:${b64(value)}`;
 const bytes = (p, value, store = true) => `bytes:${store ? 1 : 0}:${b64(p)}:${Buffer.from(value).toString('base64')}`;
 const file = (p, filePath, store = true) => `file:${store ? 1 : 0}:${b64(p)}:${filePath}`;
+
+const enc = (p, filePath, keyHex, size, crc) => `enc:1:${b64(p)}:${filePath}|${keyHex}|${size}|${crc}`;
+
+/** encrypt(base64) of src/crypto/encryption.ts: the phone's stored recording. */
+const jsLocal = (raw, key, prefix = 'v3m.') => {
+    const nonce = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+    const sealed = Buffer.concat([cipher.update(Buffer.from(raw.toString('base64'), 'utf8')), cipher.final(), cipher.getAuthTag()]);
+    return `${prefix}${nonce.toString('hex')}.${sealed.toString('hex')}`;
+};
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+});
+const crc32 = (buffer) => {
+    let c = 0xffffffff;
+    for (const byte of buffer) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+};
 
 /** One JVM for all archives: [[dst, ...entries], ...] -> results in order. */
 const runAll = (archives) => execFileSync(java, ['-cp', outDir, 'com.vaultonotemobile.ZipWriterCli'], {
@@ -131,6 +154,94 @@ test('unsafe or duplicate names and missing files: nothing written, no .part lef
         assert.equal(result.partLeft, false);
         assert.equal(fs.existsSync(path.join(tmp, `bad${index}.zip`)), false);
     });
+});
+
+test('a stored recording goes into the ZIP decrypted, with no decrypted copy anywhere', { skip: !javac && 'no JDK' }, async () => {
+    setup();
+    const key = crypto.randomBytes(32);
+    // Not a multiple of the decrypter's or the ZIP's pieces.
+    const audio = Buffer.concat([Buffer.from('....ftypM4A '), crypto.randomBytes(2 * 1024 * 1024 + 777)]);
+    const stored = path.join(tmp, 'audio_1.m4a');
+    fs.writeFileSync(stored, jsLocal(audio, key));
+    const short = crypto.randomBytes(5);
+    const storedShort = path.join(tmp, 'audio_2.m4a');
+    fs.writeFileSync(storedShort, jsLocal(short, key, 'v3d.'));
+    const [checked, checkedShort] = runAll([['check', stored, key.toString('hex')], ['check', storedShort, key.toString('hex')]]);
+    assert.deepStrictEqual(checked, { size: audio.length, crc: crc32(audio), head: audio.subarray(0, 48).toString('base64') });
+    assert.deepStrictEqual(checkedShort, { size: 5, crc: crc32(short), head: short.toString('base64') });
+
+    const before = new Set(fs.readdirSync(tmp));
+    const dst = path.join(tmp, 'enc', 'Vaulto notes.zip');
+    const [result] = runAll([[dst,
+        text('Call.md', '# Call'),
+        enc('recordings/Call.m4a', stored, key.toString('hex'), checked.size, checked.crc),
+        enc('recordings/Call (2).m4a', storedShort, key.toString('hex'), checkedShort.size, checkedShort.crc),
+    ]]);
+    assert.equal(result.partLeft, false);
+    const zipBytes = fs.readFileSync(dst);
+    assert.equal(result.size, zipBytes.length);
+    const zip = await JSZip.loadAsync(zipBytes, { checkCRC32: true });
+    assert.ok((await zip.file('recordings/Call.m4a').async('nodebuffer')).equals(audio));
+    assert.ok((await zip.file('recordings/Call (2).m4a').async('nodebuffer')).equals(short));
+    assert.equal(methods(zipBytes)['recordings/Call.m4a'].method, 0);
+    assert.ok(zipBytes.length < audio.length + 64 * 1024);
+    // Nothing but the archive's folder appeared next to the recordings; the originals are untouched.
+    assert.deepStrictEqual([...new Set(fs.readdirSync(tmp))].filter((name) => !before.has(name)), ['enc']);
+    assert.deepStrictEqual(fs.readdirSync(path.join(tmp, 'enc')), ['Vaulto notes.zip']);
+    assert.ok(fs.readFileSync(stored, 'utf8').startsWith('v3m.'));
+});
+
+test('a damaged or wrongly keyed recording: refused by the check, and no ZIP ever holds its plaintext', { skip: !javac && 'no JDK' }, () => {
+    setup();
+    const key = crypto.randomBytes(32);
+    const audio = crypto.randomBytes(700_001);
+    const good = jsLocal(audio, key);
+    const stored = path.join(tmp, 'audio_ok.m4a');
+    fs.writeFileSync(stored, good);
+    // The last hex digit is in the tag; one in the middle is in the ciphertext.
+    const flip = (text, at) => text.slice(0, at) + (text[at] === '0' ? '1' : '0') + text.slice(at + 1);
+    const badTag = path.join(tmp, 'audio_badtag.m4a');
+    fs.writeFileSync(badTag, flip(good, good.length - 1));
+    const badBody = path.join(tmp, 'audio_badbody.m4a');
+    fs.writeFileSync(badBody, flip(good, Math.floor(good.length / 2)));
+    const notOurs = path.join(tmp, 'audio_old.m4a');
+    fs.writeFileSync(notOurs, 'v2:something');
+    const hex = key.toString('hex');
+    const checks = runAll([
+        ['check', badTag, hex],
+        ['check', badBody, hex],
+        ['check', stored, crypto.randomBytes(32).toString('hex')],
+        ['check', notOurs, hex],
+        ['check', stored, hex],
+    ]);
+    assert.deepStrictEqual(checks.slice(0, 4).map((c) => c.error), ['tag', 'tag', 'tag', 'unsupported']);
+    const ok = checks[4];
+    assert.equal(ok.size, audio.length);
+
+    // Checked when it was fine, damaged (or re-encrypted) before the archive is written:
+    // the plaintext already in the .part goes with it, and no archive appears.
+    const cases = [
+        [enc('recordings/a.m4a', badTag, hex, ok.size, ok.crc), 'tag'],
+        [enc('recordings/a.m4a', badBody, hex, ok.size, ok.crc), 'tag'],
+        [enc('recordings/a.m4a', stored, crypto.randomBytes(32).toString('hex'), ok.size, ok.crc), 'tag'],
+        [enc('recordings/a.m4a', stored, hex, ok.size, (ok.crc + 1) % 0x100000000), 'io'],
+        [enc('recordings/a.m4a', stored, hex, ok.size - 1, ok.crc), 'io'],
+        [enc('recordings/a.m4a', notOurs, hex, ok.size, ok.crc), 'unsupported'],
+        [enc('recordings/a.m4a', path.join(tmp, 'gone.m4a'), hex, ok.size, ok.crc), 'io'],
+        [enc('recordings/a.m4a', stored, hex, -1, ok.crc), 'bad'],
+    ];
+    const results = runAll(cases.map(([entry], index) => [path.join(tmp, `tampered${index}.zip`), text('A.md', 'a'), entry, text('B.md', 'b')]));
+    results.forEach((result, index) => {
+        assert.equal(result.error, cases[index][1], `case ${index}`);
+        assert.equal(result.partLeft, false, `case ${index}`);
+        assert.equal(fs.existsSync(path.join(tmp, `tampered${index}.zip`)), false, `case ${index}`);
+    });
+});
+
+test('a full disk is recognised in the error or its causes', { skip: !javac && 'no JDK' }, () => {
+    setup();
+    const results = runAll([['nospace', 'android'], ['nospace', 'wrapped'], ['nospace', 'other'], ['nospace', 'null']]);
+    assert.deepStrictEqual(results.map((r) => r.noSpace), [true, true, false, false]);
 });
 
 test.after(() => {

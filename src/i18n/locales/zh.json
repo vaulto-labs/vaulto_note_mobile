@@ -1450,7 +1450,11 @@
     "exportAudioSkippedTooLarge": "太大，无法在此设备上导出",
     "exportAudioSkippedTooLargeSize": "太大，无法在此设备上导出（{{size}}）",
     "exportAudioSkippedUnreadable": "无法读取",
-    "exportAudioSkippedMore": "……还有：{{count}}"
+    "exportAudioSkippedMore": "……还有：{{count}}",
+    "exportNoSpace": "手机上没有足够的可用空间来导出。请释放一些空间，或不含录音导出。",
+    "importZipTooLarge": "“{{name}}”太大，无法在此设备上导入。",
+    "importEntriesTooLarge": "已跳过过大的文件：{{count}} 个。",
+    "importZipTruncated": "“{{name}}”只导入了一部分：其中的笔记超过了一次可导入的数量。"
   },
   "notify": {
     "remindersChannel": "任务提醒",

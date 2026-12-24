@@ -675,19 +675,17 @@ class AudioServiceClass {
     }
 
     /**
-     * A stored recording decrypted natively into `dstUri` (an export's temp
-     * file in the app cache), a piece at a time: no size limit, nothing in JS
-     * memory. Returns the format head (base64 of the first bytes, for
-     * utils/audioFormat), or null when the native module is missing or does not
-     * read this file: the caller then uses readAudioBase64 within its limit.
+     * Runs `run` with a stored recording's file URI and its key (hex) when the
+     * native code reads it (the module is there and matched the JS code, the
+     * file is in the phone's v3 format): the notes export decrypts it straight
+     * into its ZIP (ZipWriterModule), with no decrypted copy on disk. Null when
+     * it does not, or when `run` rejects UNSUPPORTED: the caller then uses
+     * readAudioBase64 within its limit.
      */
-    async decryptAudioToFile(uri: string, dstUri: string): Promise<{ head: string; size: number } | null> {
+    async withNativeAudioKey<T>(uri: string, run: (fileUri: string, keyHex: string) => Promise<T>): Promise<T | null> {
         if (Platform.OS === 'web') return null;
         const sourceUri = AudioServiceClass.fileUri(uri);
-        return this.withStoredFile(sourceUri, async (native, key) => {
-            const result = await native.decryptFile(sourceUri, dstUri, keyHex(key));
-            return { head: result.head, size: result.size };
-        });
+        return this.withStoredFile(sourceUri, async (_native, key) => run(sourceUri, keyHex(key)));
     }
 
     /**

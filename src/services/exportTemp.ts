@@ -1,9 +1,10 @@
 import * as FileSystem from 'expo-file-system/legacy';
 
 /**
- * Where a notes export keeps its plaintext while it runs: recordings decrypted
- * for the ZIP (export-tmp/) and the finished ZIP handed to the share sheet
- * (export-share/). Both are in the app's private cache, never in public
+ * Where a notes export keeps its plaintext while it runs: recordings only the
+ * JS code could decrypt (an old format; the native writer decrypts the others
+ * straight into the ZIP) in export-tmp/, and the ZIP, while it is written
+ * (.part) and once handed to the share sheet, in export-share/. Both are in the app's private cache, never in public
  * storage. export-tmp/ is cleared when the export ends, and on the next start
  * whatever an export killed half-way left there (AudioService.sweepStaleRawAudio).
  */

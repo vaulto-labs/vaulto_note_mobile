@@ -85,7 +85,7 @@ import { isWeeklyDigestEnabled, setWeeklyDigestEnabled } from '../services/notif
 import { disableDailyNudge, enableDailyNudge, formatClockTime, getDailyNudgeSettings, pickDailyNudgeTime, setDayRecapEnabled, type DailyNudgeSettings } from '../services/dailyNudges';
 import { NUDGE_EVENING, type ClockTime } from '../utils/dailyNudges';
 import { exportNotesAsVault, exportNotesAsZip, pickNotesToImport, planNotesAudio, planNotesExport } from '../services/notesTransfer';
-import { exportChoice, formatApproxSize, formatSkippedRecordings, skippedRecordingsNotice } from '../utils/noteTransferFormat';
+import { exportChoice, formatApproxSize, formatImportProblems, formatSkippedRecordings, isNoSpaceError, skippedRecordingsNotice } from '../utils/noteTransferFormat';
 import { appAlert } from '../components/AppAlert';
 
 const formatSubscriptionDate = (isoDate: string | null) => {
@@ -424,13 +424,18 @@ export const SettingsScreen = () => {
         if (lines.length > 0) appAlert(title, lines.join('\n\n'));
     };
 
+    /** A failed export in words: a full disk says so (and how to get round it), not "could not be read". */
+    const exportErrorMessage = (error: unknown): string => (isNoSpaceError(error)
+        ? t('data.exportNoSpace', 'Not enough free space on this phone for the export. Free up some space, or export without recordings.')
+        : getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
+
     const runExport = async (includeAudio = false) => {
         setTransferBusy('export');
         try {
             const result = await exportNotesAsZip(getAllNotes(), { includeAudio, userId: userId ?? user?.id ?? null });
             reportExportResult(t('data.exportTitle', 'Export notes'), result, result.exported === 0 && !result.audioFiles && !result.drawings);
         } catch (error) {
-            appAlert(t('data.exportTitle', 'Export notes'), getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
+            appAlert(t('data.exportTitle', 'Export notes'), exportErrorMessage(error));
         } finally {
             setTransferBusy(null);
         }
@@ -515,7 +520,7 @@ export const SettingsScreen = () => {
             const result = await exportNotesAsVault(getAllNotes(), { includeAudio, includeVersions, userId: userId ?? user?.id ?? null, t });
             reportExportResult(title, result, result.exported === 0);
         } catch (error) {
-            appAlert(title, getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
+            appAlert(title, exportErrorMessage(error));
         } finally {
             setTransferBusy(null);
         }
@@ -572,10 +577,15 @@ export const SettingsScreen = () => {
     const handleImport = async () => {
         setTransferBusy('import');
         try {
-            const found = await pickNotesToImport();
-            if (!found) return;
+            const picked = await pickNotesToImport();
+            if (!picked) return;
+            const found = picked.notes;
+            const problems = formatImportProblems(picked.problems, (key, fallback, values) => t(key, fallback, values) as string);
             if (found.length === 0) {
-                appAlert(t('data.importTitle', 'Import notes'), t('data.importNothing', 'No notes found in these files. Supported: .md, .txt, .zip and Google Keep (Takeout).'));
+                appAlert(t('data.importTitle', 'Import notes'), [
+                    ...problems,
+                    ...(problems.length === 0 ? [t('data.importNothing', 'No notes found in these files. Supported: .md, .txt, .zip and Google Keep (Takeout).')] : []),
+                ].join('\n\n'));
                 return;
             }
             let created = 0;
@@ -588,7 +598,7 @@ export const SettingsScreen = () => {
                 }
             }
             haptics.success();
-            appAlert(t('data.importTitle', 'Import notes'), t('data.importDone', 'Imported notes: {{count}}', { count: created }));
+            appAlert(t('data.importTitle', 'Import notes'), [t('data.importDone', 'Imported notes: {{count}}', { count: created }), ...problems].join('\n\n'));
         } catch (error) {
             appAlert(t('data.importTitle', 'Import notes'), getErrorMessage(error, t('data.importFailed', 'Could not import the notes.')));
         } finally {

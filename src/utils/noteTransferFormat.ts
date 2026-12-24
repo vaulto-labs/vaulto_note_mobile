@@ -396,14 +396,17 @@ export const formatApproxSize = (bytes: number): string => {
 
 /**
  * One file of an export ZIP, in the form the native writer takes
- * (ZipWriterModule): text (deflated), base64 bytes, or a file in the app cache
- * copied a piece at a time (a decrypted recording). `store`: already
+ * (ZipWriterModule): text (deflated), base64 bytes, a file in the app cache
+ * copied a piece at a time (a recording only the JS side could decrypt), or a
+ * stored recording decrypted straight into the archive (`key` in hex, `size`
+ * and `crc` from ZipWriterModule.checkEncryptedAudio). `store`: already
  * compressed (audio, PNG), written as is.
  */
 export type ArchiveEntry =
     | { path: string; kind: 'text'; data: string }
     | { path: string; kind: 'base64'; data: string; store?: boolean }
-    | { path: string; kind: 'file'; data: string; store?: boolean };
+    | { path: string; kind: 'file'; data: string; store?: boolean; size?: number }
+    | { path: string; kind: 'encryptedAudio'; data: string; key: string; size: number; crc: number; store?: boolean };
 
 /**
  * Why the archive cannot be written as planned, or null: a name an unzip tool
@@ -426,7 +429,53 @@ export const archiveEntriesProblem = (entries: ArchiveEntry[]): string | null =>
 };
 
 /** JSZip (the fallback without the native writer) holds every entry in memory: no file entries. */
-export const archiveFitsInJs = (entries: ArchiveEntry[]): boolean => entries.every((entry) => entry.kind !== 'file');
+export const archiveFitsInJs = (entries: ArchiveEntry[]): boolean =>
+    entries.every((entry) => entry.kind === 'text' || entry.kind === 'base64');
+
+/** Per-entry headers and the central directory, generously. */
+const ARCHIVE_OVERHEAD_PER_ENTRY = 256;
+
+/**
+ * At most how many bytes the archive takes on disk: recordings and pictures
+ * stored as they are, text at worst undeflated (UTF-8, up to 3 bytes a char).
+ */
+export const archiveBytesUpperBound = (entries: ArchiveEntry[]): number => entries.reduce((sum, entry) => {
+    const body = entry.kind === 'text'
+        ? entry.data.length * 3
+        : entry.kind === 'base64'
+            ? Math.ceil((entry.data.length * 3) / 4)
+            : entry.size || 0;
+    return sum + body + ARCHIVE_OVERHEAD_PER_ENTRY + entry.path.length * 2;
+}, 1024);
+
+/** Room left for everything else on the phone, beyond the archive itself. */
+export const EXPORT_FREE_SPACE_MARGIN = 32 * 1024 * 1024;
+
+/**
+ * Whether the archive surely does not fit in `freeBytes` (what the system
+ * reports, null when unknown): the export then stops before writing anything
+ * and says why, instead of filling the disk and failing at the end.
+ */
+export const archiveWontFit = (entries: ArchiveEntry[], freeBytes: number | null | undefined): boolean => {
+    if (typeof freeBytes !== 'number' || !Number.isFinite(freeBytes) || freeBytes <= 0) return false;
+    return archiveBytesUpperBound(entries) + EXPORT_FREE_SPACE_MARGIN > freeBytes;
+};
+
+export const NO_SPACE = 'no_space';
+
+/** The error an export throws when the disk is full (or would be). */
+export const noSpaceError = (): Error => Object.assign(new Error(NO_SPACE), { code: 'NO_SPACE' });
+
+/**
+ * A full disk, from the native writer (NO_SPACE), the system's own text
+ * (ENOSPC, as expo-file-system passes it on) or noSpaceError.
+ */
+export const isNoSpaceError = (error: unknown): boolean => {
+    const value = error as { code?: unknown; message?: unknown } | null | undefined;
+    if (!value) return false;
+    if (value.code === 'NO_SPACE' || value.message === NO_SPACE) return true;
+    return typeof value.message === 'string' && /ENOSPC|No space left on device/i.test(value.message);
+};
 
 export type RecordingSkipReason = 'tooLarge' | 'unreadable';
 
@@ -499,3 +548,60 @@ export const formatSkippedRecordings = (notice: SkippedRecordingsNotice, t: Tran
         ...lines,
     ].join('\n');
 };
+
+// ---------------------------------------------------------------------------
+// Import of a ZIP
+
+/** JSZip reads the whole archive into JS memory (base64 and its bytes): only small ones. */
+export const IMPORT_ZIP_JS_MAX_BYTES = 20 * 1024 * 1024;
+
+/** The text files an import reads from a ZIP; Takeout's HTML twins of Keep notes are skipped. */
+export const IMPORT_ZIP_SUFFIXES = ['.json', '.md', '.markdown', '.txt'];
+
+/** Limits of the native reader: one note's file, and all of them together. */
+export const IMPORT_ZIP_LIMITS = { maxEntryBytes: 5 * 1024 * 1024, maxTotalBytes: 32 * 1024 * 1024 };
+
+/** Whether an entry of an imported ZIP is a text file to parse (no folder, no macOS resource fork). */
+export const isImportableZipEntry = (name: string): boolean => {
+    if (!name || name.endsWith('/')) return false;
+    const segments = name.split('/');
+    if (segments.includes('__MACOSX')) return false;
+    const base = segments[segments.length - 1];
+    if (base.startsWith('._')) return false;
+    const lower = base.toLowerCase();
+    return IMPORT_ZIP_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+};
+
+export type ZipImportRoute = 'native' | 'js' | 'tooLarge';
+
+/**
+ * How to read an imported ZIP of `bytes` (null when unknown): natively when the
+ * reader is there, whatever its size; else with JSZip only when it is small
+ * enough for JS memory. An archive of unknown size is tried with JSZip, as before.
+ */
+export const zipImportRoute = (nativeReader: boolean, bytes: number | null | undefined): ZipImportRoute => {
+    if (nativeReader) return 'native';
+    if (typeof bytes === 'number' && bytes > IMPORT_ZIP_JS_MAX_BYTES) return 'tooLarge';
+    return 'js';
+};
+
+/** What an import could not read, for the user. */
+export interface ImportProblems {
+    /** ZIPs too large to read on this device (no native reader). */
+    tooLargeArchives: string[];
+    /** Text files inside archives over the size limit, left out. */
+    tooLargeEntries: number;
+    /** Archives with more text than the limits: the rest was not read. */
+    truncatedArchives: string[];
+}
+
+export const emptyImportProblems = (): ImportProblems => ({ tooLargeArchives: [], tooLargeEntries: 0, truncatedArchives: [] });
+
+/** The problems in words, one line each, through `t`; empty when none. */
+export const formatImportProblems = (problems: ImportProblems, t: Translate): string[] => [
+    ...problems.tooLargeArchives.map((name) => t('data.importZipTooLarge', '“{{name}}” is too large to import on this device.', { name })),
+    ...(problems.tooLargeEntries > 0
+        ? [t('data.importEntriesTooLarge', 'Files too large to import were skipped: {{count}}.', { count: problems.tooLargeEntries })]
+        : []),
+    ...problems.truncatedArchives.map((name) => t('data.importZipTruncated', 'Only part of “{{name}}” was imported: it holds more notes than can be imported at once.', { name })),
+];

@@ -97,6 +97,22 @@ public final class AudioFileGcm {
         });
     }
 
+    /**
+     * The phone's format -> plain audio written to `out`, which is left open:
+     * the notes export streams a recording straight into its ZIP entry
+     * (ZipWriter), with no decrypted copy on disk.
+     *
+     * The plain bytes reach `out` before the tag at the end of the file is
+     * checked. On any exception (BadTagException: a wrong key or a damaged
+     * file) everything written is unauthenticated and the caller must discard
+     * all of it; ZipWriter drops the whole unfinished archive.
+     */
+    public static Result decryptTo(File src, byte[] key, OutputStream out) throws IOException, GeneralSecurityException {
+        try (InputStream in = open(src)) {
+            return readLocal(in, src.length(), key, new PlainWriter(out));
+        }
+    }
+
     /** The phone's format -> the bytes to upload: VAE1 with the master key, else plain audio. */
     public static Result toUpload(File src, File dst, byte[] localKey, byte[] masterKey) throws IOException, GeneralSecurityException {
         return atomically(dst, (out) -> {

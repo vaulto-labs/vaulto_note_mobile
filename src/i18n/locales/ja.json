@@ -1450,7 +1450,11 @@
     "exportAudioSkippedTooLarge": "大きすぎてこのデバイスではエクスポートできません",
     "exportAudioSkippedTooLargeSize": "大きすぎてこのデバイスではエクスポートできません（{{size}}）",
     "exportAudioSkippedUnreadable": "読み取れませんでした",
-    "exportAudioSkippedMore": "…ほか：{{count}}"
+    "exportAudioSkippedMore": "…ほか：{{count}}",
+    "exportNoSpace": "この端末にエクスポートするための空き容量が足りません。空き容量を増やすか、録音なしでエクスポートしてください。",
+    "importZipTooLarge": "「{{name}}」はこの端末でインポートするには大きすぎます。",
+    "importEntriesTooLarge": "大きすぎるファイルをスキップしました: {{count}}件。",
+    "importZipTruncated": "「{{name}}」は一部だけインポートされました。一度にインポートできる数より多くのメモが含まれています。"
   },
   "notify": {
     "remindersChannel": "タスクのリマインダー",
