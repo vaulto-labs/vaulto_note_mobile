@@ -256,7 +256,7 @@ import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionE
 import { needsSignInForAI, type SignInPromptSource } from '../utils/aiSignInPrompt';
 import { recordSignInPrompt } from '../services/aiSignInPromptCounts';
 import { isUsageLimitError } from '../utils/usageLimitError';
-import { linkRecordingAsNoteAudio } from '../utils/noteAudioLink';
+import { linkRecordingAsNoteAudio, noteAudioAfterRecordingDeleted } from '../utils/noteAudioLink';
 
 // Chips stay 40dp tall to keep the row compact; the slop makes the target 48dp.
 
@@ -4102,6 +4102,12 @@ export const NoteEditScreen = () => {
         // never be saved as "no audio", nor deleted as an empty note.
         let hasAudio = voiceRecordingsRef.current.length > 0;
         if (!hasAudio && noteId && userId) hasAudio = await noteHasVoiceRecordings(userId, noteId);
+        // Audio synced from another phone has no recording row here: saving
+        // has_audio=false for it made the server delete it everywhere.
+        if (!hasAudio && noteId) {
+            const stored = notesRef.current.find((n) => n.id === noteId);
+            hasAudio = !!stored?.has_audio && !!((stored.audio_file_path || '').trim() || stored.audio_remote);
+        }
         const hasImprovements = noteImprovements.length > 0;
         const isContentEmpty = !currentTitle.trim() && !hasMeaningfulRichContent(currentContent);
 
@@ -8689,11 +8695,14 @@ export const NoteEditScreen = () => {
 
         // 3. Update DB state if no recordings left
         if (remaining.length === 0 && localNoteId) {
-            await updateNote(localNoteId, {
-                has_audio: false,
-                audio_file_path: '',
-                audio_duration: 0,
-            });
+            // The last row is not always the note's audio: audio synced from
+            // another phone has no row, so deleting a recording made here
+            // must not clear it (has_audio=false drops it on the server too).
+            const note = userId ? await getNoteById(userId, localNoteId).catch(() => null) : null;
+            const nextAudio = note
+                ? noteAudioAfterRecordingDeleted(note, path, [])
+                : { has_audio: false, audio_file_path: '', audio_duration: 0 };
+            if (nextAudio) await updateNote(localNoteId, nextAudio);
 
             // 4. Auto-delete check (Deferred to handleBack)
             const latestContent = currentContentRef.current;
@@ -8702,12 +8711,16 @@ export const NoteEditScreen = () => {
                 console.log('[AutoClean] Note came empty after deleting last audio. Will be auto-deleted on exit if left empty.');
             }
         } else {
-            if (localNoteId) {
-                await updateNote(localNoteId, {
-                    audio_file_path: '',
-                    audio_duration: 0,
-                    has_audio: true,
-                });
+            if (localNoteId && userId) {
+                // Only clearing the path left audio_remote set, so the sync
+                // downloaded the deleted recording back (utils/noteAudioLink).
+                const note = await getNoteById(userId, localNoteId).catch(() => null);
+                const present: VoiceRecording[] = [];
+                for (const recording of remaining) {
+                    if (await AudioService.getFileSize(recording.file_path).catch(() => 0) > 0) present.push(recording);
+                }
+                const nextAudio = noteAudioAfterRecordingDeleted(note, path, present);
+                if (nextAudio) await updateNote(localNoteId, nextAudio);
             }
             const latestContent = currentContentRef.current;
             updateHistory(title, latestContent);
