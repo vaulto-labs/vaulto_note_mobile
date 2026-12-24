@@ -119,7 +119,7 @@ const typeOnPhone = ({ keys, readyAt, pageLag, jsLag = 5, wait, commandAt = null
     const handOver = () => {
         if (forwarded !== null || !ready) return;
         forwarded = text;
-        const script = primer.buildPrimerHandoverJs({ text, focus: true, selection: { start: text.length, end: text.length } });
+        const script = primer.buildPrimerHandoverJs({ token: 1, text, focus: true, selection: { start: text.length, end: text.length } });
         toPage(() => {
             page.js(script);
             const action = page.messages.at(-1).payload;
@@ -248,7 +248,7 @@ test('focus moves only after the page answered and the keys are quiet', () => {
 
 const handedOver = (text, selection) => {
     const page = makePage();
-    page.js(primer.buildPrimerHandoverJs({ text, focus: true, selection }));
+    page.js(primer.buildPrimerHandoverJs({ token: 1, text, focus: true, selection }));
     return page;
 };
 const repeat = (page, before, after) => {
@@ -350,10 +350,12 @@ test('bold switched on before the next word applies to the keys repeated after i
 
 test('the handover is idempotent and never overwrites what the page has', () => {
     const page = handedOver('one two', null);
-    page.js(primer.buildPrimerHandoverJs({ text: 'one two', focus: false }));
+    page.js(primer.buildPrimerHandoverJs({ token: 1, text: 'one two', focus: false }));
+    assert.equal(page.text(), 'one two');
+    page.js(primer.buildPrimerHandoverJs({ token: 2, text: 'one two', focus: false }));
     assert.equal(page.text(), 'one two');
     const other = makePage(['typed there']);
-    other.js(primer.buildPrimerHandoverJs({ text: 'one', focus: false }));
+    other.js(primer.buildPrimerHandoverJs({ token: 1, text: 'one', focus: false }));
     assert.equal(other.text(), 'one\ntyped there');
 });
 

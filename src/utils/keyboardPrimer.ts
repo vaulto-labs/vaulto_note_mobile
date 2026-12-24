@@ -47,8 +47,16 @@ export const primerHandoffWait = ({ primerFocused = true }: PrimerHandoffState):
 /** Quiet time after the last key before Android focus moves to the page. */
 export const PRIMER_FOCUS_QUIET_MS = 300;
 
-/** How long the page has to answer buildPrimerMarkJs before focus moves anyway. */
-export const PRIMER_MARK_ANSWER_MS = 1000;
+/** How long the page has to answer the handover before it is asked again. */
+export const PRIMER_HANDOVER_ANSWER_MS = 4000;
+const MAX_HANDOVER_REQUESTS = 8;
+
+/**
+ * Whether the page is asked again after `requests` unanswered handovers. A busy
+ * page answers late, and the script does its work once (`token`); only a page
+ * that stays silent for half a minute is given up on.
+ */
+export const primerAsksAgain = (requests: number): boolean => requests < MAX_HANDOVER_REQUESTS;
 
 /**
  * Milliseconds until Android focus may move from the primer to the page; null
@@ -275,9 +283,12 @@ const PRIMER_PAGE_HELPERS = `
  * else keeps the primer text in front of it. With `focus`, the page also puts
  * its caret where the primer's was (`selection`, else the end). The page's own
  * focus is set together with the selection (view.focus): the browser's focus()
- * alone puts the caret at the start of the page.
+ * alone puts the caret at the start of the page. A handover asked for again
+ * (same `token`) that already ran changes nothing: a drawing put in since makes
+ * the page's text differ from the primer's.
  */
-export const buildPrimerHandoverJs = ({ text, focus, selection = null }: {
+export const buildPrimerHandoverJs = ({ token, text, focus, selection = null }: {
+    token: number;
     text: string;
     focus: boolean;
     selection?: { start: number; end: number } | null;
@@ -292,6 +303,7 @@ export const buildPrimerHandoverJs = ({ text, focus, selection = null }: {
     const editor = document.querySelector('.ProseMirror')?.editor;
     if (!editor) { report({ action: 'no-editor' }); return; }
     const view = editor.view;${PRIMER_PAGE_HELPERS}
+    if (view.vaultoPrimerHandover === ${token}) { report({ action: 'none', again: true }); return; }
     const text = ${JSON.stringify(text)};
     const selection = ${JSON.stringify(selection)};
     const doc = view.state.doc;
@@ -319,6 +331,7 @@ export const buildPrimerHandoverJs = ({ text, focus, selection = null }: {
     const to = selection ? Math.min(Math.max(selection.end, selection.start), last) : last;
     view.dispatch(select(view.state.tr, now.at[from], now.at[to]).setMeta('addToHistory', false).scrollIntoView());
     if (${focus ? 'true' : 'false'}) view.focus();
+    view.vaultoPrimerHandover = ${token};
     report({ action, before: current.length, typed: text.length, after: view.state.doc.textContent.length, focused: view.hasFocus() });
   } catch (error) {
     report({ action: 'error', message: String(error && error.message || error) });
@@ -331,8 +344,10 @@ true;
  * Asked of the page right before Android focus moves: remember where the
  * primer's typing ended. A key that reached the primer in that very moment
  * comes to the page after keys typed straight into it, and belongs before them
- * (`late` below). Focus waits for the answer (`token`): the page takes keys
- * ahead of scripts, so a mark still under way could land behind them.
+ * (`late` below). Focus waits for the answer (`token`), however long: the page
+ * takes keys ahead of the scripts still waiting for it, so moving on while it
+ * is busy (3.4 s seen) puts the next words before the last ones. The primer
+ * keeps the typing meanwhile; a page mounted anew is asked again.
  */
 export const buildPrimerMarkJs = (token: number): string => `
 (() => {
