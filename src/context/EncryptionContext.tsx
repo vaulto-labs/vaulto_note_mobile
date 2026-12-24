@@ -41,6 +41,7 @@ import {
     purgeUnreadableNotesForUser,
 } from '../services/DatabaseService';
 import { syncService } from '../services/SyncService';
+import { LocalSaveError } from '../utils/localSaveError';
 import { isSameKeyGeneration } from '../services/encryptionState';
 import { generateUUID } from '../utils/uuid';
 import * as ExpoCrypto from 'expo-crypto';
@@ -1789,7 +1790,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             await persistMasterKey(userId, masterKey);
             if (await storage.getStoredMasterKey(userId) !== bytesToHex(masterKey)) {
                 console.warn('[Encryption] The key store did not keep the new key; encryption not turned on.');
-                throw new Error('local_save_failed');
+                throw new LocalSaveError(null);
             }
             setMasterKey(masterKey);
             reportProgress(80);
