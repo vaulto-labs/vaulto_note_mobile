@@ -16,6 +16,7 @@ import { clearPendingTranscriptions, movePendingTranscriptions, removePendingTra
 import { clearMeetingPartials } from './meetingPartialStore';
 import { startupMark, startupMarked } from '../utils/startupTrace';
 import { recordingForNoteAudio, repairsForUnlinkedAudio } from '../utils/noteAudioLink';
+import { createTransactionGate } from '../utils/transactionGate';
 
 const STORAGE_KEY_PREFIX = 'vaulto_notes_local_store_';
 
@@ -434,7 +435,27 @@ const getDb = async () => {
     return db;
 };
 
-const withDbRetry = async <T>(
+// Every statement and every transaction goes through it (withDbRetry, withDbTransaction).
+const transactionGate = createTransactionGate();
+
+/** Never call it (or withDbTransaction) from inside an operation: see transactionGate.ts. */
+const withDbRetry = <T>(
+    label: string,
+    operation: (database: SQLite.SQLiteDatabase) => Promise<T>
+): Promise<T> => transactionGate.shared(() => runWithDbRetry(label, operation));
+
+/**
+ * All of `operation` or none of it, and nothing else: no other write of the app
+ * runs inside the transaction, so a rollback takes back only its own statements.
+ */
+const withDbTransaction = (
+    label: string,
+    operation: (database: SQLite.SQLiteDatabase) => Promise<void>
+): Promise<void> => transactionGate.exclusive(() => runWithDbRetry(label, (database) => (
+    database.withTransactionAsync(() => operation(database))
+)));
+
+const runWithDbRetry = async <T>(
     label: string,
     operation: (database: SQLite.SQLiteDatabase) => Promise<T>
 ): Promise<T> => {
@@ -2059,15 +2080,14 @@ export const setActiveVariant = async (userId: string, parentNoteId: string, act
         return;
     }
     try {
-        await withDbRetry('set active', (database) => (
-            database.withTransactionAsync(async () => {
-                await database.runAsync('UPDATE notes SET is_active = 0, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [new Date().toISOString(), parentNoteId, userId]);
-                await database.runAsync('UPDATE note_improvements SET is_active = 0, dirty = 1, updated_at = ? WHERE note_id = ? AND user_id = ?', [new Date().toISOString(), parentNoteId, userId]);
-                if (activeChildId) await database.runAsync('UPDATE note_improvements SET is_active = 1, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [new Date().toISOString(), activeChildId, userId]);
-                else await database.runAsync('UPDATE notes SET is_active = 1, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [new Date().toISOString(), parentNoteId, userId]);
-            })
-        ));
-    } catch (e) {}
+        await withDbTransaction('set active', async (database) => {
+            const now = new Date().toISOString();
+            await database.runAsync('UPDATE notes SET is_active = ?, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [activeChildId ? 0 : 1, now, parentNoteId, userId]);
+            await database.runAsync('UPDATE note_improvements SET is_active = CASE WHEN id = ? THEN 1 ELSE 0 END, dirty = 1, updated_at = ? WHERE note_id = ? AND user_id = ?', [activeChildId, now, parentNoteId, userId]);
+        });
+    } catch (e) {
+        console.warn('[DatabaseService] Failed to set the active version', e);
+    }
 };
 
 export const migrateGuestData = async (fromUserId: string, toUserId: string): Promise<void> => {
@@ -2084,15 +2104,13 @@ export const migrateGuestData = async (fromUserId: string, toUserId: string): Pr
         return;
     }
     try {
-        await withDbRetry('migrate', (database) => (
-            database.withTransactionAsync(async () => {
-                await database.runAsync("UPDATE notes SET user_id = ?, dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE notes SET user_id = ? WHERE user_id = ? AND storage_scope = 'local_only'", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE note_improvements SET user_id = ?, dirty = 1, synced = 0 WHERE user_id = ?", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE voice_recordings SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE trash SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
-            })
-        ));
+        await withDbTransaction('migrate', async (database) => {
+            await database.runAsync("UPDATE notes SET user_id = ?, dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE notes SET user_id = ? WHERE user_id = ? AND storage_scope = 'local_only'", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE note_improvements SET user_id = ?, dirty = 1, synced = 0 WHERE user_id = ?", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE voice_recordings SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE trash SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
+        });
         await movePendingTranscriptions(fromUserId, toUserId).catch((error) => console.warn('[DatabaseService] Notes moved, but recording retries need migration', error));
     } catch (e) {
         // The transaction rolled back: the guest's notes stay on the phone under the
