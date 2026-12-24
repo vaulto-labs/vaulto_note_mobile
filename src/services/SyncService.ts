@@ -1233,8 +1233,8 @@ class SyncService {
                 if (change.deleted || serverConfirmedDelete) {
                     await hardDeleteNoteLocal(this.currentUserId, local.id);
                 } else {
-                    // The server dropped its recording with this push (one without
-                    // the deletion by id): nothing is left to delete.
+                    // The server knows now that the note has no audio (and one without
+                    // the deletion by id dropped it with this push): nothing is left to delete.
                     if (!change.has_audio && local.audio_delete_object_id) {
                         await finishNoteAudioDelete(this.currentUserId, local.id, local.audio_delete_object_id);
                     }
@@ -1474,12 +1474,20 @@ class SyncService {
     private audioObjectDeleteUnsupported = false;
 
     /**
+     * Note id -> the recording the server confirmed deleted in this pass. The
+     * push may say "no audio" only then: another phone can put a new recording
+     * there at any time, and that push drops whatever the server has.
+     */
+    private audioDeletedThisPass = new Map<string, string>();
+
+    /**
      * Whether the push must leave the note's server audio to its queued
      * deletion. Not while this device changes the account's encryption: the
      * server ends that only once no recording is left in the old mode.
      */
-    private audioDeleteWaits(note: { audio_delete_object_id?: string | null }): boolean {
-        return !!note.audio_delete_object_id && !this.audioObjectDeleteUnsupported && !this.currentTransitionToken;
+    private audioDeleteWaits(note: { id: string; audio_delete_object_id?: string | null }): boolean {
+        return !!note.audio_delete_object_id && !this.audioObjectDeleteUnsupported && !this.currentTransitionToken
+            && this.audioDeletedThisPass.get(note.id) !== note.audio_delete_object_id;
     }
 
     /**
@@ -1489,6 +1497,7 @@ class SyncService {
      * changed. Failures wait as the audio transfers do (audioRetries).
      */
     private async deleteQueuedAudioObjects(userId: string, notes: NoteSyncMeta[]): Promise<boolean> {
+        this.audioDeletedThisPass.clear();
         if (Platform.OS === 'web' || this.audioObjectDeleteUnsupported) return false;
         const e2ee = isE2ee();
         const queued = notes.filter((note) => audioDeletePending(note, e2ee));
@@ -1534,7 +1543,8 @@ class SyncService {
     /**
      * The server has dropped the recording deleted here. A note left without
      * audio is sent once more, now saying so (while the deletion waited, the
-     * push kept has_audio).
+     * push kept has_audio). Its queue ends with that push (syncNow): should the
+     * push fail, the next pass asks again whose recording is there first.
      */
     private async settleDeletedAudio(userId: string, noteId: string, objectId: string): Promise<void> {
         const cutShort = await getNoteSyncMetaByIdLocal(userId, noteId);
@@ -1544,10 +1554,12 @@ class SyncService {
             await settleCutShortAudioDelete(userId, noteId, path, fileLeft);
         }
         const note = await getNoteSyncMetaByIdLocal(userId, noteId);
-        if (note && !note.has_audio && !note.dirty) {
-            await updateSyncStateLocal(userId, 'notes', noteId, { dirty: true, synced: 0 });
+        if (!note || note.has_audio) {
+            await finishNoteAudioDelete(userId, noteId, objectId);
+            return;
         }
-        await finishNoteAudioDelete(userId, noteId, objectId);
+        this.audioDeletedThisPass.set(noteId, objectId);
+        if (!note.dirty) await updateSyncStateLocal(userId, 'notes', noteId, { dirty: true, synced: 0 });
     }
 
     /**

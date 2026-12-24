@@ -163,6 +163,28 @@ test('the answer lost after the server deleted it: the repeat is harmless', asyn
     assert.deepEqual(server.deletedBlobs, ['first']);
 });
 
+for (const restart of [false, true]) {
+    test(`deleted on the server, but the text did not go: another phone's new recording stays${restart ? ', after a restart too' : ''}`, async () => {
+        const server = fakeServer();
+        let a = device(server);
+        const { id, file } = await a.voiceNote();
+        server.failSync = server.timeout();
+        await a.deleteRecording(id, file);
+        await a.sync();
+        assert.deepEqual(server.deletedBlobs, ['first']);
+        server.failSync = null;
+        // Its text went before the deletion: only the recording is new, the note's version is not.
+        server.commitFromElsewhere(id, 'newer one');
+        if (restart) a = relaunch(a, server);
+        await a.sync();
+        await a.sync();
+        assert.equal(server.blob(id), 'newer one');
+        assert.equal(server.notes.get(id).has_audio, true);
+        assert.equal(a.files.get(a.state(id).audio_file_path), 'newer one');
+        assert.equal(a.state(id).audio_delete_object_id, null);
+    });
+}
+
 test('offline, then the app is killed: the deletion goes after the restart', async () => {
     const server = fakeServer();
     let a = device(server);
