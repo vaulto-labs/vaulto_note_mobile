@@ -886,6 +886,15 @@
     },
     "reloadEditor": "Recargar el editor"
   },
+  "firstAiCard": {
+    "title": "Vaulto ha notado",
+    "remind": "Recordarme: {{when}}",
+    "reminded": "Recordatorio creado",
+    "continueTomorrow": "¿Recordarme mañana que siga?",
+    "madeBy": "Creado por la IA en la nube a partir de esta nota",
+    "hide": "Ocultar",
+    "addHint": "Añade esta tarea a la nota"
+  },
   "voice": {
     "modelNotDownloaded": "Modelo de voz no descargado · ve a Ajustes",
     "recordingInterrupted": "Grabación interrumpida",
@@ -1001,7 +1010,9 @@
       "thenModel": "luego el modelo del teléfono",
       "textOnPhone": "texto en el teléfono",
       "savedNoText": "se guarda sin texto"
-    }
+    },
+    "tooLongForCloudTitle": "Demasiado larga para la nube",
+    "tooLongForCloudDesc": "La grabación está guardada. La transcripción en la nube admite hasta 30 minutos o 25 MB de una vez. Descarga el modelo de voz para transcribir esta grabación en tu teléfono."
   },
   "aux": {
     "emailVerified": "¡Correo verificado!",
@@ -1366,7 +1377,10 @@
     "wrongRecoveryKey": "Esta clave de recuperación no corresponde a tu cuenta. Revísala e inténtalo de nuevo.",
     "unlockFailed": "No se pudo desbloquear ahora. Inténtalo de nuevo.",
     "resetArchiveChoice": "Primero elige en Ajustes qué hacer con las notas conservadas tras restablecer el cifrado y luego activa la sincronización.",
-    "previousKeyNeeded": "Algunas notas de este teléfono siguen bloqueadas con tu frase de contraseña anterior. Desbloquéalas primero y luego activa la sincronización."
+    "previousKeyNeeded": "Algunas notas de este teléfono siguen bloqueadas con tu frase de contraseña anterior. Desbloquéalas primero y luego activa la sincronización.",
+    "audioTooLongForCloud": "Esta grabación es demasiado larga para la transcripción en la nube (más de 30 minutos o 25 MB). Descarga el modelo de voz para transcribirla en tu teléfono.",
+    "audioUnreadable": "Este archivo no se puede leer como audio, así que no se puede transcribir. La grabación se conserva; toca Reintentar para volver a intentarlo.",
+    "customProviderRefused": "Tu proveedor de IA rechazó la solicitud. Revisa la clave de API, el modelo y la dirección del servidor en Ajustes y luego toca Reintentar."
   },
   "alerts": {
     "shareUnavailable": "No se puede compartir en este dispositivo.",
@@ -1384,7 +1398,7 @@
     "localLlmUnavailableTitle": "La IA en el dispositivo no está disponible",
     "localLlmUnavailableText": "Esta versión de la app no puede ejecutar IA en el dispositivo. Actualiza la app o desactiva «Solo en este dispositivo» en Ajustes.",
     "aiLockedTitle": "Inicia sesión para usar la IA: es gratis",
-    "aiLockedText": "Vaulto AI funciona con una cuenta gratuita. La IA en el dispositivo funciona sin ella.",
+    "aiLockedText": "Vaulto AI funciona con una cuenta gratuita. La IA en el dispositivo funciona sin cuenta.",
     "deletePromptTitle": "¿Eliminar esta acción?",
     "deletePromptText": "Se quitará de tu lista.",
     "recordingsEmpty": "Aún no hay grabaciones.",
@@ -1739,7 +1753,9 @@
       "needsModel": "La grabación está guardada. Esta nota solo se transcribe en este teléfono: descarga el modelo de voz para obtener el texto.",
       "queued": "La grabación está guardada. El texto aún no está listo.",
       "awaitingNote": "El texto de la grabación está listo, pero aún no se ha añadido. Toca Reintentar para añadirlo.",
-      "cloudOff": "La IA en la nube está desactivada en Ajustes. La grabación está guardada en este teléfono sin texto."
+      "cloudOff": "La IA en la nube está desactivada en Ajustes. La grabación está guardada en este teléfono sin texto.",
+      "tooLongForCloud": "La grabación está guardada. Es demasiado larga para la transcripción en la nube (más de 30 minutos o 25 MB): descarga el modelo de voz para transcribirla en este teléfono.",
+      "rejected": "No se pudo transcribir: este archivo no se puede leer como audio. La grabación se conserva en este teléfono; no se vuelve a enviar a menos que toques Reintentar."
     },
     "retry": "Reintentar",
     "onDevice": "Transcribir en este teléfono"

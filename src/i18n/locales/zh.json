@@ -882,6 +882,15 @@
     },
     "reloadEditor": "重新加载编辑器"
   },
+  "firstAiCard": {
+    "title": "Vaulto 发现",
+    "remind": "提醒我：{{when}}",
+    "reminded": "已设置提醒",
+    "continueTomorrow": "明天提醒我继续？",
+    "madeBy": "由云端 AI 根据此笔记生成",
+    "hide": "隐藏",
+    "addHint": "将此任务添加到笔记"
+  },
   "voice": {
     "modelNotDownloaded": "语音模型未下载 · 请查看设置",
     "recordingInterrupted": "录音已中断",
@@ -997,7 +1006,9 @@
       "thenModel": "之后需手机模型",
       "textOnPhone": "在手机上转文字",
       "savedNoText": "保存为无文字录音"
-    }
+    },
+    "tooLongForCloudTitle": "太长，无法云端转写",
+    "tooLongForCloudDesc": "录音已保存。云端转写一次最多支持 30 分钟或 25 MB。下载语音模型，即可在手机上转写这段录音。"
   },
   "aux": {
     "emailVerified": "邮箱已验证！",
@@ -1358,7 +1369,10 @@
     "wrongRecoveryKey": "此恢复密钥与你的账户不匹配。请检查后重试。",
     "unlockFailed": "暂时无法解锁。请重试。",
     "resetArchiveChoice": "请先在设置中选择如何处理加密重置后保留的笔记，然后再开启同步。",
-    "previousKeyNeeded": "此手机上的部分笔记仍由你之前的密码短语锁定。请先解锁它们，再开启同步。"
+    "previousKeyNeeded": "此手机上的部分笔记仍由你之前的密码短语锁定。请先解锁它们，再开启同步。",
+    "audioTooLongForCloud": "这段录音太长，无法云端转写（超过 30 分钟或 25 MB）。下载语音模型，即可在手机上转写。",
+    "audioUnreadable": "无法将此文件读取为音频，因此无法转写。录音已保留；点按“重试”可再试一次。",
+    "customProviderRefused": "你的 AI 服务提供方拒绝了请求。请在设置中检查 API 密钥、模型和服务器地址，然后点按“重试”。"
   },
   "alerts": {
     "shareUnavailable": "此设备无法分享。",
@@ -1721,7 +1735,9 @@
       "needsModel": "录音已保存。此笔记仅在本机转写：下载语音模型即可获取文字。",
       "queued": "录音已保存。文字尚未生成。",
       "awaitingNote": "录音的文字已就绪，但尚未添加。点按“重试”即可添加。",
-      "cloudOff": "云端 AI 已在设置中关闭。录音已保存在此手机上，没有文字。"
+      "cloudOff": "云端 AI 已在设置中关闭。录音已保存在此手机上，没有文字。",
+      "tooLongForCloud": "录音已保存。它太长，无法云端转写（超过 30 分钟或 25 MB）：下载语音模型，即可在这台手机上转写。",
+      "rejected": "转写失败：无法将此文件读取为音频。录音已保留在本机；除非你点按“重试”，否则不会再次发送。"
     },
     "retry": "重试",
     "onDevice": "在本机转写"

@@ -886,6 +886,15 @@
     },
     "reloadEditor": "Recarregar o editor"
   },
+  "firstAiCard": {
+    "title": "O Vaulto percebeu",
+    "remind": "Lembrar-me: {{when}}",
+    "reminded": "Lembrete criado",
+    "continueTomorrow": "Lembrar-me amanhã de continuar?",
+    "madeBy": "Feito pela IA na nuvem a partir desta nota",
+    "hide": "Ocultar",
+    "addHint": "Adiciona esta tarefa à nota"
+  },
   "voice": {
     "modelNotDownloaded": "Modelo de fala não baixado · veja Configurações",
     "recordingInterrupted": "Gravação interrompida",
@@ -1001,7 +1010,9 @@
       "thenModel": "depois o modelo do telefone",
       "textOnPhone": "texto no telefone",
       "savedNoText": "salvo sem texto"
-    }
+    },
+    "tooLongForCloudTitle": "Longa demais para a nuvem",
+    "tooLongForCloudDesc": "A gravação foi salva. A transcrição na nuvem aceita até 30 minutos ou 25 MB por vez. Baixe o modelo de fala para transcrever esta gravação no seu telefone."
   },
   "aux": {
     "emailVerified": "E-mail verificado!",
@@ -1366,7 +1377,10 @@
     "wrongRecoveryKey": "Esta chave de recuperação não corresponde à sua conta. Verifique e tente novamente.",
     "unlockFailed": "Não foi possível desbloquear agora. Tente novamente.",
     "resetArchiveChoice": "Primeiro escolha nas Configurações o que fazer com as notas mantidas após a redefinição da criptografia e depois ative a sincronização.",
-    "previousKeyNeeded": "Algumas notas neste telefone ainda estão bloqueadas com sua frase-senha anterior. Desbloqueie-as primeiro e depois ative a sincronização."
+    "previousKeyNeeded": "Algumas notas neste telefone ainda estão bloqueadas com sua frase-senha anterior. Desbloqueie-as primeiro e depois ative a sincronização.",
+    "audioTooLongForCloud": "Esta gravação é longa demais para a transcrição na nuvem (mais de 30 minutos ou 25 MB). Baixe o modelo de fala para transcrevê-la no seu telefone.",
+    "audioUnreadable": "Este arquivo não pode ser lido como áudio, então não pode ser transcrito. A gravação foi mantida; toque em Tentar novamente para tentar de novo.",
+    "customProviderRefused": "Seu provedor de IA recusou a solicitação. Verifique a chave de API, o modelo e o endereço do servidor nas Configurações e toque em Tentar novamente."
   },
   "alerts": {
     "shareUnavailable": "Não é possível compartilhar neste dispositivo.",
@@ -1384,7 +1398,7 @@
     "localLlmUnavailableTitle": "IA no dispositivo indisponível",
     "localLlmUnavailableText": "Esta versão do app não consegue rodar IA no dispositivo. Atualize o app ou desative “Só neste dispositivo” nos Ajustes.",
     "aiLockedTitle": "Entre para usar a IA — é grátis",
-    "aiLockedText": "A Vaulto AI funciona com uma conta gratuita. A IA no dispositivo funciona sem ela.",
+    "aiLockedText": "O Vaulto AI funciona com uma conta gratuita. A IA no dispositivo funciona sem conta.",
     "deletePromptTitle": "Excluir esta ação?",
     "deletePromptText": "Ele será removido da sua lista.",
     "recordingsEmpty": "Ainda não há gravações.",
@@ -1496,7 +1510,7 @@
       "error": "falha na transcrição"
     },
     "signInTitle": "Entre para receber as notas da reunião",
-    "signInText": "A transcrição já está na nota. As notas da reunião são escritas pela Vaulto AI com uma conta gratuita; entre e elas são escritas na hora. A IA no dispositivo funciona sem conta."
+    "signInText": "A transcrição já está na nota. As notas da reunião são escritas pelo Vaulto AI com uma conta gratuita; entre e elas são escritas na hora. A IA no dispositivo funciona sem conta."
   },
   "paywall": {
     "headline": "Transcreva mais na nuvem",
@@ -1739,7 +1753,9 @@
       "needsModel": "A gravação está salva. Esta nota só é transcrita neste telefone: baixe o modelo de voz para obter o texto.",
       "queued": "A gravação está salva. O texto ainda não está pronto.",
       "awaitingNote": "O texto da gravação está pronto, mas ainda não foi adicionado. Toque em Tentar novamente para adicioná-lo.",
-      "cloudOff": "A IA na nuvem está desativada nas Configurações. A gravação está salva neste telefone, sem texto."
+      "cloudOff": "A IA na nuvem está desativada nas Configurações. A gravação está salva neste telefone, sem texto.",
+      "tooLongForCloud": "A gravação foi salva. Ela é longa demais para a transcrição na nuvem (mais de 30 minutos ou 25 MB): baixe o modelo de fala para transcrevê-la neste telefone.",
+      "rejected": "Não foi possível transcrever: este arquivo não pode ser lido como áudio. A gravação fica neste telefone; ela só é enviada de novo se você tocar em Tentar novamente."
     },
     "retry": "Tentar novamente",
     "onDevice": "Transcrever neste telefone"
@@ -1969,7 +1985,7 @@
     "settingTitle": "Resumo do dia",
     "settingDesc": "À noite, só nos dias com notas",
     "signInTitle": "Entre para receber o resumo do dia",
-    "signInText": "O resumo do dia é escrito pela Vaulto AI com uma conta gratuita; entre e ele é escrito na hora. Ou configure a IA no dispositivo — offline e privada.",
+    "signInText": "O resumo do dia é escrito pelo Vaulto AI com uma conta gratuita; entre e ele é escrito na hora. Ou configure a IA no dispositivo — offline e privada.",
     "settingNeedsAccount": "Chega depois de entrar (grátis) ou com IA no dispositivo"
   }
 }

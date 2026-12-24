@@ -886,6 +886,15 @@
     },
     "reloadEditor": "Recharger l’éditeur"
   },
+  "firstAiCard": {
+    "title": "Vaulto a remarqué",
+    "remind": "Me rappeler : {{when}}",
+    "reminded": "Rappel programmé",
+    "continueTomorrow": "Me rappeler demain de continuer ?",
+    "madeBy": "Créé par l’IA dans le cloud à partir de cette note",
+    "hide": "Masquer",
+    "addHint": "Ajoute cette tâche à la note"
+  },
   "voice": {
     "modelNotDownloaded": "Modèle vocal non téléchargé · voir Paramètres",
     "recordingInterrupted": "Enregistrement interrompu",
@@ -1001,7 +1010,9 @@
       "thenModel": "ensuite modèle du téléphone",
       "textOnPhone": "texte sur le téléphone",
       "savedNoText": "enregistré sans texte"
-    }
+    },
+    "tooLongForCloudTitle": "Trop long pour le cloud",
+    "tooLongForCloudDesc": "L’enregistrement est sauvegardé. La transcription dans le cloud accepte jusqu’à 30 minutes ou 25 Mo à la fois. Téléchargez le modèle vocal pour transcrire cet enregistrement sur votre téléphone."
   },
   "aux": {
     "emailVerified": "E-mail vérifié !",
@@ -1366,7 +1377,10 @@
     "wrongRecoveryKey": "Cette clé de récupération ne correspond pas à votre compte. Vérifiez-la et réessayez.",
     "unlockFailed": "Impossible de déverrouiller pour le moment. Veuillez réessayer.",
     "resetArchiveChoice": "Choisissez d’abord dans les Réglages que faire des notes conservées après la réinitialisation du chiffrement, puis activez la synchronisation.",
-    "previousKeyNeeded": "Certaines notes de ce téléphone sont encore verrouillées avec votre ancienne phrase secrète. Déverrouillez-les d’abord, puis activez la synchronisation."
+    "previousKeyNeeded": "Certaines notes de ce téléphone sont encore verrouillées avec votre ancienne phrase secrète. Déverrouillez-les d’abord, puis activez la synchronisation.",
+    "audioTooLongForCloud": "Cet enregistrement est trop long pour la transcription dans le cloud (plus de 30 minutes ou 25 Mo). Téléchargez le modèle vocal pour le transcrire sur votre téléphone.",
+    "audioUnreadable": "Ce fichier ne peut pas être lu comme de l’audio, il ne peut donc pas être transcrit. L’enregistrement est conservé ; touchez Réessayer pour recommencer.",
+    "customProviderRefused": "Votre fournisseur d’IA a refusé la requête. Vérifiez la clé API, le modèle et l’adresse du serveur dans les réglages, puis touchez Réessayer."
   },
   "alerts": {
     "shareUnavailable": "Le partage n’est pas disponible sur cet appareil.",
@@ -1739,7 +1753,9 @@
       "needsModel": "L’enregistrement est sauvegardé. Cette note n’est transcrite que sur ce téléphone : téléchargez le modèle vocal pour obtenir le texte.",
       "queued": "L’enregistrement est sauvegardé. Le texte n’est pas encore prêt.",
       "awaitingNote": "Le texte de l’enregistrement est prêt mais n’a pas encore été ajouté. Touchez Réessayer pour l’ajouter.",
-      "cloudOff": "L’IA dans le cloud est désactivée dans les réglages. L’enregistrement est conservé sur ce téléphone, sans texte."
+      "cloudOff": "L’IA dans le cloud est désactivée dans les réglages. L’enregistrement est conservé sur ce téléphone, sans texte.",
+      "tooLongForCloud": "L’enregistrement est sauvegardé. Il est trop long pour la transcription dans le cloud (plus de 30 minutes ou 25 Mo) : téléchargez le modèle vocal pour le transcrire sur ce téléphone.",
+      "rejected": "Échec de la transcription : ce fichier ne peut pas être lu comme de l’audio. L’enregistrement est conservé sur ce téléphone ; il n’est renvoyé que si vous touchez Réessayer."
     },
     "retry": "Réessayer",
     "onDevice": "Transcrire sur ce téléphone"
