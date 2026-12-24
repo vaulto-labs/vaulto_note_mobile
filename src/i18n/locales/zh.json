@@ -1562,6 +1562,13 @@
     "recognizeUnavailableTitle": "无法识别手写",
     "recognizeUnavailable": "无法下载您所用语言的手写识别模型。请检查网络连接后重试。",
     "recognizeNothing": "所选内容中未找到文字",
+    "handwriting": {
+      "language": "手写语言",
+      "sameAsApp": "与应用相同",
+      "downloading": "正在下载{{language}}（约 20 MB）…",
+      "offline": "没有网络连接，无法下载{{language}}。仍在使用之前的语言。",
+      "failed": "无法下载{{language}}。请稍后重试。仍在使用之前的语言。"
+    },
     "colorAndSize": "颜色和粗细",
     "size": "粗细",
     "fingerDrawing": "用手指绘图",

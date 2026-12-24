@@ -1562,6 +1562,13 @@
     "recognizeUnavailableTitle": "手書きを読み取れません",
     "recognizeUnavailable": "お使いの言語の手書きモデルをダウンロードできませんでした。接続を確認してもう一度お試しください。",
     "recognizeNothing": "選択範囲に文字が見つかりません",
+    "handwriting": {
+      "language": "手書きの言語",
+      "sameAsApp": "アプリと同じ",
+      "downloading": "{{language}}をダウンロード中（約20 MB）…",
+      "offline": "インターネットに接続されていないため、{{language}}をダウンロードできませんでした。引き続き以前の言語を使用します。",
+      "failed": "{{language}}をダウンロードできませんでした。後でもう一度お試しください。引き続き以前の言語を使用します。"
+    },
     "colorAndSize": "色と太さ",
     "size": "太さ",
     "fingerDrawing": "指で描く",

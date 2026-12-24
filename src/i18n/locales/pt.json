@@ -1580,6 +1580,13 @@
     "recognizeUnavailableTitle": "Não foi possível ler a escrita",
     "recognizeUnavailable": "Não foi possível baixar o modelo de escrita para o seu idioma. Verifique a conexão e tente novamente.",
     "recognizeNothing": "Nenhum texto encontrado na seleção",
+    "handwriting": {
+      "language": "Idioma da escrita",
+      "sameAsApp": "Igual ao do app",
+      "downloading": "Baixando {{language}} (cerca de 20 MB)…",
+      "offline": "Sem internet: não foi possível baixar {{language}}. O idioma anterior continua em uso.",
+      "failed": "Não foi possível baixar {{language}}. Tente mais tarde. O idioma anterior continua em uso."
+    },
     "colorAndSize": "Cor e espessura",
     "size": "Espessura",
     "fingerDrawing": "Desenhar com o dedo",

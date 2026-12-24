@@ -102,3 +102,17 @@ test('recognized text is stored with the drawing and reaches search and the AI',
     // A drawing without recognized text keeps the old payload (no `r`).
     assert.equal(parseDrawingSrc(buildDrawingSrc({ ...doc, recognized: undefined })).recognized, undefined);
 });
+
+test('the language of a reading is stored without disturbing older drawings or versions', () => {
+    const doc = { id: 'd1', width: 800, strokes: [letter(10, 20)], recognized: { sig: '1:abc', text: 'milk' } };
+    const payload = (src) => JSON.parse(decodeURIComponent(src.slice(src.indexOf('#vaulto-drawing=') + '#vaulto-drawing='.length)));
+    const oldSrc = buildDrawingSrc(doc);
+    assert.deepEqual(payload(oldSrc).r, ['1:abc', 'milk']);
+    // Opened and saved untouched, a drawing from an older version stays byte for byte the same.
+    assert.equal(buildDrawingSrc(parseDrawingSrc(oldSrc)), oldSrc);
+    const src = buildDrawingSrc({ ...doc, recognized: { ...doc.recognized, lang: 'en-US' } });
+    // Older versions take the first two entries: signature and text are where they were.
+    assert.deepEqual(payload(src).r, ['1:abc', 'milk', 'en-US']);
+    assert.deepEqual(parseDrawingSrc(src).recognized, { sig: '1:abc', text: 'milk', lang: 'en-US' });
+    assert.equal(drawingWordsIn(`<img src="${src}">`), 'milk');
+});
