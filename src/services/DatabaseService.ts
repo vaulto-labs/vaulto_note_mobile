@@ -594,6 +594,53 @@ export const decryptAndRescueAllNotes = async (
     }
 };
 
+/** The encrypted texts of a row, per table. */
+const CIPHERTEXT_COLUMNS = {
+    notes: ['encrypted_title', 'encrypted_content', 'encrypted_transcription'],
+    note_improvements: ['encrypted_title', 'encrypted_content'],
+} as const;
+
+/** How many times a row is read again when it keeps being edited meanwhile. */
+const REENCRYPT_ATTEMPTS = 5;
+
+/**
+ * Re-encrypts one row's texts with the current key. Compare-and-set: the row is
+ * written only while it still holds the texts that were read. An edit saved in
+ * between (the person goes on typing while encryption is being turned on) is
+ * read and re-encrypted instead of being replaced by the older copy.
+ * Resolves to whether the row was written (false: it is gone).
+ */
+const reencryptRow = async (userId: string, table: keyof typeof CIPHERTEXT_COLUMNS, row: any): Promise<boolean> => {
+    const columns = CIPHERTEXT_COLUMNS[table];
+    let current = row;
+    for (let attempt = 0; attempt < REENCRYPT_ATTEMPTS; attempt++) {
+        const rewrapped: (string | null)[] = [];
+        for (const column of columns) {
+            const stored = current[column];
+            // The text always (an unreadable or absent one throws: the row is skipped);
+            // the title stays a string, an absent transcription stays null.
+            if (column === 'encrypted_content') rewrapped.push(await encrypt(await decrypt(stored)));
+            else if (column === 'encrypted_title') rewrapped.push(await encrypt(stored ? await decrypt(stored) : ''));
+            else {
+                const text = stored ? await decrypt(stored) : '';
+                rewrapped.push(text ? await encrypt(text) : null);
+            }
+        }
+        const result = await withDbRetry(`re-encrypt ${table} ${row.id}`, (database) => database.runAsync(
+            `UPDATE ${table} SET ${columns.map((column) => `${column} = ?`).join(', ')}, dirty = 1, synced = 0, updated_at = ?
+              WHERE id = ? AND user_id = ? AND ${columns.map((column) => `${column} IS ?`).join(' AND ')}`,
+            [...rewrapped, new Date().toISOString(), row.id, userId, ...columns.map((column) => current[column] ?? null)],
+        ));
+        if ((result?.changes ?? 0) > 0) return true;
+        current = await withDbRetry(`re-read ${table} ${row.id}`, (database) => database.getFirstAsync<any>(
+            `SELECT ${columns.join(', ')} FROM ${table} WHERE id = ? AND user_id = ?`,
+            [row.id, userId],
+        ));
+        if (!current) return false;
+    }
+    throw new Error('The row kept changing');
+};
+
 export const forceReencryptionLocal = async (
     userId: string,
     onProgress?: (progress: LocalMigrationProgress) => void,
@@ -617,26 +664,12 @@ export const forceReencryptionLocal = async (
 
         reportProgress();
 
-        // Each note is updated atomically and independently.
-        // If the app crashes mid-loop, only already-processed notes are changed.
-        // On restart, unprocessed notes still have the old prefix and will be retried.
+        // Each row is updated atomically and independently.
+        // If the app crashes mid-loop, only already-processed rows are changed.
+        // On restart, unprocessed rows still have the old prefix and will be retried.
         for (const n of notesToProcess) {
             try {
-                const title = n.encrypted_title ? await decrypt(n.encrypted_title) : '';
-                const content = await decrypt(n.encrypted_content);
-                const transcription = n.encrypted_transcription ? await decrypt(n.encrypted_transcription) : undefined;
-
-                const encTitle = await encrypt(title);
-                const encContent = await encrypt(content);
-                const encTranscription = transcription ? await encrypt(transcription) : undefined;
-
-                await withDbRetry(`re-encrypt note ${n.id}`, (database) =>
-                    database.runAsync(
-                        "UPDATE notes SET encrypted_title = ?, encrypted_content = ?, encrypted_transcription = ?, dirty = 1, synced = 0, updated_at = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, encTranscription ?? null, new Date().toISOString(), n.id, userId]
-                    )
-                );
-                count++;
+                if (await reencryptRow(userId, 'notes', n)) count++;
             } catch (err) {
                 console.warn(`[DatabaseService] Failed to re-encrypt note ${n.id}, skipping`, err);
             } finally {
@@ -647,18 +680,7 @@ export const forceReencryptionLocal = async (
 
         for (const imp of improvementsToProcess) {
             try {
-                const title = imp.encrypted_title ? await decrypt(imp.encrypted_title) : '';
-                const content = await decrypt(imp.encrypted_content);
-
-                const encTitle = await encrypt(title);
-                const encContent = await encrypt(content);
-
-                await withDbRetry(`re-encrypt improvement ${imp.id}`, (database) =>
-                    database.runAsync(
-                        "UPDATE note_improvements SET encrypted_title = ?, encrypted_content = ?, dirty = 1, synced = 0, updated_at = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, new Date().toISOString(), imp.id, userId]
-                    )
-                );
+                await reencryptRow(userId, 'note_improvements', imp);
             } catch (err) {
                 console.warn(`[DatabaseService] Failed to re-encrypt improvement ${imp.id}, skipping`, err);
             } finally {
