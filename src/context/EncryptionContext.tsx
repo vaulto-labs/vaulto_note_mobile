@@ -1738,7 +1738,14 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 ? { bundle: await wrapMasterKey(presetMasterKey, normalizedSecret, mode, onKdf), masterKey: presetMasterKey }
                 : await createKeyBundle(normalizedSecret, mode, onKdf);
             await rescueBeforeReplacingKey(userId, masterKey);
-            setMasterKey(masterKey);  // Set in memory immediately
+            // Kept on this phone before anything is encrypted with it: a key that is
+            // only in memory would take every note with it when the app closes.
+            await persistMasterKey(userId, masterKey);
+            if (await storage.getStoredMasterKey(userId) !== bytesToHex(masterKey)) {
+                console.warn('[Encryption] The key store did not keep the new key; encryption not turned on.');
+                throw new Error('local_save_failed');
+            }
+            setMasterKey(masterKey);
             reportProgress(80);
 
             // STEP 2: Persist the key material before switching mode. If the app
@@ -1746,7 +1753,6 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             await storage.clearSyncResetBlocked(userId);
             setRecoveryCode(recoveryCodeFromMasterKey(masterKey));
             setSyncUnlocked(true);
-            await persistMasterKey(userId, masterKey);
             await storage.setKeyBundle(userId, newBundle);
             await storage.setEncryptionMigrationState(userId, 'local');
 

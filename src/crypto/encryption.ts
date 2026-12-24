@@ -38,6 +38,22 @@ export const setCryptoMode = (mode: CryptoMode) => {
 
 export const getCryptoMode = () => cryptoMode;
 
+/** The key store can report a write a full disk did not take: read back what everything will depend on. */
+const assertDeviceKeyStored = async (key: Uint8Array): Promise<void> => {
+    if (await storage.getDeviceKey() !== bytesToHex(key)) throw new Error('The device key could not be stored');
+};
+
+/**
+ * Before the master key is given up for it: the device key in use is really in
+ * the key store, not only in memory. Stored again if it is missing; throws if
+ * that fails, and then nothing may be moved to it.
+ */
+export async function ensureDeviceKeyStored(): Promise<void> {
+    const key = await getOrCreateDeviceKey();
+    if (await storage.getDeviceKey() === null) await storage.setDeviceKey(bytesToHex(key));
+    await assertDeviceKeyStored(key);
+}
+
 const getOrCreateDeviceKey = async (): Promise<Uint8Array> => {
     if (cachedDeviceKey) return cachedDeviceKey;
     // Concurrent first saves must share one key. Otherwise each save can use a
@@ -48,6 +64,7 @@ const getOrCreateDeviceKey = async (): Promise<Uint8Array> => {
             if (existing) return hexToBytes(existing);
             const randomKey = await Crypto.getRandomBytesAsync(32);
             await storage.setDeviceKey(bytesToHex(randomKey));
+            await assertDeviceKeyStored(randomKey);
             return randomKey;
         })();
     }

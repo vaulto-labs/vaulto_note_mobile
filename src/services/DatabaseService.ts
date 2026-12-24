@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { currentLocalOwner, localOwnerAliases } from '../utils/localOwner';
 import * as SQLite from 'expo-sqlite';
 import { Note, NoteImprovement, NotePrivacy, StorageScope, VoiceRecording } from '../api/notes';
-import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext, masterTextToDevice, UnreadableCiphertextError } from '../crypto/encryption';
+import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext, ensureDeviceKeyStored, masterTextToDevice, UnreadableCiphertextError } from '../crypto/encryption';
 // Bare: installs the native batch decryption before the first read (Android).
 import '../crypto/nativeTextGcm';
 import { getMasterKey, hasMasterKey } from '../crypto/e2ee';
@@ -686,6 +686,7 @@ export const decryptAndRescueAllNotes = async (
                 await database.runAsync(
                     `UPDATE note_improvements SET dirty = 1, synced = 0, updated_at = ?
                      WHERE user_id = ? AND COALESCE(deleted, 0) = 0
+    await ensureDeviceKeyStored();
                        AND NOT COALESCE(${underMasterKeySql('encrypted_content')} OR ${underMasterKeySql('encrypted_title')}, 0)
                        AND note_id IN (
                            SELECT id FROM notes WHERE user_id = ? AND COALESCE(deleted, 0) = 0
