@@ -136,6 +136,8 @@ test('the copy outlives the chooser and later shares; it goes an hour later', as
     const env = app(t);
     const recording = env.recording('a.m4a', M4A);
     await env.share({ paths: [recording] });
+    // The folder's time is some milliseconds before the timer was set.
+    await settle();
     await env.share({ paths: [recording] });
     const [first, second] = env.shared;
     assert.equal(first.name, second.name);

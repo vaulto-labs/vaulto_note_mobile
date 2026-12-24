@@ -26,7 +26,8 @@ let pendingSweep: { at: number; timer: ReturnType<typeof setTimeout> } | null = 
 /** One timer, for the earliest file due; the sweep it runs sets the next. */
 const sweepIn = (ms: number) => {
     const at = Date.now() + ms;
-    if (pendingSweep && pendingSweep.at <= at) return;
+    // The same file, counted from its folder's time or from the end of the move: not a new timer.
+    if (pendingSweep && pendingSweep.at <= at + 1000) return;
     if (pendingSweep) clearTimeout(pendingSweep.timer);
     const timer = setTimeout(() => {
         pendingSweep = null;
