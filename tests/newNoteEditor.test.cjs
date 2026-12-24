@@ -256,3 +256,138 @@ test('a page that stops answering: the note stays in the primer and is saved fro
     assert.equal(app.focused(), app.primer);
     assert.equal(plain(app.saved()), 'one two');
 });
+
+// ---- The screen saves while the page is busy (1.0.129, ec60c00: "[ ] milk", "eggs",
+// "after" was left without "eggs", or as "miggs" with an "e" below "after").
+
+const MARKED = [
+    ['[ ] milk\neggs\n\nafter', '☐ milk|☐ eggs|after'],
+    ['- milk\neggs\n\nafter', '• milk|• eggs|after'],
+    ['1. one\ntwo\n\nafter', '1. one|2. two|after'],
+    ['# Head\nbody text', '# Head|body text'],
+    ['> said\nmore\n\nafter', '> said|> more|after'],
+    ['[ ] молоко\nяйца\n\nпотом', '☐ молоко|☐ яйца|потом'],
+];
+const close = (t, app) => { app.unmount(); t.mock.timers.reset(); };
+
+test('a save that does not wait for a busy page leaves the typing alone', async (t) => {
+    for (const [text, lines] of MARKED) {
+        for (const [lag, gap] of [[300, 150], [1100, 400]]) {
+            const app = await openNewNote(t, { lag, saves: true });
+            await app.ready();
+            await app.type(text, gap);
+            await app.run(4000 + lag * 40);
+            const how = `${JSON.stringify(text)}, page ${lag}, keys ${gap}`;
+            assert.ok(app.unanswered > 0, `the page is too slow for the save: ${how}`);
+            assert.equal(app.page.lines(), lines, how);
+            assert.equal(app.writtenLines(), lines, how);
+            close(t, app);
+        }
+    }
+});
+
+test('a save on a busy page leaves alone what is typed into the page itself', async (t) => {
+    for (const slow of [300, 700]) {
+        let busy = false;
+        const app = await openNewNote(t, { lag: () => (busy ? slow : 5), saves: true });
+        await app.ready();
+        await app.type('one ');
+        app.ref.current.handleFormat('bold');
+        await app.run(3000);
+        assert.equal(app.focused(), 'page');
+        busy = true;
+        for (const word of ['two ', 'three ', 'four ', 'five ', 'six ', 'seven']) { await app.type(word, 200); await app.run(400); }
+        await app.run(20_000);
+        assert.ok(app.unanswered > 0, `page ${slow}`);
+        assert.equal(app.page.text(), 'one two three four five six seven', `page ${slow}`);
+        assert.equal(app.writtenLines(), 'one two three four five six seven', `page ${slow}`);
+        close(t, app);
+    }
+});
+
+test('a key that still reaches the field as focus moves goes in where the typing was', async (t) => {
+    for (const lag of [150, 300, 450]) {
+        for (const [gap, pause] of [[60, 900], [300, 500], [500, 1500]]) {
+            const app = await openNewNote(t, { lag, saves: true, lateKeys: 1 });
+            await app.ready();
+            await app.type('[ ] milk', gap);
+            await app.run(pause);
+            await app.type('\n', 10);
+            for (let i = 0; i < 1500 && app.focused() === app.primer; i += 1) await app.run(10);
+            assert.equal(app.focused(), 'page');
+            await app.type('eggs\n\nafter', gap);
+            await app.run(3000 + lag * 40);
+            assert.equal(app.page.lines(), '☐ milk|☐ eggs|after', `page ${lag}, keys ${gap}, pause ${pause}`);
+            assert.equal(app.writtenLines(), '☐ milk|☐ eggs|after', `page ${lag}, keys ${gap}, pause ${pause}`);
+            close(t, app);
+        }
+    }
+});
+
+test('focus moving at any place in a list: the key that still reaches the field is where it was typed', async (t) => {
+    for (const [text, lines] of MARKED.filter(([text]) => /^(\[ \] м|1|#|>)/.test(text))) {
+        const marker = text.indexOf(' ', 1) + (text.startsWith('[') ? 3 : 1);
+        for (let at = marker; at < text.length - 1; at += 1) {
+            // The slow page for one list only: it is minutes of the test's clock.
+            for (const [lag, gap] of text.startsWith('1') ? [[5, 30], [250, 60]] : [[5, 30]]) {
+                const app = await openNewNote(t, { lag, saves: true, lateKeys: 1 });
+                await app.ready();
+                await app.type(text.slice(0, at), 10);
+                for (let i = 0; i < 1500 && app.focused() === app.primer; i += 1) await app.run(10);
+                await app.type(text.slice(at), gap);
+                // Every key is a command of its own to the page: its queue empties, then the save.
+                await app.run(4000 + lag * 70);
+                const how = `${JSON.stringify(text)}, focus moves after ${at} keys, page ${lag}`;
+                // The first Enter of two came late, after the second: to the page that is
+                // an empty item, not the end of the list. The words are all in place.
+                const swapped = text.startsWith('\n\n', at) && app.page.lines() !== lines;
+                const [before, last] = [lines.slice(0, lines.lastIndexOf('|')), lines.slice(lines.lastIndexOf('|') + 1)];
+                const mark = before.slice(before.lastIndexOf('|') + 1).split(' ')[0].replace(/\d+/, (n) => String(Number(n) + 1));
+                const next = mark.replace(/\d+/, (n) => String(Number(n) + 1));
+                const expected = swapped ? `${before}|${mark} |${next} ${last}` : lines;
+                assert.equal(app.page.lines(), expected, how);
+                assert.equal(app.writtenLines(), expected, how);
+                close(t, app);
+            }
+        }
+    }
+});
+
+test('Enter goes on with a list, and twice ends it, wherever in the text the page comes up', async (t) => {
+    for (const [text, lines] of [...MARKED, ['# Shop\n- milk\neggs\n\n1. one\ntwo', '# Shop|• milk|• eggs|1. one|2. two']]) {
+        for (const readyAt of [0, 4, 8, 11, text.length]) {
+            const app = await openNewNote(t, { lag: 60, saves: true });
+            await app.type(text.slice(0, readyAt));
+            await app.ready();
+            await app.type(text.slice(readyAt));
+            await app.run(4000);
+            assert.equal(app.page.lines(), lines, `${JSON.stringify(text)}, page up after ${readyAt} keys`);
+            assert.equal(app.writtenLines(), lines);
+            close(t, app);
+        }
+    }
+});
+
+test('letters and a line taken back in a list the page has just made', async (t) => {
+    for (const lag of [60, 600]) {
+        const app = await openNewNote(t, { lag, saves: true });
+        await app.ready();
+        // Enter twice leaves the list on the page; in the field it is an empty line, taken back.
+        await app.type('[ ] milkk\b\neggz\bs\n\n\btea', 60);
+        await app.run(4000 + lag * 40);
+        assert.equal(app.page.lines(), '☐ milk|☐ eggs|☐ tea', `page ${lag}`);
+        assert.equal(app.writtenLines(), '☐ milk|☐ eggs|☐ tea');
+        close(t, app);
+    }
+});
+
+test('a text loaded while the field has the keyboard is not taken for lost words', async (t) => {
+    const app = await openNewNote(t, { saves: true });
+    await app.ready();
+    await app.type('[ ] milk');
+    // Undo, another version: the page no longer has what was typed, on purpose.
+    await app.load('<p>something else</p>');
+    await app.run(6000);
+    assert.equal(app.focused(), 'page');
+    assert.equal(app.page.lines(), 'something else');
+});

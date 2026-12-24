@@ -416,6 +416,24 @@ test('the page\'s older answer is not what the editor says it last reported', as
     for (const text of [answer, editor.latestReportedContent()]) assert.equal(plain(text).trim(), 'start\nfirst\nsecond');
 });
 
+// The save asks the page, waits 0.9 s and takes the text it last had. That copy became
+// the screen's state, came back to the editor as a text to load, and replaced what had
+// been typed since (ec60c00: "eggs" gone from a new list; the same in any note).
+for (const pageLag of [300, 700, 1200]) {
+    test(`typing goes on while a save cannot wait for the page (${pageLag} ms a command)`, async (t) => {
+        const { app, id, screen } = await openNote(t, 'start');
+        app.pageLag = pageLag;
+        for (const word of ['one', 'two', 'three', 'four', 'five', 'six']) {
+            for (const key of ` ${word}`) { await screen.type(key); await app.run(150); }
+            await app.run(500);
+        }
+        await app.run(20000, 100);
+        assert.ok(app.logs.some((line) => line.includes('did not answer in time')), 'the page is too slow for a save');
+        assert.equal(screen.text(), 'start one two three four five six');
+        assert.equal(plain(await app.stored(id)).trim(), 'start one two three four five six');
+    });
+}
+
 // ---- Versions.
 
 const openVersion = async (t, options) => {

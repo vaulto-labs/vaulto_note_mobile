@@ -60,8 +60,8 @@ import {
     PRIMER_HANDOVER_MESSAGE_TYPE,
     buildPrimerEditJs,
     buildPrimerHandoverJs,
+    buildPrimerListsJs,
     buildPrimerMarkJs,
-    buildPrimerShortcutJs,
     editorTextCoversPrimer,
     isPrimerEcho,
     isReportFromBeforeHandover,
@@ -70,10 +70,12 @@ import {
     primerFocusMoveWait,
     primerHandoffWait,
     primerHandoverLanded,
+    primerLists,
     primerSettleWait,
     primerShortcutAt,
     primerTextToHtml,
     primerTextWithDrawing,
+    type PrimerMarker,
 } from '../utils/keyboardPrimer';
 import {
     countChecklistItems,
@@ -1165,10 +1167,19 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
     // React can echo a debounced edit after the WebView has moved on.
     // Never feed that snapshot back through setContent and reset the caret.
+    // That goes for every text the screen gets from here, also one it asks for:
+    // a save on a busy phone takes the page's last copy and keeps it as its
+    // state. Taken for a text to load, that copy replaced what had been typed
+    // since ("[ ] milk", "eggs", "after" was left without "eggs").
     const pendingEchoes = useRef<string[]>([]);
+    const givenToScreen = (html: string): string => {
+        if (pendingEchoes.current[pendingEchoes.current.length - 1] !== html) {
+            pendingEchoes.current = [...pendingEchoes.current.slice(-3), html];
+        }
+        return html;
+    };
     const reportEdit = (html: string) => {
-        pendingEchoes.current = [...pendingEchoes.current.slice(-3), html];
-        onChange(html);
+        onChange(givenToScreen(html));
     };
     const lastExternalContentRef = useRef(initialContent);
     const lastHtmlRef = useRef(initialEditorHtmlRef.current);
@@ -1302,6 +1313,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             return;
         }
         const keyboardOnPrimer = supersedePrimer();
+        primerIsPartRef.current = true;
 
         if (pendingFlushTimeoutRef.current) {
             clearTimeout(pendingFlushTimeoutRef.current);
@@ -1528,6 +1540,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // Commands given while the page was still loading: they run on the text
     // once it is there.
     const primerCommandsRef = useRef<(() => void)[]>([]);
+    // Markers ("- ", "# ") typed and not yet made into lists by the page.
+    const primerMarkersRef = useRef<PrimerMarker[]>([]);
+    // The note got words that were not typed into the primer: the page is not
+    // checked against the primer's text any more (buildPrimerMarkJs).
+    const primerIsPartRef = useRef(false);
     // Timers run after renders: they use the latest editor and callbacks.
     const primerLatestRef = useRef({ editor, editorApi, onChange, onPlainTextChange, onFocus, onBlur });
     primerLatestRef.current = { editor, editorApi, onChange, onPlainTextChange, onFocus, onBlur };
@@ -1575,8 +1592,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         const { onChange: report, onPlainTextChange: reportText } = primerLatestRef.current;
         primerReportedRef.current = [...primerReportedRef.current.slice(-39), lastHtmlRef.current];
         // Its echo may come back after the page took over and moved on.
-        pendingEchoes.current = [...pendingEchoes.current.slice(-3), lastHtmlRef.current];
-        report(lastHtmlRef.current);
+        report(givenToScreen(lastHtmlRef.current));
         reportText?.(primerTextRef.current);
     }, []);
     primerMirrorFlushRef.current = flushPrimerMirror;
@@ -1627,7 +1643,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             const mark = primerMarkRef.current;
             if (!mark.asked) {
                 primerMarkRef.current = { token: mark.token + 1, asked: true, answered: false };
-                primerLatestRef.current.editorApi.injectJS?.(buildPrimerMarkJs(mark.token + 1));
+                primerLatestRef.current.editorApi.injectJS?.(
+                    buildPrimerMarkJs(mark.token + 1, primerIsPartRef.current ? null : primerForwardedRef.current)
+                );
                 return;
             }
             if (!mark.answered) {
@@ -1811,8 +1829,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             // The field reports its caret only after the text.
             const caret = shortcut.caret - primerPrefixRef.current.length;
             primerSelectionRef.current = { start: caret, end: caret };
+            primerMarkersRef.current.push({ line: shortcut.line, below: text.slice(shortcut.caret).split('\n').length - 1 });
             onHandedOverPageRef.current(() => {
-                primerLatestRef.current.editorApi.injectJS?.(buildPrimerShortcutJs(shortcut.line));
+                // All at once: a page that was loading has the lines typed since.
+                const lists = primerLists(primerTextRef.current, primerMarkersRef.current.splice(0));
+                if (lists.length > 0) primerLatestRef.current.editorApi.injectJS?.(buildPrimerListsJs(lists));
             });
         }
     }, [mirrorPrimerText, scheduleFocusMove, tellPrimerFocus]);
@@ -2458,6 +2479,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 return;
             }
             if (primerActive()) handOverPrimer('command');
+            primerIsPartRef.current = true;
             editorApi.injectJS?.(buildTextCaretJs({ place: 'keep', text }));
         },
         setContent: (content: string) => {
@@ -2537,12 +2559,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             applyProgrammaticContent(html);
             reportEdit(lastHtmlRef.current);
         },
-        flushPendingChanges: () => flushPendingContent(),
+        flushPendingChanges: async () => givenToScreen(await flushPendingContent()),
         reportPrimerText: () => {
             if (primerActive()) flushPrimerMirror();
         },
         holdsPrimerText: () => primerOwnsContentRef.current !== null && primerForwardedRef.current === null,
-        latestReportedContent: () => snapshotHtmlRef.current ?? latestHtmlRef.current,
+        latestReportedContent: () => givenToScreen(snapshotHtmlRef.current ?? latestHtmlRef.current),
         getMarkdown: async () => (primerActive()
             // The page is still empty.
             ? richContentToMarkdown(richContentToEditorHtml(primerTextToHtml(primerTextRef.current)))

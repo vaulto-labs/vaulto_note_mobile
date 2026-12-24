@@ -9,9 +9,9 @@ const { createRequire } = require('node:module');
 const ts = require('typescript');
 const { Schema } = require('prosemirror-model');
 const { EditorState } = require('prosemirror-state');
-const { splitBlock, chainCommands } = require('prosemirror-commands');
-const { splitListItem } = require('prosemirror-schema-list');
-const { inputRulesPlugin, wrappingInputRule } = require('@tiptap/core');
+const { splitBlock, liftEmptyBlock, chainCommands, joinBackward, lift, selectNodeBackward } = require('prosemirror-commands');
+const { liftListItem, splitListItem } = require('prosemirror-schema-list');
+const { inputRulesPlugin, textblockTypeInputRule, wrappingInputRule } = require('@tiptap/core');
 
 const root = path.resolve(__dirname, '..');
 const sources = new Map();
@@ -29,41 +29,81 @@ const schema = new Schema({
     nodes: {
         doc: { content: 'block+' },
         paragraph: { group: 'block', content: 'text*' },
+        heading: { group: 'block', content: 'text*', attrs: { level: {} } },
+        blockquote: { group: 'block', content: 'block+' },
         bulletList: { group: 'block', content: 'listItem+' },
         orderedList: { group: 'block', content: 'listItem+' },
+        taskList: { group: 'block', content: 'taskItem+' },
         listItem: { content: 'paragraph block*' },
+        taskItem: { content: 'paragraph block*', attrs: { checked: { default: false } } },
         image: { group: 'block', atom: true, attrs: { src: {} } },
         text: {},
     },
 });
 const unescape = (text) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const escape = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const typeOf = (tag, attrs) => {
+    if (/^h\d$/.test(tag)) return ['heading', { level: Number(tag[1]) }];
+    if (tag === 'ul') return [attrs.includes('taskList') ? 'taskList' : 'bulletList'];
+    if (tag === 'li') return attrs.includes('taskItem') ? ['taskItem', { checked: attrs.includes('data-checked="true"') }] : ['listItem'];
+    return [{ p: 'paragraph', ol: 'orderedList', blockquote: 'blockquote' }[tag]];
+};
 /** As a browser parses it: spaces at the ends of a line go, a run of them is one. */
 const parse = (html) => {
-    const blocks = [];
-    for (const match of html.matchAll(/<p>(.*?)<\/p>|<img\b[^>]*\bsrc="([^"]*)"[^>]*>/g)) {
-        if (match[2] !== undefined) { blocks.push(schema.nodes.image.create({ src: unescape(match[2]) })); continue; }
-        const text = unescape(match[1]).replace(/ +/g, ' ').trim();
-        blocks.push(schema.nodes.paragraph.create(null, text ? schema.text(text) : null));
+    const open = [{ blocks: [] }];
+    for (const [, end, tag, attrs, text] of html.matchAll(/<(\/?)([a-z]+\d?)\b([^>]*)>|([^<]+)/g)) {
+        const inside = open.at(-1);
+        if (text !== undefined) { inside.text = (inside.text ?? '') + text; continue; }
+        if (tag === 'img') { inside.blocks.push(schema.nodes.image.create({ src: unescape(/\bsrc="([^"]*)"/.exec(attrs)[1]) })); continue; }
+        const [name, nodeAttrs] = typeOf(tag, attrs);
+        if (!name) continue;
+        if (!end) { open.push({ blocks: [], name, nodeAttrs }); continue; }
+        open.pop();
+        const type = schema.nodes[inside.name];
+        const words = unescape(inside.text ?? '').replace(/ +/g, ' ').trim();
+        open.at(-1).blocks.push(type.create(inside.nodeAttrs, type.isTextblock ? (words ? schema.text(words) : null) : inside.blocks));
     }
+    const { blocks } = open[0];
     return schema.nodes.doc.create(null, blocks.length ? blocks : [schema.nodes.paragraph.create()]);
 };
-const TAGS = { bulletList: 'ul', orderedList: 'ol', listItem: 'li' };
+const TAGS = { bulletList: 'ul', orderedList: 'ol', listItem: 'li', blockquote: 'blockquote' };
 const serialize = (doc) => {
     let html = '';
     doc.forEach((node) => {
-        const tag = TAGS[node.type.name];
-        if (tag) html += `<${tag}>${serialize(node)}</${tag}>`;
-        else html += node.type.name === 'image' ? `<img src="${node.attrs.src}">` : `<p>${escape(node.textContent)}</p>`;
+        const { name } = node.type;
+        if (TAGS[name]) html += `<${TAGS[name]}>${serialize(node)}</${TAGS[name]}>`;
+        else if (name === 'taskList') html += `<ul data-type="taskList">${serialize(node)}</ul>`;
+        else if (name === 'taskItem') html += `<li data-checked="${node.attrs.checked}" data-type="taskItem"><div>${serialize(node)}</div></li>`;
+        else if (name === 'image') html += `<img src="${node.attrs.src}">`;
+        else { const tag = name === 'heading' ? `h${node.attrs.level}` : 'p'; html += `<${tag}>${escape(node.textContent)}</${tag}>`; }
     });
     return html;
 };
-const enter = chainCommands(splitListItem(schema.nodes.listItem), splitBlock);
+/** A text as a person sees it: "☐ milk|☐ eggs|after". */
+const linesOf = (doc) => {
+    const lines = [];
+    const walk = (node, mark) => node.forEach((child, _offset, index) => {
+        const { name } = child.type;
+        if (child.isTextblock) lines.push((name === 'heading' ? `${'#'.repeat(child.attrs.level)} ` : index === 0 || node.type.name === 'blockquote' ? mark : '') + child.textContent);
+        else if (name === 'image') lines.push('[image]');
+        else walk(child, { bulletList: '• ', orderedList: `${index + 1}. `, taskList: '☐ ', blockquote: '> ' }[node.type.name] ?? { blockquote: '> ' }[name] ?? '');
+    });
+    walk(doc, '');
+    return lines.join('|');
+};
+const enter = chainCommands(splitListItem(schema.nodes.listItem), splitListItem(schema.nodes.taskItem), liftEmptyBlock, splitBlock);
+const backspace = chainCommands(joinBackward, selectNodeBackward);
 
 const settle = async () => { for (let i = 0; i < 12; i += 1) await Promise.resolve(); };
 
-/** `lag`: ms the page takes for each command, a number or a function of the clock. */
-const openNewNote = async (t, { lag = 5, props = {} } = {}) => {
+/**
+ * `lag`: ms the page takes for each command, a number or a function of the clock.
+ * `saves`: the screen saves by itself 0.5 s after a report, as NoteEditScreen does
+ * (flushVisualEditorContent): it asks the editor, waits 0.9 s, then takes the text
+ * the editor last had, and keeps what it got as its own state.
+ * `lateKeys`: how many keys still reach the field after focus moved to the page.
+ */
+const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0 } = {}) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
     const start = Date.now();
     const clock = () => Date.now() - start;
@@ -130,10 +170,13 @@ const openNewNote = async (t, { lag = 5, props = {} } = {}) => {
     };
     const newPage = () => {
         const editor = { extensionManager: { commands: {} } };
-        // Tiptap's own rules for "- " and "1. ".
+        // Tiptap's own rules.
         const rules = inputRulesPlugin({ editor, rules: [
             wrappingInputRule({ find: /^\s*([-+*])\s$/, type: schema.nodes.bulletList }),
             wrappingInputRule({ find: /^(\d+)\.\s$/, type: schema.nodes.orderedList }),
+            wrappingInputRule({ find: /^\s*(\[([( |x])?\])\s$/, type: schema.nodes.taskItem }),
+            wrappingInputRule({ find: /^\s*>\s$/, type: schema.nodes.blockquote }),
+            textblockTypeInputRule({ find: /^(#{1,6})\s$/, type: schema.nodes.heading, getAttributes: (match) => ({ level: match[1].length }) }),
         ] });
         let state = EditorState.create({ doc: parse(bridge.initialContent), plugins: [rules] });
         let focused = false;
@@ -153,7 +196,11 @@ const openNewNote = async (t, { lag = 5, props = {} } = {}) => {
             hasFocus: () => focused,
             someProp: (name, run) => run(rules.props[name].bind(rules)),
         };
-        Object.assign(editor, { view, commands: { enter: () => enter(state, view.dispatch) } });
+        Object.assign(editor, { view, commands: {
+            enter: () => enter(state, view.dispatch),
+            liftListItem: (name) => liftListItem(schema.nodes[name])(state, view.dispatch),
+            lift: () => lift(state, view.dispatch),
+        } });
         const window = { ReactNativeWebView: { postMessage: (data) => { const { type, payload } = JSON.parse(data); send(type, payload); } } };
         const document = { querySelector: () => ({ editor }) };
         /** Commands wait for each other; a page that is not up yet hears nothing. */
@@ -166,6 +213,7 @@ const openNewNote = async (t, { lag = 5, props = {} } = {}) => {
         Object.assign(page, {
             view,
             html: () => serialize(state.doc),
+            lines: () => linesOf(state.doc),
             text: () => state.doc.textBetween(0, state.doc.content.size, '\n', '#'),
             // The primer's scripts and the caret's; styles and listeners have no DOM here.
             js: (code) => {
@@ -179,6 +227,11 @@ const openNewNote = async (t, { lag = 5, props = {} } = {}) => {
             key: (key) => {
                 if (!focused) return;
                 if (key === '\n') { enter(state, view.dispatch); return; }
+                if (key === '\b') {
+                    if (state.selection.$head.parentOffset > 0) view.dispatch(state.tr.delete(state.selection.head - 1, state.selection.head));
+                    else backspace(state, view.dispatch, { endOfTextblock: () => true });
+                    return;
+                }
                 const { from, to } = state.selection;
                 if (!view.someProp('handleTextInput', (type) => type(view, from, to, key))) view.dispatch(state.tr.insertText(key));
             },
@@ -269,6 +322,19 @@ const openNewNote = async (t, { lag = 5, props = {} } = {}) => {
         reports: [], focusEvents: [],
         page: null,
         saved: () => app.reports.at(-1),
+        /** What the screen wrote into the note, and how often it did not wait for the page. */
+        written: null, unanswered: 0,
+        writtenLines: () => linesOf(parse(app.written ?? '')),
+    };
+    let saveTimer = null;
+    const save = async () => {
+        const timeout = ref.current.holdsPrimerText() ? 1900 : 900;
+        let html = await Promise.race([ref.current.flushPendingChanges(), new Promise((resolve) => { setTimeout(() => resolve(null), timeout); })]);
+        if (!mounted) return;
+        if (html === null) { app.unanswered += 1; html = ref.current.latestReportedContent(); }
+        app.written = html;
+        editorProps.initialContent = html;
+        rerender();
     };
     const editorProps = {
         initialContent: '',
@@ -276,7 +342,12 @@ const openNewNote = async (t, { lag = 5, props = {} } = {}) => {
         autoFocus: true,
         placeholder: 'Start typing...',
         ...props,
-        onChange: (html) => { app.reports.push(html); editorProps.initialContent = html; rerender(); },
+        onChange: (html) => {
+            app.reports.push(html);
+            editorProps.initialContent = html;
+            rerender();
+            if (saves) { clearTimeout(saveTimer); saveTimer = setTimeout(save, 500); }
+        },
         onFocus: () => app.focusEvents.push('focus'),
         onBlur: () => app.focusEvents.push('blur'),
     };
@@ -314,20 +385,27 @@ const openNewNote = async (t, { lag = 5, props = {} } = {}) => {
             const before = focusedField;
             if (before === next) return;
             focusedField = next;
-            if (before === primer) field()?.props.onBlur?.();
+            if (before === primer && !(next === 'page' && lateKeys > 0)) field()?.props.onBlur?.();
             if (next === primer) field()?.props.onFocus?.();
         },
         focused: () => focusedField,
         primerShown: () => !!field(),
-        /** Keys from the keyboard, `gap` ms apart, to whatever has the focus. */
+        /** Keys from the keyboard (\b: backspace), `gap` ms apart, to whatever has the focus. */
         type: async (text, gap = 40) => {
             for (const key of text) {
-                if (focusedField === primer) {
+                const late = focusedField === 'page' && lateKeys > 0 && !!field();
+                if (focusedField === primer || late) {
                     const { start: from, end: to } = primer.selection ?? { start: primer.text.length, end: primer.text.length };
-                    primer.text = primer.text.slice(0, from) + key + primer.text.slice(to);
-                    primer.selection = { start: from + key.length, end: from + key.length };
+                    const typed = key === '\b' ? '' : key;
+                    const start = key === '\b' && from === to ? Math.max(0, from - 1) : from;
+                    primer.text = primer.text.slice(0, start) + typed + primer.text.slice(to);
+                    primer.selection = { start: start + typed.length, end: start + typed.length };
                     field().props.onChangeText(primer.text);
-                    field().props.onSelectionChange?.({ nativeEvent: { selection: primer.selection } });
+                    field()?.props.onSelectionChange?.({ nativeEvent: { selection: primer.selection } });
+                    if (late) {
+                        lateKeys -= 1;
+                        if (lateKeys === 0) field()?.props.onBlur?.();
+                    }
                 } else if (focusedField === 'page') app.page.key(key);
                 await app.run(gap);
             }

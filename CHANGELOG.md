@@ -15,6 +15,8 @@
 - An open note now shows text that arrives for it: a transcript that was still being made when you went back, or an edit from another device. Typing over it no longer replaces that text; both are kept.
 - The last letters typed just before switching to another version of a note are saved, and words typed after a transcript are still there when you come back from a version.
 - Words typed into a new note in its first seconds are no longer lost or put in the wrong order when the phone is busy.
+- On a busy phone, the automatic save no longer puts a slightly older copy of the note over the words you are typing.
+- In a new note, lines typed after "- ", "1. " or "[ ] " before the editor has finished loading become items of that list.
 - In a new note, a drawing made or text typed after Enter in the title before the editor has finished loading is kept.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
