@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Faster start: the notes are no longer read and decrypted a second time once the server confirms the encryption key; texts, theme and home-screen settings are read as soon as the app starts loading; the reminder and day-summary upkeep waits until the list is on screen.
+
 ### Fixed
 - A long recording sent for cloud transcription on a slow connection is no longer cut off after 90 s and uploaded again: the wait grows with the file size.
 - A shared audio file longer than the cloud takes at once (30 minutes or 25 MB) is transcribed on the phone when the speech model is downloaded; otherwise the note says why and offers the model, instead of a vague error. Such a file is not uploaded again.

@@ -280,6 +280,28 @@ test('online: the same key confirmed by the server stays open', async () => {
     } finally { a.close(); }
 });
 
+test('online: notes read before the server answers are not decrypted again after it', async () => {
+    const a = app();
+    const marks = [];
+    const log = console.log;
+    console.log = (...args) => { marks.push(args.join(' ')); };
+    try {
+        const { bundle } = await a.seedDevice({ epoch: 3 });
+        const ui = a.launch();
+        await tick();
+        const opened = a.e2ee.getMasterKey();
+        await a.db.getNotesLocal(USER);
+        a.server.state.resolve({ enc_mode: 'e2ee', key_epoch: 3, vault_generation: 1, transition_state: null });
+        a.server.bundle.resolve(bundle);
+        await ui.finished();
+        assert.equal(a.e2ee.getMasterKey(), opened, 'the confirmed key is the one already open');
+        await a.db.getNotesLocal(USER);
+        const second = marks.find((line) => line.includes('notes_read_second'));
+        // Both texts of the one encrypted note come from the first read.
+        assert.match(second, / native=0 cached=2 /);
+    } finally { console.log = log; a.close(); }
+});
+
 test('key replaced on another device: local notes are kept, the old key is dropped and the app locks', async () => {
     const a = app();
     try {

@@ -71,7 +71,21 @@ export const subscribeMasterKey = (listener: MasterKeyListener): (() => void) =>
     };
 };
 
+const sameKey = (a: Uint8Array | null, b: Uint8Array | null): boolean => {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    let difference = 0;
+    for (let i = 0; i < a.length; i++) difference |= a[i] ^ b[i];
+    return difference === 0;
+};
+
 export const setMasterKey = (key: Uint8Array | null) => {
+    // The key already in use, read from the keystore again (at launch, once the
+    // server has confirmed it): the one in memory stays. A new object counts as
+    // another key for everything derived from it (the decrypted texts kept
+    // between reads, the list on screen), and every note was read and decrypted
+    // again right after the list had appeared.
+    if (masterKey !== null && sameKey(masterKey, key)) return;
     const changed = masterKey !== key;
     masterKey = key;
     if (changed) {

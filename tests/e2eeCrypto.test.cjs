@@ -38,6 +38,7 @@ const {
     isValidPassphrase,
     keyIdFromMasterKey,
     masterKeyFromRecoveryCode,
+    subscribeMasterKey,
     normalizeSecretInput,
     recoveryCodeFromMasterKey,
     setMasterKey,
@@ -279,4 +280,36 @@ test('unlock progress spans every spelling of the secret without going back', as
     await assert.rejects(() => unwrapMasterKeyAsync(bundle, ' wrong   passphrase here ', (p) => seen.push(p)));
     for (let i = 1; i < seen.length; i++) assert.ok(seen[i] >= seen[i - 1], `went back at ${i}`);
     assert.ok(seen[seen.length - 1] > 0.99);
+});
+
+test('the key in use, read from the device again, stays the same object and nothing is read anew', () => {
+    clearMasterKey();
+    const events = [];
+    const unsubscribe = subscribeMasterKey((available) => events.push(available));
+    try {
+        const first = new Uint8Array(nodeCrypto.randomBytes(32));
+        setMasterKey(first);
+        setMasterKey(Uint8Array.from(first));
+        assert.equal(getMasterKey(), first);
+        assert.deepEqual(events, [true]);
+        // Another key replaces it, whichever byte differs; so does no key.
+        for (const index of [0, 31]) {
+            const other = Uint8Array.from(first);
+            other[index] ^= 1;
+            setMasterKey(other);
+            assert.equal(getMasterKey(), other);
+            setMasterKey(first);
+        }
+        setMasterKey(first.slice(0, 31));
+        assert.equal(getMasterKey().length, 31);
+        clearMasterKey();
+        assert.equal(hasMasterKey(), false);
+        // After a lock the same key is news again.
+        events.length = 0;
+        setMasterKey(first);
+        assert.deepEqual(events, [true]);
+    } finally {
+        unsubscribe();
+        clearMasterKey();
+    }
 });
