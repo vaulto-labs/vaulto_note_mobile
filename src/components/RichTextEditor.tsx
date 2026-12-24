@@ -1502,6 +1502,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         primerMirrorDirtyRef.current = false;
         const { onChange: report, onPlainTextChange: reportText } = primerLatestRef.current;
         primerReportedRef.current = [...primerReportedRef.current.slice(-39), lastHtmlRef.current];
+        // Its echo may come back after the page took over and moved on.
+        pendingEchoes.current = [...pendingEchoes.current.slice(-3), lastHtmlRef.current];
         report(lastHtmlRef.current);
         reportText?.(primerTextRef.current);
     }, []);
