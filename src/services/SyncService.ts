@@ -32,6 +32,8 @@ import {
     getNotesByIdsLocal,
     getImprovementsByIdsLocal,
     findIdsKeptHere,
+    findNoteIdByAudioPath,
+    repointRecordingFile,
 } from './DatabaseService';
 import {
     ImprovementSyncMeta,
@@ -1805,6 +1807,37 @@ class SyncService {
             }, path)) dropped++;
         }
         return dropped;
+    }
+
+    /**
+     * The file of a synced recording that this phone can never open (damaged, or
+     * left under a key that is gone; the caller found that out by opening it) is
+     * downloaded again. The new file is opened and checked while it is stored, and
+     * only then replaces the old one; a recording not yet uploaded, or one the
+     * server has no readable copy of, is left alone. Returns the new file or null.
+     */
+    public async replaceUnreadableAudio(path: string): Promise<string | null> {
+        const userId = this.currentUserId;
+        if (Platform.OS === 'web' || !userId || !this.syncEnabled || !this.isAuthenticated) return null;
+        const e2ee = isE2ee();
+        if (e2ee && !hasMasterKey()) return null; // locked: the key may open it yet
+        const noteId = await findNoteIdByAudioPath(userId, path);
+        const note = noteId ? await getNoteSyncMetaByIdLocal(userId, noteId) : null;
+        if (!note || note.deleted || note.audio_file_path !== path) return null;
+        if (!audioTransferable(note, e2ee) || !note.has_audio || !note.audio_remote || !isServerAudioCopy(note)) return null;
+        // Another device replaced the recording: the note gets the new one, but a
+        // recording made here (same file) is not the same thing any more.
+        const sameRecording = !localAudioStale(note);
+        await this.downloadNoteAudio(userId, note);
+        const fresh = (await getNoteSyncMetaByIdLocal(userId, note.id))?.audio_file_path;
+        if (!fresh || fresh === path) return null;
+        if (sameRecording && await repointRecordingFile(userId, path, fresh) > 0
+            && !await isAudioFileReferenced(userId, path).catch(() => true)) {
+            await AudioService.deleteAudioFile(path).catch(() => undefined);
+        }
+        console.log(`[SyncService] The unreadable recording of note ${note.id} was downloaded again`);
+        this.notifyListeners();
+        return fresh;
     }
 
     /**

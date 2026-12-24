@@ -1638,3 +1638,62 @@ test('turning encryption off to the end leaves no paused rescue behind', async (
         assert.equal(await storage.getRemoteDisableRescuePending(USER), false);
     } finally { p.close(); }
 });
+
+test('a synced recording that can never be opened here is downloaded again when it is played', async () => {
+    for (const cause of ['damaged', 'left under a key that is gone']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            const file = await record(p, a, 'sound of synced');
+            await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text', has_audio: true, audio_file_path: file, synced: 0, dirty: true });
+            await a.db.saveVoiceRecordingLocal(USER, { id: 'r1', note_id: 'n1', file_path: file, duration: 2, transcription: '', created_at: new Date().toISOString() });
+            await a.syncService.syncNowAndWait('manual', true);
+            await a.syncService.syncAudioNowAndWait();
+            if (cause === 'damaged') fs.writeFileSync(p.real(file), fs.readFileSync(p.real(file), 'utf8').slice(0, 61));
+            else {
+                a.crypto.setCryptoMode('local');
+                a.e2ee.clearMasterKey();
+                p.server.audio.set('n1', Buffer.from('sound of synced'));
+            }
+            const { openRecording } = a.load('src/services/openRecording.ts');
+            const heard = async () => fs.readFileSync(p.real(await openRecording(file, 'preview'))).toString();
+
+            // Nothing to replace it with: the file stays as it is, the note keeps it.
+            p.server.audioDown = true;
+            await assert.rejects(heard());
+            assert.ok(fs.existsSync(p.real(file)));
+            assert.equal(row(p, "SELECT audio_file_path FROM notes WHERE id = 'n1'").audio_file_path, file);
+            p.server.audioDown = false;
+
+            assert.deepEqual(await Promise.all([heard(), heard()]), ['sound of synced', 'sound of synced'], cause);
+            assert.equal(await heard(), 'sound of synced', 'the screen still asks for the old file');
+            const now = row(p, "SELECT audio_file_path FROM notes WHERE id = 'n1'").audio_file_path;
+            assert.notEqual(now, file);
+            assert.equal(await a.played(now), 'sound of synced');
+            assert.equal(row(p, "SELECT file_path FROM voice_recordings WHERE id = 'r1'").file_path, now);
+            assert.equal(fs.existsSync(p.real(file)), false);
+        } finally { p.close(); }
+    }
+});
+
+test('a recording made here, or one the key may still open, is not replaced by the server\'s', async () => {
+    for (const cause of ['not uploaded yet', 'the account is locked', 'the disk is full']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            const file = await record(p, a, 'sound of synced');
+            await a.db.saveNoteLocal(USER, { id: 'n1', content: 'text', has_audio: true, audio_file_path: file, synced: 0, dirty: true });
+            await a.syncService.syncNowAndWait('manual', true);
+            await a.syncService.syncAudioNowAndWait();
+            if (cause === 'not uploaded yet') {
+                p.database.prepare('UPDATE notes SET audio_synced = 0, audio_local_size = NULL').run();
+                fs.writeFileSync(p.real(file), fs.readFileSync(p.real(file), 'utf8').slice(0, 61));
+            } else if (cause === 'the account is locked') a.e2ee.clearMasterKey();
+            else p.hook.native = (op) => { if (op === 'decrypt') noSpace(); };
+            await assert.rejects(a.load('src/services/openRecording.ts').openRecording(file, 'preview'));
+            assert.equal(row(p, "SELECT audio_file_path FROM notes WHERE id = 'n1'").audio_file_path, file, cause);
+            assert.ok(fs.existsSync(p.real(file)));
+            assert.ok(!p.nativeRuns.some((run) => run.startsWith('download')), cause);
+        } finally { p.close(); }
+    }
+});

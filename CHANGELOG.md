@@ -18,6 +18,7 @@
 - Turning end-to-end encryption off no longer fails for good because of AI versions that older versions of the app left on the server when their note was deleted. They are removed first, only when the note is certainly deleted; if it is still in this phone's trash, the app asks to restore it or empty the trash.
 - If another device edits a note while it is being deleted here, the note keeps its AI versions. A protected note is kept "only on this phone" only after its recording was opened to the end here, and a note protected at the last moment is asked about too.
 - When the phone has no room to finish turning end-to-end encryption off, the app says to free up space and goes on by itself afterwards, instead of showing the notes as locked and asking for the old passphrase.
+- A synced recording that can no longer be opened on this phone is downloaded again when you play it, if the server has a copy that opens.
 - Resetting encryption without the old key keeps notes written on this phone that had not been synced yet.
 - If turning encryption off is interrupted, notes and recordings open at once at the next start and the rest is re-encrypted in the background; a synced recording damaged on the phone is downloaded again first.
 - After encryption is turned off on another device, a phone with nothing locked on it no longer asks for the old passphrase.

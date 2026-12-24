@@ -2343,6 +2343,17 @@ export const adoptServerNoteAudio = async (
     ));
 };
 
+/** Recordings that play file `from` play `to` from now on (the same audio, stored again). Returns how many. */
+export const repointRecordingFile = async (userId: string, from: string, to: string): Promise<number> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !from || !to) return 0;
+    const result = await withDbRetry('repoint recording file', (database) => database.runAsync(
+        'UPDATE voice_recordings SET file_path = ? WHERE user_id = ? AND file_path = ?',
+        [to, userId, from],
+    ));
+    return result.changes;
+};
+
 /** The note (if any) whose own audio is this stored file: one created right before the app died. */
 export const findNoteIdByAudioPath = async (userId: string, filePath: string): Promise<string | null> => {
     userId = currentLocalOwner(userId);

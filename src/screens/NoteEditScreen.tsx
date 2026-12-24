@@ -92,6 +92,7 @@ import { announceNotice, readableTimeout } from '../utils/screenReader';
 import { notesPendingDelete } from '../utils/notesPendingDelete';
 
 import { AudioService, AudioRecording } from '../services/AudioService';
+import { openRecording } from '../services/openRecording';
 import { forgetSilentRecording, markRecordingSilent, silentRecordingPaths } from '../services/silentRecordings';
 import { currentLocalOwner } from '../utils/localOwner';
 import { isUnreadableNote } from '../utils/unreadableNote';
@@ -3544,7 +3545,7 @@ export const NoteEditScreen = () => {
         tempPrefix: string = 'temp'
     ): Promise<string | null> => {
         try {
-            return await AudioService.readAudioFile(path, tempPrefix);
+            return await openRecording(path, tempPrefix);
         } catch (error: any) {
             if (error?.message?.includes('ENOENT') || error?.code === 'ENOENT' || error?.message?.includes('No such file')) {
                 console.log('[Audio] File not found (deleted?):', path);
