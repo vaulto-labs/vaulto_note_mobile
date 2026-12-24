@@ -17,9 +17,11 @@ const { accessTokenExpiresAt, expiresWithin, createFreshTokenGetter } = require(
 const { createGuestRenewal, GUEST_RENEWAL_RETRY_AFTER_MS } = require(`${build}/guestRenewal.js`);
 const limit = require(`${build}/aiLimitState.js`);
 const { isUsageLimitError } = require(`${build}/usageLimitError.js`);
-const { formatAppDate } = require(`${build}/dateFormat.js`);
+const { formatAppDate, formatAppDateTime } = require(`${build}/dateFormat.js`);
+const { conflictCopyTitle, parseServerTime } = require(`${build}/conflictCopy.js`);
 const { isUnreadableNote, summarizeUnlock } = require(`${build}/unreadableNote.js`);
 const { estimateSecondsLeft, roundTimeLeft } = require(`${build}/progressEstimate.js`);
+const { waitForSyncSettled } = require(`${build}/syncSettled.js`);
 
 // --- plain words instead of server text ------------------------------------------
 
@@ -34,7 +36,24 @@ test('statuses of our own services map to calm copy, never the body', () => {
     assert.match(getErrorMessage(new Error('LLM API error: 500 - {"detail":"Traceback ..."}')), /temporarily unavailable/);
     assert.match(getErrorMessage(new Error('LLM API error: 429')), /Too many requests/);
     assert.match(getErrorMessage(new Error('Agent request failed (413)')), /too long/);
+    // A shared file over the cloud's limit says which limit and what to do.
+    assert.match(getErrorMessage('audio_too_long_for_cloud'), /30 minutes or 25 MB.*speech model/);
     assert.match(getErrorMessage(new Error('Transcription request failed (422)')), /Something went wrong/);
+    // A file the server cannot read as audio says so, not "try again later".
+    assert.match(getErrorMessage('audio_unreadable'), /can’t be read as audio/);
+    // A custom (own-key) provider's 400: points at Settings, keeps the provider's reason, no raw JSON.
+    const custom = getErrorMessage('API error: 400 - {"error":{"message":"Invalid model name","type":"invalid_request_error"}}');
+    assert.match(custom, /AI provider refused the request.*API key, model and server address.*Retry/);
+    assert.match(custom, /\(Invalid model name\)$/);
+    assert.doesNotMatch(custom, /[{}]/);
+    assert.match(getErrorMessage('API error: 415 - <html><body>Unsupported</body></html>'), /refused the request\. Check .*Retry\.$/);
+    assert.match(getErrorMessage('API error: 422 - '), /refused the request\. Check .*Retry\.$/);
+    // A provider quoting the key back: the key never reaches the screen.
+    const quoted = getErrorMessage('API error: 400 - {"error":{"message":"Invalid key sk-proj-AbCdEf1234567890xyz for model whisper-1"}}');
+    assert.doesNotMatch(quoted, /AbCdEf1234567890/);
+    assert.match(quoted, /whisper-1/);
+    assert.doesNotMatch(getErrorMessage('API error: 400 - token Bearer abc.def.ghi rejected'), /abc\.def/);
+    assert.doesNotMatch(getErrorMessage('API error: 400 - bad 0123456789abcdef0123456789abcdef99'), /0123456789abcdef0123/);
     assert.match(getErrorMessage('Session expired. Please sign in again.'), /Sign in again to continue/);
     assert.match(getErrorMessage(new Error('LLM returned empty response')), /sent back nothing/);
     assert.match(describeServerStatus(503), /temporarily unavailable/);
@@ -322,6 +341,25 @@ test('other answers pass through untouched', async () => {
 });
 
 // --- a guest and cloud AI: "needs an account", not "session expired" -------------------
+
+test('no session yet (first seconds after install) offers the sign-in instead of a bare error', async () => {
+    let account = 0;
+    let sent = 0;
+    const fetchWithSession = createSessionFetch({
+        getToken: async () => null,
+        refresh: async () => ({ kind: 'invalid_refresh' }),
+        send: async () => { sent += 1; return { status: 200 }; },
+        onExpired: () => { throw new Error('not expired'); },
+        onAccountRequired: () => { account += 1; },
+    });
+    const build = (token) => ({ headers: { Authorization: `Bearer ${token}` } });
+    await assert.rejects(fetchWithSession('https://api.invalid/ai/improve', build), (error) => isAccountRequiredError(error));
+    assert.equal(account, 1, 'the sign-in prompt is offered');
+    assert.equal(sent, 0, 'nothing is sent without a token');
+    // A widget refreshing itself: no dialog, just a failure.
+    await assert.rejects(fetchWithSession('https://api.invalid/widgets/data', build, { background: true }), /Sign in required/);
+    assert.equal(account, 1);
+});
 
 const jsonResponse = (status, body) => ({ status, clone: () => ({ json: async () => body }) });
 
@@ -658,6 +696,37 @@ test('dates follow the app language, not the device locale', () => {
     assert.equal(formatAppDate('not a date', 'ru', now), '');
 });
 
+test('a date with the time of day follows the app language too', () => {
+    const now = new Date(2026, 11, 20);
+    assert.equal(formatAppDateTime(new Date(2026, 11, 23, 10, 14), 'ru', now), '23 декабря, 10:14');
+    assert.match(formatAppDateTime(new Date(2026, 11, 23, 10, 14), 'en', now), /^December 23, 10:14/);
+    assert.equal(formatAppDateTime('not a date', 'en', now), '');
+});
+
+test('a conflict copy is named in the app language, never with the raw server time', () => {
+    const now = new Date(2026, 11, 23, 12);
+    // Server timestamps carry microseconds.
+    const saved = parseServerTime('2026-12-23T10:14:24.860000+00:00');
+    assert.equal(saved.toISOString(), '2026-12-23T10:14:24.860Z');
+    assert.equal(parseServerTime('nonsense'), null);
+    const local = new Date('2026-12-23T10:14:24.860Z');
+    const ru = { 'notes.conflictCopyTitle': 'Версия с другого устройства, {{date}}' };
+    const translate = (key, fallback, { date }) => (ru[key] ?? fallback).replace('{{date}}', date);
+    assert.equal(
+        conflictCopyTitle({ title: '', localTitle: '', savedAt: '2026-12-23T10:14:24.860000+00:00', language: 'ru', translate, now }),
+        `↔ Версия с другого устройства, ${formatAppDateTime(local, 'ru', now)}`,
+    );
+    // i18n not ready yet: English, still readable.
+    const en = conflictCopyTitle({ savedAt: '2026-12-23T10:14:24.860000+00:00', language: 'en', translate: () => undefined, now });
+    assert.equal(en, `↔ Version from another device, ${formatAppDateTime(local, 'en', now)}`);
+    assert.doesNotMatch(en, /T10:14|860000|\+00:00/);
+    // A titled note keeps its title; the server title comes first.
+    assert.equal(conflictCopyTitle({ title: 'Plan', localTitle: 'Old', savedAt: null, translate }), '↔ Plan');
+    assert.equal(conflictCopyTitle({ title: '  ', localTitle: 'Old', translate }), '↔ Old');
+    // No usable time: the moment the copy is made.
+    assert.match(conflictCopyTitle({ savedAt: 'garbage', language: 'en', now }), /^↔ Version from another device, December 23, /);
+});
+
 // --- unlock result ---------------------------------------------------------------------------
 
 test('an unlock counts readable notes and the ones still sealed', () => {
@@ -671,6 +740,36 @@ test('an unlock counts readable notes and the ones still sealed', () => {
     assert.deepEqual(summarizeUnlock(notes), { readable: 2, unreadable: 2 });
     assert.equal(isUnreadableNote({ title: '[Encrypted]', content: '[Encrypted]' }), true);
     assert.equal(isUnreadableNote({ title: 'Encrypted notes', content: 'about [Encrypted] text' }), false);
+});
+
+const fakeSync = (syncing) => {
+    const listeners = [];
+    return {
+        isSyncing: () => syncing,
+        onSyncEnd: (listener) => { listeners.push(listener); return () => listeners.splice(listeners.indexOf(listener), 1); },
+        end() { syncing = false; [...listeners].forEach((l) => l()); },
+        listeners,
+    };
+};
+
+test('the unlock count waits for the pull still saving notes', async () => {
+    const sync = fakeSync(true);
+    let settled = null;
+    const waiting = waitForSyncSettled(sync.isSyncing, sync.onSyncEnd, 5000).then((value) => { settled = value; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, null, 'counting now would show only the notes saved so far');
+    sync.end();
+    await waiting;
+    assert.equal(settled, true);
+    assert.equal(sync.listeners.length, 0, 'no listener left behind');
+});
+
+test('an idle sync counts at once; a pass running past the limit gives no count', async () => {
+    const idle = fakeSync(false);
+    assert.equal(await waitForSyncSettled(idle.isSyncing, idle.onSyncEnd, 5000), true);
+    const stuck = fakeSync(true);
+    assert.equal(await waitForSyncSettled(stuck.isSyncing, stuck.onSyncEnd, 20), false);
+    assert.equal(stuck.listeners.length, 0);
 });
 
 test('time left comes from how fast the bar really moved', () => {
@@ -716,6 +815,29 @@ test('"Could not verify the cloud AI provider" offline follows errorKind into th
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Cloud AI permission required.', errorKind: 'cloudOff' }), false);
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'Transcription disabled' }), false);
     assert.equal(isTranscriptionTransportFailure({ success: false, text: '', error: 'insufficient_quota' }), false);
+});
+
+// --- a gateway restarting gets one quick second try (2026-12-24) -------------------
+
+const { cloudRetryPause, retryAfterMs, CLOUD_RETRY_MAX_BYTES } = require(`${build}/transportFailure.js`);
+
+test('a gateway unavailable for a moment is tried once more after a short pause', () => {
+    const small = { transient: true, sizeBytes: 2e6, elapsedMs: 40000 };
+    assert.equal(cloudRetryPause(small), 2500);
+    // Retry-After is respected, never past 5 s; a date works too.
+    assert.equal(cloudRetryPause({ ...small, retryAfter: '1' }), 1000);
+    assert.equal(cloudRetryPause({ ...small, retryAfter: '0' }), 0);
+    assert.equal(cloudRetryPause({ ...small, retryAfter: '120' }), 5000);
+    const now = Date.parse('2026-12-24T10:00:00Z');
+    assert.equal(cloudRetryPause({ ...small, retryAfter: 'Thu, 24 Dec 2026 10:00:03 GMT', now }), 3000);
+    assert.equal(retryAfterMs('soon'), undefined);
+    assert.equal(cloudRetryPause({ ...small, retryAfter: 'soon' }), 2500);
+    // A huge upload that failed slowly is not repeated on a guess; one that failed fast is.
+    const huge = CLOUD_RETRY_MAX_BYTES + 1;
+    assert.equal(cloudRetryPause({ transient: true, sizeBytes: huge, elapsedMs: 30000 }), null);
+    assert.equal(cloudRetryPause({ transient: true, sizeBytes: huge, elapsedMs: 800 }), 2500);
+    // A 500, refused audio, a limit, a 413, a timeout: not transient, no second try.
+    assert.equal(cloudRetryPause({ transient: false, sizeBytes: 100, elapsedMs: 10 }), null);
 });
 
 // --- "longer than the minutes left" is not "minutes used up" (2026-12-19) ---------
@@ -783,4 +905,50 @@ test('only the gateway\'s limit refusals count as a usage limit, not every "403"
 test('a 403 that is not a limit reads as plain words, not "Something went wrong"', () => {
     assert.match(getErrorMessage(new Error('LLM API error: 403')), /available for your account/);
     assert.match(describeServerStatus(403), /signed in/);
+});
+
+test('an audio file too large to keep, or a Java OutOfMemoryError, is said in words in every language', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const dir = path.join(__dirname, '../src/i18n/locales');
+    const en = JSON.parse(fs.readFileSync(path.join(dir, 'en.json'), 'utf8'));
+    // The dialog of the report: the raw native rejection, never shown as it is.
+    const report = "Call to function 'ExponentFileSystem.writeAsStringAsync' has been rejected.\n→ Caused by: java.lang.OutOfMemoryError: Failed to allocate a 153600376 byte allocation with 25165824 free bytes";
+    assert.equal(getErrorMessage(new Error(report)), en.errors.outOfMemory);
+    assert.equal(getErrorMessage({ code: 'audio_too_large', message: 'audio_too_large' }), en.errors.audioTooLarge);
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+        const locale = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        for (const copy of [locale.errors?.audioTooLarge, locale.errors?.outOfMemory, locale.shareIntake?.tooLarge]) {
+            assert.ok(typeof copy === 'string' && copy.trim().length > 0, `${file} lacks the copy`);
+            assert.doesNotMatch(copy, /OutOfMemory|audio_too_large/);
+            if (file === 'ar.json') assert.match(copy, /^[\u0600-\u06FF]/);
+        }
+        assert.match(locale.shareIntake.tooLarge, /\{\{size\}\}[\s\S]*\{\{limit\}\}/, `${file} shareIntake.tooLarge keeps the sizes`);
+        if (file !== 'en.json') assert.notEqual(locale.errors.audioTooLarge, en.errors.audioTooLarge, `${file} is not translated`);
+    }
+});
+
+test('a note the phone could not store is said in words in every language, a full disk by name', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const dir = path.join(__dirname, '../src/i18n/locales');
+    const en = JSON.parse(fs.readFileSync(path.join(dir, 'en.json'), 'utf8'));
+    const { LocalSaveError, isLocalSaveError } = require('../.test-build/errorPaths/localSaveError.js');
+    // As expo-sqlite words it.
+    const full = new LocalSaveError(new Error("Call to function 'NativeStatement.runAsync' has been rejected.\n→ Caused by: Error code 13: database or disk is full"));
+    assert.equal(getErrorMessage(full), en.errors.storageFull);
+    assert.equal(getErrorMessage(new LocalSaveError(new Error('database is locked'))), en.errors.localSaveFailed);
+    assert.equal(getErrorMessage(new LocalSaveError(null)), en.errors.localSaveFailed);
+    assert.ok(isLocalSaveError(full) && !isLocalSaveError(new Error('Note not found')) && !isLocalSaveError(null));
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+        const locale = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        for (const [copy, english] of [
+            [locale.errors.storageFull, en.errors.storageFull],
+            [locale.errors.localSaveFailed, en.errors.localSaveFailed],
+            [locale.edit.saveFailed.kept, en.edit.saveFailed.kept],
+        ]) {
+            assert.ok(typeof copy === 'string' && copy.trim().length > 0, `${file} lacks the copy`);
+            if (file !== 'en.json') assert.notEqual(copy, english, `${file} is not translated`);
+        }
+    }
 });

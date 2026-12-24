@@ -39,6 +39,9 @@ export const onAccountRequired = (listener: SessionListener): (() => void) => {
 const announceAccountRequired = () => {
     const now = Date.now();
     if (now - lastAccountPromptAt < 3000) return;
+    // A parallel request that found the session just ended (its tokens removed):
+    // the "session expired" dialog already offers the sign-in.
+    if (now - lastAnnouncedAt < 3000) return;
     lastAccountPromptAt = now;
     // The session stays: the guest keeps their notes and free minutes.
     accountRequiredListeners.forEach((listener) => {

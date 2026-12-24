@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { RecordingFailure } from '../utils/recordingStatus';
 import { createRecordingLocks } from '../utils/pendingRetryPlan';
+import { parsePendingQueue, remapQueueForRestore } from '../utils/pendingQueueLink';
 import type { TranscriptionResult } from './TranscriptionService';
 import { currentLocalOwner } from '../utils/localOwner';
 
@@ -17,7 +18,7 @@ export type PendingTranscription = {
     transcript?: string;
 };
 const PREFIX = 'vaulto_pending_transcriptions_v1:';
-const FAILURES: ReadonlySet<unknown> = new Set<RecordingFailure>(['offline', 'network', 'limit', 'model', 'error', 'awaitingNote', 'declined', 'consent']);
+const FAILURES: ReadonlySet<unknown> = new Set<RecordingFailure>(['offline', 'network', 'limit', 'model', 'error', 'rejected', 'awaitingNote', 'declined', 'consent']);
 
 // The notes list and the open note show what waits for text; they follow every
 // change to the queue here instead of reading AsyncStorage on each render.
@@ -39,17 +40,29 @@ const serialized = <T>(operation: () => Promise<T>): Promise<T> => {
 };
 // Each operation goes by the owner when it runs: a recording queued under a
 // provisional id while the guest session adopted it must not be left behind.
+// A damaged stored value (cut off by a crash) never blocks the queue: it is
+// kept aside under its own key, the complete entries it still holds are
+// written back, and new recordings are queued as usual.
+const DAMAGED_PREFIX = 'vaulto_pending_transcriptions_damaged_v1:';
 const read = async (userId: string): Promise<PendingTranscription[]> => {
     const raw = await AsyncStorage.getItem(PREFIX + userId);
     if (!raw) return [];
-    const items: unknown = JSON.parse(raw);
-    if (!Array.isArray(items)) throw new Error('Invalid pending transcription queue');
-    return items.filter((item): item is PendingTranscription => !!item
+    const parsed = parsePendingQueue(raw);
+    const items = valid(parsed.items);
+    if (parsed.damaged) {
+        console.warn(`[Transcription] The pending transcription queue was damaged; ${items.length} entries recovered, the stored value is kept aside`);
+        await AsyncStorage.setItem(`${DAMAGED_PREFIX}${userId}:${Date.now()}`, raw);
+        await write(userId, items);
+    }
+    return items;
+};
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const valid = (items: any[]): PendingTranscription[] =>
+    items.filter((item): item is PendingTranscription => !!item
         && typeof item.noteId === 'string' && typeof item.recordingId === 'string'
         && typeof item.variantId === 'string')
         .map((item) => (item.failure === undefined || FAILURES.has(item.failure) ? item : { ...item, failure: undefined }))
         .map((item) => (item.transcript === undefined || (typeof item.transcript === 'string' && item.transcript) ? item : { ...item, transcript: undefined }));
-};
 
 // Identifiers only, plus a transcript kept for the note, encrypted by the caller;
 // the audio itself stays in encrypted storage.
@@ -121,7 +134,42 @@ export const clearPendingTranscriptions = (userId?: string): Promise<string[]> =
         await AsyncStorage.removeItem(key);
         publish(key.slice(PREFIX.length), []);
     }
+    // Copies of a damaged queue kept aside go with it.
+    const damaged = (await AsyncStorage.getAllKeys()).filter((key) => key.startsWith(userId ? `${DAMAGED_PREFIX}${userId}:` : DAMAGED_PREFIX));
+    if (damaged.length) await AsyncStorage.multiRemove(damaged);
     return paths;
+});
+
+/**
+ * A note restored from the trash (a new note): the entries of the trashed one
+ * follow it, so a recording still waiting for text is transcribed and a
+ * transcript already received is inserted (utils/pendingQueueLink).
+ */
+export const movePendingTranscriptionsToRestoredNote = (
+    userId: string,
+    restore: Parameters<typeof remapQueueForRestore>[1],
+): Promise<number> => serialized(async () => {
+    userId = currentLocalOwner(userId);
+    const items = await read(userId);
+    const next = remapQueueForRestore(items, restore);
+    if (!next) return 0;
+    await write(userId, next);
+    return next.filter((item) => item.noteId === restore.newNoteId).length;
+});
+
+/**
+ * Notes deleted for good (the trash purged): their entries go too, returning
+ * the encrypted meeting parts to delete. Nothing else ever drops them.
+ */
+export const removePendingTranscriptionsForNotes = (userId: string, noteIds: readonly string[]): Promise<string[]> => serialized(async () => {
+    userId = currentLocalOwner(userId);
+    if (!noteIds.length) return [];
+    const ids = new Set(noteIds);
+    const all = await read(userId);
+    const gone = all.filter((item) => ids.has(item.noteId));
+    if (!gone.length) return [];
+    await write(userId, all.filter((item) => !ids.has(item.noteId)));
+    return gone.flatMap((item) => (item.segmentsEncrypted ? item.segments ?? [] : []));
 });
 
 /** Called only alongside the explicit guest-note migration on sign-in. */

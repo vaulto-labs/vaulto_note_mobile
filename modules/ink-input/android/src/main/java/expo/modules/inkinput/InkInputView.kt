@@ -22,6 +22,8 @@ import expo.modules.kotlin.views.ExpoView
  *   fingers still down when the pen lifts are ignored until they lift too.
  * - Pen eraser. The eraser end of a pen, or the pen with its side button held,
  *   is passed on as a pen with pressure [ERASER_PRESSURE]; the canvas erases.
+ *   The button is checked on every sample ([PenEraser]): pressed mid-stroke,
+ *   the ink so far ends and the rest erases; let go, the pen draws again.
  * - Native ink. A touch that draws ink (the pen, or a finger when fingers
  *   draw) on the drawing canvas goes to [InkLiveView] alone, which draws it
  *   with the lowest latency the device allows; the views below never see it.
@@ -88,7 +90,9 @@ class InkInputView(context: Context, appContext: AppContext) : ExpoView(context,
           return true
         }
         when (action) {
-          MotionEvent.ACTION_MOVE -> ink.move(event, index)
+          MotionEvent.ACTION_MOVE -> if (!switchPen(event, index)) {
+            ink.move(event, index)
+          }
           MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == index) {
             liftInk(ink, event, index)
             stream = Stream.IGNORE
@@ -150,6 +154,9 @@ class InkInputView(context: Context, appContext: AppContext) : ExpoView(context,
         }
         when (action) {
           MotionEvent.ACTION_MOVE -> {
+            if (switchPen(event, index)) {
+              return true
+            }
             // Batched samples first, oldest to newest, then the current one.
             for (h in 0 until event.historySize) {
               send(event, index, MotionEvent.ACTION_MOVE, h)
@@ -203,14 +210,34 @@ class InkInputView(context: Context, appContext: AppContext) : ExpoView(context,
   private fun startPen(event: MotionEvent, index: Int) {
     penId = event.getPointerId(index)
     penDownTime = event.eventTime
-    penErasing = event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
-      event.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_SECONDARY) != 0
+    penErasing = PenEraser.erases(event.getToolType(index), event.buttonState)
     // An erasing pen goes the usual way: the canvas erases.
     if (!penErasing && startInk(event, index, true)) {
       return
     }
     stream = Stream.PEN
     send(event, index, MotionEvent.ACTION_DOWN)
+  }
+
+  /**
+   * The side button was pressed or let go while the pen writes: what the pen
+   * did so far ends (or is void, for a button the device reported late) and the
+   * rest of the stroke begins anew as the eraser or the picked tool.
+   */
+  private fun switchPen(event: MotionEvent, index: Int): Boolean {
+    val change = PenEraser.switchAt(penErasing, event.getToolType(index), event.buttonState, penDownTime, event.eventTime)
+    if (change == PenEraser.Switch.NONE) {
+      return false
+    }
+    val drop = change == PenEraser.Switch.DROP
+    if (stream == Stream.INK_PEN) {
+      val ink = inkView()
+      if (drop) ink?.cancelStroke() else ink?.end(event, index)
+    } else {
+      send(event, index, if (drop) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP)
+    }
+    startPen(event, index)
+    return true
   }
 
   private fun inkView(): InkLiveView? = InkLiveView.current?.get()

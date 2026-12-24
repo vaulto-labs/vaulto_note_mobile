@@ -51,6 +51,7 @@
     "unlock": "Desbloquear"
   },
   "notes": {
+    "conflictCopyTitle": "Versión de otro dispositivo, {{date}}",
     "statusDetailsTitle": "Estado actual",
     "statusDetailsHint": "Ver detalles del estado actual",
     "moreStatuses": "{{statusCount}} más",
@@ -126,6 +127,7 @@
       "e2eeTitle": "Cifrado de extremo a extremo",
       "e2eeOffDesc": "Solo tú podrás leer tus notas",
       "e2eeTurningOn": "Activando…",
+      "e2eeWaiting": "La sincronización espera al cifrado. Se reintentará…",
       "turnOn": "Activar",
       "keyDesc": "Abre tus notas en un dispositivo nuevo",
       "turnOffE2ee": "Desactivar el cifrado de extremo a extremo",
@@ -848,9 +850,11 @@
     "playRecording": "Reproducir grabación",
     "listenWithText": "Escuchar con el texto",
     "listenTip": "Toca una frase para escucharla",
+    "audioTooLargeToSync": "Esta grabación es demasiado grande para sincronizarse ({{size}} MB, límite {{limit}} MB). Se queda en este teléfono; el texto de la nota sí se sincroniza.",
     "saveFailed": {
       "title": "No guardado",
       "message": "No se pudieron guardar tus últimos cambios. Siguen aquí: inténtalo de nuevo o quédate y copia el texto.",
+      "kept": "Tu texto sigue aquí.",
       "retry": "Reintentar",
       "leave": "Salir sin guardar"
     },
@@ -875,13 +879,29 @@
       "image": "Enviar como imagen…",
       "audio": "Enviar grabación…",
       "audioMissing": "La grabación aún no está en este dispositivo. Ábrela una vez para descargarla y vuelve a intentarlo.",
-      "audioFailed": "No se pudo preparar la grabación."
+      "audioFailed": "No se pudo preparar la grabación.",
+      "audioPreparing": "Preparando la grabación…",
+      "audioNoSpace": "No hay suficiente espacio libre en este dispositivo para preparar la grabación. Libera espacio y vuelve a intentarlo.",
+      "audioLocked": "La clave de esta grabación no está disponible en este momento. Si el cifrado está bloqueado, desbloquéalo en Ajustes y vuelve a intentarlo.",
+      "audioUnreadable": "No se pudo leer la grabación: el archivo está dañado o cifrado con otra clave.",
+      "audioTooLarge": "Esta grabación es demasiado grande para enviarla desde este dispositivo.",
+      "audioSkippedCount": "Grabaciones no enviadas: {{count}}. No se pudieron leer o son demasiado grandes para enviarlas desde este dispositivo."
     },
     "firstActions": {
       "findTasks": "Buscar tareas",
       "improve": "Mejorar texto",
       "hide": "Ocultar estas sugerencias"
-    }
+    },
+    "reloadEditor": "Recargar el editor"
+  },
+  "firstAiCard": {
+    "title": "Vaulto ha notado",
+    "remind": "Recordarme: {{when}}",
+    "reminded": "Recordatorio creado",
+    "continueTomorrow": "¿Recordarme mañana que siga?",
+    "madeBy": "Creado por la IA en la nube a partir de esta nota",
+    "hide": "Ocultar",
+    "addHint": "Añade esta tarea a la nota"
   },
   "voice": {
     "modelNotDownloaded": "Modelo de voz no descargado · ve a Ajustes",
@@ -998,7 +1018,9 @@
       "thenModel": "luego el modelo del teléfono",
       "textOnPhone": "texto en el teléfono",
       "savedNoText": "se guarda sin texto"
-    }
+    },
+    "tooLongForCloudTitle": "Demasiado larga para la nube",
+    "tooLongForCloudDesc": "La grabación está guardada. La transcripción en la nube admite hasta 30 minutos o 25 MB de una vez. Descarga el modelo de voz para transcribir esta grabación en tu teléfono."
   },
   "aux": {
     "emailVerified": "¡Correo verificado!",
@@ -1336,6 +1358,10 @@
     "guestSessionUnavailable": "Aún no se pudo conectar con Vaulto. El audio está guardado; inténtalo de nuevo en un momento.",
     "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.",
     "tooLong": "Es demasiado largo para enviarlo de una vez. Prueba con una parte más corta.",
+    "audioTooLarge": "Este archivo de audio es demasiado grande para guardarlo en Vaulto en este teléfono. Prueba con un archivo más corto o divídelo en partes.",
+    "storageFull": "No guardado: no queda espacio libre en este teléfono. Libera espacio e inténtalo de nuevo.",
+    "localSaveFailed": "No guardado: este teléfono no pudo guardar el cambio. Inténtalo de nuevo en un momento.",
+    "outOfMemory": "Este teléfono no tiene memoria suficiente para procesar este archivo de audio. Prueba con un archivo más corto.",
     "tooManyRequests": "Demasiadas solicitudes ahora mismo. Inténtalo de nuevo en un minuto.",
     "requestFailed": "Algo salió mal. Inténtalo de nuevo.",
     "forbidden": "Esto no está disponible para tu cuenta. Comprueba que has iniciado sesión o inténtalo más tarde.",
@@ -1361,7 +1387,10 @@
     "wrongRecoveryKey": "Esta clave de recuperación no corresponde a tu cuenta. Revísala e inténtalo de nuevo.",
     "unlockFailed": "No se pudo desbloquear ahora. Inténtalo de nuevo.",
     "resetArchiveChoice": "Primero elige en Ajustes qué hacer con las notas conservadas tras restablecer el cifrado y luego activa la sincronización.",
-    "previousKeyNeeded": "Algunas notas de este teléfono siguen bloqueadas con tu frase de contraseña anterior. Desbloquéalas primero y luego activa la sincronización."
+    "previousKeyNeeded": "Algunas notas de este teléfono siguen bloqueadas con tu frase de contraseña anterior. Desbloquéalas primero y luego activa la sincronización.",
+    "audioTooLongForCloud": "Esta grabación es demasiado larga para la transcripción en la nube (más de 30 minutos o 25 MB). Descarga el modelo de voz para transcribirla en tu teléfono.",
+    "audioUnreadable": "Este archivo no se puede leer como audio, así que no se puede transcribir. La grabación se conserva; toca Reintentar para volver a intentarlo.",
+    "customProviderRefused": "Tu proveedor de IA rechazó la solicitud. Revisa la clave de API, el modelo y la dirección del servidor en Ajustes y luego toca Reintentar."
   },
   "alerts": {
     "shareUnavailable": "No se puede compartir en este dispositivo.",
@@ -1378,8 +1407,8 @@
     "llmDeleteFailed": "No se pudo eliminar el modelo de IA.",
     "localLlmUnavailableTitle": "La IA en el dispositivo no está disponible",
     "localLlmUnavailableText": "Esta versión de la app no puede ejecutar IA en el dispositivo. Actualiza la app o desactiva «Solo en este dispositivo» en Ajustes.",
-    "aiLockedTitle": "Inicia sesión para usar la IA",
-    "aiLockedText": "La IA en la nube está disponible tras iniciar sesión. La IA en el dispositivo funciona sin cuenta.",
+    "aiLockedTitle": "Inicia sesión para usar la IA: es gratis",
+    "aiLockedText": "Vaulto AI funciona con una cuenta gratuita. La IA en el dispositivo funciona sin cuenta.",
     "deletePromptTitle": "¿Eliminar esta acción?",
     "deletePromptText": "Se quitará de tu lista.",
     "recordingsEmpty": "Aún no hay grabaciones.",
@@ -1433,7 +1462,37 @@
     "exportDrawingsCount": "Dibujos: {{count}}, como imágenes PNG en la carpeta drawings.",
     "exportVoiceOnlyCount": "Notas de voz sin texto: {{count}}. No tienen texto que guardar, así que solo se pueden exportar sus grabaciones, con «Con grabaciones».",
     "exportSkippedNoContentCount": "Notas omitidas sin texto, dibujo ni grabación en este dispositivo: {{count}}.",
-    "exportNothingWritable": "Todavía no hay nada que exportar."
+    "exportNothingWritable": "Todavía no hay nada que exportar.",
+    "vaultTitle": "Exportar para Obsidian",
+    "vaultDesc": "Todas las notas como archivos Markdown: para Obsidian o tus propias herramientas de IA",
+    "vaultIntro": "Cada nota se convierte en un archivo Markdown con propiedades (título, fechas, etiquetas) en una carpeta dentro de un ZIP. Descomprímelo y abre la carpeta como bóveda en Obsidian, o dásela a cualquier app o IA de tu dispositivo. No se envía nada a ningún servidor.",
+    "vaultSummaryCount": "Notas: {{count}}, con transcripciones. Los dibujos se enlazan como imágenes de la carpeta attachments.",
+    "vaultWithVersions": "Con versiones de IA",
+    "vaultAudioAsk": "Grabaciones en este dispositivo: {{count}}, unos {{size}}. ¿Copiarlas a la carpeta attachments, enlazadas desde sus notas?",
+    "vaultWithoutAudio": "Sin grabaciones",
+    "vaultRecording": "Grabación",
+    "vaultDrawing": "Dibujo",
+    "vaultRecordingNotIncluded": "Grabación (se queda en Vaulto)",
+    "vaultDrawingNotIncluded": "Dibujo (se queda en Vaulto)",
+    "vaultOriginal": "Original",
+    "vaultTranscript": "Transcripción",
+    "vaultVersions": "Otras versiones",
+    "vaultRecordings": "Grabaciones",
+    "exportAudioSkippedCount": "Grabaciones no incluidas en la exportación: {{count}}. Siguen en Vaulto en este dispositivo.",
+    "exportAudioSkippedNote": "«{{note}}»",
+    "exportAudioSkippedNoteCount": "«{{note}}» (grabaciones: {{count}})",
+    "exportAudioSkippedTooLarge": "demasiado grande para exportarla en este dispositivo",
+    "exportAudioSkippedTooLargeSize": "demasiado grande para exportarla en este dispositivo ({{size}})",
+    "exportAudioSkippedUnreadable": "no se pudo leer",
+    "exportAudioSkippedMore": "…y más: {{count}}",
+    "exportNoSpace": "No hay suficiente espacio libre en este teléfono para la exportación. Libera espacio o exporta sin grabaciones.",
+    "importZipTooLarge": "«{{name}}» es demasiado grande para importarlo en este dispositivo.",
+    "importEntriesTooLarge": "Se omitieron archivos demasiado grandes: {{count}}.",
+    "importZipTruncated": "Solo se importó una parte de «{{name}}»: contiene más notas de las que se pueden importar a la vez.",
+    "exportAudioSkippedNotOnDevice": "sin archivo en este dispositivo (aún no descargado o perdido)",
+    "exportAudioSkippedTotal": "Grabaciones no incluidas en la exportación: {{count}}.",
+    "importUnreadable": "No se pudo leer «{{name}}».",
+    "importNotImported": "Notas o archivos no importados: {{count}}."
   },
   "notify": {
     "remindersChannel": "Recordatorios de tareas",
@@ -1474,7 +1533,9 @@
       "network": "sin conexión",
       "model": "sin modelo de voz en el teléfono",
       "error": "falló la transcripción"
-    }
+    },
+    "signInTitle": "Inicia sesión para obtener las notas de la reunión",
+    "signInText": "La transcripción ya está en la nota. Las notas de la reunión las escribe Vaulto AI con una cuenta gratuita; inicia sesión y se escriben al momento. La IA en el dispositivo funciona sin cuenta."
   },
   "paywall": {
     "headline": "Transcribe más en la nube",
@@ -1694,7 +1755,11 @@
     "follow": "Mostrar la frase actual",
     "entryHint": "Toca una frase para escucharla",
     "unlinkedLine": "Editada · sin audio",
-    "hintEdited": "Toca una frase · las líneas editadas no tienen audio"
+    "hintEdited": "Toca una frase · las líneas editadas no tienen audio",
+    "speed": "Velocidad de reproducción {{rate}}",
+    "speedHint": "Cambia la velocidad de reproducción de la grabación",
+    "back": "Retroceder {{seconds}} segundos",
+    "forward": "Avanzar {{seconds}} segundos"
   },
   "quickAccess": {
     "title": "Graba con un toque",
@@ -1720,7 +1785,9 @@
       "needsModel": "La grabación está guardada. Esta nota solo se transcribe en este teléfono: descarga el modelo de voz para obtener el texto.",
       "queued": "La grabación está guardada. El texto aún no está listo.",
       "awaitingNote": "El texto de la grabación está listo, pero aún no se ha añadido. Toca Reintentar para añadirlo.",
-      "cloudOff": "La IA en la nube está desactivada en Ajustes. La grabación está guardada en este teléfono sin texto."
+      "cloudOff": "La IA en la nube está desactivada en Ajustes. La grabación está guardada en este teléfono sin texto.",
+      "tooLongForCloud": "La grabación está guardada. Es demasiado larga para la transcripción en la nube (más de 30 minutos o 25 MB): descarga el modelo de voz para transcribirla en este teléfono.",
+      "rejected": "No se pudo transcribir: este archivo no se puede leer como audio. La grabación se conserva en este teléfono; no se vuelve a enviar a menos que toques Reintentar."
     },
     "retry": "Reintentar",
     "onDevice": "Transcribir en este teléfono"
@@ -1728,7 +1795,8 @@
   "shareIntake": {
     "failedTitle": "No se pudo abrir el archivo",
     "unreadableFile": "Vaulto no puede leer este archivo. Guárdalo en el dispositivo y vuelve a compartirlo.",
-    "emptyFile": "El archivo está vacío. Revísalo en la app desde la que lo compartes e inténtalo de nuevo."
+    "emptyFile": "El archivo está vacío. Revísalo en la app desde la que lo compartes e inténtalo de nuevo.",
+    "tooLarge": "Este archivo de audio ({{size}} MB) es demasiado grande para guardarlo en Vaulto en este teléfono: el límite es de {{limit}} MB. Comparte un archivo más corto o divídelo en partes."
   },
   "recovery": {
     "title": "Grabación sin terminar",
@@ -1939,12 +2007,16 @@
     "settingTitle": "Recordatorio diario",
     "settingDesc": "Cada día a las {{time}} · toca para cambiar",
     "settingPaused": "En pausa: 3 recordatorios seguidos sin abrir",
-    "settingOff": "Un aviso para decir lo que tienes en mente"
+    "settingOff": "Un aviso para decir lo que tienes en mente",
+    "bodyNoSummary": "Un breve recordatorio para decir lo que tienes en mente: bastan 30 segundos de voz."
   },
   "dayRecap": {
     "title": "Tu día en notas",
     "body": "Lo principal y las tareas pendientes de hoy.",
     "settingTitle": "Resumen del día",
-    "settingDesc": "Por la tarde, solo los días con notas"
+    "settingDesc": "Por la tarde, solo los días con notas",
+    "signInTitle": "Inicia sesión para tu resumen del día",
+    "signInText": "El resumen del día lo escribe Vaulto AI con una cuenta gratuita; inicia sesión y se escribe al momento. O configura la IA en el dispositivo: sin conexión y privada.",
+    "settingNeedsAccount": "Llega tras iniciar sesión (gratis) o con IA en el dispositivo"
   }
 }

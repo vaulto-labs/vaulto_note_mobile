@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { PixelRatio, Pressable, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, PixelRatio, Pressable, Text, TouchableOpacity, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useTranslation } from 'react-i18next';
@@ -24,9 +24,11 @@ export interface InlineNoticeAction {
 interface InlineNoticeProps {
     message: string | null;
     actions?: InlineNoticeAction[];
-    onDismiss: () => void;
+    onDismiss?: () => void;
     /** A close button, for a notice that does not go away on its own. */
     dismissible?: boolean;
+    /** Work in progress: a spinner, and no tap to dismiss. */
+    busy?: boolean;
     /** Laid out by the parent (the editor's bottom stack) instead of floating. */
     docked?: boolean;
 }
@@ -35,7 +37,7 @@ interface InlineNoticeProps {
  * A small pill for something the user may act on but need not, or a short
  * confirmation. It never blocks the note; a tap on a plain one closes it.
  */
-export const InlineNotice = ({ message, actions = [], onDismiss, dismissible = false, docked = false }: InlineNoticeProps) => {
+export const InlineNotice = ({ message, actions = [], onDismiss, dismissible = false, busy = false, docked = false }: InlineNoticeProps) => {
     const { t } = useTranslation();
     const insets = useSafeAreaInsets();
     // VoiceOver has no live regions: say it.
@@ -57,15 +59,16 @@ export const InlineNotice = ({ message, actions = [], onDismiss, dismissible = f
         <Animated.View entering={STATUS_PILL_ENTERING} exiting={STATUS_PILL_EXITING} key={message} style={styles.bounds}>
             <Pressable
                 onPress={actions.length === 0 ? onDismiss : undefined}
-                disabled={actions.length > 0}
+                disabled={busy || actions.length > 0}
                 // With buttons inside, the pill is only a container: VoiceOver must
                 // reach "Retry", "Insert as text" and Close one by one.
                 accessible={actions.length === 0}
-                accessibilityRole={actions.length === 0 ? 'button' : undefined}
-                accessibilityHint={actions.length === 0 ? t('a11y.tapToDismiss', 'Tap to dismiss') : undefined}
+                accessibilityRole={busy ? 'progressbar' : actions.length === 0 ? 'button' : undefined}
+                accessibilityHint={actions.length === 0 && !busy ? t('a11y.tapToDismiss', 'Tap to dismiss') : undefined}
                 style={[styles.pill, !actionsInline && styles.pillStacked]}
             >
                 <View style={styles.row}>
+                    {busy && <ActivityIndicator size="small" color={colors.primary} />}
                     <Text style={styles.message} numberOfLines={actionsInline ? 2 : 3}>{message}</Text>
                     {actionsInline && actionButtons}
                     {dismissible && (

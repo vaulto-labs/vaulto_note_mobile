@@ -1,21 +1,24 @@
 import { Platform } from 'react-native';
 import { currentLocalOwner, localOwnerAliases } from '../utils/localOwner';
 import * as SQLite from 'expo-sqlite';
-import { Note, NoteImprovement, VoiceRecording } from '../api/notes';
+import { Note, NoteImprovement, NotePrivacy, StorageScope, VoiceRecording } from '../api/notes';
 import { decrypt, decryptBatch, encrypt, encryptForDevice, getCryptoMode, isMasterCiphertext, isDeviceCiphertext } from '../crypto/encryption';
 // Bare: installs the native batch decryption before the first read (Android).
 import '../crypto/nativeTextGcm';
 import { getMasterKey, hasMasterKey } from '../crypto/e2ee';
 import { ReadTextCache, cachedDecrypt } from '../crypto/readTextCache';
-import type { ImprovementSyncMeta, NoteSyncMeta } from './syncSelection';
+import { AUDIO_COPY_UNMEASURED, type ImprovementSyncMeta, type NoteSyncMeta } from './syncSelection';
 
 import { AudioService } from './AudioService';
 import { sanitizeStepLabel } from '../i18n/variantLabels';
 import { compareByContentDateDesc } from '../utils/contentDate';
-import { clearPendingTranscriptions, movePendingTranscriptions } from './pendingTranscriptions';
+import { clearPendingTranscriptions, movePendingTranscriptions, removePendingTranscriptionsForNotes } from './pendingTranscriptions';
 import { clearMeetingPartials } from './meetingPartialStore';
+import { eraseIntakes } from './recordingIntakeStore';
+import { fileNameOf } from '../utils/recordingRecovery';
 import { startupMark, startupMarked } from '../utils/startupTrace';
-import { repairsForUnlinkedAudio } from '../utils/noteAudioLink';
+import { recordingForNoteAudio, repairsForUnlinkedAudio } from '../utils/noteAudioLink';
+import { createTransactionGate } from '../utils/transactionGate';
 
 const STORAGE_KEY_PREFIX = 'vaulto_notes_local_store_';
 
@@ -331,14 +334,18 @@ const openDb = async (): Promise<SQLite.SQLiteDatabase> => {
     await addColumn(database, notesColumns, 'notes', 'reset_archived', 'INTEGER DEFAULT 0');
     await addColumn(database, notesColumns, 'notes', 'privacy', "TEXT DEFAULT 'normal'");
     await addColumn(database, notesColumns, 'notes', 'pending_server_delete', 'INTEGER DEFAULT 0');
-    await addColumn(database, notesColumns, 'notes', 'is_protected', 'INTEGER DEFAULT 0');
     // "Local-only" notes became protected notes with sync turned off: they keep
-    // never leaving the device, and now also never reach cloud AI.
-    try {
-        await database.runAsync(
-            "UPDATE notes SET is_protected = 1 WHERE storage_scope = 'local_only' AND COALESCE(reset_archived, 0) = 0 AND COALESCE(is_protected, 0) = 0;"
-        );
-    } catch (e) {}
+    // never leaving the device, and now also never reach cloud AI. Once, when
+    // the column arrives: since then a note kept on this phone without
+    // protection (sync turned off, a sync conflict copy) is a choice of its
+    // own, and re-running this on every launch made those notes protected.
+    if (await addColumn(database, notesColumns, 'notes', 'is_protected', 'INTEGER DEFAULT 0')) {
+        try {
+            await database.runAsync(
+                "UPDATE notes SET is_protected = 1 WHERE storage_scope = 'local_only' AND COALESCE(reset_archived, 0) = 0 AND COALESCE(is_protected, 0) = 0;"
+            );
+        } catch (e) {}
+    }
 
     // USER ID MIGRATION
     if (await addColumn(database, notesColumns, 'notes', 'user_id', 'TEXT')) {
@@ -360,6 +367,18 @@ const openDb = async (): Promise<SQLite.SQLiteDatabase> => {
     await addColumn(database, notesColumns, 'notes', 'audio_synced', 'INTEGER DEFAULT 0');
     await addColumn(database, notesColumns, 'notes', 'audio_remote', 'INTEGER DEFAULT 0');
     await addColumn(database, notesColumns, 'notes', 'audio_sha256', 'TEXT');
+    // audio_too_large: bytes the server refused to store for this recording (its
+    // per-recording limit); local only. Sync stops sending it until the recording
+    // changes, and the note says the audio stays on this phone.
+    await addColumn(database, notesColumns, 'notes', 'audio_too_large', 'INTEGER DEFAULT 0');
+    // Plaintext bytes of the server audio, to tell a replaced recording from
+    // the one this device holds (E2EE notes carry no hash):
+    // audio_local_size: of the server blob the local file is a copy of, set
+    //   when this device uploaded, downloaded or checked that file;
+    // audio_server_size: of the server blob as sync last reported it.
+    // Both known and different: the local copy is stale (see syncSelection).
+    await addColumn(database, notesColumns, 'notes', 'audio_local_size', 'INTEGER');
+    await addColumn(database, notesColumns, 'notes', 'audio_server_size', 'INTEGER');
 
     // CONTENT DATE MIGRATION: when the text last changed, separate from
     // updated_at (which pins and version switches also move). Existing notes
@@ -430,7 +449,27 @@ const getDb = async () => {
     return db;
 };
 
-const withDbRetry = async <T>(
+// Every statement and every transaction goes through it (withDbRetry, withDbTransaction).
+const transactionGate = createTransactionGate();
+
+/** Never call it (or withDbTransaction) from inside an operation: see transactionGate.ts. */
+const withDbRetry = <T>(
+    label: string,
+    operation: (database: SQLite.SQLiteDatabase) => Promise<T>
+): Promise<T> => transactionGate.shared(() => runWithDbRetry(label, operation));
+
+/**
+ * All of `operation` or none of it, and nothing else: no other write of the app
+ * runs inside the transaction, so a rollback takes back only its own statements.
+ */
+const withDbTransaction = (
+    label: string,
+    operation: (database: SQLite.SQLiteDatabase) => Promise<void>
+): Promise<void> => transactionGate.exclusive(() => runWithDbRetry(label, (database) => (
+    database.withTransactionAsync(() => operation(database))
+)));
+
+const runWithDbRetry = async <T>(
     label: string,
     operation: (database: SQLite.SQLiteDatabase) => Promise<T>
 ): Promise<T> => {
@@ -569,6 +608,53 @@ export const decryptAndRescueAllNotes = async (
     }
 };
 
+/** The encrypted texts of a row, per table. */
+const CIPHERTEXT_COLUMNS = {
+    notes: ['encrypted_title', 'encrypted_content', 'encrypted_transcription'],
+    note_improvements: ['encrypted_title', 'encrypted_content'],
+} as const;
+
+/** How many times a row is read again when it keeps being edited meanwhile. */
+const REENCRYPT_ATTEMPTS = 5;
+
+/**
+ * Re-encrypts one row's texts with the current key. Compare-and-set: the row is
+ * written only while it still holds the texts that were read. An edit saved in
+ * between (the person goes on typing while encryption is being turned on) is
+ * read and re-encrypted instead of being replaced by the older copy.
+ * Resolves to whether the row was written (false: it is gone).
+ */
+const reencryptRow = async (userId: string, table: keyof typeof CIPHERTEXT_COLUMNS, row: any): Promise<boolean> => {
+    const columns = CIPHERTEXT_COLUMNS[table];
+    let current = row;
+    for (let attempt = 0; attempt < REENCRYPT_ATTEMPTS; attempt++) {
+        const rewrapped: (string | null)[] = [];
+        for (const column of columns) {
+            const stored = current[column];
+            // The text always (an unreadable or absent one throws: the row is skipped);
+            // the title stays a string, an absent transcription stays null.
+            if (column === 'encrypted_content') rewrapped.push(await encrypt(await decrypt(stored)));
+            else if (column === 'encrypted_title') rewrapped.push(await encrypt(stored ? await decrypt(stored) : ''));
+            else {
+                const text = stored ? await decrypt(stored) : '';
+                rewrapped.push(text ? await encrypt(text) : null);
+            }
+        }
+        const result = await withDbRetry(`re-encrypt ${table} ${row.id}`, (database) => database.runAsync(
+            `UPDATE ${table} SET ${columns.map((column) => `${column} = ?`).join(', ')}, dirty = 1, synced = 0, updated_at = ?
+              WHERE id = ? AND user_id = ? AND ${columns.map((column) => `${column} IS ?`).join(' AND ')}`,
+            [...rewrapped, new Date().toISOString(), row.id, userId, ...columns.map((column) => current[column] ?? null)],
+        ));
+        if ((result?.changes ?? 0) > 0) return true;
+        current = await withDbRetry(`re-read ${table} ${row.id}`, (database) => database.getFirstAsync<any>(
+            `SELECT ${columns.join(', ')} FROM ${table} WHERE id = ? AND user_id = ?`,
+            [row.id, userId],
+        ));
+        if (!current) return false;
+    }
+    throw new Error('The row kept changing');
+};
+
 export const forceReencryptionLocal = async (
     userId: string,
     onProgress?: (progress: LocalMigrationProgress) => void,
@@ -592,26 +678,12 @@ export const forceReencryptionLocal = async (
 
         reportProgress();
 
-        // Each note is updated atomically and independently.
-        // If the app crashes mid-loop, only already-processed notes are changed.
-        // On restart, unprocessed notes still have the old prefix and will be retried.
+        // Each row is updated atomically and independently.
+        // If the app crashes mid-loop, only already-processed rows are changed.
+        // On restart, unprocessed rows still have the old prefix and will be retried.
         for (const n of notesToProcess) {
             try {
-                const title = n.encrypted_title ? await decrypt(n.encrypted_title) : '';
-                const content = await decrypt(n.encrypted_content);
-                const transcription = n.encrypted_transcription ? await decrypt(n.encrypted_transcription) : undefined;
-
-                const encTitle = await encrypt(title);
-                const encContent = await encrypt(content);
-                const encTranscription = transcription ? await encrypt(transcription) : undefined;
-
-                await withDbRetry(`re-encrypt note ${n.id}`, (database) =>
-                    database.runAsync(
-                        "UPDATE notes SET encrypted_title = ?, encrypted_content = ?, encrypted_transcription = ?, dirty = 1, synced = 0, updated_at = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, encTranscription ?? null, new Date().toISOString(), n.id, userId]
-                    )
-                );
-                count++;
+                if (await reencryptRow(userId, 'notes', n)) count++;
             } catch (err) {
                 console.warn(`[DatabaseService] Failed to re-encrypt note ${n.id}, skipping`, err);
             } finally {
@@ -622,18 +694,7 @@ export const forceReencryptionLocal = async (
 
         for (const imp of improvementsToProcess) {
             try {
-                const title = imp.encrypted_title ? await decrypt(imp.encrypted_title) : '';
-                const content = await decrypt(imp.encrypted_content);
-
-                const encTitle = await encrypt(title);
-                const encContent = await encrypt(content);
-
-                await withDbRetry(`re-encrypt improvement ${imp.id}`, (database) =>
-                    database.runAsync(
-                        "UPDATE note_improvements SET encrypted_title = ?, encrypted_content = ?, dirty = 1, synced = 0, updated_at = ? WHERE id = ? AND user_id = ?",
-                        [encTitle, encContent, new Date().toISOString(), imp.id, userId]
-                    )
-                );
+                await reencryptRow(userId, 'note_improvements', imp);
             } catch (err) {
                 console.warn(`[DatabaseService] Failed to re-encrypt improvement ${imp.id}, skipping`, err);
             } finally {
@@ -666,6 +727,17 @@ export const saveNoteLocal = async (
          * row is inserted as usual.
          */
         expectedUpdatedAt?: string | null;
+        /** The same for the note's own audio file ('' for none): the audio pass replaces it without moving updated_at. */
+        expectedAudioPath?: string;
+        /**
+         * What the save says about the note's audio. The upload state belongs to
+         * the sync engine, and a screen's copy of the note may predate it.
+         * 'stored': nothing; the file, its length and upload state stay as stored
+         * (has_audio is still the caller's). 'file': the note's file is the
+         * caller's, the upload state of the same file stays as stored.
+         * Omitted (the sync engine): everything is the caller's.
+         */
+        audio?: 'stored' | 'file';
     } = {},
 ): Promise<boolean> => {
     userId = currentLocalOwner(userId);
@@ -739,6 +811,13 @@ export const saveNoteLocal = async (
             : note.encrypted_transcription;
 
         const updatedAt = note.updated_at || new Date().toISOString();
+        const { expectedAudioPath } = options;
+        const keepsAudio = options.audio === 'stored';
+        const ownsAudioState = options.audio === undefined;
+        const conditions = [
+            ...(casStamp !== undefined ? ["COALESCE(notes.updated_at, '') = ?"] : []),
+            ...(expectedAudioPath !== undefined ? ["COALESCE(notes.audio_file_path, '') = ?"] : []),
+        ];
         const result = await withDbRetry('save note', (database) => (
             database.runAsync(
                 `INSERT INTO notes (
@@ -752,8 +831,8 @@ export const saveNoteLocal = async (
                     encrypted_title=excluded.encrypted_title,
                     encrypted_content=excluded.encrypted_content,
                     updated_at=excluded.updated_at,
-                    audio_file_path=excluded.audio_file_path,
-                    audio_duration=excluded.audio_duration,
+                    ${keepsAudio ? '' : `audio_file_path=excluded.audio_file_path,
+                    audio_duration=excluded.audio_duration,`}
                     encrypted_transcription=excluded.encrypted_transcription,
                     has_audio=excluded.has_audio,
                     is_pinned=excluded.is_pinned,
@@ -767,14 +846,17 @@ export const saveNoteLocal = async (
                     pending_server_delete=excluded.pending_server_delete,
                     version=excluded.version,
                     is_protected=excluded.is_protected,
-                    -- A different recording invalidates the upload state no matter
+                    ${keepsAudio ? '' : `-- A different recording invalidates the upload state no matter
                     -- what the caller passed (UI paths just spread the old note).
-                    audio_synced=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN excluded.audio_synced ELSE 0 END,
-                    audio_sha256=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN excluded.audio_sha256 ELSE NULL END,
-                    audio_remote=excluded.audio_remote,
+                    audio_synced=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN ${ownsAudioState ? 'excluded' : 'notes'}.audio_synced ELSE 0 END,
+                    audio_sha256=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN ${ownsAudioState ? 'excluded' : 'notes'}.audio_sha256 ELSE NULL END,
+                    -- Only the sync engine sets it (setNoteAudioSyncState); another file is asked about again.
+                    audio_too_large=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_too_large ELSE 0 END,
+                    audio_local_size=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_local_size ELSE NULL END,`}
+                    ${ownsAudioState ? 'audio_remote=excluded.audio_remote,' : ''}
                     -- A caller that does not know the content date keeps the stored one.
                     content_updated_at=COALESCE(?, notes.content_updated_at, excluded.content_updated_at)
-                ${casStamp !== undefined ? "WHERE COALESCE(notes.updated_at, '') = ?" : ''}
+                ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
                 `,
                 [
                     // The owner as of the write, not as of the call: the guest session
@@ -790,10 +872,11 @@ export const saveNoteLocal = async (
                     note.content_updated_at || updatedAt,
                     note.content_updated_at || null,
                     ...(casStamp !== undefined ? [casStamp] : []),
+                    ...(expectedAudioPath !== undefined ? [expectedAudioPath || ''] : []),
                 ]
             )
         ));
-        return casStamp === undefined || (result?.changes ?? 0) > 0;
+        return conditions.length === 0 || (result?.changes ?? 0) > 0;
     } catch (e) {
         console.error('[DatabaseService] Failed to save note', e);
         if (options.throwOnError) {
@@ -831,8 +914,9 @@ export const getSyncStampLocal = async (
 };
 
 /**
- * Writes only sync bookkeeping (version, flags, the retry timestamp) and never
- * the text, so a sync pass cannot put back an older copy of a row it read
+ * Writes only sync bookkeeping (version, flags, the retry timestamp) and a
+ * note's marks (pinned, protected, scope), never the text or the audio, so
+ * neither a sync pass nor a pin can put back an older copy of a row read
  * before a local edit. With expectedUpdatedAt the write is a compare-and-set:
  * it applies only if no local edit landed since that stamp was read.
  * Returns whether a row was updated.
@@ -848,6 +932,12 @@ export const updateSyncStateLocal = async (
         synced?: number;
         deleted?: boolean;
         pending_server_delete?: boolean;
+        // Notes only: the marks a person sets beside the text.
+        is_pinned?: boolean;
+        is_protected?: boolean;
+        storage_scope?: StorageScope;
+        privacy?: NotePrivacy;
+        content_updated_at?: string;
     },
     expectedUpdatedAt?: string | null,
 ): Promise<boolean> => {
@@ -879,6 +969,13 @@ export const updateSyncStateLocal = async (
         assignments.push('pending_server_delete = ?');
         params.push(state.pending_server_delete ? 1 : 0);
     }
+    if (table === 'notes') {
+        if (state.is_pinned !== undefined) { assignments.push('is_pinned = ?'); params.push(state.is_pinned ? 1 : 0); }
+        if (state.is_protected !== undefined) { assignments.push('is_protected = ?'); params.push(state.is_protected ? 1 : 0); }
+        if (state.storage_scope !== undefined) { assignments.push('storage_scope = ?'); params.push(state.storage_scope); }
+        if (state.privacy !== undefined) { assignments.push('privacy = ?'); params.push(state.privacy); }
+        if (state.content_updated_at !== undefined) { assignments.push('content_updated_at = ?'); params.push(state.content_updated_at); }
+    }
     if (assignments.length === 0) return false;
     let where = 'id = ? AND user_id = ?';
     params.push(id, userId);
@@ -907,9 +1004,15 @@ export const setNoteAudioSyncState = async (
         audio_sha256?: string | null;
         has_audio?: boolean;
         audio_duration?: number | null;
-    }
-): Promise<void> => {
-    if (Platform.OS === 'web') return;
+        audio_too_large?: number;
+        audio_local_size?: number | null;
+        audio_server_size?: number | null;
+    },
+    // Write only while the row still holds this file ('' for none): a
+    // recording made since the caller read the row is not replaced.
+    expectFilePath?: string | null,
+): Promise<boolean> => {
+    if (Platform.OS === 'web') return false;
     const assignments: string[] = [];
     const params: any[] = [];
     if (state.audio_file_path !== undefined) { assignments.push('audio_file_path = ?'); params.push(state.audio_file_path || null); }
@@ -918,14 +1021,24 @@ export const setNoteAudioSyncState = async (
     if (state.audio_sha256 !== undefined) { assignments.push('audio_sha256 = ?'); params.push(state.audio_sha256); }
     if (state.has_audio !== undefined) { assignments.push('has_audio = ?'); params.push(state.has_audio ? 1 : 0); }
     if (state.audio_duration !== undefined) { assignments.push('audio_duration = ?'); params.push(state.audio_duration ?? 0); }
-    if (assignments.length === 0) return;
+    if (state.audio_too_large !== undefined) { assignments.push('audio_too_large = ?'); params.push(Math.max(0, Math.floor(state.audio_too_large || 0))); }
+    if (state.audio_local_size !== undefined) { assignments.push('audio_local_size = ?'); params.push(state.audio_local_size); }
+    if (state.audio_server_size !== undefined) { assignments.push('audio_server_size = ?'); params.push(state.audio_server_size); }
+    if (assignments.length === 0) return false;
     params.push(noteId, userId);
+    let where = 'id = ? AND user_id = ?';
+    if (expectFilePath !== undefined) {
+        where += " AND COALESCE(audio_file_path, '') = ?";
+        params.push(expectFilePath || '');
+    }
     try {
-        await withDbRetry('set audio sync state', (database) => (
-            database.runAsync(`UPDATE notes SET ${assignments.join(', ')} WHERE id = ? AND user_id = ?`, params)
+        const result = await withDbRetry('set audio sync state', (database) => (
+            database.runAsync(`UPDATE notes SET ${assignments.join(', ')} WHERE ${where}`, params)
         ));
+        return (result?.changes ?? 0) > 0;
     } catch (e) {
         console.error('[DatabaseService] Failed to set audio sync state', e);
+        return false;
     }
 };
 
@@ -982,12 +1095,24 @@ export const hardDeleteImprovementLocal = async (userId: string, id: string): Pr
     }
 };
 
-export const saveImprovementLocal = async (userId: string, improvement: NoteImprovement): Promise<void> => {
+/** Resolves to whether the version was stored (false: a failed write, or an edit that landed first). */
+export const saveImprovementLocal = async (
+    userId: string,
+    improvement: NoteImprovement,
+    options: {
+        /** Compare-and-set, as in saveNoteLocal: overwrite only a row whose updated_at is still this value. */
+        expectedUpdatedAt?: string | null;
+        /** Rethrow a failed write, as in saveNoteLocal. */
+        throwOnError?: boolean;
+    } = {},
+): Promise<boolean> => {
     userId = currentLocalOwner(userId);
-    if (!userId || !improvement || !improvement.id) return;
+    if (!userId || !improvement || !improvement.id) return false;
+    const casStamp = options.expectedUpdatedAt === undefined ? undefined : options.expectedUpdatedAt ?? '';
     if (Platform.OS === 'web') {
         const notes = getWebStore(userId);
         const index = notes.findIndex(n => n.id === improvement.id);
+        if (casStamp !== undefined && index >= 0 && (notes[index].updated_at ?? '') !== casStamp) return false;
         const childNote: Note = {
             ...improvement,
             parent_id: improvement.note_id,
@@ -1002,7 +1127,7 @@ export const saveImprovementLocal = async (userId: string, improvement: NoteImpr
         if (index >= 0) { notes[index] = { ...notes[index], ...safeChild }; }
         else { notes.push(safeChild); }
         saveWebStore(userId, notes);
-        return;
+        return true;
     }
 
     try {
@@ -1010,7 +1135,7 @@ export const saveImprovementLocal = async (userId: string, improvement: NoteImpr
         const isDeleted = improvement.deleted ? 1 : 0;
         const isActive = improvement.is_active ? 1 : 0;
 
-        await withDbRetry('save improvement', (database) => (
+        const result = await withDbRetry('save improvement', (database) => (
             database.runAsync(
                 `INSERT INTO note_improvements (
                     id, note_id, user_id, encrypted_content, encrypted_title, content_nonce, label, option_id,
@@ -1023,17 +1148,22 @@ export const saveImprovementLocal = async (userId: string, improvement: NoteImpr
                     created_at=excluded.created_at, updated_at=excluded.updated_at, synced=excluded.synced,
                     dirty=excluded.dirty, deleted=excluded.deleted, version=excluded.version,
                     server_updated_at=excluded.server_updated_at, is_active=excluded.is_active
+                ${casStamp !== undefined ? "WHERE COALESCE(note_improvements.updated_at, '') = ?" : ''}
                 `,
                 [
                     improvement.id, improvement.note_id, userId, improvement.encrypted_content, improvement.encrypted_title || null,
                     improvement.content_nonce || null, improvement.label || null, improvement.option_id || null,
                     improvement.created_at || new Date().toISOString(), improvement.updated_at || new Date().toISOString(),
-                    improvement.synced ?? 1, isDirty, isDeleted, improvement.version ?? 0, improvement.server_updated_at || null, isActive
+                    improvement.synced ?? 1, isDirty, isDeleted, improvement.version ?? 0, improvement.server_updated_at || null, isActive,
+                    ...(casStamp !== undefined ? [casStamp] : []),
                 ]
             )
         ));
+        return casStamp === undefined || (result?.changes ?? 0) > 0;
     } catch (e) {
         console.error('[DatabaseService] Failed to save improvement', e);
+        if (options.throwOnError) throw e;
+        return false;
     }
 };
 
@@ -1202,6 +1332,7 @@ const NOTE_META_COLUMNS = [
     'id', 'user_id', 'created_at', 'updated_at', 'content_updated_at', 'audio_file_path', 'audio_duration',
     'has_audio', 'synced', 'dirty', 'deleted', 'is_active', 'is_pinned', 'storage_scope', 'reset_archived',
     'privacy', 'pending_server_delete', 'version', 'is_protected', 'audio_synced', 'audio_remote', 'audio_sha256',
+    'audio_too_large', 'audio_local_size', 'audio_server_size',
 ].join(', ');
 
 /** The flags as processNotes normalises them, so decisions match a full read. */
@@ -1217,6 +1348,9 @@ const noteMetaOf = (n: any): NoteSyncMeta => ({
     audio_synced: n.audio_synced ?? 0,
     audio_remote: n.audio_remote ?? 0,
     audio_sha256: n.audio_sha256 ?? null,
+    audio_too_large: n.audio_too_large ?? 0,
+    audio_local_size: n.audio_local_size ?? null,
+    audio_server_size: n.audio_server_size ?? null,
     synced: n.synced ?? 1,
     dirty: !!n.dirty,
     deleted: !!n.deleted,
@@ -1251,6 +1385,21 @@ export const getNoteSyncMetaLocal = async (userId: string): Promise<NoteSyncMeta
     } catch (e) {
         console.error('[DatabaseService] Failed to read note sync flags', e);
         return [];
+    }
+};
+
+/** The same flags of one note, as stored right now; null when it is gone or cannot be read. */
+export const getNoteSyncMetaByIdLocal = async (userId: string, noteId: string): Promise<NoteSyncMeta | null> => {
+    userId = currentLocalOwner(userId);
+    if (!userId || Platform.OS === 'web') return null;
+    try {
+        const row = await withDbRetry('get one note sync flags', (database) => (
+            database.getFirstAsync<any>(`SELECT ${NOTE_META_COLUMNS} FROM notes WHERE id = ? AND user_id = ?`, [noteId, userId])
+        ));
+        return row ? noteMetaOf(row) : null;
+    } catch (e) {
+        console.error('[DatabaseService] Failed to read note sync flags', e);
+        return null;
     }
 };
 
@@ -1550,7 +1699,29 @@ export const wipeLocalDatabase = async (userId?: string): Promise<void> => {
         for (const path of pendingParts) await AudioService.deleteAudioFile(path).catch(() => undefined);
         // Text of meetings still waiting for some parts.
         await clearMeetingPartials(userId ? voiceIds : undefined).catch(() => undefined);
+        // The data is gone; what else lies around must not fail the sign-out.
+        await eraseLeftoverFiles(userId).catch((error) => console.warn('[DatabaseService] Could not erase leftover files', error));
     } catch (e) { throw e; }
+};
+
+/**
+ * After a wipe: decrypted temporary copies, shared files still on their way
+ * into a note, and stored recordings no row names. Those come from a trash
+ * entry that no longer decrypts (its file is only named inside it) or from a
+ * process killed between writing the file and the row that names it. While
+ * another account still has data here, stored recordings stay: its texts or
+ * its locked trash may name them.
+ */
+const eraseLeftoverFiles = async (userId?: string): Promise<void> => {
+    const intakes = await eraseIntakes(userId ? [userId, currentLocalOwner(userId), ...localOwnerAliases(userId)] : undefined);
+    const others = await withDbRetry('wipe (other accounts)', (database) => database.getFirstAsync<{ found: number }>(
+        `SELECT 1 AS found FROM notes UNION ALL SELECT 1 AS found FROM voice_recordings
+         UNION ALL SELECT 1 AS found FROM trash LIMIT 1`,
+    ));
+    await AudioService.eraseLeftovers({
+        storedRecordings: !others && intakes.length === 0,
+        keepIncoming: new Set(intakes.map((entry) => fileNameOf(entry.sourceUri))),
+    });
 };
 
 /**
@@ -1641,10 +1812,14 @@ export const promoteResetArchiveToSync = async (userId: string): Promise<number>
                )`,
             [userId, userId],
         );
+        // The reset erased the server's audio: these files are the only copies.
+        // With audio_remote left set the upload was skipped as "the same bytes
+        // are already on the server", and the recording never reached it again.
         const result = await database.runAsync(
             `UPDATE notes
              SET storage_scope = 'sync', reset_archived = 0,
-                 dirty = 1, synced = 0, audio_synced = 0
+                 dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0,
+                 audio_local_size = NULL, audio_server_size = NULL
              WHERE user_id = ? AND reset_archived = 1`,
             [userId],
         );
@@ -1787,6 +1962,31 @@ export const purgeUnreadableLocalOnlyNotesForUser = async (userId: string): Prom
     });
 };
 
+/** localAudioStale (syncSelection) in SQL. */
+const STALE_AUDIO_SQL = `(COALESCE(audio_file_path, '') != '' AND COALESCE(audio_remote, 0) != 0
+    AND audio_local_size >= 0 AND audio_server_size IS NOT NULL
+    AND audio_local_size != audio_server_size)`;
+
+/**
+ * Whether a stored audio file is still a recording of this account: a voice
+ * recording row or a note's own audio. The sync then keeps it on disk.
+ */
+export const isAudioFileReferenced = async (userId: string, filePath: string): Promise<boolean> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !filePath) return false;
+    const name = filePath.split('/').pop() || filePath;
+    const like = `%${name.replace(/[\\%_]/g, (c) => `\\${c}`)}`;
+    const row = await withDbRetry('audio file referenced', (database) => (
+        database.getFirstAsync<{ found: number }>(
+            `SELECT 1 AS found FROM voice_recordings WHERE user_id = ? AND file_path LIKE ? ESCAPE '\\'
+             UNION ALL SELECT 1 AS found FROM notes WHERE user_id = ? AND audio_file_path LIKE ? ESCAPE '\\'
+             LIMIT 1`,
+            [userId, like, userId, like],
+        )
+    ));
+    return !!row;
+};
+
 export const markAllDirty = async (userId: string): Promise<void> => {
     userId = currentLocalOwner(userId);
     if (!userId) return;
@@ -1799,11 +1999,59 @@ export const markAllDirty = async (userId: string): Promise<void> => {
         await withDbRetry('mark dirty', async (database) => {
             // audio_synced is reset too: mark-all-dirty runs on encryption mode /
             // key-epoch transitions, after which every blob must be re-uploaded
-            // under the new scheme.
-            await database.runAsync("UPDATE notes SET dirty = 1, synced = 0, audio_synced = 0 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [userId]);
+            // under the new scheme. Except a synced copy another device has
+            // since replaced (localAudioStale): uploading it would bring the
+            // replaced recording back everywhere; it is downloaded again.
+            // A synced copy from before the sizes were kept is marked as one
+            // (AUDIO_COPY_UNMEASURED): once audio_synced is gone nothing else
+            // tells it from a recording made here, and it is compared with the
+            // server's before it goes up.
+            await database.runAsync(
+                `UPDATE notes SET dirty = 1, synced = 0,
+                     audio_synced = CASE WHEN ${STALE_AUDIO_SQL} THEN audio_synced ELSE 0 END,
+                     audio_local_size = CASE WHEN COALESCE(audio_file_path, '') != '' AND COALESCE(audio_synced, 0) != 0
+                         THEN COALESCE(audio_local_size, ${AUDIO_COPY_UNMEASURED}) ELSE audio_local_size END
+                 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')`,
+                [userId],
+            );
             await database.runAsync('UPDATE note_improvements SET dirty = 1, synced = 0 WHERE user_id = ?', [userId]);
         });
     } catch (e) {}
+};
+
+/**
+ * The note's audio was downloaded again into a new file (utils/noteAudioLink):
+ * its recording row follows, so the phrase player plays it. The rows are
+ * updated in place; files are checked only when no row names the note's audio.
+ */
+const repointRecordingToNoteAudio = async (
+    userId: string,
+    rows: Array<StoredRecording & { note_audio_path?: string | null; note_audio_duration?: number | null }>,
+): Promise<void> => {
+    const notePath = (rows[0]?.note_audio_path || '').trim();
+    if (!notePath || rows.some((row) => (row.file_path || '').trim() === notePath)) return;
+    try {
+        const paths = [notePath, ...rows.map((row) => (row.file_path || '').trim()).filter(Boolean)];
+        const present = new Set<string>();
+        for (const path of new Set(paths)) {
+            if (await AudioService.getFileSize(path).catch(() => 0) > 0) present.add(path);
+        }
+        const row = recordingForNoteAudio(
+            rows,
+            { audio_file_path: notePath, audio_duration: rows[0].note_audio_duration },
+            (path) => present.has(path),
+        );
+        if (!row) return;
+        const previous = row.file_path ?? null;
+        await withDbRetry('repoint voice audio', (database) => database.runAsync(
+            'UPDATE voice_recordings SET file_path = ? WHERE id = ? AND user_id = ? AND file_path IS ?',
+            [notePath, row.id, userId, previous],
+        ));
+        row.file_path = notePath;
+        console.log(`[DatabaseService] Recording ${row.id} now plays the note's downloaded audio`);
+    } catch (e) {
+        console.warn('[DatabaseService] Failed to repoint recording audio', e);
+    }
 };
 
 export const getVoiceRecordingsLocal = async (userId: string, noteId: string): Promise<VoiceRecording[]> => {
@@ -1811,9 +2059,10 @@ export const getVoiceRecordingsLocal = async (userId: string, noteId: string): P
     if (Platform.OS === 'web') return [];
     try {
         const rows = await withDbRetry('get voice', (database) => (
-            database.getAllAsync<StoredRecording>('SELECT vr.*, n.encrypted_content AS note_ciphertext, n.encrypted_title AS note_title_ciphertext, n.encrypted_transcription AS note_transcript_ciphertext FROM voice_recordings vr JOIN notes n ON n.id = vr.note_id AND n.user_id = vr.user_id WHERE vr.note_id = ? AND vr.user_id = ? ORDER BY vr.created_at DESC', [noteId, userId])
+            database.getAllAsync<StoredRecording & { note_audio_path?: string | null; note_audio_duration?: number | null }>('SELECT vr.*, n.encrypted_content AS note_ciphertext, n.encrypted_title AS note_title_ciphertext, n.encrypted_transcription AS note_transcript_ciphertext, n.audio_file_path AS note_audio_path, n.audio_duration AS note_audio_duration FROM voice_recordings vr JOIN notes n ON n.id = vr.note_id AND n.user_id = vr.user_id WHERE vr.note_id = ? AND vr.user_id = ? ORDER BY vr.created_at DESC', [noteId, userId])
         ));
-        return await decodeRecordings(rows);
+        await repointRecordingToNoteAudio(userId, rows);
+        return await decodeRecordings(rows.map(({ note_audio_path, note_audio_duration, ...row }) => row));
     } catch (e) { return []; }
 };
 
@@ -1833,6 +2082,50 @@ export const noteHasVoiceRecordings = async (userId: string, noteId: string): Pr
     } catch {
         return true;
     }
+};
+
+/**
+ * The note's has_audio as stored right now: audio synced from another phone has
+ * no voice_recordings row. Null when it is not known (web, no such note, the
+ * read failed): the caller keeps what it has and must not assume "no audio".
+ */
+export const getNoteAudioMark = async (userId: string, noteId: string): Promise<boolean | null> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web') return null;
+    try {
+        const row = await withDbRetry('note audio mark', (database) => (
+            database.getFirstAsync<{ has_audio: number | null }>('SELECT has_audio FROM notes WHERE id = ? AND user_id = ?', [noteId, userId])
+        ));
+        return row ? !!row.has_audio : null;
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * A local edit lost to another device's version in which the note got audio
+ * this phone has not heard of: the retry must not carry has_audio=false, which
+ * deletes that audio on the server. Only for a note with no audio of its own
+ * here and never known to have any on the server (audio_remote stays set when
+ * the person deletes synced audio, and that deletion must still go through).
+ * No hash: audio_sha256 is the hash of the file on this phone, and there is
+ * none yet (the download computes it). `size`: the audio's own bytes there
+ * (syncSelection.serverAudioPlainSize), null when the server does not say.
+ */
+export const adoptServerNoteAudio = async (
+    userId: string,
+    noteId: string,
+    audio: { size?: number | null; duration?: number | null },
+): Promise<void> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !userId) return;
+    await withDbRetry('adopt server audio', (database) => database.runAsync(
+        `UPDATE notes SET has_audio = 1, audio_remote = 1, audio_synced = 0, audio_sha256 = NULL, audio_too_large = 0,
+                audio_local_size = NULL, audio_server_size = ?, audio_duration = ?
+          WHERE id = ? AND user_id = ? AND COALESCE(deleted, 0) = 0
+            AND (audio_file_path IS NULL OR audio_file_path = '') AND COALESCE(audio_remote, 0) = 0`,
+        [audio.size ?? null, audio.duration ?? 0, noteId, userId],
+    ));
 };
 
 /** The note (if any) whose own audio is this stored file: one created right before the app died. */
@@ -1948,7 +2241,7 @@ export const repairUnlinkedNoteAudio = async (userId: string): Promise<number> =
         for (const repair of repairs) {
             // The same conditions again: a save since the read wins.
             await withDbRetry('link note audio', (database) => database.runAsync(
-                `UPDATE notes SET audio_file_path = ?, audio_duration = ?, audio_synced = 0, audio_sha256 = NULL
+                `UPDATE notes SET audio_file_path = ?, audio_duration = ?, audio_synced = 0, audio_sha256 = NULL, audio_too_large = 0, audio_local_size = NULL
                   WHERE id = ? AND user_id = ? AND has_audio = 1
                     AND (audio_file_path IS NULL OR audio_file_path = '') AND COALESCE(audio_remote, 0) = 0`,
                 [repair.audio_file_path, repair.audio_duration, repair.noteId, userId],
@@ -1979,45 +2272,45 @@ export const setActiveVariant = async (userId: string, parentNoteId: string, act
         return;
     }
     try {
-        await withDbRetry('set active', (database) => (
-            database.withTransactionAsync(async () => {
-                await database.runAsync('UPDATE notes SET is_active = 0, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [new Date().toISOString(), parentNoteId, userId]);
-                await database.runAsync('UPDATE note_improvements SET is_active = 0, dirty = 1, updated_at = ? WHERE note_id = ? AND user_id = ?', [new Date().toISOString(), parentNoteId, userId]);
-                if (activeChildId) await database.runAsync('UPDATE note_improvements SET is_active = 1, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [new Date().toISOString(), activeChildId, userId]);
-                else await database.runAsync('UPDATE notes SET is_active = 1, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [new Date().toISOString(), parentNoteId, userId]);
-            })
-        ));
-    } catch (e) {}
+        await withDbTransaction('set active', async (database) => {
+            const now = new Date().toISOString();
+            await database.runAsync('UPDATE notes SET is_active = ?, dirty = 1, updated_at = ? WHERE id = ? AND user_id = ?', [activeChildId ? 0 : 1, now, parentNoteId, userId]);
+            await database.runAsync('UPDATE note_improvements SET is_active = CASE WHEN id = ? THEN 1 ELSE 0 END, dirty = 1, updated_at = ? WHERE note_id = ? AND user_id = ?', [activeChildId, now, parentNoteId, userId]);
+        });
+    } catch (e) {
+        console.warn('[DatabaseService] Failed to set the active version', e);
+    }
 };
 
-export const migrateGuestData = async (fromUserId: string, toUserId: string): Promise<void> => {
-    if (!fromUserId || !toUserId || fromUserId === toUserId) return;
+/** Resolves to whether nothing is left behind under `fromUserId` (false: the move failed, try again). */
+export const migrateGuestData = async (fromUserId: string, toUserId: string): Promise<boolean> => {
+    if (!fromUserId || !toUserId || fromUserId === toUserId) return true;
     if (Platform.OS === 'web') {
         const guest = getWebStore(fromUserId);
-        if (guest.length === 0) return;
+        if (guest.length === 0) return true;
         const target = getWebStore(toUserId);
         const targetIds = new Set(target.map(n => n.id));
         const merged = [...target, ...guest.filter(n => !targetIds.has(n.id)).map(n => ({ ...n, dirty: normalizeStorageScope(n.storage_scope) === 'sync', synced: 0 }))];
         saveWebStore(toUserId, merged);
         localStorage.removeItem(getStorageKey(fromUserId));
         await movePendingTranscriptions(fromUserId, toUserId).catch((error) => console.warn('[DatabaseService] Notes moved, but recording retries need migration', error));
-        return;
+        return true;
     }
     try {
-        await withDbRetry('migrate', (database) => (
-            database.withTransactionAsync(async () => {
-                await database.runAsync("UPDATE notes SET user_id = ?, dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE notes SET user_id = ? WHERE user_id = ? AND storage_scope = 'local_only'", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE note_improvements SET user_id = ?, dirty = 1, synced = 0 WHERE user_id = ?", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE voice_recordings SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
-                await database.runAsync("UPDATE trash SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
-            })
-        ));
+        await withDbTransaction('migrate', async (database) => {
+            await database.runAsync("UPDATE notes SET user_id = ?, dirty = 1, synced = 0, audio_synced = 0, audio_remote = 0 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE notes SET user_id = ? WHERE user_id = ? AND storage_scope = 'local_only'", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE note_improvements SET user_id = ?, dirty = 1, synced = 0 WHERE user_id = ?", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE voice_recordings SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
+            await database.runAsync("UPDATE trash SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
+        });
         await movePendingTranscriptions(fromUserId, toUserId).catch((error) => console.warn('[DatabaseService] Notes moved, but recording retries need migration', error));
+        return true;
     } catch (e) {
         // The transaction rolled back: the guest's notes stay on the phone under the
         // guest id rather than half-moved. Surface it instead of hiding it.
         console.error('[Database] Moving guest notes into the account failed', e);
+        return false;
     }
 };
 
@@ -2026,6 +2319,11 @@ export const migrateGuestData = async (fromUserId: string, toUserId: string): Pr
 export const TRASH_RETENTION_DAYS = 30;
 
 export interface TrashedRecording {
+    /**
+     * The recording's own id (absent in entries from older versions): it comes
+     * back with it, so its transcription queue entry and Idempotency-Key still match.
+     */
+    id?: string;
     file_path: string;
     duration: number;
     transcription?: string;
@@ -2115,6 +2413,11 @@ export const purgeTrash = async (
     for (const entry of doomed) {
         await purgeAudioFiles(trashAudioPaths(entry), 'trash');
         await removeTrashEntry(userId, entry.id);
+    }
+    // Recordings that waited for text in those notes are gone for good: so are their queue entries.
+    if (doomed.length) {
+        const parts = await removePendingTranscriptionsForNotes(userId, doomed.map((entry) => entry.id)).catch(() => [] as string[]);
+        for (const path of parts) await AudioService.deleteAudioFile(path).catch(() => undefined);
     }
     if (cutoff !== null) {
         // Rows that no longer decrypt never appear above; drop them once expired.

@@ -51,6 +51,7 @@
     "unlock": "解锁"
   },
   "notes": {
+    "conflictCopyTitle": "来自另一台设备的版本，{{date}}",
     "statusDetailsTitle": "当前状态",
     "statusDetailsHint": "查看当前状态详情",
     "moreStatuses": "另有 {{statusCount}} 项",
@@ -125,6 +126,7 @@
       "e2eeTitle": "端到端加密",
       "e2eeOffDesc": "只有你能读取笔记",
       "e2eeTurningOn": "正在开启…",
+      "e2eeWaiting": "同步正在等待加密开启。稍后重试…",
       "turnOn": "开启",
       "keyDesc": "在新设备上打开你的笔记",
       "turnOffE2ee": "关闭端到端加密",
@@ -844,9 +846,11 @@
     "playRecording": "播放录音",
     "listenWithText": "边听边看文字",
     "listenTip": "点按句子即可收听",
+    "audioTooLargeToSync": "此录音太大，无法同步（{{size}} MB，上限 {{limit}} MB）。录音保留在这部手机上；笔记的文字仍会同步。",
     "saveFailed": {
       "title": "未保存",
       "message": "无法保存你最近的更改。更改仍在这里：请重试，或留在此处复制文本。",
+      "kept": "你的文字仍在这里。",
       "retry": "重试",
       "leave": "不保存并离开"
     },
@@ -871,13 +875,29 @@
       "image": "以图片发送…",
       "audio": "发送录音…",
       "audioMissing": "此设备上还没有这段录音。请先打开一次以下载，然后重试。",
-      "audioFailed": "无法准备录音。"
+      "audioFailed": "无法准备录音。",
+      "audioPreparing": "正在准备录音…",
+      "audioNoSpace": "此设备上没有足够的可用空间来准备录音。请释放一些空间，然后重试。",
+      "audioLocked": "此录音的密钥目前不可用。如果加密已锁定，请在设置中解锁，然后重试。",
+      "audioUnreadable": "无法读取录音：文件已损坏或使用其他密钥加密。",
+      "audioTooLarge": "此录音太大，无法从此设备发送。",
+      "audioSkippedCount": "未发送的录音：{{count}}。它们无法读取，或太大而无法从此设备发送。"
     },
     "firstActions": {
       "findTasks": "查找任务",
       "improve": "改进文本",
       "hide": "隐藏这些建议"
-    }
+    },
+    "reloadEditor": "重新加载编辑器"
+  },
+  "firstAiCard": {
+    "title": "Vaulto 发现",
+    "remind": "提醒我：{{when}}",
+    "reminded": "已设置提醒",
+    "continueTomorrow": "明天提醒我继续？",
+    "madeBy": "由云端 AI 根据此笔记生成",
+    "hide": "隐藏",
+    "addHint": "将此任务添加到笔记"
   },
   "voice": {
     "modelNotDownloaded": "语音模型未下载 · 请查看设置",
@@ -994,7 +1014,9 @@
       "thenModel": "之后需手机模型",
       "textOnPhone": "在手机上转文字",
       "savedNoText": "保存为无文字录音"
-    }
+    },
+    "tooLongForCloudTitle": "太长，无法云端转写",
+    "tooLongForCloudDesc": "录音已保存。云端转写一次最多支持 30 分钟或 25 MB。下载语音模型，即可在手机上转写这段录音。"
   },
   "aux": {
     "emailVerified": "邮箱已验证！",
@@ -1328,6 +1350,10 @@
     "guestSessionUnavailable": "暂时无法连接到 Vaulto。音频已保存，请稍后重试。",
     "sessionExpired": "登录已过期。请重新登录以继续。",
     "tooLong": "内容太长，无法一次发送。请尝试较短的部分。",
+    "audioTooLarge": "此音频文件太大，无法在这台手机上保存到 Vaulto。请尝试较短的文件，或将其拆分成几部分。",
+    "storageFull": "未保存：这台手机已没有可用空间。请释放一些空间后重试。",
+    "localSaveFailed": "未保存：这台手机无法存储更改。请稍后重试。",
+    "outOfMemory": "这台手机内存不足，无法处理此音频文件。请尝试较短的文件。",
     "tooManyRequests": "当前请求过多。请一分钟后再试。",
     "requestFailed": "出了点问题。请重试。",
     "forbidden": "你的账户无法使用此功能。请确认已登录，或稍后再试。",
@@ -1353,7 +1379,10 @@
     "wrongRecoveryKey": "此恢复密钥与你的账户不匹配。请检查后重试。",
     "unlockFailed": "暂时无法解锁。请重试。",
     "resetArchiveChoice": "请先在设置中选择如何处理加密重置后保留的笔记，然后再开启同步。",
-    "previousKeyNeeded": "此手机上的部分笔记仍由你之前的密码短语锁定。请先解锁它们，再开启同步。"
+    "previousKeyNeeded": "此手机上的部分笔记仍由你之前的密码短语锁定。请先解锁它们，再开启同步。",
+    "audioTooLongForCloud": "这段录音太长，无法云端转写（超过 30 分钟或 25 MB）。下载语音模型，即可在手机上转写。",
+    "audioUnreadable": "无法将此文件读取为音频，因此无法转写。录音已保留；点按“重试”可再试一次。",
+    "customProviderRefused": "你的 AI 服务提供方拒绝了请求。请在设置中检查 API 密钥、模型和服务器地址，然后点按“重试”。"
   },
   "alerts": {
     "shareUnavailable": "此设备无法分享。",
@@ -1370,8 +1399,8 @@
     "llmDeleteFailed": "无法移除 AI 模型。",
     "localLlmUnavailableTitle": "设备上的 AI 不可用",
     "localLlmUnavailableText": "此版本的应用无法在设备上运行 AI。请更新应用，或在设置中关闭“仅在本机”。",
-    "aiLockedTitle": "登录后即可使用 AI",
-    "aiLockedText": "登录后可使用云端 AI。设备上的 AI 无需账号。",
+    "aiLockedTitle": "登录即可使用 AI（免费）",
+    "aiLockedText": "Vaulto AI 使用免费账号即可。设备上的 AI 无需账号。",
     "deletePromptTitle": "删除此操作？",
     "deletePromptText": "它将从列表中移除。",
     "recordingsEmpty": "还没有录音。",
@@ -1423,7 +1452,37 @@
     "exportDrawingsCount": "手绘：{{count}} 个，以 PNG 图片保存在 drawings 文件夹中。",
     "exportVoiceOnlyCount": "没有文字的语音笔记：{{count}} 条。它们没有可写出的文字，只能通过“包含录音”导出录音。",
     "exportSkippedNoContentCount": "已跳过此设备上没有文字、手绘或录音的笔记：{{count}} 条。",
-    "exportNothingWritable": "暂时没有可导出的内容。"
+    "exportNothingWritable": "暂时没有可导出的内容。",
+    "vaultTitle": "导出到 Obsidian",
+    "vaultDesc": "所有笔记导出为 Markdown 文件：用于 Obsidian 或你自己的 AI 工具",
+    "vaultIntro": "每条笔记会成为一个带属性（标题、日期、标签）的 Markdown 文件，放在 ZIP 中的一个文件夹里。解压后可在 Obsidian 中将该文件夹作为仓库打开，或交给你设备上的任何应用或 AI。不会向服务器发送任何内容。",
+    "vaultSummaryCount": "笔记：{{count}} 条，含转写。绘图以图片形式从 attachments 文件夹链接。",
+    "vaultWithVersions": "包含 AI 版本",
+    "vaultAudioAsk": "此设备上的录音：{{count}} 个，约 {{size}}。要复制到 attachments 文件夹并从笔记中链接吗？",
+    "vaultWithoutAudio": "不含录音",
+    "vaultRecording": "录音",
+    "vaultDrawing": "绘图",
+    "vaultRecordingNotIncluded": "录音（保留在 Vaulto 中）",
+    "vaultDrawingNotIncluded": "绘图（保留在 Vaulto 中）",
+    "vaultOriginal": "原文",
+    "vaultTranscript": "转写",
+    "vaultVersions": "其他版本",
+    "vaultRecordings": "录音",
+    "exportAudioSkippedCount": "未包含在导出中的录音：{{count}}。它们仍保留在此设备上的 Vaulto 中。",
+    "exportAudioSkippedNote": "“{{note}}”",
+    "exportAudioSkippedNoteCount": "“{{note}}”（录音：{{count}}）",
+    "exportAudioSkippedTooLarge": "太大，无法在此设备上导出",
+    "exportAudioSkippedTooLargeSize": "太大，无法在此设备上导出（{{size}}）",
+    "exportAudioSkippedUnreadable": "无法读取",
+    "exportAudioSkippedMore": "……还有：{{count}}",
+    "exportNoSpace": "手机上没有足够的可用空间来导出。请释放一些空间，或不含录音导出。",
+    "importZipTooLarge": "“{{name}}”太大，无法在此设备上导入。",
+    "importEntriesTooLarge": "已跳过过大的文件：{{count}} 个。",
+    "importZipTruncated": "“{{name}}”只导入了一部分：其中的笔记超过了一次可导入的数量。",
+    "exportAudioSkippedNotOnDevice": "此设备上没有文件（尚未下载或已丢失）",
+    "exportAudioSkippedTotal": "未包含在导出中的录音：{{count}}。",
+    "importUnreadable": "无法读取“{{name}}”。",
+    "importNotImported": "未导入的笔记或文件：{{count}}。"
   },
   "notify": {
     "remindersChannel": "任务提醒",
@@ -1464,7 +1523,9 @@
       "network": "无网络连接",
       "model": "手机上没有语音模型",
       "error": "转写失败"
-    }
+    },
+    "signInTitle": "登录以获取会议纪要",
+    "signInText": "转写已在笔记中。会议纪要由 Vaulto AI 在免费账号下撰写；登录后会立即生成。设备上的 AI 无需账号。"
   },
   "paywall": {
     "headline": "在云端转写更多",
@@ -1676,7 +1737,11 @@
     "follow": "显示当前句子",
     "entryHint": "点按句子即可收听",
     "unlinkedLine": "已编辑 · 无音频",
-    "hintEdited": "点按句子 · 已编辑的行没有音频"
+    "hintEdited": "点按句子 · 已编辑的行没有音频",
+    "speed": "播放速度 {{rate}}",
+    "speedHint": "更改录音的播放速度",
+    "back": "后退 {{seconds}} 秒",
+    "forward": "前进 {{seconds}} 秒"
   },
   "quickAccess": {
     "title": "一键录音",
@@ -1702,7 +1767,9 @@
       "needsModel": "录音已保存。此笔记仅在本机转写：下载语音模型即可获取文字。",
       "queued": "录音已保存。文字尚未生成。",
       "awaitingNote": "录音的文字已就绪，但尚未添加。点按“重试”即可添加。",
-      "cloudOff": "云端 AI 已在设置中关闭。录音已保存在此手机上，没有文字。"
+      "cloudOff": "云端 AI 已在设置中关闭。录音已保存在此手机上，没有文字。",
+      "tooLongForCloud": "录音已保存。它太长，无法云端转写（超过 30 分钟或 25 MB）：下载语音模型，即可在这台手机上转写。",
+      "rejected": "转写失败：无法将此文件读取为音频。录音已保留在本机；除非你点按“重试”，否则不会再次发送。"
     },
     "retry": "重试",
     "onDevice": "在本机转写"
@@ -1710,7 +1777,8 @@
   "shareIntake": {
     "failedTitle": "无法打开分享的文件",
     "unreadableFile": "Vaulto 无法读取此文件。请先将其保存到设备，然后重新分享。",
-    "emptyFile": "文件为空。请在分享来源的应用中检查后重试。"
+    "emptyFile": "文件为空。请在分享来源的应用中检查后重试。",
+    "tooLarge": "此音频文件（{{size}} MB）太大，无法在这台手机上保存到 Vaulto：上限为 {{limit}} MB。请分享较短的文件，或将其拆分成几部分。"
   },
   "recovery": {
     "title": "发现未完成的录音",
@@ -1919,12 +1987,16 @@
     "settingTitle": "每日提醒",
     "settingDesc": "每天 {{time}} · 点按更改",
     "settingPaused": "已暂停：连续 3 条提醒未打开",
-    "settingOff": "提醒你说说在想什么"
+    "settingOff": "提醒你说说在想什么",
+    "bodyNoSummary": "一个简短的提醒，说说你在想什么：30 秒语音就够了。"
   },
   "dayRecap": {
     "title": "你今天的笔记",
     "body": "今天的要点和未完成的任务。",
     "settingTitle": "今日总结",
-    "settingDesc": "晚上，仅在有笔记的日子"
+    "settingDesc": "晚上，仅在有笔记的日子",
+    "signInTitle": "登录以获取今日总结",
+    "signInText": "今日总结由 Vaulto AI 在免费账号下撰写；登录后会立即生成。或设置设备上的 AI —— 离线且私密。",
+    "settingNeedsAccount": "登录（免费）后或使用设备上的 AI 时送达"
   }
 }

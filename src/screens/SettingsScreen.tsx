@@ -84,8 +84,8 @@ import { useNotesContext } from '../contexts/NotesContext';
 import { isWeeklyDigestEnabled, setWeeklyDigestEnabled } from '../services/notifications';
 import { disableDailyNudge, enableDailyNudge, formatClockTime, getDailyNudgeSettings, pickDailyNudgeTime, setDayRecapEnabled, type DailyNudgeSettings } from '../services/dailyNudges';
 import { NUDGE_EVENING, type ClockTime } from '../utils/dailyNudges';
-import { exportNotesAsZip, pickNotesToImport, planNotesAudio, planNotesExport } from '../services/notesTransfer';
-import { exportChoice, formatApproxSize } from '../utils/noteTransferFormat';
+import { exportNotesAsVault, exportNotesAsZip, pickNotesToImport, planNotesAudio, planNotesExport } from '../services/notesTransfer';
+import { exportChoice, formatApproxSize, formatImportProblems, formatSkippedRecordings, isNoSpaceError, skippedRecordingsNotice } from '../utils/noteTransferFormat';
 import { appAlert } from '../components/AppAlert';
 
 const formatSubscriptionDate = (isoDate: string | null) => {
@@ -363,7 +363,7 @@ export const SettingsScreen = () => {
     const { preference: themePreference, setPreference: setThemePreference } = useTheme();
     const { getAllNotes, createNote } = useNotesContext();
     const [digestEnabled, setDigestEnabled] = useState(false);
-    const [transferBusy, setTransferBusy] = useState<'export' | 'import' | null>(null);
+    const [transferBusy, setTransferBusy] = useState<'export' | 'vault' | 'import' | null>(null);
     const [daily, setDaily] = useState<DailyNudgeSettings | null>(null);
     useEffect(() => {
         void isWeeklyDigestEnabled().then(setDigestEnabled).catch(() => undefined);
@@ -411,15 +411,31 @@ export const SettingsScreen = () => {
         }
     };
 
+    /**
+     * After an export: what it could not include (recordings that could not be
+     * read on this device), so a ZIP kept as a backup is never silently short.
+     */
+    const reportExportResult = (title: string, result: { skippedAudio?: Parameters<typeof skippedRecordingsNotice>[0] }, nothing: boolean) => {
+        const notice = skippedRecordingsNotice(result.skippedAudio);
+        const lines = [
+            ...(nothing ? [t('data.exportNothing', 'There are no notes to export.')] : []),
+            ...(notice ? [formatSkippedRecordings(notice, (key, fallback, values) => t(key, fallback, values) as string)] : []),
+        ];
+        if (lines.length > 0) appAlert(title, lines.join('\n\n'));
+    };
+
+    /** A failed export in words: a full disk says so (and how to get round it), not "could not be read". */
+    const exportErrorMessage = (error: unknown): string => (isNoSpaceError(error)
+        ? t('data.exportNoSpace', 'Not enough free space on this phone for the export. Free up some space, or export without recordings.')
+        : getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
+
     const runExport = async (includeAudio = false) => {
         setTransferBusy('export');
         try {
             const result = await exportNotesAsZip(getAllNotes(), { includeAudio, userId: userId ?? user?.id ?? null });
-            if (result.exported === 0 && !result.audioFiles && !result.drawings) {
-                appAlert(t('data.exportTitle', 'Export notes'), t('data.exportNothing', 'There are no notes to export.'));
-            }
+            reportExportResult(t('data.exportTitle', 'Export notes'), result, result.exported === 0 && !result.audioFiles && !result.drawings);
         } catch (error) {
-            appAlert(t('data.exportTitle', 'Export notes'), getErrorMessage(error, t('data.exportFailed', 'Could not export the notes.')));
+            appAlert(t('data.exportTitle', 'Export notes'), exportErrorMessage(error));
         } finally {
             setTransferBusy(null);
         }
@@ -431,30 +447,13 @@ export const SettingsScreen = () => {
         const notes = getAllNotes();
         // Recordings are opt-in: they make the ZIP much larger.
         setTransferBusy('export');
-        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, noteIds: [] as string[] }));
+        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, missing: 0, noteIds: [] as string[] }));
         setTransferBusy(null);
         const plan = planNotesExport(notes, audio.noteIds);
         const choice = exportChoice(plan, audio.files);
-        const skipped: string[] = [];
-        if (plan.skippedProtected > 0) {
-            skipped.push(t('data.exportSkippedProtectedCount', 'Protected notes skipped: {{count}}. They never leave the device unencrypted.', { count: plan.skippedProtected }));
-        }
-        if (plan.skippedLocked > 0) {
-            skipped.push(t('data.exportSkippedLockedCount', 'Notes not unlocked on this device skipped: {{count}}.', { count: plan.skippedLocked }));
-        }
-        if (plan.skippedNoContent > 0) {
-            skipped.push(t('data.exportSkippedNoContentCount', 'Notes with no text, drawing or recording on this device skipped: {{count}}.', { count: plan.skippedNoContent }));
-        }
+        const skipped = exportSkippedLines(plan);
         if (choice.nothing) {
-            const header = choice.nothing === 'unreadable'
-                ? t('data.exportNothingReadable', 'Nothing can be exported: every note is protected or not unlocked on this device.')
-                : t('data.exportNothingWritable', 'Nothing can be exported yet.');
-            appAlert(
-                t('data.exportTitle', 'Export notes'),
-                choice.nothing === 'empty'
-                    ? t('data.exportNothing', 'There are no notes to export.')
-                    : [header, ...skipped].join('\n\n'),
-            );
+            showNothingToExport(choice.nothing, skipped);
             return;
         }
         const audioSize = formatApproxSize(audio.bytes);
@@ -487,13 +486,108 @@ export const SettingsScreen = () => {
         );
     };
 
+    /** Notes the export leaves out, and why. */
+    const exportSkippedLines = (plan: ReturnType<typeof planNotesExport>): string[] => {
+        const skipped: string[] = [];
+        if (plan.skippedProtected > 0) {
+            skipped.push(t('data.exportSkippedProtectedCount', 'Protected notes skipped: {{count}}. They never leave the device unencrypted.', { count: plan.skippedProtected }));
+        }
+        if (plan.skippedLocked > 0) {
+            skipped.push(t('data.exportSkippedLockedCount', 'Notes not unlocked on this device skipped: {{count}}.', { count: plan.skippedLocked }));
+        }
+        if (plan.skippedNoContent > 0) {
+            skipped.push(t('data.exportSkippedNoContentCount', 'Notes with no text, drawing or recording on this device skipped: {{count}}.', { count: plan.skippedNoContent }));
+        }
+        return skipped;
+    };
+
+    const showNothingToExport = (nothing: 'empty' | 'unreadable' | 'noContent', skipped: string[], title = t('data.exportTitle', 'Export notes')) => {
+        const header = nothing === 'unreadable'
+            ? t('data.exportNothingReadable', 'Nothing can be exported: every note is protected or not unlocked on this device.')
+            : t('data.exportNothingWritable', 'Nothing can be exported yet.');
+        appAlert(
+            title,
+            nothing === 'empty'
+                ? t('data.exportNothing', 'There are no notes to export.')
+                : [header, ...skipped].join('\n\n'),
+        );
+    };
+
+    const runVaultExport = async (includeVersions: boolean, includeAudio: boolean) => {
+        const title = t('data.vaultTitle', 'Export for Obsidian');
+        setTransferBusy('vault');
+        try {
+            const result = await exportNotesAsVault(getAllNotes(), { includeAudio, includeVersions, userId: userId ?? user?.id ?? null, t });
+            reportExportResult(title, result, result.exported === 0);
+        } catch (error) {
+            appAlert(title, exportErrorMessage(error));
+        } finally {
+            setTransferBusy(null);
+        }
+    };
+
+    // "Export for Obsidian": one Markdown file per note with properties, in a
+    // folder the user owns (the private answer to cloud "connect your AI to
+    // your notes"). Asks about versions, then recordings, only when there are any.
+    const handleVaultExport = async () => {
+        const title = t('data.vaultTitle', 'Export for Obsidian');
+        const notes = getAllNotes();
+        setTransferBusy('vault');
+        const audio = await planNotesAudio(notes, userId ?? user?.id ?? null).catch(() => ({ files: 0, bytes: 0, missing: 0, noteIds: [] as string[] }));
+        setTransferBusy(null);
+        const plan = planNotesExport(notes, audio.noteIds);
+        const choice = exportChoice(plan, audio.files);
+        const skipped = exportSkippedLines(plan);
+        if (choice.nothing) {
+            showNothingToExport(choice.nothing, skipped, title);
+            return;
+        }
+        const audioSize = formatApproxSize(audio.bytes);
+        const askAudio = (includeVersions: boolean) => {
+            if (audio.files === 0) {
+                // Recordings that are not on this device are named after the export.
+                void runVaultExport(includeVersions, audio.missing > 0);
+                return;
+            }
+            appAlert(
+                title,
+                t('data.vaultAudioAsk', 'Recordings on this device: {{count}}, about {{size}}. Copy them into the attachments folder, linked from their notes?', { count: audio.files, size: audioSize }),
+                [
+                    { text: t('data.vaultWithoutAudio', 'Without recordings'), onPress: () => { void runVaultExport(includeVersions, false); } },
+                    { text: t('data.exportWithAudio', 'With recordings ({{size}})', { size: audioSize }), onPress: () => { void runVaultExport(includeVersions, true); } },
+                ],
+            );
+        };
+        appAlert(
+            title,
+            [
+                t('data.vaultIntro', 'Each note becomes a Markdown file with properties (title, dates, tags) in one folder of a ZIP. Unpack it and open the folder as a vault in Obsidian, or give it to any app or AI on your own device. Nothing is sent to a server.'),
+                t('data.vaultSummaryCount', 'Notes: {{count}}, with transcripts. Drawings are linked as pictures from the attachments folder.', { count: plan.exportable + plan.voiceOnly }),
+                ...skipped,
+            ].join('\n\n'),
+            [
+                { text: t('common.cancel', 'Cancel'), style: 'cancel' },
+                ...(plan.withOtherVersions > 0
+                    ? [{ text: t('data.vaultWithVersions', 'With AI versions'), onPress: () => askAudio(true) }]
+                    : []),
+                { text: t('data.export', 'Export'), onPress: () => askAudio(false) },
+            ],
+        );
+    };
+
     const handleImport = async () => {
         setTransferBusy('import');
         try {
-            const found = await pickNotesToImport();
-            if (!found) return;
+            const picked = await pickNotesToImport();
+            if (!picked) return;
+            const found = picked.notes;
+            const importProblems = () => formatImportProblems(picked.problems, (key, fallback, values) => t(key, fallback, values) as string);
             if (found.length === 0) {
-                appAlert(t('data.importTitle', 'Import notes'), t('data.importNothing', 'No notes found in these files. Supported: .md, .txt, .zip and Google Keep (Takeout).'));
+                const problems = importProblems();
+                appAlert(t('data.importTitle', 'Import notes'), [
+                    ...problems,
+                    ...(problems.length === 0 ? [t('data.importNothing', 'No notes found in these files. Supported: .md, .txt, .zip and Google Keep (Takeout).')] : []),
+                ].join('\n\n'));
                 return;
             }
             let created = 0;
@@ -501,12 +595,13 @@ export const SettingsScreen = () => {
                 try {
                     await createNote({ title: note.title, content: note.content });
                     created += 1;
-                } catch {
-                    // Empty notes are rejected by createNote; skip them.
+                } catch (error) {
+                    // Empty notes are rejected by createNote: nothing is lost with them. Any other failure is told.
+                    if (!(error instanceof Error && error.message === 'Cannot create empty note')) picked.problems.notImported += 1;
                 }
             }
             haptics.success();
-            appAlert(t('data.importTitle', 'Import notes'), t('data.importDone', 'Imported notes: {{count}}', { count: created }));
+            appAlert(t('data.importTitle', 'Import notes'), [t('data.importDone', 'Imported notes: {{count}}', { count: created }), ...importProblems()].join('\n\n'));
         } catch (error) {
             appAlert(t('data.importTitle', 'Import notes'), getErrorMessage(error, t('data.importFailed', 'Could not import the notes.')));
         } finally {
@@ -553,6 +648,7 @@ export const SettingsScreen = () => {
         resumeStandardSyncAfterReset,
         enableE2EEWithRecoveryKey,
         autoEncrypting,
+        autoEncryptionWaiting,
         keyBackup,
     } = useEncryption();
 
@@ -1256,7 +1352,9 @@ export const SettingsScreen = () => {
             const status = await import('../services/SyncService').then(m =>
                 m.syncService.getSyncStatus(userId ?? user.id)
             );
-            setUnsyncedCount(status.unsyncedCount);
+            // Recordings the server refused for their size exist only here:
+            // deleting this device's data on sign-out loses them too.
+            setUnsyncedCount(status.unsyncedCount + (status.audioKeptLocalCount ?? 0));
         } catch (error) {
             console.error('[Settings] Failed to check sync status', error);
         }
@@ -1872,7 +1970,9 @@ export const SettingsScreen = () => {
                                     title={t('settings.sync.e2eeTitle', 'End-to-end encryption')}
                                     detail={autoEncrypting
                                         ? t('settings.sync.e2eeTurningOn', 'Turning on…')
-                                        : t('settings.sync.e2eeOffDesc', 'No one but you can read your notes')}
+                                        : autoEncryptionWaiting
+                                            ? t('settings.sync.e2eeWaiting', 'Sync waits until encryption is on. Trying again…')
+                                            : t('settings.sync.e2eeOffDesc', 'No one but you can read your notes')}
                                     disabled={autoEncrypting}
                                     onPress={() => {
                                         if (isGuestOrAnonymous) {
@@ -1982,7 +2082,9 @@ export const SettingsScreen = () => {
                     <Divider />
                     <Row
                         title={t('dayRecap.settingTitle', 'Summary of the day')}
-                        detail={t('dayRecap.settingDesc', 'In the evening, only on days with notes')}
+                        detail={daily && !daily.recapAvailable
+                            ? t('dayRecap.settingNeedsAccount', 'Comes after you sign in (free) or set up AI on this device')
+                            : t('dayRecap.settingDesc', 'In the evening, only on days with notes')}
                         onPress={() => { void toggleDayRecap(!daily?.recapEnabled); }}
                         accessory={(
                             <Toggle
@@ -2003,6 +2105,14 @@ export const SettingsScreen = () => {
                         onPress={handleExport}
                         disabled={transferBusy !== null}
                         accessory={transferBusy === 'export' ? <ActivityIndicator size="small" color={colors.textSecondary} /> : undefined}
+                    />
+                    <Divider />
+                    <Row
+                        title={t('data.vaultTitle', 'Export for Obsidian')}
+                        detail={t('data.vaultDesc', 'All notes as Markdown files: for Obsidian or your own AI tools')}
+                        onPress={() => { void handleVaultExport(); }}
+                        disabled={transferBusy !== null}
+                        accessory={transferBusy === 'vault' ? <ActivityIndicator size="small" color={colors.textSecondary} /> : undefined}
                     />
                     <Divider />
                     <Row

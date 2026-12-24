@@ -51,6 +51,7 @@
     "unlock": "ロック解除"
   },
   "notes": {
+    "conflictCopyTitle": "別のデバイスのバージョン、{{date}}",
     "statusDetailsTitle": "現在の状態",
     "statusDetailsHint": "現在の状態の詳細を表示",
     "moreStatuses": "あと{{statusCount}}件",
@@ -125,6 +126,7 @@
       "e2eeTitle": "エンドツーエンド暗号化",
       "e2eeOffDesc": "あなた以外はメモを読めません",
       "e2eeTurningOn": "オンにしています…",
+      "e2eeWaiting": "暗号化がオンになるまで同期を待機しています。再試行します…",
       "turnOn": "オンにする",
       "keyDesc": "新しい端末でメモを開くためのキー",
       "turnOffE2ee": "エンドツーエンド暗号化をオフにする",
@@ -844,9 +846,11 @@
     "playRecording": "録音を再生",
     "listenWithText": "テキストと一緒に聴く",
     "listenTip": "文をタップして再生",
+    "audioTooLargeToSync": "この録音は大きすぎて同期できません（{{size}} MB、上限 {{limit}} MB）。録音はこのスマートフォンに残り、メモのテキストは同期されます。",
     "saveFailed": {
       "title": "保存されていません",
       "message": "最新の変更を保存できませんでした。変更はまだここにあります。もう一度試すか、このままテキストをコピーしてください。",
+      "kept": "テキストはまだここにあります。",
       "retry": "再試行",
       "leave": "保存せずに閉じる"
     },
@@ -871,13 +875,29 @@
       "image": "画像で送信…",
       "audio": "録音を送信…",
       "audioMissing": "この録音はまだこの端末にありません。一度開いてダウンロードしてから、もう一度お試しください。",
-      "audioFailed": "録音を準備できませんでした。"
+      "audioFailed": "録音を準備できませんでした。",
+      "audioPreparing": "録音を準備しています…",
+      "audioNoSpace": "この端末には録音を準備するための空き容量が足りません。空き容量を増やしてから、もう一度お試しください。",
+      "audioLocked": "この録音の鍵は現在利用できません。暗号化がロックされている場合は、設定でロックを解除してから、もう一度お試しください。",
+      "audioUnreadable": "録音を読み取れませんでした。ファイルが破損しているか、別の鍵で暗号化されています。",
+      "audioTooLarge": "この録音は大きすぎるため、この端末から送信できません。",
+      "audioSkippedCount": "送信されなかった録音：{{count}}。読み取れなかったか、大きすぎてこの端末から送信できません。"
     },
     "firstActions": {
       "findTasks": "タスクを探す",
       "improve": "テキストを改善",
       "hide": "この提案を非表示"
-    }
+    },
+    "reloadEditor": "エディタを再読み込み"
+  },
+  "firstAiCard": {
+    "title": "Vaulto の気づき",
+    "remind": "リマインド：{{when}}",
+    "reminded": "リマインダーを設定しました",
+    "continueTomorrow": "明日、続きをリマインドしますか？",
+    "madeBy": "このメモからクラウドAIが作成",
+    "hide": "非表示",
+    "addHint": "このタスクをメモに追加します"
   },
   "voice": {
     "modelNotDownloaded": "音声モデル未ダウンロード · 設定を確認してください",
@@ -994,7 +1014,9 @@
       "thenModel": "以降はスマホのモデル",
       "textOnPhone": "文字起こしはスマホで",
       "savedNoText": "テキストなしで保存"
-    }
+    },
+    "tooLongForCloudTitle": "クラウド文字起こしには長すぎます",
+    "tooLongForCloudDesc": "録音は保存されました。クラウド文字起こしは一度に最大 30 分または 25 MB までです。この録音を端末で文字起こしするには、音声モデルをダウンロードしてください。"
   },
   "aux": {
     "emailVerified": "メールを確認しました！",
@@ -1328,6 +1350,10 @@
     "guestSessionUnavailable": "まだ Vaulto に接続できません。音声は保存されています。少し後でもう一度お試しください。",
     "sessionExpired": "セッションの有効期限が切れました。続けるにはもう一度サインインしてください。",
     "tooLong": "一度に送るには長すぎます。短い部分で試してください。",
+    "audioTooLarge": "この音声ファイルは大きすぎるため、この端末の Vaulto に保存できません。短いファイルにするか、いくつかに分けてください。",
+    "storageFull": "保存されていません：この端末の空き容量がありません。空き容量を増やしてから、もう一度お試しください。",
+    "localSaveFailed": "保存されていません：この端末に変更を保存できませんでした。しばらくしてからもう一度お試しください。",
+    "outOfMemory": "この端末のメモリが足りず、この音声ファイルを処理できません。短いファイルでお試しください。",
     "tooManyRequests": "現在リクエストが集中しています。1分後にもう一度お試しください。",
     "requestFailed": "問題が発生しました。もう一度お試しください。",
     "forbidden": "このアカウントでは利用できません。サインインしているか確認するか、後でもう一度お試しください。",
@@ -1353,7 +1379,10 @@
     "wrongRecoveryKey": "この復元キーはお使いのアカウントと一致しません。確認してもう一度お試しください。",
     "unlockFailed": "今はロックを解除できませんでした。もう一度お試しください。",
     "resetArchiveChoice": "まず設定で、暗号化のリセット後に残したメモをどうするか選んでから、同期をオンにしてください。",
-    "previousKeyNeeded": "この端末の一部のメモは、まだ以前のパスフレーズでロックされています。先にロックを解除してから、同期をオンにしてください。"
+    "previousKeyNeeded": "この端末の一部のメモは、まだ以前のパスフレーズでロックされています。先にロックを解除してから、同期をオンにしてください。",
+    "audioTooLongForCloud": "この録音はクラウド文字起こしには長すぎます（30 分または 25 MB 超）。端末で文字起こしするには、音声モデルをダウンロードしてください。",
+    "audioUnreadable": "このファイルは音声として読み取れないため、文字起こしできません。録音は保持されています。もう一度試すには「再試行」をタップしてください。",
+    "customProviderRefused": "AI の提供元がリクエストを拒否しました。設定で API キー、モデル、サーバーアドレスを確認してから「再試行」をタップしてください。"
   },
   "alerts": {
     "shareUnavailable": "この端末では共有できません。",
@@ -1370,8 +1399,8 @@
     "llmDeleteFailed": "AI モデルを削除できませんでした。",
     "localLlmUnavailableTitle": "端末上の AI は利用できません",
     "localLlmUnavailableText": "このバージョンのアプリは端末上でAIを実行できません。アプリを更新するか、設定で「この端末のみ」をオフにしてください。",
-    "aiLockedTitle": "AI を使うにはサインイン",
-    "aiLockedText": "クラウド AI はサインイン後に使えます。端末上の AI はアカウントなしで使えます。",
+    "aiLockedTitle": "AI を使うにはサインイン（無料）",
+    "aiLockedText": "Vaulto AI は無料アカウントで使えます。端末上の AI はアカウントなしで使えます。",
     "deletePromptTitle": "このアクションを削除しますか？",
     "deletePromptText": "リストから削除されます。",
     "recordingsEmpty": "まだ録音はありません。",
@@ -1423,7 +1452,37 @@
     "exportDrawingsCount": "手書き：{{count}} 件。drawings フォルダに PNG 画像として保存されます。",
     "exportVoiceOnlyCount": "テキストのない音声メモ：{{count}} 件。書き出すテキストがないため、「録音を含める」で録音だけを書き出せます。",
     "exportSkippedNoContentCount": "この端末にテキスト・手書き・録音のいずれもないためスキップしたノート：{{count}} 件。",
-    "exportNothingWritable": "まだ書き出せるものがありません。"
+    "exportNothingWritable": "まだ書き出せるものがありません。",
+    "vaultTitle": "Obsidian 向けにエクスポート",
+    "vaultDesc": "すべてのメモを Markdown ファイルに：Obsidian や自分の AI ツール用",
+    "vaultIntro": "各メモはプロパティ（タイトル、日付、タグ）付きの Markdown ファイルとして、ZIP 内の 1 つのフォルダにまとめられます。展開して Obsidian で保管庫として開くか、端末上のアプリや AI に渡せます。サーバーには何も送信されません。",
+    "vaultSummaryCount": "メモ：{{count}} 件（文字起こし付き）。手書きは attachments フォルダの画像としてリンクされます。",
+    "vaultWithVersions": "AI バージョンを含める",
+    "vaultAudioAsk": "この端末の録音：{{count}} 件、約 {{size}}。attachments フォルダにコピーしてメモからリンクしますか？",
+    "vaultWithoutAudio": "録音なし",
+    "vaultRecording": "録音",
+    "vaultDrawing": "手書き",
+    "vaultRecordingNotIncluded": "録音（Vaulto に保存）",
+    "vaultDrawingNotIncluded": "手書き（Vaulto に保存）",
+    "vaultOriginal": "オリジナル",
+    "vaultTranscript": "文字起こし",
+    "vaultVersions": "その他のバージョン",
+    "vaultRecordings": "録音",
+    "exportAudioSkippedCount": "エクスポートに含まれなかった録音：{{count}}。このデバイスの Vaulto に残っています。",
+    "exportAudioSkippedNote": "「{{note}}」",
+    "exportAudioSkippedNoteCount": "「{{note}}」（録音：{{count}}）",
+    "exportAudioSkippedTooLarge": "大きすぎてこのデバイスではエクスポートできません",
+    "exportAudioSkippedTooLargeSize": "大きすぎてこのデバイスではエクスポートできません（{{size}}）",
+    "exportAudioSkippedUnreadable": "読み取れませんでした",
+    "exportAudioSkippedMore": "…ほか：{{count}}",
+    "exportNoSpace": "この端末にエクスポートするための空き容量が足りません。空き容量を増やすか、録音なしでエクスポートしてください。",
+    "importZipTooLarge": "「{{name}}」はこの端末でインポートするには大きすぎます。",
+    "importEntriesTooLarge": "大きすぎるファイルをスキップしました: {{count}}件。",
+    "importZipTruncated": "「{{name}}」は一部だけインポートされました。一度にインポートできる数より多くのメモが含まれています。",
+    "exportAudioSkippedNotOnDevice": "このデバイスにファイルがありません（未ダウンロードまたは消失）",
+    "exportAudioSkippedTotal": "エクスポートに含まれなかった録音: {{count}}。",
+    "importUnreadable": "「{{name}}」を読み取れませんでした。",
+    "importNotImported": "インポートされなかったメモまたはファイル: {{count}}。"
   },
   "notify": {
     "remindersChannel": "タスクのリマインダー",
@@ -1464,7 +1523,9 @@
       "network": "接続がありません",
       "model": "端末に音声モデルがありません",
       "error": "文字起こしに失敗しました"
-    }
+    },
+    "signInTitle": "会議メモを受け取るにはサインイン",
+    "signInText": "文字起こしはすでにノートにあります。会議メモは無料アカウントで Vaulto AI が作成します。サインインするとすぐに作成されます。端末上の AI はアカウントなしで使えます。"
   },
   "paywall": {
     "headline": "クラウドでもっと文字起こし",
@@ -1676,7 +1737,11 @@
     "follow": "再生中の文を表示",
     "entryHint": "文をタップして再生",
     "unlinkedLine": "編集済み · 音声なし",
-    "hintEdited": "文をタップ · 編集した行は音声なし"
+    "hintEdited": "文をタップ · 編集した行は音声なし",
+    "speed": "再生速度 {{rate}}",
+    "speedHint": "録音の再生速度を変更します",
+    "back": "{{seconds}}秒戻る",
+    "forward": "{{seconds}}秒進む"
   },
   "quickAccess": {
     "title": "ワンタップで録音",
@@ -1702,7 +1767,9 @@
       "needsModel": "録音は保存されています。このメモはこの端末でのみ文字起こしされます。テキストにするには音声モデルをダウンロードしてください。",
       "queued": "録音は保存されています。テキストはまだできていません。",
       "awaitingNote": "録音のテキストは準備できていますが、まだ追加されていません。「再試行」をタップして追加してください。",
-      "cloudOff": "クラウドAIは設定でオフになっています。録音はテキストなしでこの端末に保存されています。"
+      "cloudOff": "クラウドAIは設定でオフになっています。録音はテキストなしでこの端末に保存されています。",
+      "tooLongForCloud": "録音は保存されました。クラウド文字起こしには長すぎます（30 分または 25 MB 超）。この端末で文字起こしするには、音声モデルをダウンロードしてください。",
+      "rejected": "文字起こしできませんでした：このファイルは音声として読み取れません。録音はこの端末に保持されており、「再試行」をタップしない限り再送信されません。"
     },
     "retry": "再試行",
     "onDevice": "この端末で文字起こし"
@@ -1710,7 +1777,8 @@
   "shareIntake": {
     "failedTitle": "共有されたファイルを開けません",
     "unreadableFile": "Vaulto はこのファイルを読み取れません。端末に保存してから、もう一度共有してください。",
-    "emptyFile": "ファイルが空です。共有元のアプリで確認して、もう一度お試しください。"
+    "emptyFile": "ファイルが空です。共有元のアプリで確認して、もう一度お試しください。",
+    "tooLarge": "この音声ファイル（{{size}} MB）は大きすぎるため、この端末の Vaulto に保存できません。上限は {{limit}} MB です。短いファイルを共有するか、いくつかに分けてください。"
   },
   "recovery": {
     "title": "未完了の録音が見つかりました",
@@ -1919,12 +1987,16 @@
     "settingTitle": "毎日のリマインダー",
     "settingDesc": "毎日 {{time}} · タップで変更",
     "settingPaused": "一時停止中：3件続けて開かれませんでした",
-    "settingOff": "気になっていることを話すきっかけ"
+    "settingOff": "気になっていることを話すきっかけ",
+    "bodyNoSummary": "思っていることを話すための短いリマインダー。声で 30 秒あれば十分です。"
   },
   "dayRecap": {
     "title": "今日のノート",
     "body": "今日の要点と未完了のタスク。",
     "settingTitle": "今日のまとめ",
-    "settingDesc": "夜に、ノートがある日だけ"
+    "settingDesc": "夜に、ノートがある日だけ",
+    "signInTitle": "今日のまとめを受け取るにはサインイン",
+    "signInText": "今日のまとめは無料アカウントで Vaulto AI が作成します。サインインするとすぐに作成されます。または端末上の AI を設定 — オフラインで、プライベートに。",
+    "settingNeedsAccount": "サインイン（無料）後、または端末上の AI で届きます"
   }
 }

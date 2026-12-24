@@ -15,6 +15,7 @@ export type TranscriptionLanguage = string;
 const TOKEN_KEY = 'vaulto_auth_token';
 const REFRESH_TOKEN_KEY = 'vaulto_refresh_token';
 const USER_ID_KEY = 'vaulto_user_id';
+const PENDING_NOTES_MOVE_KEY = 'vaulto_pending_notes_move';
 /** A local id given on first launch before the server answered (see AuthContext). */
 const PROVISIONAL_USER_ID_KEY = 'vaulto_provisional_user_id';
 const USER_PROFILE_KEY = 'vaulto_user_profile';
@@ -68,6 +69,7 @@ const SPEECH_VOCABULARY_KEY = 'vaulto_speech_vocabulary_v1';
 const LOCAL_LLM_MODEL_KEY = 'vaulto_local_llm_model_v1';
 const VERSION_SWIPE_HINT_SEEN_KEY = 'vaulto_version_swipe_hint_seen_v1';
 const LISTEN_TIP_SEEN_KEY = 'vaulto_listen_tip_seen_v1';
+const LISTEN_PLAYBACK_RATE_KEY = 'vaulto_listen_playback_rate_v1';
 const MIC_HINT_SEEN_KEY_PREFIX = 'vaulto_mic_hint_seen_v1_';
 // NOTE: legacy App Lock keys may still exist on user devices, but the feature was removed.
 
@@ -168,6 +170,23 @@ export const storage = {
             else await AsyncStorage.removeItem(PROVISIONAL_USER_ID_KEY);
         } catch (e) {
             console.error('Failed to store provisional user id', e);
+        }
+    },
+    /** Notes on their way from a guest (or provisional) id to the account that signed in; null once they arrived. */
+    getPendingNotesMove: async (): Promise<{ from: string; to: string } | null> => {
+        try {
+            const value = JSON.parse((await AsyncStorage.getItem(PENDING_NOTES_MOVE_KEY)) || 'null');
+            return value && typeof value.from === 'string' && typeof value.to === 'string' ? value : null;
+        } catch {
+            return null;
+        }
+    },
+    setPendingNotesMove: async (move: { from: string; to: string } | null): Promise<void> => {
+        try {
+            if (move) await AsyncStorage.setItem(PENDING_NOTES_MOVE_KEY, JSON.stringify(move));
+            else await AsyncStorage.removeItem(PENDING_NOTES_MOVE_KEY);
+        } catch (e) {
+            console.error('Failed to store the pending notes move', e);
         }
     },
     removeUserId: async (): Promise<void> => {
@@ -1233,5 +1252,22 @@ export const setListenTipSeen = async (): Promise<void> => {
         await AsyncStorage.setItem(LISTEN_TIP_SEEN_KEY, '1');
     } catch {
         // The tip may simply show once more.
+    }
+};
+
+/** The speed chosen in "Text and audio" (this device only); the next note plays at it too. */
+export const getListenPlaybackRate = async (): Promise<string | null> => {
+    try {
+        return await AsyncStorage.getItem(LISTEN_PLAYBACK_RATE_KEY);
+    } catch {
+        return null;
+    }
+};
+
+export const setListenPlaybackRate = async (rate: number): Promise<void> => {
+    try {
+        await AsyncStorage.setItem(LISTEN_PLAYBACK_RATE_KEY, String(rate));
+    } catch {
+        // The next opening plays at normal speed.
     }
 };

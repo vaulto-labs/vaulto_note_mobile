@@ -2,8 +2,9 @@
  * Cloud transcription of a new recording goes out before its encrypted copy
  * is written.
  *
- * The encrypted copy (AudioService.saveAudioFile) is made in JS: the whole file
- * is encrypted in one synchronous call (estimated from the same code under
+ * The encrypted copy (AudioService.saveAudioFile) is made natively from file to
+ * file on Android (crypto/nativeAudioFile). Without the native module it is made
+ * in JS: the whole file is encrypted in one synchronous call (estimated from the same code under
  * node: roughly half a second per minute of audio on a mid-range phone, a few
  * times that on a slow one; tens of seconds for an hour). Nothing else runs in JS
  * meanwhile, so a request started after it waits the whole time, and a request

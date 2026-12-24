@@ -54,6 +54,25 @@ export const CLOUD_UPLOAD_KEEP_ALIVE_BYTES = 1_000_000;
 export const shouldKeepAliveForUpload = (sizeBytes: number | undefined | null): boolean =>
     typeof sizeBytes === 'number' && Number.isFinite(sizeBytes) && sizeBytes >= CLOUD_UPLOAD_KEEP_ALIVE_BYTES;
 
+/**
+ * How long one cloud transcription request may take, from the first byte sent to
+ * the answer. The server spends up to a minute on the speech model alone, so
+ * a fixed 90 s left nothing for the upload: a five-minute file on a slow uplink
+ * was cut off and sent again. The upload part grows with the file at a slow
+ * mobile rate (~256 kbit/s); unknown size (web) keeps the old 90 s.
+ */
+export const CLOUD_TRANSCRIBE_BASE_TIMEOUT_MS = 90_000;
+export const CLOUD_TRANSCRIBE_UPLOAD_BYTES_PER_SECOND = 32_000;
+export const CLOUD_TRANSCRIBE_MAX_TIMEOUT_MS = 15 * 60_000;
+
+export const cloudTranscribeTimeoutMs = (sizeBytes: number | undefined | null): number => {
+    if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+        return CLOUD_TRANSCRIBE_BASE_TIMEOUT_MS;
+    }
+    const uploadMs = Math.ceil((sizeBytes / CLOUD_TRANSCRIBE_UPLOAD_BYTES_PER_SECOND) * 1000);
+    return Math.min(CLOUD_TRANSCRIBE_MAX_TIMEOUT_MS, CLOUD_TRANSCRIBE_BASE_TIMEOUT_MS + uploadMs);
+};
+
 /** Whole percent 0-100, or null for anything unusable. */
 export const normalizePercent = (value: number): number | null =>
     Number.isFinite(value) ? Math.min(100, Math.max(0, Math.floor(value))) : null;

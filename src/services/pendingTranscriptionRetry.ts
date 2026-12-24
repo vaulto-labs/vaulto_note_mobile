@@ -74,7 +74,7 @@ import {
     tryLockRecording,
     type PendingTranscription,
 } from './pendingTranscriptions';
-import { isCloudTranscriptionAllowed, isLocalSpeechModelDownloaded, isLocalSpeechReady, ON_DEVICE_MODEL_REQUIRED, transcribeAudio } from './TranscriptionService';
+import { AUDIO_TOO_LONG_FOR_CLOUD, isCloudTranscriptionAllowed, isLocalSpeechModelDownloaded, isLocalSpeechReady, ON_DEVICE_MODEL_REQUIRED, transcribeAudio } from './TranscriptionService';
 import { abortBackgroundLocalWhisper, isLocalWhisperBusy, LOCAL_WHISPER_YIELDED, subscribeLocalWhisperModelDownloaded } from './LocalWhisperService';
 import { subscribeCloudAIEnabled } from './cloudAIConsent';
 import { holdTranscriptionKeepAlive, shouldKeepAliveForRecording } from './transcriptionForeground';
@@ -83,6 +83,8 @@ import { resolveVoiceAgentRoute } from './voiceAgent';
 import { currentLocalOwner } from '../utils/localOwner';
 import { isDeviceOffline } from '../utils/connectivity';
 import { isNetworkError } from '../utils/errorMessage';
+import { isServerUnavailable } from '../utils/transportFailure';
+import { isAudioRejected } from '../utils/audioRejected';
 import { getAIProvider, getDictationCleanupEnabled, getOnDeviceTranscription, storage } from '../utils/storage';
 import { cleanDictation } from '../utils/dictationCleanup';
 import { contentWithDictation } from '../utils/dictationInsert';
@@ -129,8 +131,12 @@ const skipped = new Set<string>();
 let wakeTimer: ReturnType<typeof setTimeout> | null = null;
 /** How many queue polls ran since something new was queued or the app came back (utils/pendingRetryPlan queuePollDelay). */
 let pollStep = 0;
-/** Recordings already seen in the queue: a new one starts the poll over. */
-const knownQueued = new Set<string>();
+/**
+ * Recordings already seen in the queue, with their note: a new one starts the
+ * poll over, and so does one that moved to another note (restored from the
+ * trash: what was left while its note was deleted is looked at again).
+ */
+const knownQueued = new Map<string, string>();
 
 /** Read anew each time: the app can leave the screen during a pass. */
 const inBackground = (): boolean => AppState.currentState === 'background';
@@ -304,7 +310,7 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
         const result = await transcribeAudio(sourceUri, undefined, route === 'device'
             // The note's own path (conversion, Whisper), never an upload.
             ? { onDeviceOnly: true, background: true, idempotencyKey: recording.id }
-            : { cloudOnly: true, idempotencyKey: recording.id });
+            : { cloudOnly: true, idempotencyKey: recording.id, durationSeconds: recording.duration || undefined });
         if (result.error === LOCAL_WHISPER_YIELDED) {
             // Stopped by a sign-out or account switch: nothing to remember.
             if (context !== ctx) return 'stop';
@@ -316,7 +322,16 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
             skipped.add(job.recordingId);
             return 'stop';
         }
-        const networkError = result.errorKind === 'network' || isNetworkError(result.error);
+        if (result.error === AUDIO_TOO_LONG_FOR_CLOUD) {
+            // Over the cloud's 25 MB / 30 minutes: the same answer every time, so it
+            // waits for the speech model (the note offers it), never sent again.
+            await markPendingTranscriptionFailed(owner, job.noteId, job.recordingId, 'model').catch(() => undefined);
+            skipped.add(job.recordingId);
+            return 'skip';
+        }
+        // A 502/503/504 or a proxy's error page (the gateway restarting): like a
+        // dropped connection, tried again after the usual pause.
+        const networkError = result.errorKind === 'network' || isNetworkError(result.error) || isServerUnavailable(result);
         const outcome = classifyAttempt({
             success: result.success,
             cloudOff: result.errorKind === 'cloudOff',
@@ -325,6 +340,8 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
             limitOrAuth: !result.success && isLimitOrAuthFailure(result),
             // The same request still runs on the server (an earlier attempt): later.
             rateLimited: !result.success && (isRateLimited(result) || result.errorCode === 'idempotency_request_in_progress'),
+            // Not readable as audio, empty, a format it does not take: never sent again on its own.
+            rejected: !result.success && !networkError && isAudioRejected(result),
         });
         if (outcome.kind !== 'done') {
             if (outcome.failure === 'consent') console.log('[Transcription] Cloud AI was switched off; the recording waits as audio only');
@@ -432,6 +449,8 @@ const runPass = async () => {
     if (await storage.getUserId() !== owner) return;
     let all = await getPendingTranscriptions(owner);
     if (!all.length) return;
+    // What this pass looks at is known with its note from here (see knownQueued).
+    for (const job of all) if (!knownQueued.has(job.recordingId)) knownQueued.set(job.recordingId, job.noteId);
     try {
         const settings = await readRouteSettings();
         // Cloud AI is on (the default) or the model is ready: what waited for it goes now,
@@ -544,8 +563,13 @@ export const usePendingTranscriptionRetry = (): void => {
             if (!ctx || owner !== currentLocalOwner(ctx.userId)) return;
             let added = false;
             for (const item of items) {
-                if (!knownQueued.has(item.recordingId)) {
-                    knownQueued.add(item.recordingId);
+                const knownNote = knownQueued.get(item.recordingId);
+                if (knownNote !== item.noteId) {
+                    if (knownNote !== undefined) {
+                        skipped.delete(item.recordingId);
+                        backoff.delete(item.recordingId);
+                    }
+                    knownQueued.set(item.recordingId, item.noteId);
                     added = true;
                 }
             }

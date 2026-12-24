@@ -1,7 +1,6 @@
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Crypto from 'expo-crypto';
 import { generateUUID } from '../utils/uuid';
 import * as FileSystem from 'expo-file-system/legacy';
 
@@ -9,6 +8,7 @@ import {
     notesApi,
     Note,
     ServerNote,
+    NoteImprovement,
     ServerImprovement,
     SyncChangeRequest,
     SyncImprovementChangeRequest,
@@ -19,12 +19,15 @@ import {
     getAllImprovementsLocal,
     saveImprovementLocal,
     markAllDirty,
+    isAudioFileReferenced,
     migrateGuestData,
     registerResyncCallback,
     setNoteAudioSyncState,
+    adoptServerNoteAudio,
     getSyncStampLocal,
     updateSyncStateLocal,
     getNoteSyncMetaLocal,
+    getNoteSyncMetaByIdLocal,
     getImprovementSyncMetaLocal,
     getNotesByIdsLocal,
     getImprovementsByIdsLocal,
@@ -34,7 +37,13 @@ import {
     NoteSyncMeta,
     audioNeedsUpload,
     audioTransferable,
+    AUDIO_COPY_UNMEASURED,
+    audioCopyUnmeasured,
+    countAudioKeptLocal,
     countUnsynced,
+    isServerAudioCopy,
+    localAudioStale,
+    serverAudioPlainSize,
     improvementNeedsPush,
     incomingNeedsLocalCopy,
     isSyncableNote,
@@ -44,6 +53,10 @@ import { AudioService } from './AudioService';
 import { audioSyncMimeType } from '../utils/audioFormat';
 import { incomingContentUpdatedAt } from '../utils/contentDate';
 import { audioApi } from '../api/audio';
+import { AudioTransferError, cancelAudioTransfers, downloadAudio, uploadAudio } from './audioTransfer';
+import { AudioRetryPlan } from '../utils/audioRetryPlan';
+import { isTransportFailure } from '../utils/transportFailure';
+import { AUDIO_SYNC_MAX_BYTES, audioSyncLimitFrom } from '../utils/audioSizeLimit';
 
 import {
     decrypt,
@@ -53,8 +66,7 @@ import {
     getCryptoMode,
     isMasterCiphertext,
     isDeviceCiphertext,
-    encryptAudioBase64ForSync,
-    decryptAudioBase64FromSync,
+    AUDIO_NOT_E2EE_ERROR,
 } from '../crypto/encryption';
 import { hasMasterKey, subscribeMasterKey } from '../crypto/e2ee';
 import { storage, hasPendingDecryptSync, clearPendingDecryptSync } from '../utils/storage';
@@ -66,6 +78,8 @@ import {
 import { isOwnSentText, parseSentTexts, withSentTexts } from './sentTexts';
 import { isNetworkError } from '../utils/errorMessage';
 import { breathe } from '../utils/eventLoopBreath';
+import { conflictCopyTitle, parseServerTime } from '../utils/conflictCopy';
+import i18n from 'i18next';
 
 
 // Numeric monotonic cursor (server_seq). New key so stale ISO timestamps from
@@ -118,6 +132,19 @@ const syncError = (code: string, name: string): Error => {
     const error = new Error(code);
     error.name = name;
     return error;
+};
+
+/** A recording whose bytes were sent, but the server's record of it was not confirmed. */
+type SentAudio = {
+    path: string;
+    scheme: 'none' | 'e2ee';
+    epoch: number;
+    generation: number;
+    uploadId: string;
+    mimeType: string;
+    sha256: string;
+    uploadBytes: number;
+    plainSize: number;
 };
 
 class SyncService {
@@ -186,6 +213,10 @@ class SyncService {
         }
 
         if (userId !== lastKnown) {
+            // The previous account's recordings stop here; nothing of theirs
+            // waits (or is left half-sent) under the next one.
+            this.resetAudioRetries();
+            this.sentAudio.clear();
             this.lastSyncSeq = null;
             this.currentTransitionToken = null;
             if (userId) {
@@ -194,6 +225,8 @@ class SyncService {
             } else {
                 this.currentUserId = null;
             }
+            // After the switch: the running pass sees it and ends.
+            cancelAudioTransfers();
         }
     }
 
@@ -387,6 +420,11 @@ class SyncService {
             await new Promise<void>((resolve) => setTimeout(resolve, 100));
         }
         if (this.isSyncing) {
+            // The pass asked for (a full pull after unlock, say) still has to
+            // run: one more pass once the running one ends. Not for a pull-only
+            // call (a migration preflight): the follow-up is a regular pass that
+            // uploads, which such a caller must never cause (as in syncNow).
+            if (uploadLocalChanges) this.followUpRequested = true;
             if (throwOnError) throw syncError('sync_timeout', 'SyncTimeoutError');
             console.warn('[SyncService] Timed out waiting for the previous sync operation.');
             return;
@@ -407,7 +445,13 @@ class SyncService {
         this.listeners.forEach(l => l());
     }
 
-    public async getSyncStatus(userId?: string | null): Promise<{ unsyncedCount: number }> {
+    /**
+     * unsyncedCount: what sync still has to send. audioKeptLocalCount:
+     * recordings the server refused for their size, so only this phone has
+     * them (sign-out counts them as at risk; an encryption change does not
+     * wait for them).
+     */
+    public async getSyncStatus(userId?: string | null): Promise<{ unsyncedCount: number; audioKeptLocalCount?: number }> {
         if (!this.syncEnabled) return { unsyncedCount: 0 };
         const effectiveUserId = userId ?? this.currentUserId;
         if (!effectiveUserId) return { unsyncedCount: 0 };
@@ -429,7 +473,10 @@ class SyncService {
         } catch (e) {
             console.warn('[SyncService] Could not read pending versions to count them', e);
         }
-        return { unsyncedCount: countUnsynced(notes, readableImprovements, e2ee) };
+        return {
+            unsyncedCount: countUnsynced(notes, readableImprovements, e2ee, this.audioSyncLimitBytes),
+            audioKeptLocalCount: countAudioKeptLocal(notes, e2ee, this.audioSyncLimitBytes),
+        };
     }
 
     public async hasUnsyncedChanges(userId?: string | null): Promise<boolean> {
@@ -445,6 +492,8 @@ class SyncService {
         this.lastNetworkState = isConnected;
 
         if (!isConnected || !wasOffline) return;
+        const audioWaited = this.audioRetryTimer !== null;
+        this.resetAudioRetries();
         if (!this.currentUserId || !this.syncEnabled || !this.isAuthenticated) return;
 
         // Check if there's a pending decrypt sync (DISABLE E2EE failed due to no network)
@@ -453,6 +502,8 @@ class SyncService {
             console.log('[SyncService] Network restored — completing pending decrypt sync');
             await clearPendingDecryptSync(this.currentUserId);
             await this.syncNowAndWait('manual');
+        } else if (audioWaited) {
+            this.scheduleAutoSync();
         }
     };
 
@@ -476,13 +527,48 @@ class SyncService {
         this.notifyListeners();
     }
 
-    // A new sign-in waits for automatic end-to-end setup before its first upload,
-    // so notes reach the server already encrypted. Bounded, so it can never stall
-    // sync for long; the encryption migration itself is never held.
+    // Uploads wait for automatic end-to-end setup, so notes reach the server
+    // already encrypted. A new sign-in holds for a bounded time; the encryption
+    // load holds without a limit (Infinity) for an account that should be
+    // encrypted, until the setup decides. A shorter hold never cuts a longer one.
+    // The encryption migration itself is never held.
+    // While held, passes only pull (see syncNow): notes from other devices
+    // still arrive, nothing is written to the server. A pass that left local
+    // changes behind for the hold sets uploadsHeld; when the hold ends (the
+    // setup releases it, or a bounded hold runs out) a full pass runs at once.
     private encryptionHoldUntil = 0;
+    private encryptionHoldTimer: ReturnType<typeof setTimeout> | null = null;
+    private uploadsHeld = false;
+
+    private encryptionSetupHeld() {
+        return Date.now() < this.encryptionHoldUntil;
+    }
 
     public holdForEncryptionSetup(ms = 120_000) {
-        this.encryptionHoldUntil = Date.now() + ms;
+        this.encryptionHoldUntil = Math.max(this.encryptionHoldUntil, Date.now() + ms);
+        if (this.encryptionHoldTimer) clearTimeout(this.encryptionHoldTimer);
+        this.encryptionHoldTimer = null;
+        if (!Number.isFinite(this.encryptionHoldUntil)) return;
+        const timer = setTimeout(() => {
+            this.encryptionHoldTimer = null;
+            if (this.encryptionSetupHeld()) return;
+            this.encryptionHoldUntil = 0;
+            this.runHeldUploads();
+        }, Math.max(0, this.encryptionHoldUntil - Date.now()) + 10);
+        (timer as { unref?: () => void }).unref?.();
+        this.encryptionHoldTimer = timer;
+    }
+
+    /** The hold has ended: send what it kept back now, not at the next poll. */
+    private runHeldUploads() {
+        if (!this.uploadsHeld) return;
+        if (this.isSyncing) {
+            // The running pass read the notes under the hold; one full pass
+            // right after it (see the end of syncNow).
+            this.followUpRequested = true;
+            return;
+        }
+        void this.syncNow('auto');
     }
 
     // Encryption state loads that opened the notes with the key kept on this
@@ -507,8 +593,15 @@ class SyncService {
     }
 
     public releaseEncryptionHold() {
+        if (this.encryptionHoldTimer) clearTimeout(this.encryptionHoldTimer);
+        this.encryptionHoldTimer = null;
         if (this.encryptionHoldUntil === 0) return;
         this.encryptionHoldUntil = 0;
+        if (this.isSyncing) {
+            this.followUpRequested = true;
+            this.uploadsHeld = true;
+            return;
+        }
         void this.syncNow('auto');
     }
 
@@ -647,15 +740,19 @@ class SyncService {
             if (throwOnError) throw syncError('encryption_locked', 'EncryptionLockedError');
             return;
         }
+        // Automatic encryption setup undecided: this pass only pulls. Nothing
+        // is read to go up and no audio is uploaded, so no note can reach the
+        // server in plain text; the encryption state of every response is
+        // still checked before anything is applied.
+        const uploadsHeldForSetup = uploadLocalChanges && reason !== 'e2ee_migration' && this.encryptionSetupHeld();
+        if (uploadsHeldForSetup) {
+            console.log('[SyncService] Waiting for automatic encryption setup. Pulling only.');
+            uploadLocalChanges = false;
+        }
         if (this.keyCheckHolds > 0 && uploadLocalChanges && reason !== 'e2ee_migration') {
             console.log('[SyncService] Checking the encryption state. Skipping sync.');
             this.skippedForKeyCheck = true;
             if (throwOnError) throw syncError('encryption_check_in_progress', 'EncryptionCheckInProgressError');
-            return;
-        }
-        if (Date.now() < this.encryptionHoldUntil && reason !== 'e2ee_migration') {
-            console.log('[SyncService] Waiting for automatic encryption setup. Skipping sync.');
-            if (throwOnError) throw syncError('encryption_setup_in_progress', 'EncryptionSetupInProgressError');
             return;
         }
         // Claimed before the first await: two calls in the same tick (a poll
@@ -681,6 +778,10 @@ class SyncService {
 
         console.log(`[SyncService] Starting sync for user ${this.currentUserId}. Reason: ${reason}`);
         this.passesStarted++;
+        // A full pass sends everything the hold kept back.
+        if (uploadsHeldForSetup) this.uploadsHeld = true;
+        else if (uploadLocalChanges) this.uploadsHeld = false;
+        let passCompleted = false;
         this.followUpRequested = false;
         let changedDuringSync = false;
         // Stamp the generation the ciphertext was produced under. Plaintext
@@ -724,6 +825,11 @@ class SyncService {
                 allNoteMeta.map((n) => [n.id, n.updated_at ?? null]),
             );
             dirtyNotes.forEach((n) => noteStamps.set(n.id, n.updated_at ?? null));
+            // The same for the versions.
+            const improvementStamps = new Map<string, string | null>(
+                allImprovementMeta.map((imp) => [imp.id, imp.updated_at ?? null]),
+            );
+            dirtyImprovements.forEach((imp) => improvementStamps.set(imp.id, imp.updated_at ?? null));
 
             // 2. Prepare changes for server
             const changes: SyncChangeRequest[] = [];
@@ -835,6 +941,17 @@ class SyncService {
                 sentTexts = withSentTexts(sentTexts, changes);
                 await AsyncStorage.setItem(sentTextsKey, JSON.stringify(sentTexts)).catch((error) => {
                     console.warn('[SyncService] Could not note the texts being sent', error);
+                });
+            }
+            // Versions too (the server keeps their client_updated_at), in a list
+            // of their own: a push of many versions (enabling encryption) must
+            // not push the notes out of the 300 the list keeps.
+            const sentVersionsKey = `${SENT_TEXTS_KEY}_versions_${this.currentUserId}`;
+            let sentVersions = parseSentTexts(await AsyncStorage.getItem(sentVersionsKey).catch(() => null));
+            if (improvementChanges.length > 0) {
+                sentVersions = withSentTexts(sentVersions, improvementChanges);
+                await AsyncStorage.setItem(sentVersionsKey, JSON.stringify(sentVersions)).catch((error) => {
+                    console.warn('[SyncService] Could not note the versions being sent', error);
                 });
             }
 
@@ -966,6 +1083,7 @@ class SyncService {
                 const res = await this.applyServerImprovements(
                     safeIncomingImprovements,
                     !uploadLocalChanges,
+                    improvementStamps,
                 );
                 deferredSeqs.push(...res.deferredSeqs);
             }
@@ -980,7 +1098,13 @@ class SyncService {
                 const local = noteMap.get(conflict.id);
                 if (!local) continue;
                 const serverNote = uniqueIncoming.get(conflict.id);
-                const serverVersion = conflict.server_version ?? serverNote?.version;
+                // A stale_timestamp conflict carries no version (only the
+                // server's stamp, from a device whose clock runs ahead) and the
+                // server copy is usually pulled already: the base is unchanged,
+                // only the stamp moves, else the note is re-sent with the same
+                // old stamp and refused on every pass.
+                const serverVersion = conflict.server_version ?? serverNote?.version
+                    ?? (conflict.error === 'stale_timestamp' ? local.version ?? 0 : undefined);
                 if (serverVersion == null) continue;
                 // The retry replaces the other device's text. Preserve that
                 // revision first, locally only, without sharing audio paths.
@@ -995,7 +1119,12 @@ class SyncService {
                         const id = await generateUUID();
                         const now = new Date().toISOString();
                         const saved = await saveNoteLocal(this.currentUserId, {
-                            id, title: `↔ ${title || local.title || serverNote.updated_at}`,
+                            id,
+                            title: conflictCopyTitle({
+                                title, localTitle: local.title, savedAt: serverNote.updated_at,
+                                language: i18n.language,
+                                translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
+                            }),
                             content, encrypted_content: await encrypt(content),
                             created_at: now, updated_at: now, is_active: true,
                             is_protected: !!local.is_protected || !!serverNote.is_protected,
@@ -1009,6 +1138,17 @@ class SyncService {
                     Date.now(),
                     conflict.server_updated_at ?? serverNote?.updated_at,
                 );
+                // Audio the other device added meanwhile: the retry keeps it.
+                if (serverNote && !serverNote.deleted && serverNote.audio_available) {
+                    await adoptServerNoteAudio(this.currentUserId, conflict.id, {
+                        size: serverAudioPlainSize(serverNote.audio_size_bytes, serverNote.audio_enc_scheme),
+                        duration: serverNote.audio_duration,
+                    });
+                    // Or put in place of the copy held here: this response is not
+                    // merged into the note, and the audio pass runs before the retry.
+                    const current = await getNoteSyncMetaByIdLocal(this.currentUserId, conflict.id);
+                    if (current) await this.recordServerAudio(this.currentUserId, current, serverNote);
+                }
                 // Bookkeeping only: the stored text may be newer than the copy
                 // this pass sent, and it is what the retry must carry.
                 await updateSyncStateLocal(this.currentUserId, 'notes', conflict.id, {
@@ -1024,8 +1164,20 @@ class SyncService {
                 const local = improvementMap.get(conflict.id);
                 if (!local) continue;
                 const serverImprovement = incomingImprovements.find((item) => item.id === conflict.id);
-                const serverVersion = conflict.server_version ?? serverImprovement?.version;
+                const serverVersion = conflict.server_version ?? serverImprovement?.version
+                    ?? (conflict.error === 'stale_timestamp' ? local.version ?? 0 : undefined);
                 if (serverVersion == null) continue;
+                // As for notes: the retry replaces the other device's version,
+                // so keep it first as a note on this phone only. Not this
+                // device's own earlier text, not an unreadable one.
+                if (serverImprovement && !serverImprovement.deleted && serverImprovement.content_ciphertext &&
+                    serverVersion > (local.version ?? 0) && !local.deleted &&
+                    !isOwnSentText(sentVersions, {
+                        id: serverImprovement.id,
+                        content_updated_at: parseServerTime(serverImprovement.updated_at)?.toISOString() ?? null,
+                    })) {
+                    await this.keepServerImprovement(serverImprovement, local, noteMetaById.get(local.note_id));
+                }
                 const retryTimestamp = rebasedClientTimestamp(
                     Date.now(),
                     conflict.server_updated_at ?? serverImprovement?.updated_at,
@@ -1098,7 +1250,7 @@ class SyncService {
                         dirty: false,
                         synced: 1,
                         version: acceptedVersion,
-                    }, localImprovement.updated_at ?? null);
+                    }, improvementStamps.get(change.id) ?? null);
                     if (!acked) {
                         await updateSyncStateLocal(this.currentUserId, 'note_improvements', change.id, {
                             version: acceptedVersion,
@@ -1133,6 +1285,7 @@ class SyncService {
                     await storage.clearEncryptionMigrationState(this.currentUserId);
                 }
             }
+            passCompleted = true;
 
         } catch (e) {
             if (isNetworkError(e)) {
@@ -1149,9 +1302,14 @@ class SyncService {
             this.endListeners.forEach((l) => { try { l(); } catch { /* a listener must not break sync */ } });
         }
 
+        // The hold ended while this pull ran: the full pass goes right away.
+        const heldUploadsReleased = this.uploadsHeld && !this.encryptionSetupHeld();
         // An edit made during the pass asked for a sync that was ignored as
         // "already in progress"; send it now instead of waiting for the poll.
-        if (changedDuringSync || this.followUpRequested) {
+        if (heldUploadsReleased) {
+            this.followUpRequested = false;
+            void this.syncNow('auto');
+        } else if (changedDuringSync || this.followUpRequested) {
             this.followUpRequested = false;
             this.scheduleAutoSync();
         }
@@ -1160,9 +1318,60 @@ class SyncService {
         // section so slow transfers never block the next text sync. Retries are
         // driven by the per-note state flags, so a failed pass self-heals on the
         // following sync.
-        void this.syncAudioBlobs(uploadLocalChanges).catch((audioError) => {
-            console.warn('[SyncService] Audio blob sync failed', audioError);
-        });
+        // Not when the full pass was just started: it moves the audio both
+        // ways, and a download-only pass still running would make it skip
+        // the recordings the hold kept back.
+        if (!heldUploadsReleased) {
+            // "Sync now": recordings that wait after a failure go at once.
+            if (reason === 'manual') this.resetAudioRetries();
+            void this.syncAudioBlobs(uploadLocalChanges).catch((audioError) => {
+                console.warn('[SyncService] Audio blob sync failed', audioError);
+            });
+        }
+
+        // "Sync now" pulled; its upload part waits for the setup.
+        if (passCompleted && uploadsHeldForSetup && throwOnError) {
+            throw syncError('encryption_setup_in_progress', 'EncryptionSetupInProgressError');
+        }
+    }
+
+    /**
+     * Keeps another device's version of an AI version, which a retry is about
+     * to replace, as a separate note on this phone only: a version cannot be
+     * kept on the phone alone, and a new one would go up with its note.
+     * Nothing to keep when it says the same, or cannot be read.
+     */
+    private async keepServerImprovement(
+        server: ServerImprovement,
+        local: NoteImprovement,
+        parent: NoteSyncMeta | undefined,
+    ): Promise<void> {
+        if (!this.currentUserId) return;
+        let content: string;
+        let title: string;
+        try {
+            content = await decryptFromSync(server.content_ciphertext);
+            title = server.encrypted_title ? await decryptFromSync(server.encrypted_title) : '';
+        } catch (error) {
+            console.warn(`[SyncService] Could not read the server revision of version ${server.id}; no copy kept`, getErrorMessage(error));
+            return;
+        }
+        if (content === (local.content ?? '') && title === (local.title ?? '')) return;
+        const now = new Date().toISOString();
+        const saved = await saveNoteLocal(this.currentUserId, {
+            id: await generateUUID(),
+            title: conflictCopyTitle({
+                title, localTitle: local.title || local.label, savedAt: server.updated_at,
+                language: i18n.language,
+                translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
+            }),
+            content, encrypted_content: await encrypt(content),
+            created_at: now, updated_at: now, is_active: true,
+            is_protected: !!parent?.is_protected,
+            privacy: parent?.privacy, storage_scope: 'local_only',
+            dirty: false, synced: 0, version: 0,
+        }, { throwOnError: true });
+        if (!saved) throw new Error('Could not preserve conflicting version');
     }
 
     // -----------------------------------------------------------------------
@@ -1174,6 +1383,57 @@ class SyncService {
     // -----------------------------------------------------------------------
 
     private audioSyncInProgress = false;
+    /** The server's per-recording limit: its default until /audio/upload-url reports one. */
+    private audioSyncLimitBytes = AUDIO_SYNC_MAX_BYTES;
+    /**
+     * The server named its limit in this run (max_size_bytes, or a 413 that
+     * names it). Until then the default is a guess: a recording refused in an
+     * earlier run is asked about again, so a raised limit takes it even when it
+     * is the only recording to upload.
+     */
+    private audioSyncLimitKnown = false;
+    /**
+     * Recordings (note id → file) refused by a 413 that named no limit, e.g. a
+     * proxy's: it says nothing about other recordings, so the known limit is
+     * kept and only this file waits, until the next launch.
+     */
+    private audioRefusedThisRun = new Map<string, string>();
+    private audioLeftoversSwept = false;
+    /** Pauses after failed transfers (utils/audioRetryPlan). */
+    private audioRetries = new AudioRetryPlan();
+    private audioRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Note id -> its recording already in storage, waiting only for the commit. */
+    private sentAudio = new Map<string, SentAudio>();
+
+    private resetAudioRetries(): void {
+        this.audioRetries.reset();
+        if (this.audioRetryTimer) clearTimeout(this.audioRetryTimer);
+        this.audioRetryTimer = null;
+    }
+
+    /**
+     * What failed is tried again by itself: with every text already sent, the
+     * regular poll starts no sync, and so no audio pass. A whole sync, not just
+     * the audio: its checks (key, encryption setup, account) come first.
+     */
+    private scheduleAudioRetry(): void {
+        if (this.audioRetryTimer) clearTimeout(this.audioRetryTimer);
+        this.audioRetryTimer = null;
+        const now = Date.now();
+        const at = this.audioRetries.nextAt(now);
+        if (at === null) return;
+        const timer = setTimeout(() => {
+            this.audioRetryTimer = null;
+            void this.syncNow('auto').catch(() => undefined);
+        }, at - now + 50);
+        (timer as { unref?: () => void }).unref?.();
+        this.audioRetryTimer = timer;
+    }
+
+    /** The largest recording the server stores, as known now (for the note's "too large to sync"). */
+    public getAudioSyncLimitBytes(): number {
+        return this.audioSyncLimitBytes;
+    }
 
     public async syncAudioNowAndWait(allowUploads = true): Promise<void> {
         const startedAt = Date.now();
@@ -1183,19 +1443,22 @@ class SyncService {
         if (this.audioSyncInProgress) {
             throw syncError('sync_timeout', 'SyncTimeoutError');
         }
-        await this.syncAudioBlobs(allowUploads);
+        await this.syncAudioBlobs(allowUploads, true);
     }
 
     /** Ensure no server audio would be stranded by a key/mode transition. */
     public async ensureAllRemoteAudioAvailable(userId: string): Promise<void> {
+        await this.measureLocalAudioCopies(userId);
         await this.syncAudioNowAndWait(false);
         const notes = await getNoteSyncMetaLocal(userId);
+        // A stale copy counts as missing: the transition re-uploads the local
+        // files, and this one would replace the newer server recording.
         const missing = notes.find((note) => (
             shouldSyncNote(note)
             && !note.deleted
             && !!note.has_audio
             && !!note.audio_remote
-            && !note.audio_file_path
+            && (!note.audio_file_path || localAudioStale(note))
         ));
         if (missing) {
             console.warn(`[SyncService] Audio for note ${missing.id} is not available locally.`);
@@ -1203,7 +1466,12 @@ class SyncService {
         }
     }
 
-    /** Force local audio to be committed again under the new account mode. */
+    /**
+     * Force local audio to be committed again under the new account mode. A
+     * copy another device has since replaced is left alone: uploading it would
+     * bring the replaced recording back on every device. It is downloaded
+     * again instead (ensureAllRemoteAudioAvailable runs first).
+     */
     public async markAllLocalAudioForResync(userId: string): Promise<void> {
         const notes = await getNoteSyncMetaLocal(userId);
         for (const note of notes) {
@@ -1213,182 +1481,533 @@ class SyncService {
                 && !!note.has_audio
                 && !!note.audio_file_path
             ) {
-                await setNoteAudioSyncState(userId, note.id, { audio_synced: 0 });
+                if (localAudioStale(note)) {
+                    console.warn(`[SyncService] Local audio of note ${note.id} was replaced on the server; not uploaded.`);
+                    continue;
+                }
+                await setNoteAudioSyncState(userId, note.id, {
+                    audio_synced: 0,
+                    ...(audioCopyUnmeasured(note) ? { audio_local_size: AUDIO_COPY_UNMEASURED } : {}),
+                }, note.audio_file_path);
             }
         }
         this.notifyListeners();
     }
 
-    private async syncAudioBlobs(allowUploads = true): Promise<void> {
+    /**
+     * Synced copies from before the sizes were kept: measure the local file so
+     * a copy of a recording another device has replaced is recognised before
+     * a transition uploads every local file again. Measured from the stored
+     * file's length and its last bytes (AudioService.storedAudioPlainSize):
+     * no file is read or decrypted whole.
+     */
+    private async measureLocalAudioCopies(userId: string): Promise<void> {
+        if (Platform.OS === 'web') return;
+        const notes = await getNoteSyncMetaLocal(userId);
+        for (const note of notes) {
+            if (
+                !shouldSyncNote(note)
+                || note.deleted
+                || !audioCopyUnmeasured(note)
+                || note.audio_server_size == null
+            ) continue;
+            try {
+                // null: a file in another format, left unmeasured (never stale).
+                const localSize = await AudioService.storedAudioPlainSize(note.audio_file_path!);
+                if (localSize == null) continue;
+                await setNoteAudioSyncState(userId, note.id, { audio_local_size: localSize }, note.audio_file_path);
+            } catch (error) {
+                console.warn(`[SyncService] Could not measure local audio of note ${note.id}:`, getErrorMessage(error));
+            }
+        }
+    }
+
+    /**
+     * What the server now holds for a note's audio, recorded before the merge
+     * may skip the note: a new recording on another device does not move the
+     * note version. Learning a different size is what marks this device's
+     * synced copy stale (localAudioStale), so it is downloaded again rather
+     * than kept and later uploaded back. The local file stays until the new
+     * one is in hand. Updates `existing` in place for the merge that follows.
+     */
+    private async recordServerAudio(userId: string, existing: Note | NoteSyncMeta, serverNote: ServerNote): Promise<void> {
+        if (Platform.OS === 'web') return;
+        if (serverNote.deleted || !serverNote.audio_available) return;
+        if (!shouldSyncNote(existing) || existing.deleted || existing.pending_server_delete) return;
+        const state: {
+            audio_remote?: number;
+            has_audio?: boolean;
+            audio_local_size?: number | null;
+            audio_server_size?: number | null;
+        } = {};
+        const serverSize = serverAudioPlainSize(serverNote.audio_size_bytes, serverNote.audio_enc_scheme);
+        // A server that does not say keeps what is known.
+        if (serverSize != null && serverSize !== (existing.audio_server_size ?? null)) state.audio_server_size = serverSize;
+        if (!existing.audio_remote) state.audio_remote = 1;
+        // Not over an audio removal not yet sent (dirty, the blob known here):
+        // the push would then keep the removed recording on the server.
+        if (!existing.audio_file_path && !existing.has_audio && !(existing.dirty && existing.audio_remote)) {
+            state.has_audio = true;
+        }
+        // A copy from before the sizes were kept: measure it now (a few bytes of
+        // the file, once), so the size comparison sees a replacement. The hashes
+        // cannot tell: 1.0.128 and older wrote the server's hash of the new
+        // recording into the row that still held the old file.
+        if (serverSize != null && audioCopyUnmeasured(existing)) {
+            try {
+                const localSize = await AudioService.storedAudioPlainSize(existing.audio_file_path!);
+                if (localSize != null) state.audio_local_size = localSize;
+            } catch (error) {
+                console.warn(`[SyncService] Could not measure local audio of note ${existing.id}:`, getErrorMessage(error));
+            }
+        }
+        if (Object.keys(state).length === 0) return;
+        const applied = await setNoteAudioSyncState(userId, existing.id, state, existing.audio_file_path ?? '');
+        if (applied) Object.assign(existing, state);
+    }
+
+    /**
+     * Whether a copy of server audio marked for upload again (a key or mode
+     * change) must not go up, because the server holds another recording by now.
+     * Only the first upload since the sizes are kept asks the server (one small
+     * request): 1.0.128 and older may have passed the change that replaced it
+     * without keeping any trace of it.
+     */
+    private async replacedOnServer(userId: string, note: NoteSyncMeta): Promise<boolean> {
+        if (!isServerAudioCopy(note) || !note.audio_remote) return false;
+        const state: { audio_local_size?: number; audio_server_size?: number } = {};
+        if (audioCopyUnmeasured(note)) {
+            const localSize = await AudioService.storedAudioPlainSize(note.audio_file_path!);
+            if (localSize == null) return false; // another format: it cannot be compared
+            state.audio_local_size = localSize;
+        }
+        if (note.audio_server_size == null) {
+            try {
+                const target = await audioApi.getDownloadUrl(note.id, this.currentTransitionToken);
+                const serverSize = serverAudioPlainSize(target.size_bytes, target.enc_scheme);
+                if (serverSize != null) state.audio_server_size = serverSize;
+            } catch (error: any) {
+                if (error?.response?.status !== 404) throw error;
+                return false; // nothing there: this copy is the only one
+            }
+        }
+        if (Object.keys(state).length > 0) {
+            if (!await setNoteAudioSyncState(userId, note.id, state, note.audio_file_path)) return true; // the row moved on
+            Object.assign(note, state);
+        }
+        return localAudioStale(note);
+    }
+
+    /** `everything`: an encryption change needs all audio now, whatever failed before. */
+    private async syncAudioBlobs(allowUploads = true, everything = false): Promise<void> {
         if (Platform.OS === 'web') return;
         if (!this.currentUserId || !this.syncEnabled || !this.isAuthenticated) return;
         if (this.audioSyncInProgress) return;
+        if (!everything && this.audioRetries.paused(Date.now())) {
+            this.scheduleAudioRetry();
+            return;
+        }
         const mode = getCryptoMode();
         if (mode === 'e2ee' && !hasMasterKey()) return; // locked: retry next sync
+        // Whoever asks: no recording goes up unencrypted while the automatic
+        // setup may still turn encryption on (the migration itself uploads
+        // under e2ee and is not affected).
+        if (mode !== 'e2ee' && this.encryptionSetupHeld()) allowUploads = false;
 
         this.audioSyncInProgress = true;
         const userId = this.currentUserId;
-        let appliedDownload = false;
+        let audioStateChanged = false;
+        this.audioRetries.passStarted();
+        // Another recording of the note, here or on the server, is a new try.
+        const versionOf = (note: NoteSyncMeta) => `${note.audio_file_path ?? ''}|${note.audio_server_size ?? ''}`;
         try {
+            if (!this.audioLeftoversSwept) {
+                // Copies a killed transfer left in cache (100 MB for a 100 MB
+                // recording); none of ours is running while this pass holds the flag.
+                this.audioLeftoversSwept = true;
+                await AudioService.sweepAudioTransferLeftovers().catch(() => 0);
+            }
             // Flags only: the audio state needs no decrypted text.
             const e2ee = mode === 'e2ee';
             const notes = await getNoteSyncMetaLocal(userId);
-            for (const note of notes) {
-                if (!audioTransferable(note, e2ee)) continue;
+            const wantsUpload = (note: NoteSyncMeta) => (
+                allowUploads
+                && audioNeedsUpload(note, e2ee, this.audioSyncLimitKnown ? this.audioSyncLimitBytes : Number.MAX_SAFE_INTEGER)
+                && this.audioRefusedThisRun.get(note.id) !== note.audio_file_path
+            );
+            const wantsDownload = (note: NoteSyncMeta) => (
+                audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_remote
+                && (!note.audio_file_path || localAudioStale(note))
+            );
+            for (const listed of notes) {
+                if (!wantsUpload(listed) && !wantsDownload(listed)) continue;
                 if (userId !== this.currentUserId) return; // user switched mid-pass
+                if (!everything && this.audioRetries.waits(listed.id, versionOf(listed), Date.now())) continue;
                 try {
-                    if (allowUploads && audioNeedsUpload(note, e2ee)) {
-                        await this.uploadNoteAudio(userId, note);
-                    } else if (note.has_audio && !note.audio_file_path && note.audio_remote) {
-                        await this.downloadNoteAudio(userId, note);
-                        appliedDownload = true;
+                    // The list is as old as this pass, and a pass with long
+                    // recordings takes minutes: a text sync may have learned
+                    // meanwhile that this audio was replaced or removed.
+                    const note = await getNoteSyncMetaByIdLocal(userId, listed.id);
+                    if (!note) continue;
+                    if (wantsUpload(note) && !await this.replacedOnServer(userId, note)) {
+                        // A refusal changes what the note says: the open note learns it.
+                        if (await this.uploadNoteAudio(userId, note) === 'too_large') audioStateChanged = true;
+                    } else if (wantsDownload(note)) {
+                        if (await this.downloadNoteAudio(userId, note)) audioStateChanged = true;
+                    } else {
+                        continue;
                     }
+                    this.audioRetries.succeeded(listed.id);
                 } catch (error) {
-                    console.warn(`[SyncService] Audio sync failed for note ${note.id}:`, getErrorMessage(error));
+                    console.warn(`[SyncService] Audio sync failed for note ${listed.id}:`, getErrorMessage(error));
+                    if (userId !== this.currentUserId) return; // stopped by the switch: not a failure
+                    const transport = error instanceof AudioTransferError || isTransportFailure(error);
+                    const networkDown = this.audioRetries.failed(listed.id, versionOf(listed), transport, Date.now());
+                    if (networkDown && !everything) {
+                        console.warn('[SyncService] Audio sync paused: the network does not answer');
+                        break;
+                    }
                 }
             }
         } finally {
             this.audioSyncInProgress = false;
-            if (appliedDownload) {
+            if (userId === this.currentUserId) this.scheduleAudioRetry();
+            if (audioStateChanged) {
                 this.notifyListeners();
             }
         }
     }
 
-    private async uploadNoteAudio(userId: string, note: NoteSyncMeta): Promise<void> {
+    /**
+     * Uploads a note's recording, or records that the server will not store it
+     * ('too_large': larger than its per-recording limit, AUDIO_MAX_SIZE_BYTES).
+     * That is known from the stored file's length before anything is encrypted
+     * or sent, else from the upload copy, from upload-url's `max_size_bytes`, or
+     * from a 413; the note keeps its audio on this phone and sync stops sending
+     * it (audio_too_large) until the recording changes or the limit grows.
+     */
+    private async uploadNoteAudio(userId: string, note: NoteSyncMeta): Promise<'uploaded' | 'too_large' | 'skipped'> {
         const scheme: 'none' | 'e2ee' = getCryptoMode() === 'e2ee' ? 'e2ee' : 'none';
-        const plainBase64 = await AudioService.readAudioBase64(note.audio_file_path!);
-        const mimeType = scheme === 'e2ee' ? 'application/octet-stream' : audioSyncMimeType(plainBase64);
-        const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
+        const refuse = async (sizeBytes: number, limitBytes?: number | null): Promise<'too_large'> => {
+            // The limit the refusal names holds for every recording. A 413 that
+            // names none (or one this size is under) holds for this file only, in
+            // this run: lowering the limit to it would refuse every larger
+            // recording, and one proxy 413 would stop audio sync for good.
+            if (limitBytes && limitBytes < sizeBytes) {
+                this.audioSyncLimitBytes = limitBytes;
+                this.audioSyncLimitKnown = true;
+            } else if (!this.audioSyncLimitKnown || sizeBytes <= this.audioSyncLimitBytes) {
+                this.audioRefusedThisRun.set(note.id, note.audio_file_path ?? '');
+            }
+            // Only while the row still holds this file: a new recording is asked about again.
+            await setNoteAudioSyncState(userId, note.id, { audio_too_large: Math.max(1, sizeBytes) }, note.audio_file_path);
+            console.warn(`[SyncService] Audio of note ${note.id} is too large to sync (${sizeBytes} bytes, limit ${this.audioSyncLimitBytes}); it stays on this phone`);
+            return 'too_large';
+        };
+        const tooLargeStatus = (error: any): boolean => error?.response?.status === 413;
+        const learnLimit = (value: unknown) => {
+            const serverLimit = audioSyncLimitFrom(value);
+            if (!serverLimit) return;
+            this.audioSyncLimitBytes = serverLimit;
+            this.audioSyncLimitKnown = true;
+        };
+        const limitInError = (error: any): number | null => {
+            const detail = error?.response?.data?.detail;
+            return audioSyncLimitFrom(typeof detail === 'string' ? detail : detail?.message);
+        };
 
-        // Same bytes already on the server (e.g. re-login re-marked everything):
-        // just record the fact instead of re-uploading.
+        /**
+         * Records the uploaded object on the note. 'gone' (only for one sent
+         * `earlier`): the server cannot use it (the object is not there, the key
+         * changed), so the recording has to go up again.
+         */
+        const commit = async (sent: SentAudio, earlier: boolean): Promise<'uploaded' | 'too_large' | 'gone'> => {
+            let committed: ServerNote | undefined;
+            try {
+                committed = await audioApi.commit(note.id, {
+                    upload_id: sent.uploadId,
+                    enc_scheme: scheme,
+                    enc_epoch: sent.epoch,
+                    mime_type: sent.mimeType,
+                    // The hash is of the plaintext: under E2EE it would let the server
+                    // match a recording against a known file and link copies across
+                    // accounts. It stays on this device for the re-upload check; the
+                    // AES-GCM tag protects the encrypted blob on download.
+                    ...(scheme === 'e2ee' ? {} : { sha256: sent.sha256 }),
+                    duration: note.audio_duration ?? null,
+                    vault_generation: this.currentVaultGeneration,
+                    transition_token: this.currentTransitionToken ?? undefined,
+                });
+            } catch (error: any) {
+                // The server measured the object and deleted it: never send it again as is.
+                if (tooLargeStatus(error)) {
+                    this.sentAudio.delete(note.id);
+                    return refuse(sent.uploadBytes || 1, limitInError(error));
+                }
+                if ([400, 404, 409, 410, 422].includes(error?.response?.status)) {
+                    this.sentAudio.delete(note.id);
+                    if (earlier) return 'gone';
+                }
+                throw error; // no answer, or not now: the object stays, only the commit is repeated
+            }
+            this.sentAudio.delete(note.id);
+            const committedSize = serverAudioPlainSize(committed?.audio_size_bytes, committed?.audio_enc_scheme ?? scheme);
+            await setNoteAudioSyncState(userId, note.id, {
+                audio_synced: 1,
+                audio_remote: 1,
+                audio_sha256: sent.sha256,
+                audio_too_large: 0,
+                audio_local_size: sent.plainSize,
+                audio_server_size: committedSize ?? sent.plainSize,
+            }, note.audio_file_path);
+            console.log(`[SyncService] Uploaded audio for note ${note.id} (${scheme})`);
+            return 'uploaded';
+        };
+        const epoch = () => (scheme === 'e2ee' ? this.currentKeyEpoch : 0);
+        // An earlier attempt sent every byte and lost only the answer: the
+        // recording is not sent again.
+        const earlier = this.sentAudio.get(note.id);
         if (
-            !this.currentTransitionToken
-            && note.audio_remote
-            && note.audio_sha256
-            && note.audio_sha256 === sha256
+            earlier && earlier.path === note.audio_file_path && earlier.scheme === scheme
+            && earlier.epoch === epoch() && earlier.generation === this.currentVaultGeneration
         ) {
-            await setNoteAudioSyncState(userId, note.id, { audio_synced: 1, audio_sha256: sha256 });
-            return;
+            const outcome = await commit(earlier, true);
+            if (outcome !== 'gone') return outcome;
         }
+        this.sentAudio.delete(note.id);
 
-        const target = await audioApi.getUploadUrl(
-            note.id,
-            mimeType,
-            undefined,
-            this.currentVaultGeneration,
-            this.currentTransitionToken,
-        );
-        const audioEncryptionStateChanged = await this.reconcileEncryptionState(
-            target.required_enc_scheme === 'e2ee' ? 'e2ee' : 'off',
-            target.key_epoch,
-            target.vault_generation,
-        );
-        if (audioEncryptionStateChanged) {
-            return;
+        // Before any work: a 100 MB recording took minutes to encrypt and upload
+        // only for the commit to answer 413, at every pass.
+        const atLeast = await AudioService.syncUploadBytes(note.audio_file_path!, scheme);
+        if (atLeast !== null && atLeast > this.audioSyncLimitBytes) {
+            if (this.audioSyncLimitKnown) return refuse(atLeast);
+            // The default limit is only a guess: ask upload-url, which stores
+            // nothing, whether it takes this size before encrypting anything.
+            let probe;
+            try {
+                probe = await audioApi.getUploadUrl(
+                    note.id,
+                    'application/octet-stream',
+                    atLeast,
+                    this.currentVaultGeneration,
+                    this.currentTransitionToken,
+                );
+            } catch (error) {
+                if (tooLargeStatus(error)) return refuse(atLeast, limitInError(error));
+                throw error;
+            }
+            learnLimit(probe.max_size_bytes);
+            if (this.audioSyncLimitKnown && atLeast > this.audioSyncLimitBytes) return refuse(atLeast);
         }
-        if (target.required_enc_scheme !== scheme) {
-            // Account encryption state changed under us; the text sync conflict
-            // path reconciles the mode, we just skip this round.
-            console.warn(`[SyncService] Audio upload skipped for note ${note.id}: server requires enc_scheme=${target.required_enc_scheme}`);
-            return;
-        }
-
-        const uploadBase64 = scheme === 'e2ee' ? await encryptAudioBase64ForSync(plainBase64) : plainBase64;
 
         const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
         if (!cacheDir) throw new Error('No cache directory for audio upload');
-        const tempUri = `${cacheDir}audioup_${note.id}.bin`;
+        // Named per attempt: a cancelled transfer may hold its file a moment longer.
+        const tempUri = `${cacheDir}audioup_${note.id}_${Date.now()}.bin`;
+        let sent: SentAudio;
         try {
-            await FileSystem.writeAsStringAsync(tempUri, uploadBase64, { encoding: 'base64' });
-            const result = await FileSystem.uploadAsync(target.url, tempUri, {
-                httpMethod: 'PUT',
-                headers: target.headers,
-            });
-            if (result.status < 200 || result.status >= 300) {
-                throw new Error(`Audio upload failed with HTTP ${result.status}`);
+            // The bytes to upload, written natively from file to file (VAE1 for E2EE):
+            // a long recording is never held in JS (AudioService.prepareAudioUpload).
+            const prepared = await AudioService.prepareAudioUpload(note.audio_file_path!, tempUri, scheme);
+            const sha256 = prepared.sha256;
+            // The audio's own bytes, counted while it was copied (no file read again).
+            const plainSize = prepared.size;
+            const mimeType = scheme === 'e2ee' ? 'application/octet-stream' : audioSyncMimeType(prepared.head);
+            // Exact: what the server will measure (a file in another format had no
+            // estimate). upload-url checks it, and answers with the limit it has now.
+            const uploadBytes = await AudioService.getFileSize(tempUri);
+
+            // Same bytes already on the server (e.g. re-login re-marked everything):
+            // just record the fact instead of re-uploading.
+            if (
+                !this.currentTransitionToken
+                && note.audio_remote
+                && note.audio_sha256
+                && note.audio_sha256 === sha256
+            ) {
+                // A server size already known is kept: if it differs, another
+                // device replaced the recording and this copy is stale (downloaded
+                // again), not the server's object now.
+                await setNoteAudioSyncState(userId, note.id, {
+                    audio_synced: 1,
+                    audio_sha256: sha256,
+                    audio_too_large: 0,
+                    audio_local_size: plainSize,
+                    ...(note.audio_server_size == null ? { audio_server_size: plainSize } : {}),
+                }, note.audio_file_path);
+                return 'uploaded';
             }
+
+            let target;
+            try {
+                target = await audioApi.getUploadUrl(
+                    note.id,
+                    mimeType,
+                    uploadBytes > 0 ? uploadBytes : undefined,
+                    this.currentVaultGeneration,
+                    this.currentTransitionToken,
+                );
+            } catch (error) {
+                if (tooLargeStatus(error) && uploadBytes > 0) return await refuse(uploadBytes, limitInError(error));
+                throw error;
+            }
+            learnLimit(target.max_size_bytes);
+            if (uploadBytes > this.audioSyncLimitBytes) return await refuse(uploadBytes);
+            const audioEncryptionStateChanged = await this.reconcileEncryptionState(
+                target.required_enc_scheme === 'e2ee' ? 'e2ee' : 'off',
+                target.key_epoch,
+                target.vault_generation,
+            );
+            if (audioEncryptionStateChanged) {
+                return 'skipped';
+            }
+            if (target.required_enc_scheme !== scheme) {
+                // Account encryption state changed under us; the text sync conflict
+                // path reconciles the mode, we just skip this round.
+                console.warn(`[SyncService] Audio upload skipped for note ${note.id}: server requires enc_scheme=${target.required_enc_scheme}`);
+                return 'skipped';
+            }
+
+            if (userId !== this.currentUserId) return 'skipped'; // signed out while it was prepared
+            sent = {
+                path: note.audio_file_path!,
+                scheme,
+                epoch: epoch(),
+                generation: this.currentVaultGeneration,
+                uploadId: target.upload_id!,
+                mimeType,
+                sha256,
+                uploadBytes,
+                plainSize,
+            };
+            // Without its own object name (an old server) nothing says which upload a commit is about.
+            const remember = () => { if (sent.uploadId && userId === this.currentUserId) this.sentAudio.set(note.id, sent); };
+            try {
+                const result = await uploadAudio(target.url, tempUri, target.headers);
+                if (result.status < 200 || result.status >= 300) {
+                    throw new Error(`Audio upload failed with HTTP ${result.status}`);
+                }
+            } catch (error) {
+                if (error instanceof AudioTransferError && error.sentAll) remember();
+                throw error;
+            }
+            remember();
         } finally {
             await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
         }
 
-        await audioApi.commit(note.id, {
-            upload_id: target.upload_id,
-            enc_scheme: scheme,
-            enc_epoch: scheme === 'e2ee' ? this.currentKeyEpoch : 0,
-            mime_type: mimeType,
-            sha256,
-            duration: note.audio_duration ?? null,
-            vault_generation: this.currentVaultGeneration,
-            transition_token: this.currentTransitionToken ?? undefined,
-        });
-
-        await setNoteAudioSyncState(userId, note.id, {
-            audio_synced: 1,
-            audio_remote: 1,
-            audio_sha256: sha256,
-        });
-        console.log(`[SyncService] Uploaded audio for note ${note.id} (${scheme})`);
+        return await commit(sent, false) === 'too_large' ? 'too_large' : 'uploaded';
     }
 
-    private async downloadNoteAudio(userId: string, note: NoteSyncMeta): Promise<void> {
+    /** True when the note's audio changed here (false: this phone cannot take the file in). */
+    private async downloadNoteAudio(userId: string, note: NoteSyncMeta): Promise<boolean> {
+        // Without the native module only a small file fits in memory: a larger one
+        // was downloaded whole and refused, at every pass.
+        const tooLarge = async (sizeBytes: number | null | undefined): Promise<boolean> => {
+            if (!sizeBytes || await AudioService.canStoreAudio(sizeBytes)) return false;
+            console.warn(`[SyncService] Audio of note ${note.id} is too large for this phone (${sizeBytes} bytes); not downloaded`);
+            return true;
+        };
+        if (await tooLarge(note.audio_server_size)) return false;
         let target;
         try {
             target = await audioApi.getDownloadUrl(note.id, this.currentTransitionToken);
         } catch (error: any) {
             if (error?.response?.status === 404) {
                 // Blob vanished server-side; stop trying until sync says otherwise.
-                await setNoteAudioSyncState(userId, note.id, { audio_remote: 0 });
-                return;
+                // A local copy is then the only one: no longer stale.
+                await setNoteAudioSyncState(userId, note.id, {
+                    audio_remote: 0,
+                    ...(note.audio_file_path ? { audio_server_size: null } : {}),
+                });
+                return true;
             }
             throw error;
         }
+        if (await tooLarge(target.size_bytes)) return false;
 
         if (target.enc_scheme === 'e2ee' && !hasMasterKey()) {
-            return; // locked: retry once unlocked
+            return false; // locked: retry once unlocked
         }
+
+        if (userId !== this.currentUserId) return false; // signed out meanwhile
 
         const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
         if (!cacheDir) throw new Error('No cache directory for audio download');
-        const tempUri = `${cacheDir}audiodl_${note.id}.bin`;
-        let payloadBase64: string;
+        const tempUri = `${cacheDir}audiodl_${note.id}_${Date.now()}.bin`;
+        let filePath: string;
+        let sha256: string;
+        let plainSize: number;
         try {
-            const result = await FileSystem.downloadAsync(target.url, tempUri);
+            const result = await downloadAudio(target.url, tempUri);
             if (result.status < 200 || result.status >= 300) {
                 throw new Error(`Audio download failed with HTTP ${result.status}`);
             }
-            payloadBase64 = await FileSystem.readAsStringAsync(tempUri, { encoding: 'base64' });
+            // Decrypted and stored natively from file to file (AudioService.storeDownloadedAudio).
+            // E2EE audio must be VAE1: its AES-GCM tag is the integrity check (the
+            // server keeps no checksum for it); older plain uploads are verified
+            // against the server's checksum below.
+            let stored: { filePath: string; sha256: string; size: number };
+            try {
+                stored = await AudioService.storeDownloadedAudio(tempUri, target.enc_scheme === 'e2ee' ? 'e2ee' : 'none');
+            } catch (error: any) {
+                if (error?.code !== 'NOT_E2EE' && getErrorMessage(error) !== AUDIO_NOT_E2EE_ERROR) throw error;
+                // Not this person's recording (no VAE1 frame): downloading it again
+                // every sync would only waste data. As after a 404, it is retried
+                // when the server reports the note's audio again.
+                console.warn(`[SyncService] Audio for note ${note.id} is not end-to-end encrypted; not stored.`);
+                await setNoteAudioSyncState(userId, note.id, {
+                    audio_remote: 0,
+                    ...(note.audio_file_path ? { audio_server_size: null } : {}),
+                });
+                return true;
+            }
+            filePath = stored.filePath;
+            // The hash of the file stored here, never the server's: kept locally
+            // only, so a later pass does not upload the same bytes again.
+            sha256 = stored.sha256;
+            // Counted natively while the file was stored: no read of it again.
+            plainSize = stored.size;
+            if (target.sha256 && stored.sha256 !== target.sha256) {
+                await AudioService.deleteAudioFile(filePath).catch(() => undefined);
+                throw new Error(`Audio checksum mismatch for note ${note.id}`);
+            }
         } finally {
             await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
         }
 
-        const plainBase64 = target.enc_scheme === 'e2ee'
-            ? await decryptAudioBase64FromSync(payloadBase64)
-            : payloadBase64;
-
-        if (target.sha256) {
-            const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
-            if (sha256 !== target.sha256) {
-                throw new Error(`Audio checksum mismatch for note ${note.id}`);
-            }
-        }
-
-        const filePath = await AudioService.writeAudioBase64(plainBase64);
-        await setNoteAudioSyncState(userId, note.id, {
+        // Replaces a stale copy only while the row still holds it: a recording
+        // made during the download is kept, and the downloaded file dropped.
+        const previousPath = note.audio_file_path || '';
+        const applied = await setNoteAudioSyncState(userId, note.id, {
             audio_file_path: filePath,
             audio_synced: 1,
             audio_remote: 1,
-            audio_sha256: target.sha256 ?? null,
+            audio_sha256: sha256,
+            audio_too_large: 0,
             has_audio: true,
             audio_duration: target.duration ?? note.audio_duration ?? null,
-        });
-        console.log(`[SyncService] Downloaded audio for note ${note.id}`);
+            audio_local_size: plainSize,
+            audio_server_size: plainSize,
+        }, previousPath);
+        let unused = applied ? previousPath : filePath;
+        // The replaced copy may be one of this device's own recordings of the
+        // note (its file is the note's audio here): the recording keeps it.
+        if (applied && unused && await isAudioFileReferenced(userId, unused).catch(() => true)) unused = '';
+        if (unused) {
+            await AudioService.deleteAudioFile(unused).catch((error) => {
+                console.warn(`[SyncService] Failed to remove replaced audio for note ${note.id}:`, getErrorMessage(error));
+            });
+        }
+        if (!applied) return true;
+        console.log(`[SyncService] Downloaded audio for note ${note.id}${previousPath ? ' (replaced a stale copy)' : ''}`);
+        return true;
     }
 
     private async applyServerImprovements(
         improvements: ServerImprovement[],
         preserveAllDirty = false,
+        stamps: Map<string, string | null> = new Map(),
     ): Promise<{ deferredSeqs: number[] }> {
         const deferredSeqs: number[] = [];
         if (!this.currentUserId) return { deferredSeqs };
@@ -1405,13 +2024,30 @@ class SyncService {
             ? await getAllImprovementsLocal(this.currentUserId)
             : [];
         const localImprovementsById = new Map(localImprovements.map((item) => [item.id, item]));
+        // A version edited here after this pass read it (typing while the
+        // server was answering) keeps its text: the server copy, often just the
+        // echo of the older text this pass sent, is written only over the row
+        // the pass started from. The edit stays queued, and the server copy is
+        // pulled again after it went up. The same rule as for notes below.
+        const store = async (incoming: ServerImprovement, row: any): Promise<void> => {
+            const existing = localImprovementsById.get(incoming.id);
+            const expected = stamps.has(incoming.id)
+                ? { expectedUpdatedAt: stamps.get(incoming.id) ?? null }
+                : existing ? { expectedUpdatedAt: existing.updated_at ?? null } : {};
+            if (await saveImprovementLocal(this.currentUserId!, row, expected)) {
+                stamps.set(incoming.id, row.updated_at ?? null);
+                return;
+            }
+            console.log(`[SyncService] Version ${incoming.id} was edited during sync or could not be stored; applying the server copy later.`);
+            if (incoming.server_seq != null) deferredSeqs.push(incoming.server_seq);
+        };
         let processed = 0;
         let skippedExpectedDecryptFailures = 0;
         const YIELD_EVERY = 20;
         for (const improvement of improvements) {
             const existingLocalImprovement = localImprovementsById.get(improvement.id);
             if (preserveAllDirty && existingLocalImprovement?.dirty) {
-                await saveImprovementLocal(this.currentUserId, {
+                await store(improvement, {
                     ...existingLocalImprovement,
                     version: Math.max(
                         existingLocalImprovement.version ?? 0,
@@ -1458,7 +2094,7 @@ class SyncService {
 
                 if (isTagError) {
                     console.warn(`[SyncService] Key mismatch or corruption for improvement ${improvement.id}. Saving as [Encrypted].`);
-                    await saveImprovementLocal(this.currentUserId, {
+                    await store(improvement, {
                         id: improvement.id,
                         note_id: improvement.note_id,
                         encrypted_content: improvement.content_ciphertext || '',
@@ -1469,7 +2105,7 @@ class SyncService {
                         updated_at: improvement.updated_at,
                         synced: 1,
                         dirty: false,
-                    } as any);
+                    });
                     processed += 1;
                     continue;
                 }
@@ -1478,7 +2114,7 @@ class SyncService {
                 continue;
             }
 
-            await saveImprovementLocal(this.currentUserId, {
+            await store(improvement, {
                 id: improvement.id,
                 note_id: improvement.note_id,
                 encrypted_content: await encrypt(content),
@@ -1493,7 +2129,7 @@ class SyncService {
                 synced: 1,
                 dirty: false,
                 is_active: improvement.is_active ?? false,
-            } as any);
+            });
             processed += 1;
             if (processed % YIELD_EVERY === 0) {
                 await breathe();
@@ -1563,15 +2199,25 @@ class SyncService {
         // The check and the write in one statement (compare-and-set), so an
         // edit cannot land between them.
         const casOptions = (id: string, existing: Note | undefined) => (
-            existing ? { expectedUpdatedAt: expectedStamp(id, existing) } : {}
+            // The audio pass runs beside this one and does not move the stamp: a
+            // file it stored meanwhile must not be put back to the one it replaced.
+            existing ? { expectedUpdatedAt: expectedStamp(id, existing), expectedAudioPath: existing.audio_file_path ?? '' } : {}
         );
         const deferEdited = (serverNote: ServerNote) => {
             console.log(`[SyncService] Note ${serverNote.id} was edited during sync; applying the server copy later.`);
             if (serverNote.server_seq != null) deferredSeqs.push(serverNote.server_seq);
         };
 
+        // audio_sha256 is the hash of the file on this phone, never the server's
+        // (with or without E2EE: an old upload's hash says nothing about the
+        // local file, and the server may hold another recording now); upload and
+        // download compute it. It used to be taken from the server without E2EE.
+
         for (const serverNote of serverNotes) {
             const existing = localMap.get(serverNote.id);
+            // Before recordServerAudio learns of the server blob.
+            const knewServerAudio = !!existing?.audio_remote;
+            if (existing) await this.recordServerAudio(userId, existing, serverNote);
 
             if (existing?.dirty && preserveAllDirty) {
                 // Pull-only migration preflights preserve the local semantic
@@ -1580,16 +2226,19 @@ class SyncService {
                 // before the account encryption mode changes.
                 const serverHasAudio = !serverNote.deleted && !!serverNote.audio_available;
                 const keepLocalAudio = !!existing.audio_file_path;
+                // The person removed the audio here and the removal is not
+                // sent yet: the server blob it knew about is not brought back.
+                const removedHere = !existing.has_audio && !keepLocalAudio && knewServerAudio;
                 const rebased = await saveNoteLocal(this.currentUserId, {
                     ...existing,
                     version: Math.max(existing.version ?? 0, serverNote.version ?? 0),
                     server_updated_at: serverNote.updated_at,
                     audio_remote: serverHasAudio ? 1 : 0,
-                    audio_sha256: serverHasAudio
-                        ? serverNote.audio_sha256 ?? existing.audio_sha256 ?? null
-                        : existing.audio_sha256 ?? null,
+                    // The hash of the file this device holds, never the
+                    // server's: the server may hold another recording now.
+                    audio_sha256: keepLocalAudio ? existing.audio_sha256 ?? null : null,
                     audio_duration: serverNote.audio_duration ?? existing.audio_duration,
-                    has_audio: keepLocalAudio || serverHasAudio || !!existing.has_audio,
+                    has_audio: keepLocalAudio || (serverHasAudio && !removedHere) || !!existing.has_audio,
                     audio_synced: !serverHasAudio && keepLocalAudio
                         ? 0
                         : existing.audio_synced,
@@ -1745,16 +2394,13 @@ class SyncService {
             // Audio reconciliation. Server has_audio=false is only authoritative
             // when this device knows the blob was on the server before
             // (audio_remote=1) — otherwise it is a legacy note whose local-only
-            // recording predates audio sync and must not be destroyed.
-            const serverRemovedAudio =
-                serverNote.has_audio === false && !!existing?.audio_remote && !!existing?.audio_file_path;
-            if (serverRemovedAudio && existing?.audio_file_path) {
-                try {
-                    await AudioService.deleteAudioFile(existing.audio_file_path);
-                } catch (audioError) {
-                    console.warn(`[SyncService] Failed to remove local audio for note ${serverNote.id}`, audioError);
-                }
-            }
+            // recording predates audio sync and must not be destroyed. Nor is one
+            // that never reached the server (made here offline, or refused for its
+            // size): the removal was of the older recording it replaced here, and
+            // this file is the only copy. It goes up instead.
+            const onlyCopyHere = !!existing && !isServerAudioCopy(existing);
+            const serverRemovedAudio = serverNote.has_audio === false
+                && !!existing?.audio_remote && !!existing?.audio_file_path && !onlyCopyHere;
             const keepLocalAudio = !!existing?.audio_file_path && !serverRemovedAudio;
             const mergedHasAudio = keepLocalAudio || !!serverNote.has_audio;
             const mergedAudioPath = keepLocalAudio ? existing?.audio_file_path : '';
@@ -1789,7 +2435,9 @@ class SyncService {
                 has_audio: mergedHasAudio,
                 audio_remote: serverNote.audio_available ? 1 : 0,
                 audio_synced: serverRemovedAudio ? 0 : existing?.audio_synced ?? 0,
-                audio_sha256: serverRemovedAudio ? null : serverNote.audio_sha256 ?? existing?.audio_sha256 ?? null,
+                // The hash of the file this device holds, never the server's:
+                // a download records the server's once the file is here.
+                audio_sha256: keepLocalAudio ? existing?.audio_sha256 ?? null : null,
                 is_pinned: serverNote.is_pinned ?? existing?.is_pinned ?? false,
                 is_protected: serverNote.is_protected ?? existing?.is_protected ?? false,
                 synced: 1,
@@ -1816,6 +2464,15 @@ class SyncService {
                     continue;
                 }
                 stamps.set(serverNote.id, merged.updated_at ?? null);
+                // Only once the note no longer names the file (a note edited
+                // meanwhile keeps both), and not the file of a recording made
+                // here: its row still plays it.
+                const removedPath = serverRemovedAudio ? existing?.audio_file_path : undefined;
+                if (removedPath && !await isAudioFileReferenced(userId, removedPath).catch(() => true)) {
+                    await AudioService.deleteAudioFile(removedPath).catch((audioError) => {
+                        console.warn(`[SyncService] Failed to remove local audio for note ${serverNote.id}`, audioError);
+                    });
+                }
             } catch {
                 // Not stored locally: pull it again next time instead of letting
                 // the cursor move past it (the device would never get it otherwise).

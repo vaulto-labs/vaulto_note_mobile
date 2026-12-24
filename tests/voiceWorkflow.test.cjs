@@ -64,7 +64,7 @@ function queueStore() {
     setItem: async (key, value) => { if (failWrite) throw Error('storage full'); values.set(key, value); },
     removeItem: async (key) => { values.delete(key); }, getAllKeys: async () => [...values.keys()],
   };
-  return { values, fail: () => { failWrite = true; }, restart: () => load('src/services/pendingTranscriptions.ts', { '@react-native-async-storage/async-storage': storage, '../utils/pendingRetryPlan': load('src/utils/pendingRetryPlan.ts', { './unreadableNote': load('src/utils/unreadableNote.ts') }), '../utils/localOwner': load('src/utils/localOwner.ts') }) };
+  return { values, fail: () => { failWrite = true; }, restart: () => load('src/services/pendingTranscriptions.ts', { '@react-native-async-storage/async-storage': storage, '../utils/pendingRetryPlan': load('src/utils/pendingRetryPlan.ts', { './unreadableNote': load('src/utils/unreadableNote.ts') }), '../utils/pendingQueueLink': load('src/utils/pendingQueueLink.ts'), '../utils/localOwner': load('src/utils/localOwner.ts') }) };
 }
 const plain = (value) => JSON.parse(JSON.stringify(value));
 test('pending recordings survive cold module restart and keep their original target version', async () => {
@@ -107,14 +107,15 @@ test('failed persistence rejects instead of promising a durable retry', async ()
 });
 function transcription(options = {}) {
   const state = { downloaded: false, offline: false, privateMode: false, localEnabled: true, converted: false, limited: false, networkFailure: false, status: 200, provider: 'vaulto_ai', ...options };
-  const calls = { cloud: 0, local: 0, limit: 0, keys: [], timings: [], uploads: [], keepAlive: [], progress: [], events: [] };
+  const calls = { cloud: 0, local: 0, limit: 0, keys: [], timings: [], uploads: [], keepAlive: [], progress: [], events: [], pauses: [] };
   class CloudAIDisabled extends Error {}
   class CloudAIProviderUnavailable extends Error {}
   const imports = {
     axios: { isAxiosError: () => false },
-    'expo-file-system/legacy': { getInfoAsync: async (uri) => ({ exists: true, size: uri.endsWith('.wav') ? 44 + 32 * 5000 : 100 }), deleteAsync: async () => {} },
+    'expo-file-system/legacy': { getInfoAsync: async (uri) => ({ exists: true, size: state.sizeBytes ?? (uri.endsWith('.wav') ? 44 + 32 * 5000 : 100) }), deleteAsync: async () => {} },
     'expo-file-system': { File: class File { constructor(uri) { this.name = uri.split('/').pop(); } async bytes() { calls.events.push('read'); return new Uint8Array(4); } } },
-    'react-native': { Platform: { OS: 'android' } },
+    // No AppState unless a test sets one: the quick second try needs the app in the foreground.
+    'react-native': { Platform: { OS: 'android' }, get AppState() { return state.appState ? { currentState: state.appState } : undefined; } },
     '../utils/env': { API_URL: 'https://qa.invalid' },
     '../utils/storage': { storage: { getToken: async () => 'synthetic-token' }, getAIProvider: async () => state.provider, getOnDeviceTranscription: async () => state.privateMode, getLocalModelsEnabled: async () => state.localEnabled, getTranscriptionLanguage: async () => 'auto', getSpeechVocabulary: async () => state.vocabulary ?? '', getOpenAIApiKey: async () => 'synthetic-key', getOpenAIBaseUrl: async () => 'https://qa.invalid' },
     '../utils/featureFlags': { LOCAL_WHISPER_ENABLED: true },
@@ -132,9 +133,15 @@ function transcription(options = {}) {
     // The upload asks for a token renewed ahead of expiry; the account check is the real, dependency-free code.
     '../api/tokenRefresh': { freshAccessToken: async () => 'synthetic-token', REQUEST_REFRESH_MARGIN_MS: 60000 },
     '../utils/sessionErrors': sessionErrors,
+    '../utils/cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'),
     '../utils/guestSession': guestSession,
     '../utils/connectivity': { isDeviceOffline: async () => state.offline },
     '../utils/limitEvents': { onLimitReached: { emit: () => { calls.limit++; } } },
+    '../utils/audioRejected': load('src/utils/audioRejected.ts'),
+    '../utils/transportFailure': {
+      ...load('src/utils/transportFailure.ts', { './errorMessage': load('src/utils/errorMessage.ts', { './cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'), './audioRejected': load('src/utils/audioRejected.ts') }) }),
+      pauseBeforeCloudRetry: async (ms) => { calls.pauses.push(ms); state.duringPause?.(state); },
+    },
     '../utils/aiLimitState': { clearAiLimit: () => {}, isLlmLimitReason: () => false, markAiLimitReached: () => {} },
     './cloudAIConsent': {
       CloudAIDisabled,
@@ -154,6 +161,8 @@ function transcription(options = {}) {
     './heardLanguages': { noteHeardSpeech: async () => {}, getHeardLanguages: async () => [], phoneLocaleTags: () => ['ru-RU'] },
     '../utils/speechLanguage': { knownLanguages: () => ['ru'], misheardLanguage: (text) => (state.misheard && text === 'Kupiłem kurczaka' ? 'pl' : ''), retryLanguage: () => 'ru' },
     './localSpeechSpeed': { recordLocalTranscription: async (elapsedMs, audioMs) => { calls.timings.push({ elapsedMs, audioMs }); } },
+    '../utils/transcriptionKeepAlive': load('src/utils/transcriptionKeepAlive.ts'),
+    '../utils/filesInUse': { holdFile: () => () => {} },
     './transcriptionForeground': {
       shouldKeepAliveForUpload: (size) => size >= (state.keepAliveBytes ?? 1_000_000),
       withTranscriptionKeepAlive: async (task) => {
@@ -187,11 +196,11 @@ function transcription(options = {}) {
       if (state.readsBody) { await calls.filePart.bytes(); calls.events.push('native request started'); await new Promise((resolve) => setTimeout(resolve, 5)); }
       calls.cloud++; calls.keys.push(init.headers['Idempotency-Key']);
       if (state.networkFailure === 'timeout') { const error = new Error('Aborted'); error.name = 'AbortError'; throw error; }
-      if (state.networkFailure) throw new TypeError('Network request failed');
+      if (state.networkFailure) { if (state.networkFailures !== undefined && state.networkFailures-- <= 0) state.networkFailure = false; else throw new TypeError('Network request failed'); }
       const status = state.limited ? 403 : (state.statuses?.length ? state.statuses.shift() : state.status);
       calls.languages = [...(calls.languages || []), calls.formLanguage];
       const misheardFirst = state.misheard && calls.cloud === 1;
-      return { status, ok: status === 200, headers: { get: () => 'application/json' }, json: async () => ({ text: misheardFirst ? 'Kupiłem kurczaka' : (state.cloudText ?? 'Cloud transcript'), detail: state.detail ?? 'Rejected request', ...(status === 409 && state.code ? { code: state.code } : {}), ...(state.serverSegments || {}) }) };
+      return { status, ok: status === 200, headers: { get: (name) => (name === 'retry-after' ? (state.retryAfter ?? null) : 'application/json') }, json: async () => ({ text: misheardFirst ? 'Kupiłem kurczaka' : (state.cloudText ?? 'Cloud transcript'), detail: state.detail ?? 'Rejected request', ...(status === 409 && state.code ? { code: state.code } : {}), ...(state.serverSegments || {}) }) };
     },
   });
   return { service, calls, state };
@@ -340,12 +349,83 @@ test('transcription uploads preserve the materialized audio filename for every c
   assert.deepEqual(calls.uploads, ['legacy-retry.wav', 'native-recording.m4a', 'imported.mp3']);
 });
 test('an upstream rejection keeps the recording recoverable and has an actionable error', async () => {
-  const { service, calls } = transcription({ status: 502, detail: 'External provider error', downloaded: true });
+  // A 500 keeps its behaviour; a gateway down for a moment (502/503/504) is a
+  // lost connection, so a ready model on the phone takes over.
+  const { service, calls } = transcription({ status: 500, detail: 'External provider error', downloaded: true });
   const result = await service.transcribeAudio('file:///cache/recording.wav');
   assert.equal(result.success, false);
   assert.equal(result.error, 'transcription_provider_error');
   assert.equal(calls.cloud, 1);
   assert.equal(calls.local, 0);
+  const gateway = transcription({ status: 502, detail: 'External provider error', downloaded: true });
+  const fallback = await gateway.service.transcribeAudio('file:///cache/recording.wav');
+  assert.equal(fallback.success, true);
+  assert.equal(gateway.calls.local, 1);
+});
+test('a gateway restarting (502/503/504, a dropped connection) gets one quick second try before the phone\'s model', async () => {
+  // Back after the pause: the cloud's text, same key, the phone's model never started.
+  for (const status of [502, 503, 504]) {
+    const { service, calls } = transcription({ statuses: [status, 200], downloaded: true, appState: 'active' });
+    const result = await service.transcribeAudio('file:///cache/a.m4a', 'ru', { idempotencyKey: 'rec-1' });
+    assert.equal(result.success, true, String(status));
+    assert.equal(result.text, 'Cloud transcript');
+    assert.equal(calls.cloud, 2);
+    assert.deepEqual(calls.keys, ['rec-1', 'rec-1'], 'the gateway dedups by key: no double charge');
+    assert.deepEqual(calls.pauses, [2500]);
+    assert.equal(calls.local, 0);
+  }
+  // Still down: only one more try, then the phone's model as before.
+  const down = transcription({ status: 502, downloaded: true, appState: 'active', retryAfter: '30' });
+  const fallback = await down.service.transcribeAudio('file:///cache/a.m4a', 'ru', { idempotencyKey: 'rec-1' });
+  assert.equal(fallback.success, true);
+  assert.equal(down.calls.cloud, 2);
+  assert.deepEqual(down.calls.pauses, [5000], 'Retry-After, at most 5 s');
+  assert.equal(down.calls.local, 1);
+  // Without a model: the second try's answer goes to the caller (the queue), not a third.
+  const noModel = transcription({ status: 503, appState: 'active' });
+  assert.equal((await noModel.service.transcribeAudio('file:///cache/a.m4a', 'ru')).httpStatus, 503);
+  assert.equal(noModel.calls.cloud, 2);
+  // A dropped connection that comes back.
+  const dropped = transcription({ networkFailure: true, networkFailures: 1, downloaded: true, appState: 'active' });
+  const back = await dropped.service.transcribeAudio('file:///cache/a.m4a', 'ru', { idempotencyKey: 'rec-1' });
+  assert.equal(back.text, 'Cloud transcript');
+  assert.equal(dropped.calls.cloud, 2);
+  assert.equal(dropped.calls.local, 0);
+  // The second try finds the first still running on the gateway (409 in progress):
+  // the first failure stays the answer, so the model (or the queue) takes over.
+  for (const downloaded of [true, false]) {
+    const busy = transcription({ statuses: [502, 409], code: 'idempotency_request_in_progress', downloaded, appState: 'active' });
+    const answer = await busy.service.transcribeAudio('file:///cache/a.m4a', 'ru', { idempotencyKey: 'rec-1' });
+    assert.equal(busy.calls.cloud, 2);
+    if (downloaded) assert.equal(busy.calls.local, 1);
+    else assert.equal(answer.httpStatus, 502, 'kept as a transport failure for the queue');
+  }
+  // The provider check unreachable (nothing sent): tried again too.
+  const provider = transcription({ providerUnavailable: true, downloaded: true, appState: 'active', duringPause: (s) => { s.providerUnavailable = false; } });
+  assert.equal((await provider.service.transcribeAudio('file:///cache/a.m4a', 'ru')).text, 'Cloud transcript');
+  assert.equal(provider.calls.local, 0);
+});
+test('no second cloud try for a 500, refused audio, limits, 413, a timeout, the queue, the background or offline', async () => {
+  const cases = [
+    { status: 500, detail: 'External provider error' },
+    { status: 422, code: 'invalid_audio' },
+    { limited: true },
+    { status: 413 },
+    { networkFailure: 'timeout' },
+    { status: 502, appState: 'background' },
+    { status: 502, appState: undefined },
+    { status: 502, duringPause: (s) => { s.offline = true; } },
+  ];
+  for (const patch of cases) {
+    const { service, calls } = transcription({ downloaded: true, appState: 'active', ...patch });
+    await service.transcribeAudio('file:///cache/a.m4a', 'ru', { idempotencyKey: 'rec-1' });
+    assert.equal(calls.cloud, 1, JSON.stringify(patch));
+  }
+  // The background queue tries again on its own schedule.
+  const queued = transcription({ status: 502, appState: 'active' });
+  await queued.service.transcribeAudio('file:///cache/a.m4a', 'ru', { cloudOnly: true, idempotencyKey: 'rec-1' });
+  assert.equal(queued.calls.cloud, 1);
+  assert.deepEqual(queued.calls.pauses, []);
 });
 test('protected audio never falls back to the cloud, including when no model is available', async () => {
   for (const downloaded of [false, true]) {

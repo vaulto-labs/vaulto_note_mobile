@@ -51,6 +51,7 @@
     "unlock": "Entsperren"
   },
   "notes": {
+    "conflictCopyTitle": "Version von einem anderen Gerät, {{date}}",
     "statusDetailsTitle": "Aktueller Status",
     "statusDetailsHint": "Details zum aktuellen Status",
     "moreStatuses": "{{statusCount}} weitere",
@@ -126,6 +127,7 @@
       "e2eeTitle": "Ende-zu-Ende-Verschlüsselung",
       "e2eeOffDesc": "Niemand außer dir kann deine Notizen lesen",
       "e2eeTurningOn": "Wird eingeschaltet…",
+      "e2eeWaiting": "Die Synchronisierung wartet auf die Verschlüsselung. Neuer Versuch folgt…",
       "turnOn": "Einschalten",
       "keyDesc": "Öffnet deine Notizen auf einem neuen Gerät",
       "turnOffE2ee": "Ende-zu-Ende-Verschlüsselung ausschalten",
@@ -847,9 +849,11 @@
     "playRecording": "Aufnahme abspielen",
     "listenWithText": "Mit Text anhören",
     "listenTip": "Tippe auf einen Satz, um ihn zu hören",
+    "audioTooLargeToSync": "Diese Aufnahme ist zu groß zum Synchronisieren ({{size}} MB, Limit {{limit}} MB). Sie bleibt auf diesem Telefon; der Text der Notiz wird weiter synchronisiert.",
     "saveFailed": {
       "title": "Nicht gespeichert",
       "message": "Deine letzten Änderungen konnten nicht gespeichert werden. Sie sind noch hier: versuche es erneut oder bleib und kopiere den Text.",
+      "kept": "Dein Text ist noch hier.",
       "retry": "Erneut versuchen",
       "leave": "Ohne Speichern verlassen"
     },
@@ -874,13 +878,29 @@
       "image": "Als Bild senden…",
       "audio": "Aufnahme senden…",
       "audioMissing": "Die Aufnahme ist noch nicht auf diesem Gerät. Öffne sie einmal, um sie herunterzuladen, und versuche es erneut.",
-      "audioFailed": "Die Aufnahme konnte nicht vorbereitet werden."
+      "audioFailed": "Die Aufnahme konnte nicht vorbereitet werden.",
+      "audioPreparing": "Aufnahme wird vorbereitet…",
+      "audioNoSpace": "Nicht genug freier Speicher auf diesem Gerät, um die Aufnahme vorzubereiten. Gib Speicher frei und versuche es erneut.",
+      "audioLocked": "Der Schlüssel für diese Aufnahme ist gerade nicht verfügbar. Falls die Verschlüsselung gesperrt ist, entsperre sie in den Einstellungen und versuche es erneut.",
+      "audioUnreadable": "Die Aufnahme konnte nicht gelesen werden: Die Datei ist beschädigt oder mit einem anderen Schlüssel verschlüsselt.",
+      "audioTooLarge": "Diese Aufnahme ist zu groß, um sie von diesem Gerät zu senden.",
+      "audioSkippedCount": "Nicht gesendete Aufnahmen: {{count}}. Sie konnten nicht gelesen werden oder sind zu groß, um sie von diesem Gerät zu senden."
     },
     "firstActions": {
       "findTasks": "Aufgaben finden",
       "improve": "Text verbessern",
       "hide": "Diese Vorschläge ausblenden"
-    }
+    },
+    "reloadEditor": "Editor neu laden"
+  },
+  "firstAiCard": {
+    "title": "Vaulto hat bemerkt",
+    "remind": "Erinnern: {{when}}",
+    "reminded": "Erinnerung gesetzt",
+    "continueTomorrow": "Morgen ans Weitermachen erinnern?",
+    "madeBy": "Von Cloud-KI aus dieser Notiz erstellt",
+    "hide": "Ausblenden",
+    "addHint": "Fügt diese Aufgabe der Notiz hinzu"
   },
   "voice": {
     "modelNotDownloaded": "Sprachmodell nicht geladen · siehe Einstellungen",
@@ -997,7 +1017,9 @@
       "thenModel": "dann Handy-Modell",
       "textOnPhone": "Text auf dem Handy",
       "savedNoText": "ohne Text gespeichert"
-    }
+    },
+    "tooLongForCloudTitle": "Zu lang für die Cloud-Transkription",
+    "tooLongForCloudDesc": "Die Aufnahme ist gespeichert. Die Cloud-Transkription nimmt bis zu 30 Minuten oder 25 MB auf einmal an. Lade das Sprachmodell herunter, um diese Aufnahme auf deinem Telefon zu transkribieren."
   },
   "aux": {
     "emailVerified": "E-Mail bestätigt!",
@@ -1333,6 +1355,10 @@
     "guestSessionUnavailable": "Noch keine Verbindung zu Vaulto. Die Aufnahme ist gespeichert; versuche es gleich noch einmal.",
     "sessionExpired": "Deine Sitzung ist abgelaufen. Melde dich erneut an, um weiterzumachen.",
     "tooLong": "Das ist zu lang für eine Anfrage. Versuche einen kürzeren Teil.",
+    "audioTooLarge": "Diese Audiodatei ist zu groß, um sie in Vaulto auf diesem Telefon zu speichern. Versuche eine kürzere Datei oder teile sie in mehrere Teile auf.",
+    "storageFull": "Nicht gespeichert: Auf diesem Telefon ist kein Speicherplatz mehr frei. Gib Speicherplatz frei und versuche es erneut.",
+    "localSaveFailed": "Nicht gespeichert: Dieses Telefon konnte die Änderung nicht speichern. Versuche es gleich noch einmal.",
+    "outOfMemory": "Auf diesem Telefon reicht der Speicher nicht, um diese Audiodatei zu verarbeiten. Versuche eine kürzere Datei.",
     "tooManyRequests": "Gerade zu viele Anfragen. Versuche es in einer Minute erneut.",
     "requestFailed": "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
     "forbidden": "Das ist für dein Konto nicht verfügbar. Prüfe, ob du angemeldet bist, oder versuche es später erneut.",
@@ -1358,7 +1384,10 @@
     "wrongRecoveryKey": "Dieser Wiederherstellungsschlüssel passt nicht zu deinem Konto. Prüfe ihn und versuche es erneut.",
     "unlockFailed": "Entsperren hat gerade nicht geklappt. Bitte versuche es erneut.",
     "resetArchiveChoice": "Wähle zuerst in den Einstellungen, was mit den nach dem Zurücksetzen der Verschlüsselung behaltenen Notizen geschehen soll, und schalte dann die Synchronisierung ein.",
-    "previousKeyNeeded": "Einige Notizen auf diesem Telefon sind noch mit deiner früheren Passphrase gesperrt. Entsperre sie zuerst und schalte dann die Synchronisierung ein."
+    "previousKeyNeeded": "Einige Notizen auf diesem Telefon sind noch mit deiner früheren Passphrase gesperrt. Entsperre sie zuerst und schalte dann die Synchronisierung ein.",
+    "audioTooLongForCloud": "Diese Aufnahme ist zu lang für die Cloud-Transkription (über 30 Minuten oder 25 MB). Lade das Sprachmodell herunter, um sie auf deinem Telefon zu transkribieren.",
+    "audioUnreadable": "Diese Datei lässt sich nicht als Audio lesen und kann daher nicht transkribiert werden. Die Aufnahme bleibt erhalten; tippe auf „Erneut versuchen“, um es noch einmal zu probieren.",
+    "customProviderRefused": "Dein KI-Anbieter hat die Anfrage abgelehnt. Prüfe API-Schlüssel, Modell und Serveradresse in den Einstellungen und tippe dann auf „Erneut versuchen“."
   },
   "alerts": {
     "shareUnavailable": "Teilen ist auf diesem Gerät nicht verfügbar.",
@@ -1375,8 +1404,8 @@
     "llmDeleteFailed": "Das KI-Modell konnte nicht entfernt werden.",
     "localLlmUnavailableTitle": "KI auf dem Gerät nicht verfügbar",
     "localLlmUnavailableText": "Diese App-Version kann keine KI auf dem Gerät ausführen. Aktualisiere die App oder schalte „Nur auf diesem Gerät“ in den Einstellungen aus.",
-    "aiLockedTitle": "Melde dich an, um KI zu nutzen",
-    "aiLockedText": "Cloud-KI ist nach der Anmeldung verfügbar. KI auf dem Gerät funktioniert ohne Konto.",
+    "aiLockedTitle": "Melde dich an, um KI zu nutzen – kostenlos",
+    "aiLockedText": "Vaulto AI funktioniert mit einem kostenlosen Konto. KI auf dem Gerät funktioniert ohne Konto.",
     "deletePromptTitle": "Diese Aktion löschen?",
     "deletePromptText": "Er wird aus deiner Liste entfernt.",
     "recordingsEmpty": "Noch keine Aufnahmen.",
@@ -1429,7 +1458,37 @@
     "exportDrawingsCount": "Zeichnungen: {{count}}, als PNG-Bilder im Ordner drawings.",
     "exportVoiceOnlyCount": "Sprachnotizen ohne Text: {{count}}. Sie haben keinen Text, daher lassen sich nur ihre Aufnahmen exportieren, mit „Mit Aufnahmen“.",
     "exportSkippedNoContentCount": "Übersprungene Notizen ohne Text, Zeichnung oder Aufnahme auf diesem Gerät: {{count}}.",
-    "exportNothingWritable": "Noch gibt es nichts zu exportieren."
+    "exportNothingWritable": "Noch gibt es nichts zu exportieren.",
+    "vaultTitle": "Export für Obsidian",
+    "vaultDesc": "Alle Notizen als Markdown-Dateien: für Obsidian oder eigene KI-Tools",
+    "vaultIntro": "Jede Notiz wird eine Markdown-Datei mit Eigenschaften (Titel, Daten, Tags) in einem Ordner einer ZIP-Datei. Entpacken und den Ordner in Obsidian als Vault öffnen oder einer App bzw. KI auf dem eigenen Gerät geben. Nichts wird an einen Server gesendet.",
+    "vaultSummaryCount": "Notizen: {{count}}, mit Transkripten. Zeichnungen sind als Bilder aus dem Ordner attachments verlinkt.",
+    "vaultWithVersions": "Mit KI-Versionen",
+    "vaultAudioAsk": "Aufnahmen auf diesem Gerät: {{count}}, etwa {{size}}. In den Ordner attachments kopieren und aus den Notizen verlinken?",
+    "vaultWithoutAudio": "Ohne Aufnahmen",
+    "vaultRecording": "Aufnahme",
+    "vaultDrawing": "Zeichnung",
+    "vaultRecordingNotIncluded": "Aufnahme (bleibt in Vaulto)",
+    "vaultDrawingNotIncluded": "Zeichnung (bleibt in Vaulto)",
+    "vaultOriginal": "Original",
+    "vaultTranscript": "Transkript",
+    "vaultVersions": "Weitere Versionen",
+    "vaultRecordings": "Aufnahmen",
+    "exportAudioSkippedCount": "Nicht im Export enthaltene Aufnahmen: {{count}}. Sie bleiben in Vaulto auf diesem Gerät.",
+    "exportAudioSkippedNote": "„{{note}}“",
+    "exportAudioSkippedNoteCount": "„{{note}}“ (Aufnahmen: {{count}})",
+    "exportAudioSkippedTooLarge": "zu groß für den Export auf diesem Gerät",
+    "exportAudioSkippedTooLargeSize": "zu groß für den Export auf diesem Gerät ({{size}})",
+    "exportAudioSkippedUnreadable": "konnte nicht gelesen werden",
+    "exportAudioSkippedMore": "…und weitere: {{count}}",
+    "exportNoSpace": "Nicht genug freier Speicher auf diesem Telefon für den Export. Gib Speicher frei oder exportiere ohne Aufnahmen.",
+    "importZipTooLarge": "„{{name}}“ ist zu groß, um auf diesem Gerät importiert zu werden.",
+    "importEntriesTooLarge": "Zu große Dateien wurden übersprungen: {{count}}.",
+    "importZipTruncated": "Aus „{{name}}“ wurde nur ein Teil importiert: Die Datei enthält mehr Notizen, als auf einmal importiert werden können.",
+    "exportAudioSkippedNotOnDevice": "keine Datei auf diesem Gerät (noch nicht heruntergeladen oder verloren)",
+    "exportAudioSkippedTotal": "Nicht im Export enthaltene Aufnahmen: {{count}}.",
+    "importUnreadable": "„{{name}}“ konnte nicht gelesen werden.",
+    "importNotImported": "Nicht importierte Notizen oder Dateien: {{count}}."
   },
   "notify": {
     "remindersChannel": "Aufgaben-Erinnerungen",
@@ -1470,7 +1529,9 @@
       "network": "keine Verbindung",
       "model": "kein Sprachmodell auf dem Handy",
       "error": "Transkription fehlgeschlagen"
-    }
+    },
+    "signInTitle": "Melde dich an für die Besprechungsnotizen",
+    "signInText": "Das Transkript ist schon in der Notiz. Besprechungsnotizen schreibt Vaulto AI mit einem kostenlosen Konto; nach der Anmeldung werden sie sofort geschrieben. KI auf dem Gerät funktioniert ohne Konto."
   },
   "paywall": {
     "headline": "Mehr Transkription in der Cloud",
@@ -1686,7 +1747,11 @@
     "follow": "Aktuellen Satz zeigen",
     "entryHint": "Tippe auf einen Satz, um ihn zu hören",
     "unlinkedLine": "Bearbeitet · kein Ton",
-    "hintEdited": "Tippe auf einen Satz · bearbeitete Zeilen haben keinen Ton"
+    "hintEdited": "Tippe auf einen Satz · bearbeitete Zeilen haben keinen Ton",
+    "speed": "Wiedergabegeschwindigkeit {{rate}}",
+    "speedHint": "Ändert, wie schnell die Aufnahme abgespielt wird",
+    "back": "{{seconds}} Sekunden zurück",
+    "forward": "{{seconds}} Sekunden vor"
   },
   "quickAccess": {
     "title": "Aufnahme mit einem Tipp",
@@ -1712,7 +1777,9 @@
       "needsModel": "Die Aufnahme ist gespeichert. Diese Notiz wird nur auf diesem Telefon transkribiert: Lade das Sprachmodell, um den Text zu erhalten.",
       "queued": "Die Aufnahme ist gespeichert. Der Text ist noch nicht fertig.",
       "awaitingNote": "Der Text der Aufnahme ist fertig, aber noch nicht eingefügt. Tippe auf „Erneut versuchen“, um ihn einzufügen.",
-      "cloudOff": "Cloud-KI ist in den Einstellungen ausgeschaltet. Die Aufnahme ist ohne Text auf diesem Telefon gespeichert."
+      "cloudOff": "Cloud-KI ist in den Einstellungen ausgeschaltet. Die Aufnahme ist ohne Text auf diesem Telefon gespeichert.",
+      "tooLongForCloud": "Die Aufnahme ist gespeichert. Sie ist zu lang für die Cloud-Transkription (über 30 Minuten oder 25 MB): Lade das Sprachmodell herunter, um sie auf diesem Telefon zu transkribieren.",
+      "rejected": "Transkription fehlgeschlagen: Diese Datei lässt sich nicht als Audio lesen. Die Aufnahme bleibt auf diesem Telefon; sie wird nur erneut gesendet, wenn du auf „Erneut versuchen“ tippst."
     },
     "retry": "Erneut versuchen",
     "onDevice": "Auf diesem Telefon transkribieren"
@@ -1720,7 +1787,8 @@
   "shareIntake": {
     "failedTitle": "Datei konnte nicht geöffnet werden",
     "unreadableFile": "Vaulto kann diese Datei nicht lesen. Speichere sie zuerst auf dem Gerät und teile sie dann erneut.",
-    "emptyFile": "Die Datei ist leer. Prüfe sie in der App, aus der du teilst, und versuche es erneut."
+    "emptyFile": "Die Datei ist leer. Prüfe sie in der App, aus der du teilst, und versuche es erneut.",
+    "tooLarge": "Diese Audiodatei ({{size}} MB) ist zu groß, um sie in Vaulto auf diesem Telefon zu speichern: Die Grenze liegt bei {{limit}} MB. Teile eine kürzere Datei oder teile sie in mehrere Teile auf."
   },
   "recovery": {
     "title": "Unvollständige Aufnahme gefunden",
@@ -1931,12 +1999,16 @@
     "settingTitle": "Tägliche Erinnerung",
     "settingDesc": "Täglich um {{time}} · tippen zum Ändern",
     "settingPaused": "Pausiert: 3 Erinnerungen in Folge ungeöffnet",
-    "settingOff": "Ein Anstoß, zu sagen, was dich beschäftigt"
+    "settingOff": "Ein Anstoß, zu sagen, was dich beschäftigt",
+    "bodyNoSummary": "Eine kurze Erinnerung, zu sagen, was dich beschäftigt: 30 Sekunden Sprache reichen."
   },
   "dayRecap": {
     "title": "Dein Tag in Notizen",
     "body": "Das Wichtigste und offene Aufgaben von heute.",
     "settingTitle": "Tagesrückblick",
-    "settingDesc": "Abends, nur an Tagen mit Notizen"
+    "settingDesc": "Abends, nur an Tagen mit Notizen",
+    "signInTitle": "Melde dich an für deine Tageszusammenfassung",
+    "signInText": "Die Tageszusammenfassung schreibt Vaulto AI mit einem kostenlosen Konto; nach der Anmeldung sofort. Oder richte KI auf dem Gerät ein – offline und privat.",
+    "settingNeedsAccount": "Kommt nach der Anmeldung (kostenlos) oder mit KI auf dem Gerät"
   }
 }

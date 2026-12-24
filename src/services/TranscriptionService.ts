@@ -5,7 +5,7 @@ import { authorizeVaultoAIRequest, CloudAIDisabled, CloudAIProviderUnavailable, 
 import axios from 'axios';
 import * as FileSystem from 'expo-file-system/legacy';
 import { File as ExpoFile } from 'expo-file-system';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { API_URL } from '../utils/env';
 import {
     storage,
@@ -26,23 +26,27 @@ import { onUnauthorized } from '../utils/authEvents';
 import { freshAccessToken, refreshSession, renewGuestToken, REQUEST_REFRESH_MARGIN_MS } from '../api/tokenRefresh';
 import { isAccountRequiredResponse } from '../utils/sessionErrors';
 import { GuestSessionUnavailableError, isGuestSessionUnavailable, waitForGuestSession } from '../utils/guestSession';
+import { holdFile } from '../utils/filesInUse';
 import { getLocalWhisperModelStatus, prepareAudioForLocalWhisper, transcribeWithLocalWhisperTimed } from './LocalWhisperService';
 import type { TimedSegment, TimingSource } from '../utils/phraseTiming';
 import { isDeviceOffline } from '../utils/connectivity';
 import { recordLocalTranscription } from './localSpeechSpeed';
 import { shouldKeepAliveForUpload, withTranscriptionKeepAlive } from './transcriptionForeground';
+import { cloudTranscribeTimeoutMs } from '../utils/transcriptionKeepAlive';
 import { getHeardLanguages, noteHeardSpeech, phoneLocaleTags } from './heardLanguages';
 import { knownLanguages, misheardLanguage, retryLanguage } from '../utils/speechLanguage';
 import { normalizeVocabulary, stripPromptEcho, stripWhisperHallucinations, toWhisperLanguages, vocabularyPrompt } from '../utils/whisperText';
 import { getLocales } from 'expo-localization';
 import { clearAiLimit, isLlmLimitReason, markAiLimitReached } from '../utils/aiLimitState';
 import { cleanChecklistMarkdown } from '../utils/checklistCleanup';
+import { AUDIO_TOO_LONG_FOR_CLOUD, exceedsCloudAudioLimit, isTooLongForCloud } from '../utils/cloudAudioLimit';
+import { AUDIO_UNREADABLE, CUSTOM_PROVIDER_REFUSED } from '../utils/audioRejected';
+import { cloudRetryPause, isServerUnavailable, pauseBeforeCloudRetry } from '../utils/transportFailure';
 
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000; // 2 seconds
 const BACKEND_TRANSCRIBE_PATH = '/ai/transcribe';
 const BACKEND_TRANSCRIBE_URL = `${API_URL}${BACKEND_TRANSCRIBE_PATH}`;
-const BACKEND_TRANSCRIBE_TIMEOUT_MS = 90000;
 const BACKEND_PROCESS_NOTE_PATH = '/ai/agent';
 const BACKEND_PROCESS_NOTE_URL = `${API_URL}${BACKEND_PROCESS_NOTE_PATH}`;
 // The agent may chain a checklist pass before the main pass, each with its own
@@ -361,6 +365,7 @@ async function performBackendTranscriptionRequest(
     language?: string,
     prompt?: string,
     onSent?: () => void,
+    sizeBytes?: number,
 ): Promise<Response> {
     // Use fetch for native multipart audio uploads to avoid Axios adapter issues and the shared 30s client timeout.
     return fetchWithTimeout(
@@ -374,7 +379,8 @@ async function performBackendTranscriptionRequest(
             },
             body: buildBackendTranscriptionFormData(audioUri, language, prompt, onSent),
         },
-        BACKEND_TRANSCRIBE_TIMEOUT_MS,
+        // Long files get time for the upload too (a cut-off upload is sent again).
+        cloudTranscribeTimeoutMs(sizeBytes),
     );
 }
 
@@ -384,6 +390,7 @@ async function fetchBackendTranscriptionWithAuth(
     language?: string,
     prompt?: string,
     onSent?: () => void,
+    sizeBytes?: number,
 ): Promise<Response> {
     const authorized = await authorizeBackendCall();
     const { accessToken } = authorized;
@@ -396,6 +403,7 @@ async function fetchBackendTranscriptionWithAuth(
         language,
         prompt,
         onSent,
+        sizeBytes,
     );
 
     // The server switched AI providers after we asked (412, nothing was
@@ -410,6 +418,8 @@ async function fetchBackendTranscriptionWithAuth(
             accessToken,
             language,
             prompt,
+            undefined,
+            sizeBytes,
         );
     }
 
@@ -429,6 +439,8 @@ async function fetchBackendTranscriptionWithAuth(
         refreshedAccessToken,
         language,
         prompt,
+        undefined,
+        sizeBytes,
     );
 }
 
@@ -663,6 +675,8 @@ export async function isOnDeviceTranscriptionActive(): Promise<boolean> {
  * Transcribe audio file using OpenAI Whisper API
  */
 export const ON_DEVICE_MODEL_REQUIRED = 'on_device_model_required';
+/** Longer than the cloud takes in one request (25 MB / 30 min) and no speech model on the phone (utils/cloudAudioLimit). */
+export { AUDIO_TOO_LONG_FOR_CLOUD };
 
 /** With "auto": the language to ask for again when the text came back in one the person does not speak. */
 type MisheardContext = { auto: boolean; history: Awaited<ReturnType<typeof getHeardLanguages>> };
@@ -689,6 +703,20 @@ async function misheardRetryLanguage(text: string, context: Promise<MisheardCont
  * remembers the language it was spoken in, for the next live text.
  */
 export async function transcribeAudio(
+    audioUri: string,
+    language?: string,
+    options: Parameters<typeof transcribeAudioOnce>[2] = {},
+): Promise<TranscriptionResult> {
+    // The decrypted copy being sent or read by the model is not swept meanwhile.
+    const release = holdFile(audioUri);
+    try {
+        return await transcribeAudioChecked(audioUri, language, options);
+    } finally {
+        release();
+    }
+}
+
+async function transcribeAudioChecked(
     audioUri: string,
     language?: string,
     options: Parameters<typeof transcribeAudioOnce>[2] = {},
@@ -743,6 +771,11 @@ async function transcribeAudioOnce(
          */
         yieldWhen?: () => boolean;
         /**
+         * The recording's length in seconds, when known: one clearly over the
+         * cloud's 30 minutes is not uploaded only to be refused.
+         */
+        durationSeconds?: number;
+        /**
          * The cloud request has been handed to the network layer (the upload
          * goes on natively): heavy JS work may start (utils/uploadBeforeEncrypt).
          * Not called for the phone's model or when nothing is sent.
@@ -757,6 +790,16 @@ async function transcribeAudioOnce(
         return transcribeViaLocalWhisper(audioUri, selectedLanguage, !!options.background, options.yieldWhen, vocabulary);
     };
     const localReadyForFallback = async () => !options.cloudOnly && await isLocalSpeechReady();
+    // Too long for the cloud in one request: the model on the phone, if its file
+    // is there (switched off or not: the server cannot take it), else an error
+    // that offers the model. Never another upload of the same file.
+    const tooLongForCloud = async (): Promise<TranscriptionResult> => {
+        if (!options.cloudOnly && await isLocalSpeechModelDownloaded()) {
+            console.warn('[Transcription] too long for the cloud; transcribing on this phone');
+            return local();
+        }
+        return { text: '', success: false, error: AUDIO_TOO_LONG_FOR_CLOUD, httpStatus: 413 };
+    };
     if (options.cloudOnly && (options.onDeviceOnly || await getOnDeviceTranscription() || await isOnDeviceTranscriptionActive())) {
         // The phone is where this goes: the caller leaves it for the note.
         return { text: '', success: false, error: ON_DEVICE_MODEL_REQUIRED };
@@ -780,8 +823,41 @@ async function transcribeAudioOnce(
         // A downloaded model handles exhausted minutes or a lost connection.
         // Keep the cloud preference for the next request after reconnection.
         const localReady = await localReadyForFallback();
-        const cloud = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, idempotencyKey: options.idempotencyKey, vocabulary, onSent: options.onSent });
-        if (localReady && (cloud.error === USAGE_LIMIT_REACHED || cloud.errorKind === 'network' || cloud.errorKind === 'cloudOff')) {
+        // One key for both tries: the gateway answers a repeat from its record
+        // (or "still running"), so a second try never charges twice.
+        const idempotencyKey = options.idempotencyKey || await generateUUID();
+        const send = async () => {
+            const attempt: BackendAttempt = { sizeBytes: 0, transient: false };
+            const started = Date.now();
+            const result = await transcribeViaBackend(audioUri, selectedLanguage, { announceLimit: !localReady, idempotencyKey, vocabulary, onSent: options.onSent, durationSeconds: options.durationSeconds, attempt });
+            return { result, attempt, elapsedMs: Date.now() - started };
+        };
+        const first = await send();
+        let cloud = first.result;
+        // The gateway restarting (a deploy) is gone in a few seconds: one more
+        // try before the phone's slow model or the background queue. Not for the
+        // queue's own runs (it tries again on its own schedule), nor when the app
+        // is in the background or the phone is offline.
+        const pause = cloud.success || options.cloudOnly || options.background
+            ? null
+            : cloudRetryPause({ ...first.attempt, elapsedMs: first.elapsedMs });
+        if (pause !== null && await mayRetryCloudNow()) {
+            console.warn('[Transcription] gateway unavailable; one more try in', pause, 'ms', { status: cloud.httpStatus });
+            await pauseBeforeCloudRetry(pause);
+            if (await mayRetryCloudNow()) {
+                const again = (await send()).result;
+                // "Still running": the first request reached the gateway and is
+                // being worked on there (the connection dropped while it waited,
+                // or the gateway was killed mid-request and its claim waits out its
+                // TTL). Not a refusal: the first failure stays the answer, so the
+                // phone's model or the queue takes over as before, and the queue's
+                // later try gets the stored text under the same key.
+                if (again.success || again.errorCode !== 'idempotency_request_in_progress') cloud = again;
+            }
+        }
+        if (!cloud.success && isTooLongForCloud(cloud)) return tooLongForCloud();
+        // The gateway down for a moment (502/503/504) counts as a lost connection.
+        if (localReady && (cloud.error === USAGE_LIMIT_REACHED || cloud.errorKind === 'network' || cloud.errorKind === 'cloudOff' || isServerUnavailable(cloud))) {
             return local();
         }
         return cloud;
@@ -855,6 +931,20 @@ async function transcribeAudioOnce(
                 body: formData,
             });
 
+            if (response.status === 413) {
+                // The provider's own size limit (OpenAI: 25 MB): the same answer every time.
+                console.warn('[Transcription] custom provider refused the file as too large (413)');
+                return tooLongForCloud();
+            }
+            if (response.status === 400 || response.status === 415 || response.status === 422) {
+                // The provider refused the request: the same answer on every attempt, so
+                // not repeated three times. Usually a wrong key, model or address rather
+                // than the audio, so it stays a plain failure the user can retry after
+                // fixing Settings, not 'rejected' (utils/audioRejected).
+                const errorText = await response.text().catch(() => '');
+                console.warn('[Transcription] custom provider refused the request', response.status);
+                return { text: '', success: false, error: `API error: ${response.status} - ${errorText}`, errorCode: CUSTOM_PROVIDER_REFUSED };
+            }
             if (!response.ok) {
                 const errorText = await response.text();
                 throw new Error(`API error: ${response.status} - ${errorText}`);
@@ -1004,10 +1094,17 @@ async function transcribeViaLocalWhisperInner(
 
 const USAGE_LIMIT_REACHED = 'Usage limit reached';
 
+/** What one cloud try learned, for the decision to try once more (utils/transportFailure). */
+type BackendAttempt = { sizeBytes: number; transient: boolean; retryAfter?: string | null };
+
+/** In the foreground and online: a second try now is worth it. */
+const mayRetryCloudNow = async (): Promise<boolean> =>
+    AppState?.currentState === 'active' && !(await isDeviceOffline().catch(() => false));
+
 async function transcribeViaBackend(
     audioUri: string,
     language?: string,
-    options: { announceLimit?: boolean; idempotencyKey?: string; vocabulary?: string[]; onSent?: () => void } = {},
+    options: { announceLimit?: boolean; idempotencyKey?: string; vocabulary?: string[]; onSent?: () => void; durationSeconds?: number; attempt?: BackendAttempt } = {},
 ): Promise<TranscriptionResult> {
     const vocabulary = options.vocabulary ?? [];
     const idempotencyKey = options.idempotencyKey || await generateUUID();
@@ -1016,7 +1113,11 @@ async function transcribeViaBackend(
         let sizeBytes = 0;
         if (Platform.OS !== 'web') {
             const fileInfo = await FileSystem.getInfoAsync(audioUri);
-            if (!fileInfo.exists || fileInfo.size === 0) {
+            // Zero bytes: nothing to send, now or later (utils/audioRejected).
+            if (fileInfo.exists && fileInfo.size === 0) {
+                return { text: '', success: false, error: AUDIO_UNREADABLE, errorCode: 'audio_empty' };
+            }
+            if (!fileInfo.exists) {
                 return {
                     text: '',
                     success: false,
@@ -1024,11 +1125,17 @@ async function transcribeViaBackend(
                 };
             }
             sizeBytes = fileInfo.size;
+            if (options.attempt) options.attempt.sizeBytes = sizeBytes;
+        }
+        // The server would refuse it (413) after the whole upload: nothing is sent.
+        if (exceedsCloudAudioLimit({ sizeBytes, durationSeconds: options.durationSeconds })) {
+            console.warn('[Transcription] too long for one cloud request', { sizeBytes, durationSeconds: options.durationSeconds });
+            return { text: '', success: false, error: AUDIO_TOO_LONG_FOR_CLOUD, httpStatus: 413, errorCode: 'audio_too_long' };
         }
 
         // A long recording's upload and the server's work take long enough for a
         // backgrounded app to be killed meanwhile.
-        const request = () => fetchBackendTranscriptionWithAuth(audioUri, idempotencyKey, language, vocabularyPrompt(vocabulary), options.onSent);
+        const request = () => fetchBackendTranscriptionWithAuth(audioUri, idempotencyKey, language, vocabularyPrompt(vocabulary), options.onSent, sizeBytes);
         const response = shouldKeepAliveForUpload(sizeBytes)
             ? await withTranscriptionKeepAlive(request)
             : await request();
@@ -1046,6 +1153,12 @@ async function transcribeViaBackend(
                 error: USAGE_LIMIT_REACHED,
                 httpStatus: 403,
             };
+        }
+
+        if (response.status === 413) {
+            const { detail, code } = await readResponseError(response);
+            if (detail) console.warn('[Transcription] backend refused as too long', detail);
+            return { text: '', success: false, error: AUDIO_TOO_LONG_FOR_CLOUD, httpStatus: 413, ...(code ? { errorCode: code } : {}) };
         }
 
         if (!response.ok) {
@@ -1066,19 +1179,27 @@ async function transcribeViaBackend(
             const error =
                 response.status === 401
                     ? 'Session expired. Please sign in again.'
+                    // The gateway could not read the file as audio (audio_probe).
+                    : code === 'invalid_audio' || code === 'audio_duration_mismatch'
+                        ? AUDIO_UNREADABLE
                     : /^external provider error\.?$/i.test(detail?.trim() ?? '')
                         ? 'transcription_provider_error'
                         // The server's own words stay in the log; the user gets plain
                         // copy for the status (utils/errorMessage).
                         : `Transcription request failed (${response.status})`;
             if (detail) console.warn('[Transcription] backend refused', response.status, detail);
-            return {
+            const failed: TranscriptionResult = {
                 text: '',
                 success: false,
                 error,
                 httpStatus: response.status,
                 ...(code ? { errorCode: code } : {}),
             };
+            if (options.attempt && isServerUnavailable(failed)) {
+                options.attempt.transient = true;
+                options.attempt.retryAfter = response.headers.get('retry-after');
+            }
+            return failed;
         }
 
         const result = await response.json();
@@ -1103,6 +1224,7 @@ async function transcribeViaBackend(
         if (error instanceof CloudAIProviderUnavailable) {
             // Like a lost connection: a downloaded speech model takes over.
             console.warn('[Transcription] cloud AI provider unavailable');
+            if (options.attempt) options.attempt.transient = true;
             return { text: '', success: false, error: error.message, errorKind: 'network' };
         }
         if (isGuestSessionUnavailable(error)) {
@@ -1118,6 +1240,11 @@ async function transcribeViaBackend(
             : error instanceof Error
                 ? error.message
                 : 'Failed to get transcription from server';
+        // A dropped connection or a proxy's page instead of JSON: the gateway
+        // for a moment. A timeout is not (a second try would wait as long).
+        if (options.attempt && !isAbortError(error) && (isNetworkRequestError(error) || isServerUnavailable({ error: message }))) {
+            options.attempt.transient = true;
+        }
         return { text: '', success: false, error: message, ...(isNetworkRequestError(error) ? { errorKind: 'network' as const } : {}) };
     }
 }
