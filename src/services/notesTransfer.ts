@@ -250,6 +250,9 @@ const nativeZipWriter = (): NativeZipWriter | null => {
 /** The share target reads a large archive for a while (an upload to Drive). */
 const shareCleanupDelay = (bytes: number): number => (bytes > 50 * 1024 * 1024 ? 10 * 60_000 : 60_000);
 
+/** Temp names unique across exports: two at once share export-tmp/ (withExportTemp). */
+let recordingSeq = 0;
+
 /**
  * The files of one export, written in one go at the end. With the native
  * writer recordings are decrypted natively into the export's temp folder
@@ -261,7 +264,6 @@ const shareCleanupDelay = (bytes: number): number => (bytes > 50 * 1024 * 1024 ?
 class ExportArchive {
     readonly entries: ArchiveEntry[] = [];
     readonly skipped: SkippedRecording[] = [];
-    private seq = 0;
     private readonly native = nativeZipWriter();
 
     constructor(private readonly tempDir: string) {}
@@ -284,7 +286,7 @@ class ExportArchive {
     async recording(path: string, note: string): Promise<{ ext: string; add: (entryPath: string) => void } | null> {
         try {
             if (this.native) {
-                const temp = `${this.tempDir}r${++this.seq}.audio`;
+                const temp = `${this.tempDir}r${++recordingSeq}.audio`;
                 const natively = await AudioService.decryptAudioToFile(path, temp);
                 let ext: string;
                 if (natively) {

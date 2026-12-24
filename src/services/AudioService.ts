@@ -871,8 +871,14 @@ class AudioServiceClass {
         if (!isExportRunning()) {
             await clearExportTemp();
             const shareDir = exportShareDir();
-            if (shareDir) await sweep(shareDir, () => true, false, Math.min(maxAgeMs, 60 * 60 * 1000));
+            if (shareDir) {
+                // A ZIP the writer never finished (.part) has no reader: it goes at once.
+                await sweep(shareDir, (name) => name.endsWith('.part'), false, 0);
+                await sweep(shareDir, () => true, false, Math.min(maxAgeMs, 60 * 60 * 1000));
+            }
         }
+        // Export ZIPs of earlier versions sat in the cache root and stayed if the app was killed before their timer.
+        await sweep(cache, (name) => /^Vaulto(-|%20| )notes.*\.zip$/i.test(name), false, Math.min(maxAgeMs, 60 * 60 * 1000));
         await sweep(cache, (name) => /^(meeting_|diag_|preview_|embed_).*\.(m4a|wav|mp3|aac|ogg|flac|webm|amr)$/i.test(name));
         return removed;
     }
