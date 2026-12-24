@@ -15,6 +15,7 @@ export type TranscriptionLanguage = string;
 const TOKEN_KEY = 'vaulto_auth_token';
 const REFRESH_TOKEN_KEY = 'vaulto_refresh_token';
 const USER_ID_KEY = 'vaulto_user_id';
+const PENDING_NOTES_MOVE_KEY = 'vaulto_pending_notes_move';
 /** A local id given on first launch before the server answered (see AuthContext). */
 const PROVISIONAL_USER_ID_KEY = 'vaulto_provisional_user_id';
 const USER_PROFILE_KEY = 'vaulto_user_profile';
@@ -168,6 +169,23 @@ export const storage = {
             else await AsyncStorage.removeItem(PROVISIONAL_USER_ID_KEY);
         } catch (e) {
             console.error('Failed to store provisional user id', e);
+        }
+    },
+    /** Notes on their way from a guest (or provisional) id to the account that signed in; null once they arrived. */
+    getPendingNotesMove: async (): Promise<{ from: string; to: string } | null> => {
+        try {
+            const value = JSON.parse((await AsyncStorage.getItem(PENDING_NOTES_MOVE_KEY)) || 'null');
+            return value && typeof value.from === 'string' && typeof value.to === 'string' ? value : null;
+        } catch {
+            return null;
+        }
+    },
+    setPendingNotesMove: async (move: { from: string; to: string } | null): Promise<void> => {
+        try {
+            if (move) await AsyncStorage.setItem(PENDING_NOTES_MOVE_KEY, JSON.stringify(move));
+            else await AsyncStorage.removeItem(PENDING_NOTES_MOVE_KEY);
+        } catch (e) {
+            console.error('Failed to store the pending notes move', e);
         }
     },
     removeUserId: async (): Promise<void> => {

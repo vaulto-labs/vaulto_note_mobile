@@ -1990,18 +1990,19 @@ export const setActiveVariant = async (userId: string, parentNoteId: string, act
     } catch (e) {}
 };
 
-export const migrateGuestData = async (fromUserId: string, toUserId: string): Promise<void> => {
-    if (!fromUserId || !toUserId || fromUserId === toUserId) return;
+/** Resolves to whether nothing is left behind under `fromUserId` (false: the move failed, try again). */
+export const migrateGuestData = async (fromUserId: string, toUserId: string): Promise<boolean> => {
+    if (!fromUserId || !toUserId || fromUserId === toUserId) return true;
     if (Platform.OS === 'web') {
         const guest = getWebStore(fromUserId);
-        if (guest.length === 0) return;
+        if (guest.length === 0) return true;
         const target = getWebStore(toUserId);
         const targetIds = new Set(target.map(n => n.id));
         const merged = [...target, ...guest.filter(n => !targetIds.has(n.id)).map(n => ({ ...n, dirty: normalizeStorageScope(n.storage_scope) === 'sync', synced: 0 }))];
         saveWebStore(toUserId, merged);
         localStorage.removeItem(getStorageKey(fromUserId));
         await movePendingTranscriptions(fromUserId, toUserId).catch((error) => console.warn('[DatabaseService] Notes moved, but recording retries need migration', error));
-        return;
+        return true;
     }
     try {
         await withDbRetry('migrate', (database) => (
@@ -2014,10 +2015,12 @@ export const migrateGuestData = async (fromUserId: string, toUserId: string): Pr
             })
         ));
         await movePendingTranscriptions(fromUserId, toUserId).catch((error) => console.warn('[DatabaseService] Notes moved, but recording retries need migration', error));
+        return true;
     } catch (e) {
         // The transaction rolled back: the guest's notes stay on the phone under the
         // guest id rather than half-moved. Surface it instead of hiding it.
         console.error('[Database] Moving guest notes into the account failed', e);
+        return false;
     }
 };
 

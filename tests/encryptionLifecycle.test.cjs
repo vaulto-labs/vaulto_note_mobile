@@ -34,12 +34,17 @@ function app() {
         removeUserId: async () => { values.delete('userId'); },
         getProvisionalUserId: async () => values.get('provisionalUserId') ?? null,
         setProvisionalUserId: async (user) => { if (user) values.set('provisionalUserId', user); else values.delete('provisionalUserId'); },
+        getPendingNotesMove: async () => values.get('pendingMove') ?? null,
+        setPendingNotesMove: async (move) => { if (move) values.set('pendingMove', move); else values.delete('pendingMove'); },
+        getUserProfile: async () => values.get('profile') ?? null,
+        getAutoEncryptionOptOut: async () => true,
+        setRefreshToken: async () => {},
         setKeepLocalNotes: async (keep) => { values.set('keep', keep); },
         getKeepLocalNotes: async () => values.get('keep') ?? false,
         getSyncEnabled: async () => false,
         getCryptoMode: async () => 'e2ee',
-        setToken: async () => {}, removeToken: async () => {}, removeRefreshToken: async () => {},
-        setUserProfile: async () => {}, removeUserProfile: async () => {},
+        getToken: async () => null, setToken: async () => {}, removeToken: async () => {}, removeRefreshToken: async () => {},
+        setUserProfile: async (profile) => { values.set('profile', profile); }, removeUserProfile: async () => { values.delete('profile'); },
     };
     const sync = {
         setCurrentUser: async () => {},
@@ -113,6 +118,13 @@ function app() {
         hooks.useState = () => [session[i++], () => {}];
         return load('src/context/AuthContext.tsx').AuthProvider({ children: null }).props.value;
     }
+    // Nobody signed in yet: `user` is a guest, a provisional id or a signed-out account.
+    function signedOut(user, profile = null) {
+        const session = [null, null, user, profile, !!profile, false];
+        let i = 0;
+        hooks.useState = () => [session[i++], () => {}];
+        return load('src/context/AuthContext.tsx').AuthProvider({ children: null }).props.value;
+    }
     async function mountRetainedGuestEncryption(userId) {
         const effects = [];
         hooks.useState = (initial) => [initial, () => {}];
@@ -122,7 +134,7 @@ function app() {
         for (const effect of effects) effect();
         await new Promise(setImmediate);
     }
-    return { load, auth, mountRetainedGuestEncryption, database, secrets, values, storage, overrides, get deviceKeyWrites() { return deviceKeyWrites; }, restartCrypto() { cache.delete(path.join(root, 'src/crypto/encryption.ts')); return load('src/crypto/encryption.ts'); } };
+    return { load, auth, signedOut, sync, mountRetainedGuestEncryption, database, secrets, values, storage, overrides, get deviceKeyWrites() { return deviceKeyWrites; }, restartCrypto() { cache.delete(path.join(root, 'src/crypto/encryption.ts')); return load('src/crypto/encryption.ts'); } };
 }
 
 test('parallel first saves all decrypt after a cold app restart', async () => {
@@ -437,5 +449,111 @@ test('a failed note write is reported to sync, so its cursor does not skip the c
             db.saveNoteLocal('alice', { id: 'n3', content: 'from server', synced: 1 }, { throwOnError: true }),
             /database is locked/,
         );
+    } finally { a.database.close(); }
+});
+
+const GOOGLE = { id: 'alice', provider: 'google' };
+const ownerOf = (a, id) => a.database.prepare('SELECT user_id FROM notes WHERE id = ?').get(id)?.user_id;
+// SyncService.setCurrentUser moves the guest's notes first.
+const syncMoves = (a) => { a.sync.setCurrentUser = async (to, from) => { if (to && from) await a.load('src/services/DatabaseService.ts').migrateGuestData(from, to); }; };
+
+test('signing in before any guest session existed brings the notes along', async () => {
+    const a = app();
+    try {
+        a.values.set('userId', 'prov-1');
+        a.values.set('provisionalUserId', 'prov-1');
+        a.overrides[path.join(root, 'src/api/auth.ts')] = { authApi: { getProfile: async () => GOOGLE } };
+        syncMoves(a);
+        const db = a.load('src/services/DatabaseService.ts');
+        await db.saveNoteLocal('prov-1', { id: 'first', content: 'First note', synced: 0 });
+        await a.signedOut('prov-1').signIn('t', 'r');
+        const [note] = await db.getNotesLocal('alice');
+        assert.equal(note?.content, 'First note');
+        assert.equal(note.dirty, true, 'and they go up');
+        assert.equal(a.values.has('provisionalUserId'), false);
+        assert.equal(a.values.has('pendingMove'), false);
+        // An editor opened before the sign-in saves into the account.
+        await db.saveNoteLocal('prov-1', { id: 'late', content: 'Late', synced: 0 });
+        assert.equal(ownerOf(a, 'late'), 'alice');
+    } finally { a.database.close(); }
+});
+
+test('notes kept from another account still do not move into the one signing in', async () => {
+    const a = app();
+    try {
+        a.values.set('userId', 'bob');
+        a.values.set('profile', { id: 'guest', provider: 'anonymous' });
+        a.overrides[path.join(root, 'src/api/auth.ts')] = { authApi: { getProfile: async () => GOOGLE } };
+        syncMoves(a);
+        const db = a.load('src/services/DatabaseService.ts');
+        await db.saveNoteLocal('bob', { id: 'b1', content: 'Bob', synced: 1 });
+        await a.signedOut('bob', a.values.get('profile')).signIn('t', 'r');
+        assert.equal(ownerOf(a, 'b1'), 'bob');
+    } finally { a.database.close(); }
+});
+
+test('a move of the guest notes that fails at sign-in stays written down', async () => {
+    const a = app();
+    try {
+        const guest = { id: 'guest', provider: 'anonymous' };
+        a.values.set('userId', 'guest');
+        a.values.set('profile', guest);
+        a.overrides[path.join(root, 'src/api/auth.ts')] = { authApi: { getProfile: async () => GOOGLE } };
+        const db = a.load('src/services/DatabaseService.ts');
+        await db.saveNoteLocal('guest', { id: 'g1', content: 'Guest', synced: 0 });
+        a.database.exec("CREATE TRIGGER full BEFORE UPDATE ON notes BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END");
+        await a.signedOut('guest', guest).signIn('t', 'r');
+        assert.equal(ownerOf(a, 'g1'), 'guest');
+        assert.deepEqual(a.values.get('pendingMove'), { from: 'guest', to: 'alice' });
+        a.database.exec('DROP TRIGGER full');
+        assert.equal(await db.migrateGuestData('guest', 'alice'), true, 'what the next launch does');
+        assert.equal(ownerOf(a, 'g1'), 'alice');
+    } finally { a.database.close(); }
+});
+
+test('a sign-in that fails on the network keeps the notes in place and the key that reads them', async () => {
+    const a = app();
+    try {
+        const key = new Uint8Array(randomBytes(32));
+        a.secrets.set('master:alice', Buffer.from(key).toString('hex'));
+        a.values.set('userId', 'alice'); // her session expired
+        a.load('src/crypto/e2ee.ts').setMasterKey(key);
+        a.load('src/crypto/encryption.ts').setCryptoMode('e2ee');
+        const down = async () => { throw new Error('Network Error'); };
+        a.overrides[path.join(root, 'src/api/auth.ts')] = { authApi: { getProfile: down, anonymousAuth: down } };
+        const db = a.load('src/services/DatabaseService.ts');
+        await db.saveNoteLocal('alice', { id: 'n1', content: 'Not sent yet', synced: 0, dirty: true });
+        await assert.rejects(a.signedOut('alice').signIn('t', 'r'), /Network Error/);
+        assert.equal(a.values.get('userId'), 'alice');
+        assert.ok(await a.storage.getStoredMasterKey('alice'));
+        assert.equal((await db.getNotesLocal('alice'))[0].content, 'Not sent yet');
+    } finally { a.database.close(); }
+});
+
+test('a guest session answered after the sign-in does not replace the account', async () => {
+    const a = app();
+    try {
+        a.values.set('userId', 'prov-1');
+        a.values.set('provisionalUserId', 'prov-1');
+        let answer;
+        const pending = new Promise((resolve) => { answer = resolve; });
+        a.overrides[path.join(root, 'src/api/auth.ts')] = { authApi: { getProfile: async () => GOOGLE, anonymousAuth: () => pending } };
+        a.overrides['@react-native-community/netinfo'] = { addEventListener: () => () => {}, fetch: async () => null };
+        a.overrides['react-native'].AppState = { addEventListener: () => ({ remove() {} }) };
+        syncMoves(a);
+        const effects = [];
+        const react = a.overrides.react;
+        react.useEffect = (effect) => { effects.push(effect); };
+        const session = a.signedOut('prov-1');
+        const guest = a.load('src/utils/guestSession.ts');
+        // The effect that registers how a guest session is made.
+        effects[1]();
+        const attempt = guest.ensureGuestSession();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await session.signIn('t', 'r');
+        answer({ user_id: 'guest', access_token: 'guest-token' });
+        await attempt;
+        assert.equal(a.values.get('userId'), 'alice');
+        assert.equal(a.values.get('profile').id, 'alice');
     } finally { a.database.close(); }
 });

@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- Notes written before the app first reached the server come along when you sign in, instead of disappearing from the list. A move into the account that was interrupted is finished at the next launch.
+- A sign-in that fails on the network no longer hides the notes on this phone or removes the encryption key that reads them.
+
 ## [1.0.128] - 2026-12-22
 
 ### Changed
