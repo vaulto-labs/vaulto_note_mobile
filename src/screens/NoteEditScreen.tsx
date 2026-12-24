@@ -2329,8 +2329,8 @@ export const NoteEditScreen = () => {
         // previous version's until the editor reported back.
         setVisualPlainText(richContentToPlainText(nextContent));
         if (options?.syncEditor !== false && editMode === 'visual') {
-            if (options?.adopt) editorRef.current?.adoptContent(nextContent);
-            else editorRef.current?.setContent(nextContent);
+            if (options?.adopt) editorRef.current?.adoptContent(nextContent, activeVariantIdRef.current);
+            else editorRef.current?.setContent(nextContent, activeVariantIdRef.current);
         }
     }, [editMode, stageOriginalCreationAutoScale]);
 
@@ -2369,6 +2369,13 @@ export const NoteEditScreen = () => {
         currentTitleRef.current = visibleTitle;
     }, []);
 
+    /** What the editor holds is of the version on screen: a new version's text gets there a render later. */
+    const editorHoldsShown = () => !editorRef.current || editorRef.current.textKey() === activeVariantIdRef.current;
+    /** The text the editor last had from its page, of the version on screen. */
+    const reportedContent = (): string | undefined => (
+        editorHoldsShown() ? editorRef.current?.latestReportedContent?.() : undefined
+    );
+
     const flushVisualEditorContent = useCallback(async (): Promise<string> => {
         if (editMode !== 'visual') {
             return currentContentRef.current;
@@ -2396,12 +2403,15 @@ export const NoteEditScreen = () => {
             return currentContentRef.current;
         }
 
+        if (!editorHoldsShown()) {
+            return currentContentRef.current;
+        }
         if (typeof latestContent !== 'string') {
             // The page did not answer in time (a busy phone): the text it last
             // pushed (after every change) is newer than what the screen last
             // got from the debounced report, which could still be the text
             // from before the last words (redroid check of 6a974b4).
-            latestContent = editorRef.current?.latestReportedContent?.();
+            latestContent = reportedContent();
             if (typeof latestContent !== 'string') {
                 return currentContentRef.current;
             }
@@ -2737,11 +2747,6 @@ export const NoteEditScreen = () => {
         queueLengthRef.current = queueLength;
     }, [queueLength]);
 
-    // Sync contentRef whenever content state changes
-    useEffect(() => {
-        currentContentRef.current = content;
-    }, [content]);
-
     useEffect(() => {
         if (editMode === 'visual' && visualEditorFocusedRef.current) {
             return;
@@ -2750,14 +2755,12 @@ export const NoteEditScreen = () => {
         setVisualPlainText(richContentToPlainText(content));
     }, [content, editMode]);
 
-    // Sync activeVariantIdRef
-    useEffect(() => {
-        activeVariantIdRef.current = activeVariantId;
-    }, [activeVariantId]);
-
+    // On a busy phone effects run late: another version may be on screen by
+    // then. The refs that say which one, and its text, are set together with
+    // the state and never from an effect, which would put the older ones back.
     // Sync currentTitleRef
     useEffect(() => {
-        currentTitleRef.current = title;
+        if (activeVariantIdRef.current === activeVariantId) currentTitleRef.current = title;
     }, [title]);
 
     useEffect(() => {
@@ -2854,7 +2857,9 @@ export const NoteEditScreen = () => {
     }, [activeVariantId, checklistScaleLocks, draftOriginalChecklistScaleFactor, localNoteId, shouldUseCreationAutoScalePreview]);
 
     useEffect(() => {
-        if (!existingNote) {
+        // Late, for a version left since: its text would go over the one on
+        // screen now, and be saved there. The next render brings this effect again.
+        if (!existingNote || activeVariantIdRef.current !== activeVariantId) {
             return;
         }
 
@@ -2931,7 +2936,8 @@ export const NoteEditScreen = () => {
                 }
 
                 if (!shouldDeferExternalContentSync && activeVariantId === imp.id && drafts[imp.id] !== undefined) {
-                    syncVisibleContent(drafts[imp.id]);
+                    // Not the text the editor gave: it may have gone on since.
+                    if (drafts[imp.id] !== currentContentRef.current) syncVisibleContent(drafts[imp.id]);
                     syncVisibleTitle(titleDrafts[imp.id] ?? titleValue);
                 }
             });
@@ -2965,7 +2971,7 @@ export const NoteEditScreen = () => {
 
     // Restore active variant from is_active flags when note loads
     useEffect(() => {
-        if (!existingNote) return;
+        if (!existingNote || activeVariantIdRef.current !== activeVariantId) return;
         if (editMode === 'visual' && visualEditorFocusedRef.current) return;
 
         const correctActiveVariantId = getInitialActiveVariantId();
@@ -3060,7 +3066,7 @@ export const NoteEditScreen = () => {
 
     useEffect(() => {
         if (editMode === 'visual' && visualEditorFocusedRef.current) return;
-        if (activeVariantId !== 'original') {
+        if (activeVariantId !== 'original' && activeVariantIdRef.current === activeVariantId) {
             const exists = noteImprovements.some(imp => imp.id === activeVariantId);
             const isPendingOptimistic = optimisticActiveVariant.current === activeVariantId;
             const hasLocalVariantState =
@@ -3284,7 +3290,7 @@ export const NoteEditScreen = () => {
                     // an effect's extra render (seconds on a busy phone).
                     setVisualPlainText(richContentToPlainText(sanitizedText));
                     if (editMode === 'visual') {
-                        editorRef.current?.setContent(sanitizedText);
+                        editorRef.current?.setContent(sanitizedText, variantId);
                     }
                 }
                 if (updateHistoryState) {
@@ -3324,7 +3330,7 @@ export const NoteEditScreen = () => {
                 currentContentRef.current = sanitizedText;
                 setVisualPlainText(richContentToPlainText(sanitizedText));
                 if (editMode === 'visual') {
-                    editorRef.current?.setContent(sanitizedText);
+                    editorRef.current?.setContent(sanitizedText, variantId);
                 }
             }
             improvementDraftsRef.current[variantId] = sanitizedText;
@@ -4473,7 +4479,7 @@ export const NoteEditScreen = () => {
         };
         /** A save under way, or words the page has not reported yet: they come first. */
         const isUnsettled = () => {
-            const reported = editorRef.current?.latestReportedContent?.();
+            const reported = reportedContent();
             return isCreatingNote.current || textWritesRef.current > 0 || !!editorRef.current?.holdsPrimerText?.()
                 || (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported));
         };
@@ -4674,9 +4680,17 @@ export const NoteEditScreen = () => {
 
     useEffect(() => () => flushNoteTitleSave(), [flushNoteTitleSave]);
 
-    const handleContentChange = useCallback((text: string) => {
+    /** `textKey`: the version the edit was made in, as the editor says. */
+    const handleContentChange = useCallback((text: string, textKey = activeVariantIdRef.current) => {
         const sanitizedText = stripAudioEmbedsFromRichContent(text);
         const variantId = activeVariantIdRef.current;
+        if (textKey !== variantId) {
+            // Keys typed before the version was left, reported after: they are saved there.
+            void setVariantContentWithOptions(textKey, sanitizedText).catch((error) => {
+                console.error('Failed to save the last words of a version that was left:', error);
+            });
+            return;
+        }
         const currentTitle = currentTitleRef.current;
 
         stageOriginalCreationAutoScale(variantId, sanitizedText);
@@ -4691,7 +4705,7 @@ export const NoteEditScreen = () => {
         debouncedSave(sanitizedText, currentTitle);
 
         updateHistory(currentTitle, sanitizedText, variantId);
-    }, [debouncedSave, stageOriginalCreationAutoScale]);
+    }, [debouncedSave, setVariantContentWithOptions, stageOriginalCreationAutoScale]);
     handleContentChangeRef.current = handleContentChange;
 
     const currentNoteMarkdown = useCallback(async (): Promise<string> => {
@@ -4979,7 +4993,7 @@ export const NoteEditScreen = () => {
         // Letters typed while that save ran are in the page's last copy, or in
         // the editor's text: the other version's text would replace them.
         const hasNewWords = () => {
-            const reported = editMode === 'visual' ? editorRef.current?.latestReportedContent?.() : undefined;
+            const reported = editMode === 'visual' ? reportedContent() : undefined;
             if (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported)) return true;
             const shownId = activeVariantIdRef.current;
             return shownId === 'original'
@@ -5444,7 +5458,7 @@ export const NoteEditScreen = () => {
                 // came back, and a note the system closed meanwhile lost its last
                 // edits.
                 if (editMode === 'visual') {
-                    const reported = editorRef.current?.latestReportedContent?.();
+                    const reported = reportedContent();
                     // Only the editor's form of the text on screen is not an
                     // edit: going Home must not save an untouched note.
                     if (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported)) {
@@ -10425,6 +10439,7 @@ export const NoteEditScreen = () => {
                         <RichTextEditor
                             ref={editorRef}
                             initialContent={content}
+                            textKey={activeVariantId}
                             reparseTrigger={reparseTrigger}
                             baseFontSize={fontSize}
                             autoScalingEnabled={shouldUseCreationAutoScalePreview}

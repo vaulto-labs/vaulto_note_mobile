@@ -16,9 +16,18 @@ const settle = async () => { for (let i = 0; i < 12; i += 1) await macrotask(); 
 const never = () => {};
 const sameDeps = (a, b) => !!a && !!b && a.length === b.length && a.every((item, i) => Object.is(item, b[i]));
 
-/** Hooks of several mounted components; a component's output is not rendered further by itself. */
-const smallReact = () => {
+/**
+ * Hooks of several mounted components; a component's output is not rendered further by itself.
+ * `lags()`: ms from a new state to its render, and from a commit to its useEffect effects. On a
+ * phone both are tasks of their own: a timer, a database answer or the editor page's message
+ * runs ahead of them, with the refs of now and the effects of the render before.
+ */
+const smallReact = (lags = () => ({ render: 0, effects: 0 })) => {
     let current = null;
+    let committing = false;
+    let waiting = [];
+    /** React runs what is left of the last commit before it renders again. */
+    const runEffects = () => { const runs = waiting; waiting = []; runs.forEach((run) => run()); };
     const slot = (make) => {
         const index = current.cursor;
         current.cursor += 1;
@@ -26,6 +35,7 @@ const smallReact = () => {
         return current.hooks[index];
     };
     const render = (instance) => {
+        if (!committing) runEffects();
         const outer = current;
         instance.dirty = false;
         instance.cursor = 0;
@@ -38,13 +48,25 @@ const smallReact = () => {
             current = outer;
         }
         instance.layoutEffects.forEach((run) => run());
-        instance.onRender?.();
-        instance.effects.forEach((run) => run());
+        const late = lags().effects;
+        const parent = committing;
+        committing = late > 0;
+        try { instance.onRender?.(); } finally { committing = parent; }
+        const { effects } = instance;
+        if (late > 0) {
+            waiting.push(() => { if (instance.mounted) effects.forEach((run) => run()); });
+            if (!committing) setTimeout(runEffects, late);
+        } else effects.forEach((run) => run());
     };
     const schedule = (instance) => {
         if (instance.dirty || !instance.mounted) return;
+        // Part of its parent's commit.
+        if (committing) { render(instance); return; }
         instance.dirty = true;
-        queueMicrotask(() => { if (instance.mounted && instance.dirty) render(instance); });
+        const run = () => { if (instance.mounted && instance.dirty) render(instance); };
+        const late = lags().render;
+        if (late > 0) setTimeout(run, late);
+        else queueMicrotask(run);
     };
     const useState = (initial) => {
         const instance = current;
@@ -117,12 +139,16 @@ const stub = (known = {}) => new Proxy(known, {
 
 const paragraphs = (html) => (html.match(/<(p|h[1-6]|ul|ol|blockquote)\b[\s\S]*?<\/\1>|<img\b[^>]*>/g) ?? ['<p></p>']);
 
-/** `t`: the test (its clock is mocked). `pageLag`: ms the editor page takes for each command. */
+/**
+ * `t`: the test (its clock is mocked). `pageLag`: ms the editor page takes for each command.
+ * `app.reactLag`: see smallReact; none unless a test sets it.
+ * `app.newEditorEachRender`: as tentap does, so effects that depend on the editor run after every render.
+ */
 const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-24T09:00:00Z') });
-    const { React, mount } = smallReact();
+    const { React, mount } = smallReact(() => app.reactLag);
     const app = {
-        logs: [], screens: [], pageLag,
+        logs: [], screens: [], pageLag, reactLag: { render: 0, effects: 0 }, newEditorEachRender: false,
         /** What the server answers: resolve it with app.answer(text). */
         answer: null,
         shown: { alerts: [] },
@@ -180,7 +206,8 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
         TenTapStartKit: [],
         RichText: 'RichText',
         editorHtml: '<html><head></head></html>',
-        useEditorBridge: (options) => { const bridge = useMemo(() => createBridge(options), []); bridge.options.bridgeExtensions = options.bridgeExtensions; app.lastBridge = bridge; return bridge; },
+        useEditorBridge: (options) => { const bridge = useMemo(() => createBridge(options), []); Object.assign(bridge.options, options); app.lastBridge = bridge;
+            return app.newEditorEachRender ? Object.create(bridge) : bridge; },
         useBridgeState: (bridge) => {
             const [value, set] = useState({});
             useEffect(() => { const run = () => set(bridge.state); bridge.refresh.add(run); return () => bridge.refresh.delete(run); }, []);

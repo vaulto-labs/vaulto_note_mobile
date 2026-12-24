@@ -268,13 +268,13 @@ const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0
         useEditorBridge: (options) => { bridge.initialContent = options.initialContent; extensions = options.bridgeExtensions; return bridge; },
         useBridgeState: () => { const [value, set] = useState({}); useEffect(() => { refresh.push(() => set(editorState)); }, []); return value; },
         // As tentap's: the page is asked `debounceInterval` after its last change.
-        useEditorContent: (_editor, { type, debounceInterval }) => {
+        useEditorContent: (editor, { type, debounceInterval }) => {
             const [value, set] = useState();
             useEffect(() => {
                 let timer = null;
                 refresh.push(() => {
                     clearTimeout(timer);
-                    timer = setTimeout(async () => set(await (type === 'html' ? bridge.getHTML() : bridge.getText())), debounceInterval);
+                    timer = setTimeout(async () => set(await (type === 'html' ? editor.getHTML() : editor.getText())), debounceInterval);
                 });
             }, []);
             return value;

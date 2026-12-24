@@ -6,7 +6,7 @@ const { phone } = require('./localWritesApp.cjs');
 
 const device = phone();
 test.after(() => device.close());
-const { mergeNoteText, editDuringLoads, textToStore, openTextOf, isSameText } = device.load('src/utils/openNoteText.ts');
+const { mergeNoteText, editDuringLoads, isEditOfTextBefore, textToStore, openTextOf, isSameText } = device.load('src/utils/openNoteText.ts');
 
 const p = (...lines) => lines.map((line) => `<p>${line}</p>`).join('');
 const merge = (base, mine, theirs) => mergeNoteText({ base, mine, theirs });
@@ -108,6 +108,15 @@ test('keys typed into the page while loaded texts are on their way to it', () =>
     assert.equal(editDuringLoads(loads, p('k', HEARD, 'l')), null);
     // Typing went on before any of them landed.
     assert.equal(editDuringLoads([blank, p(HEARD), p('k'), p('k', HEARD)], p('key')), p('key', HEARD));
+});
+
+test('keys typed into a version while the page is on its way to another one', () => {
+    const original = p('Buy milk tomorrow. Call the bank on Friday.');
+    const list = p('Milk', 'Bank on Friday');
+    assert.equal(isEditOfTextBefore(original, list, p('Buy milk tomorrow. Call the bank on Friday. k')), true);
+    assert.equal(isEditOfTextBefore(original, list, list), false, 'the other version, not an edit');
+    assert.equal(isEditOfTextBefore(original, list, p('Milk', 'Bank on Friday k')), false, 'typed into the other version');
+    assert.equal(isEditOfTextBefore(list, original, p('Milk k', 'Bank on Friday')), true);
 });
 
 test('a save changes the stored title only when it was changed in the editor', () => {
