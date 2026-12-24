@@ -48,6 +48,7 @@ const REMOTE_DISABLE_RESCUE_PENDING_PREFIX = 'vaulto_remote_disable_rescue_pendi
 // closing app-kill windows where old dirty notes could otherwise be uploaded
 // under the newly returned vault generation.
 const DESTRUCTIVE_RESET_MARKER_PREFIX = 'vaulto_destructive_reset_marker_v1';
+const PROVEN_KEY_ID_PREFIX = 'vaulto_proven_key_id_v1';
 const ENCRYPTION_TRANSITION_TOKEN_PREFIX = 'vaulto_encryption_transition_token_v1';
 const ENCRYPTION_TRANSITION_KIND_PREFIX = 'vaulto_encryption_transition_kind_v1';
 const PROTECTED_NOTES_DECISION_PREFIX = 'vaulto_protected_notes_decision_v1';
@@ -326,6 +327,18 @@ export const storage = {
             console.error('Failed to get master key', e);
             return null;
         }
+    },
+    /**
+     * key_id of a master key that has opened something of this account here: proof
+     * that it is the account's, for old bundles that do not name their key.
+     */
+    getProvenKeyId: async (userId: string): Promise<string | null> => {
+        if (!userId) return null;
+        return AsyncStorage.getItem(`${PROVEN_KEY_ID_PREFIX}_${userId}`).catch(() => null);
+    },
+    setProvenKeyId: async (userId: string, keyId: string): Promise<void> => {
+        if (!userId) return;
+        await AsyncStorage.setItem(`${PROVEN_KEY_ID_PREFIX}_${userId}`, keyId).catch(() => undefined);
     },
     setStoredMasterKey: async (userId: string, wrappedKey: string): Promise<void> => {
         if (!userId) return;

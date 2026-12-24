@@ -16,6 +16,8 @@
 - Turning end-to-end encryption off no longer brings back deleted versions, and notes kept only on this phone stay only there.
 - Turning end-to-end encryption off no longer gets stuck on protected notes: it asks first whether to remove their protection or keep them only on this phone. Deleting a note also deletes its versions from the server.
 - Resetting encryption without the old key keeps notes written on this phone that had not been synced yet.
+- If turning encryption off is interrupted, notes and recordings open at once at the next start and the rest is re-encrypted in the background; a synced recording damaged on the phone is downloaded again first.
+- After encryption is turned off on another device, a phone with nothing locked on it no longer asks for the old passphrase.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
 - After the connection drops in the middle of a recording's transfer, audio sync goes on by itself; it used to wait until the app was restarted. A slow transfer that is still moving is not cut off.

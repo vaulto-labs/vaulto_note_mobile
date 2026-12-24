@@ -542,11 +542,18 @@ class AudioServiceClass {
         // A missing file: the JS read below fails as it always did.
         const info = native ? await FileSystem.getInfoAsync(uri).catch(() => null) : null;
         if (native && info?.exists) {
-            const key = await v3DecryptionKey(await readStoredHead(uri));
+            const head = await readStoredHead(uri);
+            const key = await v3DecryptionKey(head);
             if (key) {
                 try {
                     return await run(native, key);
                 } catch (error) {
+                    if ((error as { code?: string } | null)?.code === 'BAD_TAG') {
+                        // Moved to another key between the two reads (moveAudioFileToDeviceKey): not damaged.
+                        const headNow = await readStoredHead(uri).catch(() => head);
+                        const keyNow = headNow.slice(0, 4) !== head.slice(0, 4) ? await v3DecryptionKey(headNow) : null;
+                        if (keyNow) return await run(native, keyNow);
+                    }
                     if (!isUnsupportedAudioFile(error)) throw error;
                 }
             }
@@ -904,7 +911,15 @@ class AudioServiceClass {
     async moveAudioFileToDeviceKey(uri: string, masterKey: Uint8Array): Promise<'moved' | 'kept' | 'missing' | 'unreadable'> {
         if (Platform.OS === 'web') return 'kept';
         const fileUri = AudioServiceClass.fileUri(uri);
-        const info = await FileSystem.getInfoAsync(fileUri);
+        let info = await FileSystem.getInfoAsync(fileUri);
+        if (!info.exists && Platform.OS === 'ios') {
+            // moveAsync deletes the target first there: killed in between, the whole new file is still aside.
+            const aside = `${fileUri}.part`;
+            if ((await FileSystem.getInfoAsync(aside)).exists) {
+                await FileSystem.moveAsync({ from: aside, to: fileUri });
+                info = await FileSystem.getInfoAsync(fileUri);
+            }
+        }
         if (!info.exists || info.isDirectory) return 'missing';
         // Shorter than prefix + nonce: no ciphertext (reading the head of an empty file fails).
         if (info.size < 30) return 'kept';
@@ -949,6 +964,13 @@ class AudioServiceClass {
             throw error;
         }
         return 'moved';
+    }
+
+    /** Whether a stored recording needs the account's master key (its first bytes only). */
+    async isUnderMasterKey(uri: string): Promise<boolean> {
+        if (Platform.OS === 'web') return false;
+        const fileUri = AudioServiceClass.fileUri(uri);
+        return await this.getFileSize(fileUri) >= 30 && isMasterCiphertext(await readStoredHead(fileUri));
     }
 
     /**
