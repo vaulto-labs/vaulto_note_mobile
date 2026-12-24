@@ -3,7 +3,7 @@ import { dailyNudgeAnswered, noteTranscribed } from '../services/returnPrompts';
 import { isDailyNudgeOn, offerDailyNudge } from '../services/dailyNudges';
 import { claimFirstAiCard } from '../services/firstAiCard';
 import { FirstAiCard, type FirstAiCardModel } from '../components/FirstAiCard';
-import { FIRST_AI_CARD_MAX_TASKS, FIRST_AI_CARD_TIMEOUT_MS, firstAiCardVariant } from '../utils/firstAiCard';
+import { runFirstAiCardPass } from '../utils/firstAiCard';
 import { useTranslation } from 'react-i18next';
 import React, { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect, memo } from 'react';
 import {
@@ -4523,48 +4523,58 @@ export const NoteEditScreen = () => {
     startFirstAiCardRef.current = FIRST_AI_CARD ? ({ noteId, text, durationSeconds, cloudTranscription }) => {
         void (async () => {
             const provider = await getEffectiveAIProvider().catch(() => null);
-            const run = await claimFirstAiCard({
-                noteId,
-                text,
-                durationSeconds,
-                cloudTranscription,
-                protectedNote: isProtectedRef.current,
-                onDeviceAI: provider !== 'vaulto_ai',
-                cloudAIAllowed: await isCloudAIAllowed().catch(() => false),
-                signedIn: isAuthenticated && !isGuest,
-                aiLimitKnown: isAiLimitKnown(),
-            });
-            if (!run || localNoteIdRef.current !== noteId) return;
-            const request = ++firstAiRequestRef.current;
-            setFirstAiCard({ noteId, loading: true, variant: 'chips', gist: null, tasks: [] });
-            const canRemind = (async () => !(await isDailyNudgeOn().catch(() => true)) && !(await notificationsBlocked().catch(() => true)))();
-            let timer: ReturnType<typeof setTimeout> | null = null;
-            const answer = await Promise.race([
-                extractGistAndTasks(text).catch((error) => {
-                    console.warn('[FirstAiCard] pass failed', getErrorMessage(error, ''));
-                    return null;
+            let request = 0;
+            const card = await runFirstAiCardPass<ExtractedTask>({
+                enabled: FIRST_AI_CARD,
+                claim: async () => claimFirstAiCard({
+                    noteId,
+                    text,
+                    durationSeconds,
+                    cloudTranscription,
+                    protectedNote: isProtectedRef.current,
+                    onDeviceAI: provider !== 'vaulto_ai',
+                    cloudAIAllowed: await isCloudAIAllowed().catch(() => false),
+                    signedIn: isAuthenticated && !isGuest,
+                    aiLimitKnown: isAiLimitKnown(),
                 }),
-                new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), FIRST_AI_CARD_TIMEOUT_MS); }),
-            ]);
-            if (timer) clearTimeout(timer);
-            if (request !== firstAiRequestRef.current) return;
-            const tasks = (answer?.tasks ?? []).slice(0, FIRST_AI_CARD_MAX_TASKS);
-            const variant = firstAiCardVariant(answer ? { gist: answer.gist, taskCount: tasks.length } : null, await canRemind);
-            if (request !== firstAiRequestRef.current) return;
-            if (variant === 'chips' || localNoteIdRef.current !== noteId || isProtectedRef.current) {
+                isCurrent: () => isMounted.current && localNoteIdRef.current === noteId && !isProtectedRef.current
+                    && (request === 0 || request === firstAiRequestRef.current),
+                onLoading: () => {
+                    request = ++firstAiRequestRef.current;
+                    setFirstAiCard({ noteId, loading: true, variant: 'chips', gist: null, tasks: [] });
+                },
+                ask: () => extractGistAndTasks(text).catch((error) => {
+                    console.warn('[FirstAiCard] pass failed', getErrorMessage(error, ''));
+                    throw error;
+                }),
+                cloudAIAllowed: () => isCloudAIAllowed(),
+                canOfferReminder: async () => !(await isDailyNudgeOn()) && !(await notificationsBlocked()),
+            }).catch(() => null);
+            // Nothing was put up, or a later card (or "Hide") took its place.
+            if (request === 0 || request !== firstAiRequestRef.current) return;
+            if (!card) {
                 setFirstAiCard(null);
                 return;
             }
             // The AI showed what it does here: the strip has nothing more to point at.
             void endFirstTextActions();
-            setFirstAiCard({ noteId, loading: false, variant, gist: answer?.gist ?? null, tasks });
-        })().catch(() => setFirstAiCard(null));
+            setFirstAiCard({ noteId, loading: false, ...card });
+        })();
     } : null;
 
     const hideFirstAiCard = useCallback(() => {
         firstAiRequestRef.current += 1;
         setFirstAiCard(null);
     }, []);
+    // Cloud AI switched off in Settings while the card was up: it goes.
+    useFocusEffect(
+        useCallback(() => {
+            if (!FIRST_AI_CARD) return undefined;
+            let active = true;
+            void isCloudAIAllowed().then((allowed) => { if (active && !allowed) hideFirstAiCard(); }).catch(() => undefined);
+            return () => { active = false; };
+        }, [hideFirstAiCard]),
+    );
     const addFirstAiTask = useCallback((task: ExtractedTask) => { void handleAddTasksToNote([task]); }, [handleAddTasksToNote]);
     const continueTomorrowFromFirstAiCard = useCallback(() => {
         hideFirstAiCard();
@@ -9957,11 +9967,11 @@ export const NoteEditScreen = () => {
 
             {/* The AI actions under the first notes with text, outside the
                 exported image (viewShotRef) and gone while typing. */}
-            {FIRST_AI_CARD && firstAiCard && firstAiCard.noteId === localNoteId && !isProtected
-                && !keyboardVisibleState && !isColorPickerVisible && !showVoiceRecorder && (
+            {FIRST_AI_CARD && firstAiCard && firstAiCard.noteId === localNoteId && !isProtected && (
                 <FirstAiCard
                     key={`first-ai-${firstAiCard.noteId}`}
                     card={firstAiCard}
+                    hidden={keyboardVisibleState || isColorPickerVisible || showVoiceRecorder}
                     reserveEnd={FLOATING_MIC_BUTTON_SIZE + spacing.xl + spacing.s}
                     formatDue={formatTaskDue}
                     onAddTask={addFirstAiTask}

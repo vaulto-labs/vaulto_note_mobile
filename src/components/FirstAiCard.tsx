@@ -8,6 +8,7 @@ import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { createStyles } from '../theme/createStyles';
 import { STATUS_PILL_ENTERING, STATUS_PILL_EXITING } from './statusPill';
+import { useKeyboardUp } from './FirstTextActions';
 import type { ExtractedTask } from '../utils/taskExtraction';
 import type { FirstAiCardVariant } from '../utils/firstAiCard';
 
@@ -29,6 +30,11 @@ export type FirstAiCardModel = {
 
 interface FirstAiCardProps {
     card: FirstAiCardModel;
+    /**
+     * Typing, recording…: nothing on screen, but still mounted, so the ticks and
+     * reminders already set are there when it comes back.
+     */
+    hidden: boolean;
     /** Room kept free at the end for the floating mic. */
     reserveEnd: number;
     formatDue: (task: ExtractedTask) => string;
@@ -39,11 +45,14 @@ interface FirstAiCardProps {
     onHide: () => void;
 }
 
-export const FirstAiCard = memo(({ card, reserveEnd, formatDue, onAddTask, onRemind, onContinueTomorrow, onHide }: FirstAiCardProps) => {
+export const FirstAiCard = memo(({ card, hidden, reserveEnd, formatDue, onAddTask, onRemind, onContinueTomorrow, onHide }: FirstAiCardProps) => {
     const { t } = useTranslation();
     const insets = useSafeAreaInsets();
+    const keyboardUp = useKeyboardUp();
     const [added, setAdded] = useState<Set<string>>(() => new Set());
     const [reminded, setReminded] = useState<Record<string, string>>({});
+    // Why a reminder was not set (the time has passed), said under its task.
+    const [notSet, setNotSet] = useState<Record<string, string>>({});
 
     const add = (task: ExtractedTask) => {
         if (added.has(task.id)) return;
@@ -54,9 +63,12 @@ export const FirstAiCard = memo(({ card, reserveEnd, formatDue, onAddTask, onRem
         if (reminded[task.id]) return;
         void onRemind(task).then((result) => {
             if (result.ok) setReminded((current) => ({ ...current, [task.id]: result.message || t('firstAiCard.reminded', 'Reminder set') }));
+            const reason = result.ok ? '' : result.message ?? '';
+            setNotSet((current) => ({ ...current, [task.id]: reason }));
         }).catch(() => undefined);
     };
 
+    if (hidden || keyboardUp) return null;
     return (
         <Animated.View
             entering={STATUS_PILL_ENTERING}
@@ -117,6 +129,7 @@ export const FirstAiCard = memo(({ card, reserveEnd, formatDue, onAddTask, onRem
                                             </Text>
                                         </TouchableOpacity>
                                     ) : null}
+                                    {notSet[task.id] ? <Text style={styles.notSet}>{notSet[task.id]}</Text> : null}
                                 </View>
                             );
                         })}
@@ -221,6 +234,11 @@ const styles = createStyles(() => ({
         fontWeight: '600',
         color: colors.primary,
         flexShrink: 1,
+    },
+    notSet: {
+        fontSize: 12,
+        marginStart: 30,
+        color: colors.textSecondary,
     },
     footer: {
         fontSize: 12,

@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { transcriptionSuccesses } from './returnPrompts';
+import { FIRST_AI_CARD } from '../utils/featureFlags';
 import {
     firstAiCardDecision,
     initialFirstAiCardState,
@@ -22,12 +23,14 @@ let queue: Promise<unknown> = Promise.resolve();
  * cannot both run for one note. Never throws: false on any failure.
  */
 export function claimFirstAiCard(input: Omit<FirstAiCardInput, 'enabled'>): Promise<boolean> {
+    // Off: storage is not even read, whoever calls.
+    if (!FIRST_AI_CARD) return Promise.resolve(false);
     const next = queue.then(async () => {
         const raw = await AsyncStorage.getItem(STORAGE_KEY);
         const stored = parseFirstAiCardState(raw);
         // Counted before this note: the transcription that brought it is already in.
         const state: FirstAiCardState = initialFirstAiCardState(stored, stored ? 0 : Math.max(0, (await transcriptionSuccesses()) - 1));
-        const decision = firstAiCardDecision(state, { ...input, enabled: true });
+        const decision = firstAiCardDecision(state, { ...input, enabled: FIRST_AI_CARD });
         if (decision.next !== state || !stored) await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(decision.next));
         return decision.run;
     });
