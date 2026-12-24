@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, useEffect } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { Note, NoteImprovement, NotePrivacy, StorageScope } from '../api/notes';
 import { encrypt } from '../crypto/encryption';
 import { getMasterKey, subscribeMasterKey } from '../crypto/e2ee';
@@ -12,6 +12,7 @@ import {
     saveImprovementLocal,
     setActiveVariant as setActiveVariantDB,
     getNoteById,
+    getNoteSyncMetaByIdLocal,
     getVoiceRecordingsLocal,
     deleteVoiceRecordingLocal,
     saveVoiceRecordingLocal,
@@ -1045,42 +1046,43 @@ export const useNotes = () => {
         setLoading(true);
         setError(null);
         try {
-            for (let attempt = 1; ; attempt += 1) {
-                const fromDb = await getNoteById(userId, id);
-                // Already deleted (a tombstone still to sync): nothing to do.
-                if (fromDb?.deleted) return;
-                const existing = fromDb || notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
-                if (!existing) {
-                    // If not in memory, try to delete from DB anyway (maybe it's hidden)
-                    await deleteNoteLocal(userId, id);
-                    return;
-                }
+            const fromDb = await getNoteById(userId, id);
+            // Already deleted (a tombstone still to sync): nothing to do.
+            if (fromDb?.deleted) return;
+            const existing = fromDb || notesRef.current.find(n => n.id === id) || allNotesRef.current.find(n => n.id === id);
+            if (!existing) {
+                // If not in memory, try to delete from DB anyway (maybe it's hidden)
+                await deleteNoteLocal(userId, id);
+                return;
+            }
 
-                const deleted = {
-                    ...existing,
-                    deleted: true, // Soft delete
-                    synced: 0,
-                    dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
-                    updated_at: new Date().toISOString(),
-                };
-                // Its recording is on the server only: the mark stays on the deleted
-                // note until the audio pass has brought it into the trash.
-                const awaitsAudio = deletionAwaitsAudio(deleted, getCryptoMode() === 'e2ee');
-                const marked: Note = awaitsAudio
-                    ? deleted
-                    : { ...deleted, has_audio: false, audio_file_path: undefined, audio_duration: undefined };
-                // The audio pass may store the recording at this very moment: the
-                // trash must have that file, not the state before it.
-                const expectedAudioPath = existing.audio_file_path ?? '';
-                try {
-                    await moveToTrash(existing, () => storeNote(userId, marked, {
-                        expectedAudioPath, ...(awaitsAudio ? { audio: 'stored' as const } : {}),
-                    }));
-                    return;
-                } catch (err) {
-                    const now = attempt < 3 ? await getNoteById(userId, id) : null;
-                    if (!now || (now.audio_file_path ?? '') === expectedAudioPath) throw err;
-                }
+            // A file lost from this phone: the server's copy is the only one, as
+            // for a recording never downloaded.
+            const fileLost = Platform.OS !== 'web' && !!existing.audio_remote && !!existing.audio_file_path
+                && await AudioService.getFileSize(existing.audio_file_path) === 0;
+            const note: Note = fileLost ? { ...existing, audio_file_path: undefined, audio_synced: 0 } : existing;
+            // Its recording is on the server only: the mark stays on the deleted
+            // note until the audio pass has brought it into the trash.
+            const awaitsAudio = Platform.OS !== 'web'
+                && deletionAwaitsAudio({ ...note, deleted: true }, getCryptoMode() === 'e2ee');
+            const marked: Note = {
+                ...note,
+                deleted: true, // Soft delete
+                ...(awaitsAudio ? {} : { has_audio: false, audio_file_path: undefined, audio_duration: undefined }),
+                synced: 0,
+                dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
+                updated_at: new Date().toISOString(),
+            };
+            try {
+                await moveToTrash(note, () => storeNote(userId, marked, {
+                    expectedAudioPath: existing.audio_file_path ?? '', ...(awaitsAudio && !fileLost ? { audio: 'stored' as const } : {}),
+                }));
+            } catch (err) {
+                // The audio pass stored another file since the note was read: the
+                // trash must have that one, so once more from the note as it is now.
+                const now = await getNoteSyncMetaByIdLocal(userId, id);
+                if (!now || (now.audio_file_path ?? '') === (existing.audio_file_path ?? '')) throw err;
+                await deleteNoteNow(id);
             }
         } catch (err) {
             setError('Failed to delete note');

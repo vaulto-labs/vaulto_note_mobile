@@ -109,7 +109,7 @@ import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLoc
 import { hasSharedAudioKeepAlive, holdTranscriptionKeepAlive, releaseSharedAudioKeepAlive, shouldKeepAliveForRecording } from '../services/transcriptionForeground';
 import { watchTranscriptionForResume } from '../services/transcriptionResume';
 import { getCryptoMode } from '../crypto/encryption';
-import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, queueNoteAudioDelete, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
+import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, queueNoteAudioDelete, isAudioFileInUse, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
 import { shareNoteAudio } from '../services/notesTransfer';
 import { pickNoteAudioFiles, shareAudioProblem } from '../utils/noteTransferFormat';
 import { pickPlayableRecording } from '../utils/playableRecording';
@@ -8842,7 +8842,8 @@ export const NoteEditScreen = () => {
             }
         }
         void removeMeetingPartial(id).catch(() => undefined);
-        await AudioService.deleteAudioFile(path);
+        // Unless another note plays it (a restore from the trash that was cut short).
+        if (!userId || !await isAudioFileInUse(userId, path, localNoteId ?? '').catch(() => true)) await AudioService.deleteAudioFile(path);
 
         // Calculate new list state
         const remaining = voiceRecordings.filter(r => r.id !== id);

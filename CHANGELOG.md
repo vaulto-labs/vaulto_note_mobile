@@ -16,6 +16,7 @@
 - A recording deleted while it was still being uploaded no longer comes back on other devices (with the same server support).
 - A note restored from the trash gets back the sound that came from another phone, not only the recordings made here.
 - A note deleted before its recording was downloaded to this phone, or with an older copy of it, no longer comes back from the trash without its sound: the server copy is erased only once the recording is in the trash, or when the note is deleted for good.
+- When a restore from the trash was interrupted, emptying the trash no longer erases the recordings of the note already restored.
 - Turning sync off for a voice note and on again uploads its recording again, instead of leaving the only copy on this phone.
 - If the app is closed while a recording is being deleted, the deletion is finished later, and a recording still shown in the note is not left as the only copy.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.

@@ -85,7 +85,7 @@ function phone() {
             hasPendingDecryptSync: async () => false,
             clearPendingDecryptSync: async () => {},
         },
-        [src('services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, sweepAudioTransferLeftovers: async () => 0, canStoreAudio: async () => true } },
+        [src('services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, getFileSize: async () => 1, sweepAudioTransferLeftovers: async () => 0, canStoreAudio: async () => true } },
         [src('api/notes.ts')]: {
             notesApi: { sync: async (request) => { server.requests.push(request); return server.respond(request); } },
         },

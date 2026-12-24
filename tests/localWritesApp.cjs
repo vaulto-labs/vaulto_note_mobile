@@ -104,7 +104,7 @@ function phone({ extra = {}, disk } = {}) {
             hasPendingDecryptSync: async () => false,
             clearPendingDecryptSync: async () => {},
         },
-        [src('services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {} } },
+        [src('services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, getFileSize: async () => 1 } },
         [src('api/notes.ts')]: { notesApi: { sync: async () => { throw new Error('Network request failed'); } } },
         [src('api/audio.ts')]: { audioApi: {} },
         [src('hooks/useAuth.ts')]: { useAuth: () => ({ userId: USER, isAuthenticated: false }) },
