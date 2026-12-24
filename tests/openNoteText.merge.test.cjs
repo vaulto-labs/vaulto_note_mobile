@@ -6,7 +6,7 @@ const { phone } = require('./localWritesApp.cjs');
 
 const device = phone();
 test.after(() => device.close());
-const { mergeNoteText, editDuringLoads, textToStore, openTextOf } = device.load('src/utils/openNoteText.ts');
+const { mergeNoteText, editDuringLoads, textToStore, openTextOf, isSameText } = device.load('src/utils/openNoteText.ts');
 
 const p = (...lines) => lines.map((line) => `<p>${line}</p>`).join('');
 const merge = (base, mine, theirs) => mergeNoteText({ base, mine, theirs });
@@ -75,6 +75,17 @@ test('drawings, colours and blank lines are kept', () => {
     assert.equal(merge(p('a', '', 'b'), p('a', '', 'b', 'c'), p('x', 'a', '', 'b')), p('x', 'a', '', 'b', 'c'));
 });
 
+test('a drawing beside a text kept as Markdown, or in an empty note, is a change', () => {
+    const drawing = '<img src="data:image/svg+xml;base64,AAAA" alt="vaulto-drawing">';
+    assert.equal(merge('buy bread', p('buy bread') + drawing, p('buy bread', 'and milk')), p('buy bread') + drawing + p('and milk'));
+    assert.equal(merge('buy bread', p('buy bread', 'typed'), p('buy bread') + drawing), p('buy bread', 'typed') + drawing);
+    assert.equal(merge('', `<p></p>${drawing}`, HEARD), drawing + p(HEARD));
+    assert.equal(isSameText('', drawing), false, 'an empty note that got a drawing is not empty');
+    assert.equal(isSameText('buy bread', p('buy bread')), true);
+    const { buildAudioEmbedHtml } = device.load('src/utils/audioEmbeds.ts');
+    assert.equal(isSameText('a\n![audio](file:///docs/v.enc)', p('a') + buildAudioEmbedHtml({ path: 'file:///docs/v.enc' })), true, 'an audio card has a Markdown form');
+});
+
 test('a very long text is merged in reasonable steps', () => {
     const lines = Array.from({ length: 3000 }, (_, i) => `line ${i}`);
     const mine = [...lines]; mine[10] = 'mine';
@@ -104,4 +115,18 @@ test('a save changes the stored title only when it was changed in the editor', (
     assert.deepEqual(textToStore(open, { title: 'New plan', content: 'a' }, { title: 'Plan ', content: 'b' }), { title: 'New plan', content: 'b' });
     assert.deepEqual(textToStore(open, { title: 'New plan', content: 'a' }, { title: 'My plan', content: 'b' }), { title: 'My plan', content: 'b' });
     assert.deepEqual(textToStore(open, { title: 'New plan', content: 'a' }, { content: 'b' }), { content: 'b' });
+});
+
+test('a save over the text the editor comes from parses nothing', () => {
+    const embeds = device.load('src/utils/audioEmbeds.ts');
+    const real = embeds.stripTransientAudioEmbedState;
+    const open = openTextOf({ title: 'Plan', content: p('a', 'b') });
+    let parsed = 0;
+    embeds.stripTransientAudioEmbedState = (content) => { parsed += 1; return real(content); };
+    try {
+        assert.equal(textToStore(open, { title: 'Plan', content: p('a', 'b') }, { title: 'Plan', content: p('a') }).content, p('a'));
+    } finally {
+        embeds.stripTransientAudioEmbedState = real;
+    }
+    assert.equal(parsed, 0);
 });

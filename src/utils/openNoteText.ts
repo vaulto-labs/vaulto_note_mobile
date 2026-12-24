@@ -9,6 +9,7 @@
  * (`mergeNoteText`). Without this, a transcript that arrived while its note was
  * open empty was replaced by the first typed word. Pure: tested under node.
  */
+import { getAudioEmbedAttributesFromHtml } from './audioEmbeds';
 import {
     isEditorRenderingOf,
     isRichHtmlContent,
@@ -37,6 +38,10 @@ export const openTextOf = (stored?: { title?: string | null; content?: string | 
     text: stripAudioEmbedsFromRichContent(stored?.content || ''),
 });
 
+/** What is stored is the text the editor's own comes from. The usual case: no parsing when nothing else wrote the note. */
+export const isOpenText = (open: OpenText, stored?: string | null): boolean =>
+    (stored || '') === open.text || stripAudioEmbedsFromRichContent(stored || '') === open.text;
+
 /** Titles are stored trimmed; the field may still hold the space just typed. */
 export const isSameTitle = (a: string, b: string): boolean =>
     stripStoredTitleMarkdown(a || '').trim() === stripStoredTitleMarkdown(b || '').trim();
@@ -55,7 +60,9 @@ export const textToStore = (
         title: open.title !== undefined && isSameTitle(mine.title, open.title) ? stored.title || '' : mine.title,
     }),
     ...(mine.content === undefined ? {} : {
-        content: mergeNoteText({ base: open.text, mine: mine.content, theirs: stripAudioEmbedsFromRichContent(stored.content || '') }),
+        content: isOpenText(open, stored.content)
+            ? mine.content
+            : mergeNoteText({ base: open.text, mine: mine.content, theirs: stripAudioEmbedsFromRichContent(stored.content || '') }),
     }),
 });
 
@@ -302,10 +309,18 @@ export const mergeNoteText = ({ base, mine, theirs }: { base: string; mine: stri
     return htmlOf(merged);
 };
 
-/** The same text, one of them perhaps as the editor writes it. HTML must match with its colours and pictures. */
+/** A drawing or photo; Markdown has a form only for audio cards. */
+const hasPicture = (html: string): boolean =>
+    html.includes('<img') && (html.match(/<img\b[^>]*>/gi) ?? []).some((tag) => !getAudioEmbedAttributesFromHtml(tag));
+
+/**
+ * The same text, one of them perhaps as the editor writes it. HTML must match
+ * with its colours and pictures; a picture beside a Markdown (or empty) text is
+ * an addition the comparison as Markdown does not see.
+ */
 export const isSameText = (stored: string, other: string): boolean =>
     isUneditedRenderingOf(stored, other)
-    && (!isRichHtmlContent(stored) || marksOf(stored) === marksOf(other));
+    && (isRichHtmlContent(stored) ? marksOf(stored) === marksOf(other) : !hasPicture(other));
 
 /** The size of one edit that turns `a` into `b`: the characters outside their common start and end. */
 const editSize = (a: string, b: string): number => {

@@ -262,6 +262,90 @@ test('Back from a note that looks empty does not delete a text that has just arr
     assert.equal(plain(note.content).trim(), HEARD);
 });
 
+const DRAWING = '<img src="data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E#vaulto-drawing=%7B%22id%22%3A%22d1%22%7D" alt="vaulto-drawing">';
+
+/** A note with nothing left in it, open; Back (the button) would delete it. */
+const openEmptied = async (t, options) => {
+    const app = await openApp(t, options);
+    const { id } = await app.notes().createNote({ title: '', content: 'x' });
+    await syncBrings(app, id, { content: '' });
+    await refresh(app);
+    const screen = await app.open({ noteId: id });
+    await screen.ready();
+    await app.run(500);
+    const back = async () => {
+        screen.button('Back').onPress();
+        await app.run(2500);
+        assert.ok(screen.left);
+        return app.device.row('SELECT deleted FROM notes WHERE id = ?', id).deleted;
+    };
+    return { app, id, back };
+};
+
+test('Back deletes a note left empty', async (t) => {
+    const { back } = await openEmptied(t);
+    assert.equal(await back(), 1);
+});
+
+test('Back does not delete a note a drawing has just arrived in', async (t) => {
+    const { app, id, back } = await openEmptied(t);
+    await syncBrings(app, id, { content: DRAWING });
+    assert.equal(await back(), 0);
+    assert.equal(await app.stored(id), DRAWING);
+});
+
+test('Back does not delete a note whose stored text this phone has no key for', async (t) => {
+    const { app, id, back } = await openEmptied(t, { e2ee: true });
+    await syncBrings(app, id, { content: 'words from the other phone' });
+    app.device.load('src/crypto/e2ee.ts').clearMasterKey();
+    assert.equal((await app.device.db.getNoteById('alice', id)).locked, true);
+    assert.equal(await back(), 0);
+});
+
+test('a drawing made in a plain text note stays when words arrive from another phone', async (t) => {
+    const { app, id, screen } = await openNote(t, 'buy bread');
+    await syncBrings(app, id, { content: '<p>buy bread</p><p>and milk</p>' });
+    await screen.edit(`<p>buy bread</p>${DRAWING}`);
+    await app.run(2000);
+    assert.equal(await app.stored(id), `<p>buy bread</p>${DRAWING}<p>and milk</p>`);
+    await screen.focus(false);
+    await app.run(2000);
+    assert.ok(screen.page().html().includes(DRAWING));
+});
+
+test('a save does not decrypt again what the list has read', async (t) => {
+    const { app, id, screen } = await openNote(t, 'buy bread');
+    for (const label of ['Polite', 'Short']) await app.notes().createImprovement(id, { content: `${label} bread`, title: label, label, optionId: 'agent' });
+    await app.run(500);
+    const encryption = app.device.load('src/crypto/encryption.ts');
+    const real = encryption.decrypt;
+    const texts = [];
+    encryption.decrypt = (text) => { texts.push(text); return real(text); };
+    for (const word of [' today', ' or', ' tomorrow']) {
+        await screen.type(word);
+        await app.run(2000);
+    }
+    assert.equal(plain(await app.stored(id)).trim(), 'buy bread today or tomorrow');
+    assert.ok(texts.length > 0);
+    assert.equal(new Set(texts).size, texts.length, 'each stored text is decrypted once');
+});
+
+test('a key typed does not go through the stored text again', async (t) => {
+    const { app, screen } = await openNote(t, 'buy bread');
+    await screen.type(' today');
+    await app.run(3000);
+    const embeds = app.device.load('src/utils/audioEmbeds.ts');
+    const real = embeds.stripTransientAudioEmbedState;
+    let parsed = 0;
+    embeds.stripTransientAudioEmbedState = (content) => { parsed += 1; return real(content); };
+    for (let key = 0; key < 5; key += 1) {
+        await screen.type('a', 0);
+        await app.run(100);
+    }
+    embeds.stripTransientAudioEmbedState = real;
+    assert.ok(parsed <= 5, `once a key at most, for the text typed: ${parsed}`);
+});
+
 test('a save that fails is made again over what is stored by then', async (t) => {
     const { app, id, screen } = await openNote(t, 'buy bread');
     app.device.hook.before = async (sql) => { if (/INSERT INTO notes\b/.test(sql)) throw new Error('database or disk is full'); };

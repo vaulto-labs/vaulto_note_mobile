@@ -235,7 +235,7 @@ import { saveThenProceed } from '../utils/saveThenProceed';
 import { createAutosaveRetry } from '../utils/autosaveRetry';
 import { isLocalSaveError } from '../utils/localSaveError';
 import { createUnsavedWrites } from '../utils/unsavedWrites';
-import { isSameText, isSameTitle, mergeNoteText, openTextOf, type OpenText } from '../utils/openNoteText';
+import { isOpenText, isSameText, isSameTitle, mergeNoteText, openTextOf, type OpenText } from '../utils/openNoteText';
 import { createThenCatchUp, waitWhile } from '../utils/createThenCatchUp';
 import { editorFlushTimeoutMs } from '../utils/keyboardPrimer';
 import { sanitizeDisplayLabel, stripStoredTitleMarkdown } from '../utils/markdownUtils';
@@ -1400,12 +1400,14 @@ export const NoteEditScreen = () => {
     const [, setTranscribingOnDevice] = useState(false);
     const [, setIsRecordingFlowActive] = useState(false);
 
-    const lastSavedTitle = useRef(stripStoredTitleMarkdown(existingNote?.title || ''));
-    const lastSavedContent = useRef(stripAudioEmbedsFromRichContent(existingNote?.content || ''));
+    // Worked out once: a ref's argument is evaluated on every render (every key).
+    const [openedWith] = useState(() => openTextOf(existingNote));
+    const lastSavedTitle = useRef(openedWith.title);
+    const lastSavedContent = useRef(openedWith.text);
     // The stored text each text of the note comes from (the original, versions by
     // id): a save compares with it and keeps what the editor has not seen, and
     // takeStoredText below shows it (utils/openNoteText).
-    const openTextsRef = useRef<Record<string, OpenText>>({ original: openTextOf(existingNote) });
+    const openTextsRef = useRef<Record<string, OpenText>>({ original: openedWith });
     /** Saves of texts under way: the open texts stay as those saves were composed. */
     const textWritesRef = useRef(0);
     const skipAutoSaveRef = useRef(false);
@@ -2354,7 +2356,8 @@ export const NoteEditScreen = () => {
     /** An empty note is only deleted when its stored original is the one this screen knows. */
     const holdsOnlyWhatIsOpen = useCallback((stored: Note): boolean => {
         const open = openTextFor('original');
-        return isSameText(open.text, stripAudioEmbedsFromRichContent(stored.content || ''))
+        // A stored text this phone has no key for reads as empty.
+        return !stored.locked && isSameText(open.text, stripAudioEmbedsFromRichContent(stored.content || ''))
             && isSameTitle(open.title || '', stored.title || '');
     }, [openTextFor]);
 
@@ -4452,13 +4455,15 @@ export const NoteEditScreen = () => {
         const listed = existingNoteRef.current;
         const noteId = localNoteIdRef.current;
         if (!isMounted.current || !listed || listed.id !== noteId || editMode !== 'visual') return;
+        const typing = () => visualEditorFocusedRef.current && typedSinceFocusRef.current;
+        // Runs after every keystroke: nothing is compared until the typing is over.
+        if (typing()) return;
         const open = openTextsRef.current;
         const isNews = !isSameTitle(listed.title || '', openTextFor('original').title || '')
-            || stripAudioEmbedsFromRichContent(listed.content || '') !== openTextFor('original').text
-            || (listed.improvements ?? []).some((imp) => open[imp.id] && stripAudioEmbedsFromRichContent(imp.content || '') !== open[imp.id].text);
+            || !isOpenText(openTextFor('original'), listed.content)
+            || (listed.improvements ?? []).some((imp) => open[imp.id] && !isOpenText(open[imp.id], imp.content));
         if (!isNews || storedTextReadRef.current || storedTextTimerRef.current) return;
 
-        const typing = () => visualEditorFocusedRef.current && typedSinceFocusRef.current;
         const later = () => {
             storedTextTimerRef.current = setTimeout(() => {
                 storedTextTimerRef.current = null;
@@ -4472,7 +4477,6 @@ export const NoteEditScreen = () => {
             return isCreatingNote.current || textWritesRef.current > 0 || !!editorRef.current?.holdsPrimerText?.()
                 || (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported));
         };
-        if (typing()) return;
         if (isUnsettled()) return later();
 
         storedTextReadRef.current = true;

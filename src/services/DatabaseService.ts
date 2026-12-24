@@ -1616,9 +1616,12 @@ const readNoteById = async (userId: string, id: string): Promise<Note | null> =>
             return { rawNote: note, rawImprovements: imps, voiceRecordings: voice };
         });
         if (!rawNote) return null;
-        const impsMap = await processImprovements(rawImprovements);
+        // Every save reads the note: texts the list has already read are not
+        // decrypted again (a drawing or a few long versions are megabytes).
+        const { decryptText } = await batchDecryptor(userId, noteTexts([rawNote], rawImprovements));
+        const impsMap = await processImprovements(rawImprovements, false, undefined, decryptText);
         const voiceMap = new Map([[id, await decodeRecordings(voiceRecordings)]]);
-        const processed = await processNotes([rawNote], impsMap, voiceMap);
+        const processed = await processNotes([rawNote], impsMap, voiceMap, undefined, decryptText);
         return processed.notes[0] || null;
     } catch (e) { return null; }
 };
