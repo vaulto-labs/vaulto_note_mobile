@@ -475,6 +475,55 @@ test('sync turned off for a note and on again: its recording goes up anew', asyn
     assert.equal(await a.db.getSignOutDataAtRiskCount(USER), 0);
 });
 
+test('edited here while another phone deleted the note: it comes back there with its recording', async () => {
+    const server = fakeServer();
+    const a = device(server);
+    const b = device(server);
+    const { id } = await a.voiceNote();
+    await b.sync();
+    await b.notes.deleteNote(id);
+    await b.sync();
+    assert.equal(server.blob(id), null);
+    await a.notes.updateNote(id, { content: 'edited here' });
+    await a.pull(); // the conflict
+    assert.deepEqual([a.state(id).audio_synced, a.state(id).audio_remote], [0, 0], 'the recording is only here');
+    await a.sync();
+    await a.sync();
+    assert.equal(server.notes.get(id).deleted, false);
+    assert.equal(server.blob(id), 'first');
+    assert.equal(a.files.get(a.state(id).audio_file_path), 'first');
+    assert.equal(await a.db.getSignOutDataAtRiskCount(USER), 0);
+    await b.sync();
+    assert.equal(b.files.get(b.state(id).audio_file_path), 'first');
+});
+
+test('a note kept on this phone only, deleted on the server by another phone: synced again, its recording goes up', async () => {
+    const server = fakeServer();
+    const a = device(server);
+    const b = device(server);
+    const { id, file } = await a.voiceNote();
+    await b.sync();
+    // Protected, the account's encryption went off elsewhere: it does not sync here now.
+    a.disk.database.exec('UPDATE notes SET is_protected = 1, synced = 0');
+    await b.notes.deleteNote(id);
+    await b.sync();
+    await a.sync();
+    assert.equal(a.files.get(a.state(id).audio_file_path), 'first');
+    assert.deepEqual([a.state(id).audio_synced, a.state(id).audio_remote, a.state(id).audio_object_id], [0, 0, null]);
+    await a.notes.updateNoteProtection(id, { isProtected: false, sync: true });
+    for (let pass = 0; pass < 3; pass++) await a.sync(); // conflicts with the deletion first
+    assert.equal(server.notes.get(id).deleted, false);
+    a.later();
+    await a.sync();
+    assert.equal(server.blob(id), 'first');
+    // Its deletion by id is of the new copy.
+    const copy = server.notes.get(id).blob.id;
+    await a.deleteRecording(id, file);
+    await a.sync();
+    assert.deepEqual(server.deletes, [copy]);
+    assert.equal(server.blob(id), null);
+});
+
 test('the trash: a restored note has its sound again, here and on the server', async () => {
     const server = fakeServer();
     const a = device(server);

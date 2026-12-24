@@ -1171,6 +1171,10 @@ class SyncService {
                     // merged into the note, and the audio pass runs before the retry.
                     const current = await getNoteSyncMetaByIdLocal(this.currentUserId, conflict.id);
                     if (current) await this.recordServerAudio(this.currentUserId, current, serverNote);
+                } else if (serverNote?.deleted) {
+                    // Deleted there: the retry brings the note back, its recording has to go up anew.
+                    const current = await getNoteSyncMetaByIdLocal(this.currentUserId, conflict.id);
+                    if (current) await this.recordServerAudio(this.currentUserId, current, serverNote);
                 }
                 // Bookkeeping only: the stored text may be newer than the copy
                 // this pass sent, and it is what the retry must carry.
@@ -1723,7 +1727,19 @@ class SyncService {
             this.scheduleAutoSync(); // sends the deletion
             return;
         }
-        if (serverNote.deleted || !serverNote.audio_available) return;
+        if (serverNote.deleted) {
+            // The recording went with the note there. A note that stays here all
+            // the same (kept on this phone only, or edited here: then it goes up
+            // again) has the only copy, and must not count as uploaded.
+            if (!existing.audio_remote && !existing.audio_synced && !existing.audio_delete_object_id) return;
+            const gone = {
+                audio_synced: 0, audio_remote: 0, audio_local_size: null, audio_server_size: null,
+                audio_object_id: null, audio_delete_object_id: null,
+            };
+            if (await setNoteAudioSyncState(userId, existing.id, gone, existing.audio_file_path ?? '')) Object.assign(existing, gone);
+            return;
+        }
+        if (!serverNote.audio_available) return;
         if (!shouldSyncNote(existing) || (existing.deleted && !awaited) || existing.pending_server_delete) return;
         const state: {
             audio_remote?: number;
