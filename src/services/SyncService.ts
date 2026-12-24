@@ -19,6 +19,7 @@ import {
     getAllImprovementsLocal,
     saveImprovementLocal,
     markAllDirty,
+    isAudioFileReferenced,
     migrateGuestData,
     registerResyncCallback,
     setNoteAudioSyncState,
@@ -1287,7 +1288,11 @@ class SyncService {
         const serverSize = serverAudioPlainSize(serverNote.audio_size_bytes, serverNote.audio_enc_scheme);
         if (serverSize !== (existing.audio_server_size ?? null)) state.audio_server_size = serverSize;
         if (!existing.audio_remote) state.audio_remote = 1;
-        if (!existing.audio_file_path && !existing.has_audio) state.has_audio = true;
+        // Not over an audio removal not yet sent (dirty, the blob known here):
+        // the push would then keep the removed recording on the server.
+        if (!existing.audio_file_path && !existing.has_audio && !(existing.dirty && existing.audio_remote)) {
+            state.has_audio = true;
+        }
         // A synced copy from before the sizes were kept, whose hash no longer
         // matches the server's (plain audio only; E2EE carries none): measure
         // it now, so the size comparison sees the replacement.
@@ -1508,7 +1513,10 @@ class SyncService {
             audio_local_size: plainSize,
             audio_server_size: plainSize,
         }, previousPath);
-        const unused = applied ? previousPath : filePath;
+        let unused = applied ? previousPath : filePath;
+        // The replaced copy may be one of this device's own recordings of the
+        // note (its file is the note's audio here): the recording keeps it.
+        if (applied && unused && await isAudioFileReferenced(userId, unused).catch(() => true)) unused = '';
         if (unused) {
             await AudioService.deleteAudioFile(unused).catch((error) => {
                 console.warn(`[SyncService] Failed to remove replaced audio for note ${note.id}:`, getErrorMessage(error));
@@ -1704,6 +1712,8 @@ class SyncService {
 
         for (const serverNote of serverNotes) {
             const existing = localMap.get(serverNote.id);
+            // Before recordServerAudio learns of the server blob.
+            const knewServerAudio = !!existing?.audio_remote;
             if (existing) await this.recordServerAudio(userId, existing, serverNote);
 
             if (existing?.dirty && preserveAllDirty) {
@@ -1713,6 +1723,9 @@ class SyncService {
                 // before the account encryption mode changes.
                 const serverHasAudio = !serverNote.deleted && !!serverNote.audio_available;
                 const keepLocalAudio = !!existing.audio_file_path;
+                // The person removed the audio here and the removal is not
+                // sent yet: the server blob it knew about is not brought back.
+                const removedHere = !existing.has_audio && !keepLocalAudio && knewServerAudio;
                 const rebased = await saveNoteLocal(this.currentUserId, {
                     ...existing,
                     version: Math.max(existing.version ?? 0, serverNote.version ?? 0),
@@ -1722,7 +1735,7 @@ class SyncService {
                     // server's: the server may hold another recording now.
                     audio_sha256: keepLocalAudio ? existing.audio_sha256 ?? null : null,
                     audio_duration: serverNote.audio_duration ?? existing.audio_duration,
-                    has_audio: keepLocalAudio || serverHasAudio || !!existing.has_audio,
+                    has_audio: keepLocalAudio || (serverHasAudio && !removedHere) || !!existing.has_audio,
                     audio_synced: !serverHasAudio && keepLocalAudio
                         ? 0
                         : existing.audio_synced,

@@ -681,3 +681,69 @@ test('a copy kept before sizes were stored is measured before a transition re-up
         assert.deepEqual(a.deleted, [A_PATH]);
     } finally { await a.close(); }
 });
+
+test('an encryption change marking everything dirty does not re-upload a stale copy', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        a.blob.before = () => { throw new Error('offline'); };
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncAudioNowAndWait(false);
+        assert.equal((await a.note('v1')).audio_server_size, 200);
+        await a.db.markAllDirty(USER); // resetSyncState after a key or mode change
+        const stored = await a.note('v1');
+        assert.equal(stored.audio_synced, 1, 'still a stale copy: downloaded again, never uploaded');
+        assert.equal(stored.audio_file_path, A_PATH);
+    } finally { await a.close(); }
+});
+
+test('a replaced copy that is one of the recordings made here keeps its file', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        await a.db.saveVoiceRecordingLocal(USER, {
+            id: 'r1', note_id: 'v1', file_path: A_PATH, duration: 4, transcription: 'A',
+            created_at: '2026-12-18T19:00:00.000Z',
+        });
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto');
+        await a.syncService.syncAudioNowAndWait(false);
+        const stored = await a.note('v1');
+        assert.equal(a.files.get(stored.audio_file_path), a.blob.base64, 'the note now plays recording B');
+        assert.deepEqual(a.deleted, [], 'recording r1 still plays its own file');
+    } finally { await a.close(); }
+});
+
+test('an audio removal not yet sent is not undone by the server audio', async () => {
+    const a = audioApp();
+    try {
+        await seedSyncedCopy(a);
+        const current = await a.note('v1');
+        await a.db.saveNoteLocal(USER, {
+            ...current, has_audio: false, audio_file_path: undefined, dirty: true, synced: 0,
+            updated_at: '2026-12-18T19:05:00.000Z',
+        });
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        const stored = await a.note('v1');
+        assert.ok(!stored.has_audio, 'the removal still goes up');
+        assert.ok(!stored.audio_file_path);
+    } finally { await a.close(); }
+});
+
+test('a note edited here keeps the audio another device just added to it', async () => {
+    const a = audioApp();
+    try {
+        await a.db.saveNoteLocal(USER, {
+            id: 'v1', title: '', content: 'Edited here', version: 3,
+            updated_at: '2026-12-18T19:05:00.000Z', synced: 0, dirty: true,
+            has_audio: false, audio_remote: 0, audio_synced: 0,
+        });
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        const stored = await a.note('v1');
+        assert.ok(stored.has_audio, 'the next push must not remove the new recording');
+        assert.equal(stored.audio_remote, 1);
+    } finally { await a.close(); }
+});

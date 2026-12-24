@@ -1813,6 +1813,31 @@ export const purgeUnreadableLocalOnlyNotesForUser = async (userId: string): Prom
     });
 };
 
+/** localAudioStale (syncSelection) in SQL. */
+const STALE_AUDIO_SQL = `(COALESCE(audio_file_path, '') != '' AND COALESCE(audio_synced, 0) != 0
+    AND audio_local_size IS NOT NULL AND audio_server_size IS NOT NULL
+    AND audio_local_size != audio_server_size)`;
+
+/**
+ * Whether a stored audio file is still a recording of this account: a voice
+ * recording row or a note's own audio. The sync then keeps it on disk.
+ */
+export const isAudioFileReferenced = async (userId: string, filePath: string): Promise<boolean> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !filePath) return false;
+    const name = filePath.split('/').pop() || filePath;
+    const like = `%${name.replace(/[\\%_]/g, (c) => `\\${c}`)}`;
+    const row = await withDbRetry('audio file referenced', (database) => (
+        database.getFirstAsync<{ found: number }>(
+            `SELECT 1 AS found FROM voice_recordings WHERE user_id = ? AND file_path LIKE ? ESCAPE '\\'
+             UNION ALL SELECT 1 AS found FROM notes WHERE user_id = ? AND audio_file_path LIKE ? ESCAPE '\\'
+             LIMIT 1`,
+            [userId, like, userId, like],
+        )
+    ));
+    return !!row;
+};
+
 export const markAllDirty = async (userId: string): Promise<void> => {
     userId = currentLocalOwner(userId);
     if (!userId) return;
@@ -1825,8 +1850,15 @@ export const markAllDirty = async (userId: string): Promise<void> => {
         await withDbRetry('mark dirty', async (database) => {
             // audio_synced is reset too: mark-all-dirty runs on encryption mode /
             // key-epoch transitions, after which every blob must be re-uploaded
-            // under the new scheme.
-            await database.runAsync("UPDATE notes SET dirty = 1, synced = 0, audio_synced = 0 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')", [userId]);
+            // under the new scheme. Except a synced copy another device has
+            // since replaced (localAudioStale): uploading it would bring the
+            // replaced recording back everywhere; it is downloaded again.
+            await database.runAsync(
+                `UPDATE notes SET dirty = 1, synced = 0,
+                     audio_synced = CASE WHEN ${STALE_AUDIO_SQL} THEN audio_synced ELSE 0 END
+                 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')`,
+                [userId],
+            );
             await database.runAsync('UPDATE note_improvements SET dirty = 1, synced = 0 WHERE user_id = ?', [userId]);
         });
     } catch (e) {}
