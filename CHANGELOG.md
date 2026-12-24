@@ -17,6 +17,8 @@
 - Resetting encryption without the old key keeps notes written on this phone that had not been synced yet.
 - If turning encryption off is interrupted, notes and recordings open at once at the next start and the rest is re-encrypted in the background; a synced recording damaged on the phone is downloaded again first.
 - After encryption is turned off on another device, a phone with nothing locked on it no longer asks for the old passphrase.
+- A note protected while encryption is off, and so kept only on this phone, is no longer deleted when encryption is turned on from another device: it syncs again, encrypted.
+- A sync that began just before encryption was turned off no longer sends a protected note or its recording unencrypted.
 - While end-to-end encryption is still being set up, a note or AI version changed both here and on another device no longer loses the other device's text: it is kept as a local copy marked ↔.
 
 ## 1.0.129 (not released yet)
