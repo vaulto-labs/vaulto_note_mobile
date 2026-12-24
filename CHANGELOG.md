@@ -16,6 +16,8 @@
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
 - After the connection drops in the middle of a recording's transfer, audio sync goes on by itself; it used to wait until the app was restarted. A slow transfer that is still moving is not cut off.
 - Decrypted temporary copies of recordings left by an app that was closed while playing are removed at the next launch, and "Delete from device" erases all of them.
+- When the phone has no space left, a note that could not be saved says so and keeps your text on screen, instead of looking saved. It is saved again once there is room.
+- Pinning a note, or editing its versions, no longer brings back an older text, and text typed while encryption is being turned on is kept.
 - A recording larger than the server takes (64 MB) stays on this phone, and its note says so, instead of being uploaded again and again.
 - A sign-in that fails on the network no longer hides the notes on this phone or removes the encryption key that reads them.
 - Notes written before the app first reached the server come along when you sign in, instead of disappearing from the list. A move into the account that was interrupted is finished at the next launch.
