@@ -1108,29 +1108,43 @@ export const queueUploadedAudioDelete = async (
     return (result?.changes ?? 0) > 0;
 };
 
-/**
- * Ends the queued deletion of `objectId` (nothing when it is no longer the one
- * queued). `recordingGone`: a note left without audio is sent once more, now
- * saying so; while the deletion waited, the push kept has_audio.
- */
-export const finishNoteAudioDelete = async (
-    userId: string,
-    noteId: string,
-    objectId: string,
-    { recordingGone = false }: { recordingGone?: boolean } = {},
-): Promise<boolean> => {
+/** Ends the queued deletion of `objectId` (nothing when it is no longer the one queued). */
+export const finishNoteAudioDelete = async (userId: string, noteId: string, objectId: string): Promise<boolean> => {
     userId = currentLocalOwner(userId);
     if (Platform.OS === 'web' || !userId) return false;
-    const resend = recordingGone
-        ? `, dirty = CASE WHEN COALESCE(has_audio, 0) = 0 THEN 1 ELSE dirty END,
-             synced = CASE WHEN COALESCE(has_audio, 0) = 0 THEN 0 ELSE synced END`
-        : '';
     const result = await withDbRetry('finish audio delete', (database) => database.runAsync(
-        `UPDATE notes SET audio_delete_object_id = NULL${resend}
-          WHERE id = ? AND user_id = ? AND audio_delete_object_id = ?`,
+        'UPDATE notes SET audio_delete_object_id = NULL WHERE id = ? AND user_id = ? AND audio_delete_object_id = ?',
         [noteId, userId, objectId],
     ));
     return (result?.changes ?? 0) > 0;
+};
+
+/**
+ * The deletion of the note's own recording was cut short here (the app closed,
+ * a write failed) between queueNoteAudioDelete and the save of the note: the
+ * server has dropped its copy, and the note still names the file and counts as
+ * synced. `fileLeft`: the recording is still in the note, now as the only copy,
+ * so it goes up again. Otherwise the deletion is carried through: the note has
+ * no audio, or that of a recording left in it (repairUnlinkedNoteAudio).
+ */
+export const settleCutShortAudioDelete = async (
+    userId: string,
+    noteId: string,
+    filePath: string,
+    fileLeft: boolean,
+): Promise<void> => {
+    userId = currentLocalOwner(userId);
+    if (Platform.OS === 'web' || !userId || !filePath) return;
+    const left = `EXISTS (SELECT 1 FROM voice_recordings vr WHERE vr.note_id = notes.id AND vr.file_path != notes.audio_file_path)`;
+    const result = await withDbRetry('settle audio delete', (database) => database.runAsync(
+        `UPDATE notes SET audio_synced = 0, audio_local_size = NULL${fileLeft ? '' : `, audio_file_path = NULL, audio_sha256 = NULL,
+                has_audio = ${left}, audio_duration = CASE WHEN ${left} THEN audio_duration ELSE 0 END, dirty = 1, synced = 0`}
+          WHERE id = ? AND user_id = ? AND audio_file_path = ? AND audio_synced = 1 AND COALESCE(audio_remote, 0) = 0${fileLeft ? '' : `
+            -- The recording's row goes before its file: with the row there, the file is only unreadable now.
+            AND NOT EXISTS (SELECT 1 FROM voice_recordings vr WHERE vr.note_id = notes.id AND vr.file_path = notes.audio_file_path)`}`,
+        [noteId, userId, filePath],
+    ));
+    if (!fileLeft && (result?.changes ?? 0) > 0) await repairUnlinkedNoteAudio(userId);
 };
 
 /**

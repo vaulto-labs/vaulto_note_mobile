@@ -32,6 +32,7 @@ import {
     getNotesByIdsLocal,
     getImprovementsByIdsLocal,
     finishNoteAudioDelete,
+    settleCutShortAudioDelete,
     queueUploadedAudioDelete,
     takeReplacedNoteAudio,
 } from './DatabaseService';
@@ -1518,7 +1519,8 @@ class SyncService {
                     continue;
                 }
                 if (outcome === 'replaced') await this.keepReplacingAudio(userId, note.id, objectId);
-                else await finishNoteAudioDelete(userId, note.id, objectId, { recordingGone: outcome === 'deleted' });
+                else if (outcome === 'deleted') await this.settleDeletedAudio(userId, note.id, objectId);
+                else await finishNoteAudioDelete(userId, note.id, objectId);
                 changed = true;
                 this.audioRetries.succeeded(retryId);
             } catch (error) {
@@ -1527,6 +1529,25 @@ class SyncService {
             }
         }
         return changed;
+    }
+
+    /**
+     * The server has dropped the recording deleted here. A note left without
+     * audio is sent once more, now saying so (while the deletion waited, the
+     * push kept has_audio).
+     */
+    private async settleDeletedAudio(userId: string, noteId: string, objectId: string): Promise<void> {
+        const cutShort = await getNoteSyncMetaByIdLocal(userId, noteId);
+        if (cutShort?.audio_file_path && cutShort.audio_synced && !cutShort.audio_remote) {
+            const path = cutShort.audio_file_path;
+            const fileLeft = await AudioService.getFileSize(path).then((size) => size > 0, () => true);
+            await settleCutShortAudioDelete(userId, noteId, path, fileLeft);
+        }
+        const note = await getNoteSyncMetaByIdLocal(userId, noteId);
+        if (note && !note.has_audio && !note.dirty) {
+            await updateSyncStateLocal(userId, 'notes', noteId, { dirty: true, synced: 0 });
+        }
+        await finishNoteAudioDelete(userId, noteId, objectId);
     }
 
     /**
