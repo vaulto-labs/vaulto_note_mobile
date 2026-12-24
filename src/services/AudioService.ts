@@ -12,13 +12,13 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { NativeModules, Platform } from 'react-native';
 import {
     encrypt, decrypt, currentEncryptionKey, deviceEncryptionKey, encryptAudioBase64ForSync, decryptAudioBase64FromSync,
-    isMasterCiphertext, isV3Ciphertext, masterTextToDevice, UnreadableCiphertextError, v3DecryptionKey, v3StoredAudioBytes,
+    isDamagedCiphertextError, isMasterCiphertext, isV3Ciphertext, masterTextToDevice, UnreadableCiphertextError, v3DecryptionKey, v3StoredAudioBytes,
 } from '../crypto/encryption';
 import { getMasterKey } from '../crypto/e2ee';
 import { isUnsupportedAudioFile, keyHex, nativeAudioFiles, readPlainHead, readStoredHead, type AudioFileResult } from '../crypto/nativeAudioFile';
 import { audioExtension } from '../utils/audioFormat';
 import { base64ByteLength } from './syncSelection';
-import { AudioTooLargeError, audioSizeLimit, checkAudioSize, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
+import { AudioTooLargeError, audioSizeLimit, checkAudioSize, isAudioTooLarge, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
 import * as Crypto from 'expo-crypto';
 import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
 import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
@@ -816,16 +816,36 @@ class AudioServiceClass {
     }
 
     /**
-     * storedAudioPlainSize, 0 when the recording cannot be played here: no file,
-     * an empty one, or one still under the master key when its key is not open or
-     * did not open it (after moveRecordingsToDeviceKey: a damaged one).
+     * The bytes of the audio in a stored recording, counted by opening all of it
+     * (its tag is checked, in every format), before the only other copy of it is
+     * deleted: storedAudioPlainSize measures a file and does not vouch for it. The
+     * decrypted copy goes at once. 0 when the recording is not here or can never
+     * be opened (damaged, another key); throws when that is not known (no space
+     * for the copy, too large to open here, no key now).
      */
-    async readableAudioSize(uri: string): Promise<number | null> {
-        if (Platform.OS === 'web') return null;
+    async openedAudioSize(uri: string): Promise<number> {
+        if (Platform.OS === 'web') throw new Error('Audio files are not stored on web');
         const sourceUri = AudioServiceClass.fileUri(uri);
-        if (!await this.getFileSize(sourceUri)) return 0;
-        if (isMasterCiphertext(await readStoredHead(sourceUri).catch(() => ''))) return 0;
-        return this.storedAudioPlainSize(uri);
+        const info = await FileSystem.getInfoAsync(sourceUri);
+        if (!info.exists || info.isDirectory || !info.size) return 0;
+        const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+        if (!cacheDir) throw new Error('No cache directory available to open the recording');
+        // Named like a playback copy: temporaryFiles sweeps it if the app dies here.
+        const copyUri = `${cacheDir}verify_${Date.now()}_${++this.playbackCopySequence}.decrypting`;
+        try {
+            await this.decryptAudioTo(sourceUri, copyUri);
+            const copy = await FileSystem.getInfoAsync(copyUri);
+            if (!copy.exists || copy.isDirectory) throw new Error('The recording was not opened');
+            return copy.size;
+        } catch (error) {
+            if ((error as { code?: string } | null)?.code === 'BAD_TAG' || isDamagedCiphertextError(error)) return 0;
+            // The native code opens a whole v3 file of any size: one it left to the
+            // JS code, which has no room for it, is cut short or damaged.
+            if (isAudioTooLarge(error) && await nativeAudioFiles() && isV3Ciphertext(await readStoredHead(sourceUri))) return 0;
+            throw error;
+        } finally {
+            await FileSystem.deleteAsync(copyUri, { idempotent: true }).catch(() => undefined);
+        }
     }
 
     /** Whether storeDownloadedAudio can take in audio of this size (the JS fallback holds it whole in memory). */

@@ -258,6 +258,10 @@ export class UnreadableCiphertextError extends Error {
 
 const DAMAGED_CIPHERTEXT = /invalid ciphertext|invalid (?:ghash )?tag|less than tagLen|hex string expected|empty nonce|nonce must be|encrypted data must be/i;
 
+/** What decrypt() throws for a ciphertext this key will never open, as opposed to a passing failure or a missing key. */
+export const isDamagedCiphertextError = (error: unknown): boolean =>
+    DAMAGED_CIPHERTEXT.test(error instanceof Error ? error.message : String(error));
+
 /**
  * A text (or a stored file read whole) under the account's master key, encrypted
  * anew with this phone's device key: what must happen to everything before that
@@ -273,7 +277,7 @@ export async function masterTextToDevice(ciphertext: string, masterKey: Uint8Arr
     try {
         plaintext = await decryptWithKey(ciphertext, masterKey, prefix);
     } catch (error) {
-        if (DAMAGED_CIPHERTEXT.test(error instanceof Error ? error.message : String(error))) {
+        if (isDamagedCiphertextError(error)) {
             throw new UnreadableCiphertextError();
         }
         throw error;

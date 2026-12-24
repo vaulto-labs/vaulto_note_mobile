@@ -1314,3 +1314,158 @@ test('a deleted note takes its versions off the server, so encryption can go off
         } finally { p.close(); }
     }
 });
+
+/** Runs `before(change)` for every version deletion the gateway is about to judge; what it returns goes to `after`. */
+const aroundVersionDeletions = (p, before, after = () => {}) => {
+    const { sync } = p.server;
+    p.server.sync = (request) => {
+        const deletions = request.improvement_changes.filter((change) => change.deleted);
+        for (const change of deletions) before(change, request);
+        const answer = sync(request);
+        for (const change of deletions) after(change, answer);
+        return answer;
+    };
+};
+
+test('the versions of a note stay on the server while it refuses the deletion of the note', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        // Another device goes on editing the note: every deletion from here is refused.
+        const { sync } = p.server;
+        p.server.sync = (request) => {
+            if (request.changes.some((change) => change.id === 'p1')) {
+                const note = p.server.notes.get('p1');
+                Object.assign(note, { version: note.version + 1, server_seq: ++p.server.seq });
+            }
+            return sync(request);
+        };
+        await a.db.saveNoteLocal(USER, { ...(await a.note('p1')), deleted: true, has_audio: false, audio_file_path: undefined, synced: 0, dirty: true });
+        await a.syncService.syncNowAndWait('manual', true);
+        assert.ok(!p.server.notes.get('p1').deleted);
+        assert.ok(!p.server.improvements.get('pv1').deleted, 'nor is its version deleted');
+        // It stops: now the deletion goes through, and the version goes with it.
+        p.server.sync = sync;
+        await a.syncService.syncNowAndWait('manual', true);
+        await eventually(() => p.server.improvements.get('pv1').deleted);
+        assert.equal(p.server.notes.get('p1').deleted, true);
+    } finally { p.close(); }
+});
+
+test('the connection lost between a note deletion and that of its versions: the versions go later', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        let lost = 0;
+        aroundVersionDeletions(p, () => { if (!lost++) throw new Error('Network Error'); });
+        await a.db.saveNoteLocal(USER, { ...(await a.note('p1')), deleted: true, has_audio: false, audio_file_path: undefined, synced: 0, dirty: true });
+        await a.syncService.syncNowAndWait('manual', true);
+        assert.equal(p.server.notes.get('p1').deleted, true);
+        assert.ok(!p.server.improvements.get('pv1').deleted);
+        assert.equal(row(p, "SELECT COUNT(*) AS count FROM note_improvements WHERE id = 'pv1'").count, 1, 'not forgotten here');
+        await a.syncService.syncNowAndWait('manual', true);
+        assert.equal(p.server.improvements.get('pv1').deleted, true);
+        assert.equal(row(p, "SELECT COUNT(*) AS count FROM notes WHERE id = 'p1'").count, 0);
+    } finally { p.close(); }
+});
+
+test('a note protected while the recordings are re-encrypted is asked about before the server switches', async () => {
+    for (const choice of ['unprotect', 'keep_local']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            await withProtected(p, a);
+            p.hook.native = (op) => {
+                if (op === 'reencrypt') p.database.prepare("UPDATE notes SET is_protected = 1, dirty = 1, synced = 0 WHERE id = 'n1'").run();
+            };
+            await assert.rejects(a.encryption.resetEncryption({ choice, ids: ['p1'] }), (error) => {
+                assert.equal(error.name, 'ProtectedNotesDecisionNeededError');
+                assert.deepEqual([[...error.question.ids].sort(), error.question.disableStarted], [['n1', 'p1'], false]);
+                return true;
+            });
+            p.hook.native = null;
+            assert.equal(p.server.mode, 'e2ee', choice);
+            assert.ok(!JSON.stringify(p.server.requests).includes('synced text'));
+            assertSecretNeverSent(p);
+            assert.equal((await a.encryption.resetEncryption({ choice: 'keep_local', ids: ['n1', 'p1'] })).purged, true);
+            assert.ok(!JSON.stringify(p.server.requests).includes('synced text'));
+            assert.equal((await a.note('n1')).content, 'synced text');
+        } finally { p.close(); }
+    }
+});
+
+test('a protection taken off while the recordings are re-encrypted is respected', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        p.hook.native = (op) => {
+            if (op === 'reencrypt') p.database.prepare("UPDATE notes SET is_protected = 0, dirty = 1, synced = 0 WHERE id = 'p1'").run();
+        };
+        assert.equal((await a.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] })).purged, true);
+        assert.ok(!p.server.notes.get('p1').deleted, 'an ordinary note now: it syncs');
+        assert.equal(row(p, "SELECT storage_scope FROM notes WHERE id = 'p1'").storage_scope, 'sync');
+    } finally { p.close(); }
+});
+
+test('flags that cannot be read are not taken for "no protected notes"', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        await withProtected(p, a);
+        p.hook.sql = (sql) => { if (/FROM notes/.test(sql)) throw new Error('disk I/O error'); };
+        await assert.rejects(a.syncService.protectedNotesOnServer(USER), /disk I/);
+        p.hook.sql = null;
+        assert.deepEqual(await a.syncService.protectedNotesOnServer(USER), ['p1']);
+    } finally { p.close(); }
+});
+
+const deviceKey = (p) => Buffer.from(p.secrets.get('vaulto_device_key_v1'), 'hex');
+const sealForDevice = (p, sound) => seal(Buffer.from(sound).toString('base64'), deviceKey(p), 'v3d.');
+
+test('a protected recording is whole only if it opens to the end and has the size the server names', async () => {
+    for (const problem of ['damaged, size unchanged', 'cut short, size unknown to the server']) {
+        const p = phone();
+        try {
+            const a = await encrypted(p);
+            const files = await withProtected(p, a);
+            await a.crypto.ensureDeviceKeyStored();
+            // Already under the device key: re-encrypting does not open it any more.
+            if (problem.startsWith('damaged')) {
+                const text = sealForDevice(p, 'sound of secret');
+                fs.writeFileSync(p.real(files.secret), text.slice(0, -40) + (text.at(-40) === '0' ? '1' : '0') + text.slice(-39));
+            } else {
+                fs.writeFileSync(p.real(files.secret), sealForDevice(p, 'sound'));
+                p.database.prepare('UPDATE notes SET audio_server_size = NULL, audio_local_size = -1').run();
+                const { sync } = p.server;
+                p.server.sync = (request) => {
+                    const answer = sync(request);
+                    for (const note of answer.server_changes) { delete note.audio_size_bytes; delete note.audio_enc_scheme; }
+                    return answer;
+                };
+            }
+            assert.equal((await a.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] })).purged, true, problem);
+            assert.equal(p.server.notes.get('p1').deleted, true);
+            a.kill();
+            await assertSecretHere(p, { isProtected: true, scope: 'local_only' });
+        } finally { p.close(); }
+    }
+});
+
+test('a protected recording that could not be checked is neither replaced nor deleted from the server', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const files = await withProtected(p, a);
+        p.hook.native = (op, dst) => { if (op === 'decrypt' && !dst.includes('afc_check_')) noSpace(); };
+        await assert.rejects(a.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] }), { message: 'protected_copy_incomplete' });
+        p.hook.native = null;
+        assert.equal(p.server.mode, 'e2ee');
+        assert.ok(!p.server.notes.get('p1').deleted && p.server.audio.has('p1'));
+        assert.equal(row(p, "SELECT audio_file_path FROM notes WHERE id = 'p1'").audio_file_path, files.secret);
+        assert.deepEqual(fs.readdirSync(path.join(p.dir, 'cache')).filter((name) => name.startsWith('verify_')), []);
+        assert.equal((await a.encryption.resetEncryption({ choice: 'keep_local', ids: ['p1'] })).purged, true);
+    } finally { p.close(); }
+});

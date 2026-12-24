@@ -1560,9 +1560,10 @@ const noteMetaOf = (n: any): NoteSyncMeta => ({
  * Sync flags of every note of the owner, without reading or decrypting the
  * texts: enough to count unsent changes, to compare with the server and to
  * find recordings to transfer. [] when the database cannot be read, like
- * getNotesLocal.
+ * getNotesLocal; with throwOnError that is not taken for "no notes" (before
+ * something is deleted for good).
  */
-export const getNoteSyncMetaLocal = async (userId: string): Promise<NoteSyncMeta[]> => {
+export const getNoteSyncMetaLocal = async (userId: string, throwOnError = false): Promise<NoteSyncMeta[]> => {
     userId = currentLocalOwner(userId);
     if (!userId) return [];
     if (Platform.OS === 'web') {
@@ -1575,6 +1576,7 @@ export const getNoteSyncMetaLocal = async (userId: string): Promise<NoteSyncMeta
         return rows.map(noteMetaOf);
     } catch (e) {
         console.error('[DatabaseService] Failed to read note sync flags', e);
+        if (throwOnError) throw e;
         return [];
     }
 };
@@ -1594,8 +1596,8 @@ export const getNoteSyncMetaByIdLocal = async (userId: string, noteId: string): 
     }
 };
 
-/** Sync flags of every version of the owner (deleted ones included), without the texts. */
-export const getImprovementSyncMetaLocal = async (userId: string): Promise<ImprovementSyncMeta[]> => {
+/** Sync flags of every version of the owner (deleted ones included), without the texts. throwOnError as above. */
+export const getImprovementSyncMetaLocal = async (userId: string, throwOnError = false): Promise<ImprovementSyncMeta[]> => {
     userId = currentLocalOwner(userId);
     if (!userId) return [];
     const metaOf = (imp: any): ImprovementSyncMeta => ({
@@ -1621,6 +1623,7 @@ export const getImprovementSyncMetaLocal = async (userId: string): Promise<Impro
         return rows.map(metaOf);
     } catch (e) {
         console.error('[DatabaseService] Failed to read version sync flags', e);
+        if (throwOnError) throw e;
         return [];
     }
 };

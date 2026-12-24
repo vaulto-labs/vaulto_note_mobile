@@ -2218,7 +2218,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         }
         disableTransitionInFlightRef.current = true;
         let transitionToken: string;
-        let protectedDecision: ProtectedNotesDecision | null;
+        let protectedDecision: ProtectedNotesDecision | null = null;
         const previousSyncEnabled = await storage.getSyncEnabled(userId).catch(() => null);
         try {
             // Kept before the token: a resumed disable never finds an answer
@@ -2235,7 +2235,36 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         let syncSucceeded = false;
         let keyDeleted = false;
         let serverDisabled = false;
-        let decisionNeeded = false;
+        // Stopped before anything was changed, to ask or tell the person something:
+        // nothing may go on by itself afterwards, and sync stays as it was.
+        let notBegun = false;
+        const stopBeforeStart = async (): Promise<void> => {
+            await storage.setProtectedNotesDecision(userId, null);
+            if (serverDisabled) return;
+            notBegun = true;
+            await clearEncryptionTransitionToken(userId);
+        };
+        // Protected notes never go up as plain text on their own, and the server
+        // cannot keep them encrypted. An answer covers the notes it was given for.
+        const requireDecision = async (ids: string[]): Promise<void> => {
+            if (ids.every((id) => protectedDecision?.ids.includes(id))) return;
+            await stopBeforeStart();
+            throw new ProtectedNotesDecisionNeededError({ ids, disableStarted: serverDisabled });
+        };
+        const pullWholeAccount = async (): Promise<void> => {
+            try {
+                await syncService.pullAllFromServer(userId);
+                await syncService.ensureAllRemoteAudioAvailable(userId);
+                console.log('[Encryption] Full pre-reset pull completed');
+            } catch (err) {
+                // If we cannot guarantee we have the whole account locally, abort
+                // rather than risk orphaning encrypted notes on the server.
+                console.warn('[Encryption] Pre-reset pull failed — aborting reset to avoid data loss', err);
+                // Says what is missing: a recording that lies only on the server.
+                if ((err as Error | null)?.name === 'AudioNotDownloadedError') throw err;
+                throw encryptionError('encryption_server_failed', 'EncryptionServerError');
+            }
+        };
         const deleteKeyMaterial = async (): Promise<void> => {
             // Once more, right before the point of no return: whatever was still
             // being saved under the key while the notes went up.
@@ -2297,30 +2326,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
             // --- STEP 1: capture server-only notes while still E2EE + unlocked.
             syncService.setSyncEnabled(true);
-            try {
-                await syncService.pullAllFromServer(userId);
-                await syncService.ensureAllRemoteAudioAvailable(userId);
-                console.log('[Encryption] Full pre-reset pull completed');
-            } catch (err) {
-                // If we cannot guarantee we have the whole account locally, abort
-                // rather than risk orphaning encrypted notes on the server.
-                console.warn('[Encryption] Pre-reset pull failed — aborting reset to avoid data loss', err);
-                // Says what is missing: a recording that lies only on the server.
-                if ((err as Error | null)?.name === 'AudioNotDownloadedError') throw err;
-                throw encryptionError('encryption_server_failed', 'EncryptionServerError');
-            }
+            await pullWholeAccount();
 
-            // Protected notes never go up as plain text on their own, and the server
-            // cannot keep them encrypted. Asked with the whole account in hand and
-            // before anything irreversible; an answer covers the notes it was given for.
-            const protectedIds = await syncService.protectedNotesOnServer(userId);
-            if (protectedIds.some((id) => !protectedDecision?.ids.includes(id))) {
-                decisionNeeded = true;
-                await storage.setProtectedNotesDecision(userId, null);
-                // Not started: nothing may go on by itself after "Cancel".
-                if (!serverDisabled) await clearEncryptionTransitionToken(userId);
-                throw new ProtectedNotesDecisionNeededError({ ids: protectedIds, disableStarted: serverDisabled });
-            }
+            // Asked with the whole account in hand and before anything irreversible.
+            await requireDecision(await syncService.protectedNotesOnServer(userId));
 
             // The recordings first: they are what a full phone has no room for, and
             // the account is still encrypted if this stops here. Either key reads
@@ -2337,8 +2346,20 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                     throw encryptionError('encryption_server_failed', 'EncryptionServerError');
                 }
             }
-            // The server copy of a note kept here only is deleted below.
-            if (protectedDecision?.choice === 'keep_local') await syncService.ensureNotesCompleteHere(userId, protectedIds);
+            // Which notes are protected may have changed while the recordings were
+            // re-encrypted (minutes): the answer is applied to what is protected now,
+            // and a note it does not cover is asked about before the server switches.
+            // The server copy of a note kept here only is deleted below, so this phone
+            // must hold all of it.
+            const covered = new Set<string>();
+            for (;;) {
+                const protectedNow = await syncService.protectedNotesOnServer(userId);
+                await requireDecision(protectedNow);
+                const unchecked = protectedNow.filter((id) => !covered.has(id));
+                if (unchecked.length === 0) break;
+                if (protectedDecision?.choice === 'keep_local') await syncService.ensureNotesCompleteHere(userId, unchecked);
+                unchecked.forEach((id) => covered.add(id));
+            }
 
             // --- STEP 2: flip account encryption OFF (bumps key epoch). After
             // this the server rejects ciphertext writes and accepts plaintext.
@@ -2375,7 +2396,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             setCryptoMode('local');
             setMode('local');
             await storage.setCryptoMode('local', userId);
-            for (const id of protectedIds) {
+            // Again as they are now: one whose protection was taken off meanwhile syncs
+            // like any other; one protected only now waits for an answer of its own.
+            for (const id of await syncService.protectedNotesOnServer(userId)) {
+                if (!covered.has(id)) continue;
                 await updateSyncStateLocal(userId, 'notes', id, {
                     ...(protectedDecision?.choice === 'unprotect'
                         ? { is_protected: false }
@@ -2434,8 +2458,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 setMode('e2ee');
                 await storage.setCryptoMode('e2ee', userId);
             }
-            // Only asked, nothing changed: sync stays as it was too.
-            const syncOn = decisionNeeded && !serverDisabled ? previousSyncEnabled !== false : true;
+            const syncOn = notBegun ? previousSyncEnabled !== false : true;
             await storage.setSyncEnabled(syncOn, userId);
             setSyncEnabled(syncOn);
             syncService.setSyncEnabled(syncOn);
