@@ -12,6 +12,9 @@
 - When the server is briefly unavailable, a recording gets one more quick cloud try before the phone's speech model takes over or it waits for a background retry. It is not charged twice.
 
 ### Fixed
+- A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
+- Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.
+- A recording larger than the server takes (64 MB) stays on this phone, and its note says so, instead of being uploaded again and again.
 - A sign-in that fails on the network no longer hides the notes on this phone or removes the encryption key that reads them.
 - Notes written before the app first reached the server come along when you sign in, instead of disappearing from the list. A move into the account that was interrupted is finished at the next launch.
 - Text typed into an AI version while the app is syncing is no longer replaced by the server's copy of the older text.
