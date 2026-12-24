@@ -116,6 +116,34 @@ test('the primer reports its last keys when the screen is about to build on the 
     assert.equal(plain(app.saved()), 'call Ann');
 });
 
+test('all text deleted right after the handover: the empty note is reported', async (t) => {
+    const app = await openNewNote(t);
+    await app.type('oops');
+    await app.run(400);
+    await app.ready();
+    await app.run(1000);
+    app.ref.current.handleFormat('bold');
+    await app.run(50);
+    // Select all, delete, before the page was asked for its text again.
+    app.page.load('');
+    await app.run(3000);
+    assert.equal(app.page.text(), '');
+    assert.equal(plain(app.saved()), '');
+});
+
+test('the title tapped while the page takes over: the text no longer counts as being typed', async (t) => {
+    const app = await openNewNote(t, { lag: 400 });
+    await app.ready();
+    await app.type('text');
+    app.ref.current.handleFormat('bold');
+    await app.run(100);
+    app.focus(app.title);
+    await app.run(4000);
+    assert.equal(app.focused(), app.title);
+    assert.equal(app.focusEvents.at(-1), 'blur');
+    assert.equal(app.page.text(), 'text');
+});
+
 test('the page dies before it took the text: the primer keeps the note and the new keys', async (t) => {
     const app = await openNewNote(t, { lag: 900 });
     await app.ready();
@@ -145,6 +173,19 @@ test('a transcript loaded before the page is up is shown and kept', async (t) =>
     assert.equal(app.page.text(), 'note\nx\nsaid aloud');
     // An older text reported now would be saved over the transcript.
     assert.deepEqual(app.reports.slice(before), []);
+});
+
+test('nothing runs after the note is closed', async (t) => {
+    const app = await openNewNote(t);
+    await app.ready();
+    await app.type('bye');
+    app.focus(null);
+    app.unmount();
+    const reports = app.reports.length;
+    const scripts = app.page.scripts;
+    await app.run(12000);
+    assert.equal(app.reports.length, reports);
+    assert.equal(app.page.scripts, scripts);
 });
 
 test('a page that stops answering: the note stays in the primer and is saved from there', async (t) => {

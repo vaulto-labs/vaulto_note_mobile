@@ -1208,6 +1208,20 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         if (pendingProgrammaticHtmlRef.current !== null && nextHtml === htmlBeforeProgrammaticRef.current) return;
         if (editorReportIsStale(nextHtml)) return;
         snapshotHtmlRef.current = nextHtml;
+        if (nextHtml === primerReportGateRef.current.before) {
+            // All text was deleted right after the handover. The report of it
+            // looks like the one from before (isReportFromBeforeHandover), so
+            // this copy is the edit, unless typing goes on.
+            if (primerEmptiedTimerRef.current) clearTimeout(primerEmptiedTimerRef.current);
+            primerEmptiedTimerRef.current = setTimeout(() => {
+                primerEmptiedTimerRef.current = null;
+                if (snapshotHtmlRef.current !== nextHtml || nextHtml === lastHtmlRef.current) return;
+                primerReportGateRef.current.before = null;
+                latestHtmlRef.current = nextHtml;
+                lastHtmlRef.current = nextHtml;
+                reportEdit(nextHtml);
+            }, 500);
+        }
     };
     const currentEditorHtml = useMemo(() => (
         editorHtml ? normalizeEditorHtml(editorHtml) : bridgeInitialContent
@@ -1474,6 +1488,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const primerReportedRef = useRef<string[]>([]);
     // What the page showed before the handover (isReportFromBeforeHandover).
     const primerReportGateRef = useRef<{ before: string | null }>({ before: null });
+    const primerEmptiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     // Commands given while the page was still loading: they run on the text
     // once it is there.
     const primerCommandsRef = useRef<(() => void)[]>([]);
@@ -1782,6 +1797,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const handlePrimerBlur = useCallback(() => {
         if (primerForwardedRef.current !== null) {
             // Focus reached the editor (or another field): the handover is done.
+            if (!primerUnmountTimerRef.current) {
+                // Another field, before focus moved: the page never gets a focus
+                // whose end would tell the screen that the typing is over.
+                tellPrimerFocus(false);
+            }
             endPrimer();
             return;
         }
@@ -1789,7 +1809,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         tellPrimerFocus(false);
         // Where focus went is known only once the other field reports it.
         setTimeout(() => {
-            if (primerForwardedRef.current !== null || !autoFocusPendingRef.current) {
+            if (unmountedRef.current || primerForwardedRef.current !== null || !autoFocusPendingRef.current) {
                 return;
             }
             if (primerSettlingRef.current > 0) {
@@ -2056,7 +2076,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     }, []);
 
     useEffect(() => () => {
-        [primerMirrorTimerRef, primerReleaseTimerRef, primerFocusTimerRef, primerUnmountTimerRef].forEach((timerRef) => {
+        [primerMirrorTimerRef, primerReleaseTimerRef, primerFocusTimerRef, primerUnmountTimerRef, primerEmptiedTimerRef].forEach((timerRef) => {
             if (timerRef.current) clearTimeout(timerRef.current);
         });
     }, []);
