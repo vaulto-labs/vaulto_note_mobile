@@ -11,6 +11,8 @@
 - When the server is briefly unavailable, a recording gets one more quick cloud try before the phone's speech model takes over or it waits for a background retry. It is not charged twice.
 
 ### Fixed
+- A sign-in that fails on the network no longer hides the notes on this phone or removes the encryption key that reads them.
+- Notes written before the app first reached the server come along when you sign in, instead of disappearing from the list. A move into the account that was interrupted is finished at the next launch.
 - Text typed into an AI version while the app is syncing is no longer replaced by the server's copy of the older text.
 - Editing a voice note that came from another phone no longer deletes its recording on every device, and such a note without text is no longer removed as empty.
 - If automatic end-to-end encryption could not be set up (no connection, for example), notes and recordings now wait on the phone until it is, instead of syncing without it. Notes from other devices still arrive meanwhile.
