@@ -708,6 +708,30 @@ class SyncService {
         }
     }
 
+    /**
+     * Keeps another device's text, which an edit made here is about to replace,
+     * as a separate note on this phone only, without sharing audio paths. Not
+     * this device's own earlier text (a push whose reply was lost): the edit
+     * only continues it. Nothing to keep when the server's revision is not
+     * newer, says the same or cannot be read, or the note was deleted on either
+     * side. Resolves to the copy's id, null without one.
+     */
+    private async keepServerNote(
+        server: ServerNote,
+        local: Note,
+        sentTexts: SentTexts,
+        serverVersion = server.version ?? 0,
+    ): Promise<string | null> {
+        if (server.deleted || !server.content_ciphertext || serverVersion <= (local.version ?? 0)
+            || local.deleted || local.pending_delete || isOwnSentText(sentTexts, server)) return null;
+        const revision = await this.readServerRevision(server);
+        if (!revision || (revision.content === (local.content ?? '') && revision.title === (local.title ?? ''))) return null;
+        return this.saveConflictCopy(revision, local.title, server.updated_at, {
+            is_protected: !!local.is_protected || !!server.is_protected,
+            privacy: local.privacy,
+        });
+    }
+
     public async syncNow(
         reason: SyncReason,
         throwOnError = false,
@@ -1304,32 +1328,11 @@ class SyncService {
     }
 
     /**
-     * Keeps another device's text, which an edit made here is about to replace,
-     * as a separate note on this phone only, without sharing audio paths. Not
-     * this device's own earlier text (a push whose reply was lost): the edit
-     * only continues it. Nothing to keep when the server's revision is not
-     * newer, says the same or cannot be read, or the note was deleted on either
-     * side. Resolves to the copy's id, null without one.
-     */
-    private async keepServerNote(
-        server: ServerNote,
-        local: Note,
-        sentTexts: SentTexts,
-        serverVersion = server.version ?? 0,
-    ): Promise<string | null> {
-        if (server.deleted || !server.content_ciphertext || serverVersion <= (local.version ?? 0)
-            || local.deleted || local.pending_delete || isOwnSentText(sentTexts, server)) return null;
-        const revision = await this.readServerRevision(server);
-        if (!revision || (revision.content === (local.content ?? '') && revision.title === (local.title ?? ''))) return null;
-        return this.saveConflictCopy(revision, local.title, server.updated_at, {
-            is_protected: !!local.is_protected || !!server.is_protected,
-            privacy: local.privacy,
-        });
-    }
-
-    /**
-     * The same for an AI version, kept as a note too: a version cannot be kept
-     * on the phone alone, and a new one would go up with its note.
+     * Keeps another device's version of an AI version, which a retry is about
+     * to replace, as a separate note on this phone only: a version cannot be
+     * kept on the phone alone, and a new one would go up with its note.
+     * Nothing to keep when it says the same, or cannot be read. The rules and
+     * the result are those of keepServerNote.
      */
     private async keepServerImprovement(
         server: ServerImprovement,
