@@ -1603,3 +1603,60 @@ test('audio columns are added to a database from either branch, and opening it a
         first.database.close();
     }
 });
+
+const serverVersionOf = (version, content, extra = {}) => ({
+    id: 'v1', note_id: 'n1', version, content_ciphertext: content, deleted: false,
+    updated_at: '2026-12-18T20:00:00+00:00', server_seq: 16, ...extra,
+});
+
+test('a version edited while its push is answered keeps the edit and sends it next', async () => {
+    const a = app();
+    try {
+        const { encrypt } = a.load('src/crypto/encryption.ts');
+        const save = async (content, updated_at) => a.db.saveImprovementLocal(USER, {
+            id: 'v1', note_id: 'n1', encrypted_content: await encrypt(content), version: 1, updated_at, synced: 0, dirty: true,
+        });
+        const stored = async () => (await a.db.getAllImprovementsLocal(USER))[0];
+        await a.db.saveNoteLocal(USER, { id: 'n1', content: 'Original', version: 1, synced: 1 });
+        await save('Summary', '2026-12-18T19:00:00.000Z');
+
+        a.server.respond = async () => {
+            await save('Summary, and what was typed', '2026-12-18T19:00:05.000Z');
+            return response({ improvement_updates: [serverVersionOf(2, 'Summary')] });
+        };
+        await a.syncService.syncNow('auto');
+        const edited = await stored();
+        assert.equal(edited.content, 'Summary, and what was typed');
+        assert.equal(!!edited.dirty, true, 'the edit stays queued');
+        assert.equal(edited.version, 2, 'on top of the accepted push');
+        assert.ok(Number(a.values.get(`vaulto_last_sync_seq_${USER}`)) < 16, 'the skipped server copy is pulled again');
+
+        a.server.respond = async (request) => {
+            const [sent] = request.improvement_changes;
+            assert.equal(sent.content_ciphertext, 'Summary, and what was typed');
+            assert.equal(sent.base_version, 2);
+            return response({ improvement_updates: [serverVersionOf(3, sent.content_ciphertext)] });
+        };
+        await a.syncService.syncNow('auto');
+        const final = await stored();
+        assert.equal(final.content, 'Summary, and what was typed');
+        assert.equal(!!final.dirty, false);
+        assert.equal(final.version, 3);
+        assert.equal(a.server.requests.length, 2);
+    } finally { await a.close(); }
+});
+
+test('a version changed on another device still replaces an untouched one, also in a pull-only pass', async () => {
+    const a = app();
+    try {
+        const { encrypt } = a.load('src/crypto/encryption.ts');
+        await a.db.saveNoteLocal(USER, { id: 'n1', content: 'Original', version: 1, synced: 1 });
+        await a.db.saveImprovementLocal(USER, { id: 'v1', note_id: 'n1', encrypted_content: await encrypt('Old'), version: 1, updated_at: '2026-12-18T19:00:00.000Z', synced: 1 });
+        a.server.respond = async () => response({ improvement_changes: [serverVersionOf(2, 'From the laptop'), serverVersionOf(1, 'New here', { id: 'v2' })] });
+        await a.syncService.syncNow('auto');
+        assert.deepEqual((await a.db.getAllImprovementsLocal(USER)).map((v) => v.content).sort(), ['From the laptop', 'New here']);
+        a.server.respond = async () => response({ improvement_changes: [serverVersionOf(3, 'Laptop again')] });
+        await a.syncService.syncNow('auto', false, false);
+        assert.ok((await a.db.getAllImprovementsLocal(USER)).some((v) => v.content === 'Laptop again'));
+    } finally { await a.close(); }
+});
