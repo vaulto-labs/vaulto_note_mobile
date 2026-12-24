@@ -199,8 +199,8 @@ test('the note banner and "Transcribing…" follow only this note\'s own recordi
     const shownCalls = [];
     for (let at = write.indexOf('options?.onShown?.();'); at >= 0; at = write.indexOf('options?.onShown?.();', at + 1)) shownCalls.push(at);
     assert.equal(shownCalls.length, 2);
-    assert.ok(shownCalls[0] < write.indexOf('await updateNote(localNoteIdRef.current, { content: sanitizedText });'));
-    assert.ok(shownCalls[1] < write.indexOf('await updateImprovement(localNoteIdRef.current, variantId, { content: sanitizedText });'));
+    assert.ok(shownCalls[0] < write.indexOf('await updateNote(noteId, { content: sanitizedText });'));
+    assert.ok(shownCalls[1] < write.indexOf('await updateImprovement(noteId, variantId, { content: sanitizedText });'));
     const plain = source.slice(source.indexOf('const applyPlainTextToVariant = useCallback('));
     assert.match(plain.slice(0, plain.indexOf('}, [')), /updateHistory: true,\s*onShown,/);
     assert.match(now, /if \(!textLanded\) setTrackedIsTranscribing\(false, transcribingNoteId\);/);
