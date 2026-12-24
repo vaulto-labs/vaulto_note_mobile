@@ -873,7 +873,13 @@
       "image": "以图片发送…",
       "audio": "发送录音…",
       "audioMissing": "此设备上还没有这段录音。请先打开一次以下载，然后重试。",
-      "audioFailed": "无法准备录音。"
+      "audioFailed": "无法准备录音。",
+      "audioPreparing": "正在准备录音…",
+      "audioNoSpace": "此设备上没有足够的可用空间来准备录音。请释放一些空间，然后重试。",
+      "audioLocked": "此录音的密钥目前不可用。如果加密已锁定，请在设置中解锁，然后重试。",
+      "audioUnreadable": "无法读取录音：文件已损坏或使用其他密钥加密。",
+      "audioTooLarge": "此录音太大，无法从此设备发送。",
+      "audioSkippedCount": "未发送的录音：{{count}}。它们无法读取，或太大而无法从此设备发送。"
     },
     "firstActions": {
       "findTasks": "查找任务",

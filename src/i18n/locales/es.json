@@ -877,7 +877,13 @@
       "image": "Enviar como imagen…",
       "audio": "Enviar grabación…",
       "audioMissing": "La grabación aún no está en este dispositivo. Ábrela una vez para descargarla y vuelve a intentarlo.",
-      "audioFailed": "No se pudo preparar la grabación."
+      "audioFailed": "No se pudo preparar la grabación.",
+      "audioPreparing": "Preparando la grabación…",
+      "audioNoSpace": "No hay suficiente espacio libre en este dispositivo para preparar la grabación. Libera espacio y vuelve a intentarlo.",
+      "audioLocked": "La clave de esta grabación no está disponible en este momento. Si el cifrado está bloqueado, desbloquéalo en Ajustes y vuelve a intentarlo.",
+      "audioUnreadable": "No se pudo leer la grabación: el archivo está dañado o cifrado con otra clave.",
+      "audioTooLarge": "Esta grabación es demasiado grande para enviarla desde este dispositivo.",
+      "audioSkippedCount": "Grabaciones no enviadas: {{count}}. No se pudieron leer o son demasiado grandes para enviarlas desde este dispositivo."
     },
     "firstActions": {
       "findTasks": "Buscar tareas",

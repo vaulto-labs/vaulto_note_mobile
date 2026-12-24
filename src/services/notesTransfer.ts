@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native';
+import { AppState, NativeModules, Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
@@ -8,11 +8,13 @@ import { richContentToMarkdown } from '../utils/richContent';
 import { stripStoredTitleMarkdown } from '../utils/markdownUtils';
 import { extractAudioEmbedPaths } from '../utils/audioEmbeds';
 import { audioExtension, audioMimeType } from '../utils/audioFormat';
+import { storedAudioBytes } from '../utils/audioSizeLimit';
 import { AudioService } from './AudioService';
 import { drawingHasContent, drawingSrcsIn, parseDrawingSrc, buildDrawingSvg, type DrawingDocument } from '../drawing/drawingFormat';
 import { DEFAULT_PAPER } from '../drawing/paper';
 import { renderDrawingForExport } from '../drawing/DrawingCanvas';
 import { getVoiceRecordingsLocal } from './DatabaseService';
+import { publishSharedAudio, sweepSharedAudio } from './audioShareFiles';
 import { exportShareDir, withExportTemp } from './exportTemp';
 import {
     archiveEntriesProblem,
@@ -41,6 +43,7 @@ import {
     normalizeAudioFilePath,
     rewriteExportAudioLinks,
     safeFileName,
+    sharedAudioWontFit,
     summarizeExport,
 } from '../utils/noteTransferFormat';
 import {
@@ -131,63 +134,113 @@ export const planNotesAudio = async (notes: Note[], userId?: string | null): Pro
     return { files, bytes: estimatedAudioBytes(stored), noteIds };
 };
 
-const SHARE_DIR = () => `${FileSystem.cacheDirectory}audio-share/`;
-// The receiving app has read the file long before this.
-const scheduleDelete = (uri: string) => {
-    setTimeout(() => { void FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined); }, 60_000);
+/** Temp names unique across exports and shares: two at once use the same export-tmp/ (withExportTemp). */
+let recordingSeq = 0;
+
+/** Android drops a share sheet opened from the background, and its result never comes: wait for the app. */
+const untilAppVisible = async (): Promise<void> => {
+    if (AppState.currentState !== 'background') return;
+    await new Promise<void>((resolve) => {
+        const subscription = AppState.addEventListener('change', (state) => {
+            if (state === 'background') return;
+            subscription.remove();
+            resolve();
+        });
+    });
 };
 
-export type ShareAudioResult = 'shared' | 'missing';
+export interface ShareAudioResult {
+    /**
+     * 'missing': none of the files is on this device (not downloaded yet, or
+     * deleted). 'busy': another recording is still being prepared.
+     */
+    status: 'shared' | 'missing' | 'busy';
+    /** Of several recordings, how many could not be read and were left out. */
+    skipped: number;
+}
+
+let preparingShare = false;
 
 /**
  * Hands a note's own recording(s) to the share sheet under a readable name
  * ("<title> <date>.m4a"). Recordings are stored encrypted, so each one is
- * decrypted into a private cache folder that is cleared afterwards. Several
- * recordings (a note with added takes) go out as one ZIP, since a share sheet
- * takes a single file. A meeting is already one joined file.
- * Returns 'missing' when none of the files is on this device (not downloaded
- * yet, or deleted).
+ * decrypted from file to file, whatever its size, into the export's temp folder
+ * and then moved to a private cache folder of its own (audioShareFiles, which
+ * also says when it is deleted). Several recordings (a note with added takes)
+ * go out as one ZIP, since a share sheet takes a single file. A meeting is
+ * already one joined file. One share is prepared at a time. `onPrepared`: the
+ * file is ready and the share sheet is about to open. Errors: shareAudioProblem.
  */
-export const shareNoteAudio = async (input: { title: string; createdAt?: string | null; paths: string[] }): Promise<ShareAudioResult> => {
-    const present = await presentAudioFiles(input.paths);
-    if (present.length === 0) return 'missing';
-    if (!FileSystem.cacheDirectory) throw new Error('Export cache unavailable');
-    const dir = SHARE_DIR();
-    // Leftovers of an earlier share: plaintext audio never stays around.
-    await FileSystem.deleteAsync(dir, { idempotent: true }).catch(() => undefined);
-    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
-    const base = audioFileBaseName(input.title, input.createdAt);
-
-    let uri: string;
-    let mimeType: string;
-    if (present.length === 1) {
-        const plain = await AudioService.readAudioBase64(present[0].path);
-        const [name] = audioEntryNames(base, [audioExtension(plain, present[0].path)]);
-        uri = `${dir}${encodeURIComponent(name)}`;
-        mimeType = audioMimeType(plain, present[0].path);
-        await FileSystem.writeAsStringAsync(uri, plain, { encoding: FileSystem.EncodingType.Base64 });
-    } else {
-        const zip = new JSZip();
-        const payloads: string[] = [];
-        for (const file of present) payloads.push(await AudioService.readAudioBase64(file.path));
-        const names = audioEntryNames(base, payloads.map((plain, index) => audioExtension(plain, present[index].path)));
-        // Audio is already compressed: store it as is.
-        payloads.forEach((plain, index) => zip.file(names[index], plain, { base64: true, compression: 'STORE' }));
-        const archive = await zip.generateAsync({ type: 'base64' });
-        uri = `${dir}${encodeURIComponent(`${base}.zip`)}`;
-        mimeType = 'application/zip';
-        await FileSystem.writeAsStringAsync(uri, archive, { encoding: FileSystem.EncodingType.Base64 });
+export const shareNoteAudio = async (input: {
+    title: string;
+    createdAt?: string | null;
+    paths: string[];
+    onPrepared?: () => void;
+}): Promise<ShareAudioResult> => {
+    if (preparingShare) return { status: 'busy', skipped: 0 };
+    preparingShare = true;
+    let prepared: Awaited<ReturnType<typeof prepareSharedAudio>>;
+    try {
+        prepared = await prepareSharedAudio(input);
+    } finally {
+        preparingShare = false;
     }
+    if (!prepared) return { status: 'missing', skipped: 0 };
+    const { uri, mimeType, skipped, discard } = prepared;
+    input.onPrepared?.();
     try {
         await Sharing.shareAsync(uri, {
             mimeType,
             dialogTitle: 'Vaulto',
             ...(mimeType === 'application/zip' ? { UTI: 'public.zip-archive' } : {}),
         });
-    } finally {
-        scheduleDelete(uri);
+    } catch (error) {
+        // The sheet did not open: nobody reads the file.
+        await discard();
+        throw error;
     }
-    return 'shared';
+    return { status: 'shared', skipped };
+};
+
+/** The decrypted file for the share sheet; null when no recording is on this device. */
+const prepareSharedAudio = async (input: { title: string; createdAt?: string | null; paths: string[] }) => {
+    const present = await presentAudioFiles(input.paths);
+    if (present.length === 0) return null;
+    await sweepSharedAudio().catch(() => undefined);
+    // Said now, not after filling the disk.
+    const bytes = present.reduce((sum, file) => sum + storedAudioBytes(file.size), 0);
+    if (sharedAudioWontFit(bytes, await FileSystem.getFreeDiskStorageAsync().catch(() => null))) throw noSpaceError();
+    const base = audioFileBaseName(input.title, input.createdAt);
+
+    return withExportTemp(async (tempDir) => {
+        let tempUri: string;
+        let fileName: string;
+        let mimeType: string;
+        let skipped = 0;
+        if (present.length === 1) {
+            const { path } = present[0];
+            tempUri = `${tempDir}r${++recordingSeq}.audio`;
+            const head = await AudioService.decryptAudioTo(path, tempUri);
+            [fileName] = audioEntryNames(base, [audioExtension(head, path)]);
+            mimeType = audioMimeType(head, path);
+        } else {
+            const archive = new ExportArchive(tempDir);
+            const read: Array<{ ext: string; add: (entryPath: string) => void }> = [];
+            for (const file of present) {
+                const recording = await archive.recording(file.path, base);
+                if (recording) read.push(recording);
+            }
+            if (read.length === 0) throw archive.firstError;
+            const names = audioEntryNames(base, read.map(({ ext }) => ext));
+            read.forEach(({ add }, index) => add(names[index]));
+            skipped = archive.skipped.length;
+            tempUri = (await archive.write(`r${++recordingSeq}.zip`, tempDir)).uri;
+            fileName = `${base}.zip`;
+            mimeType = 'application/zip';
+        }
+        await untilAppVisible();
+        return { ...(await publishSharedAudio(tempUri, fileName)), mimeType, skipped };
+    });
 };
 
 /** The content of the version shown in the app (the one that is exported). */
@@ -263,9 +316,6 @@ const nativeZipWriter = (): NativeZipWriter | null => {
 /** The share target reads a large archive for a while (an upload to Drive). */
 const shareCleanupDelay = (bytes: number): number => (bytes > 50 * 1024 * 1024 ? 10 * 60_000 : 60_000);
 
-/** Temp names unique across exports: two at once share export-tmp/ (withExportTemp). */
-let recordingSeq = 0;
-
 /**
  * The files of one export, written in one go at the end. With the native
  * writer a recording is decrypted straight from its stored file into its ZIP
@@ -282,6 +332,8 @@ let recordingSeq = 0;
 class ExportArchive {
     readonly entries: ArchiveEntry[] = [];
     readonly skipped: SkippedRecording[] = [];
+    /** Why the first of `skipped` could not be read. */
+    firstError: unknown = null;
     private readonly native = nativeZipWriter();
 
     constructor(private readonly tempDir: string) {}
@@ -335,6 +387,7 @@ class ExportArchive {
             // The archive would not fit either: said as such, not as an unreadable recording.
             if (isNoSpaceError(error)) throw noSpaceError();
             console.warn('[NotesTransfer] Could not add a recording', error);
+            if (this.skipped.length === 0) this.firstError = error;
             const reason = recordingSkipReason(error);
             const bytes = (error as { sizeBytes?: unknown } | null)?.sizeBytes;
             this.skipped.push({ note, reason, ...(reason === 'tooLarge' && typeof bytes === 'number' && bytes > 0 ? { bytes } : {}) });
@@ -342,16 +395,20 @@ class ExportArchive {
         }
     }
 
-    /** Writes the ZIP into the app cache; returns its URI and size. Temp files may go after this. */
-    async write(fileName: string): Promise<{ uri: string; bytes: number }> {
+    /**
+     * Writes the ZIP into the app cache; returns its URI and size. Temp files may
+     * go after this. `targetDir`: a caller's folder instead of the exports' own;
+     * that caller has checked the free space.
+     */
+    async write(fileName: string, targetDir?: string): Promise<{ uri: string; bytes: number }> {
         const problem = archiveEntriesProblem(this.entries);
         if (problem) throw new Error(problem);
-        const dir = exportShareDir();
+        const dir = targetDir ?? exportShareDir();
         if (!dir) throw new Error('Export cache unavailable');
         await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => undefined);
         const uri = `${dir}${encodeURIComponent(fileName)}`;
         // A ZIP that surely does not fit: said now, not after filling the disk.
-        const free = await FileSystem.getFreeDiskStorageAsync().catch(() => null);
+        const free = targetDir ? null : await FileSystem.getFreeDiskStorageAsync().catch(() => null);
         if (archiveWontFit(this.entries, free)) throw noSpaceError();
         try {
             if (this.native) {

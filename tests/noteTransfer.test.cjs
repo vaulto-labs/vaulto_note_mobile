@@ -341,3 +341,35 @@ test('every locale has the skipped-recordings notice with its placeholders', () 
         }
     }
 });
+
+test('a recording name cut in the middle of an emoji can still be a URI', () => {
+    const name = f.audioFileBaseName(`${'a'.repeat(59)}🎙️ call`);
+    assert.doesNotThrow(() => encodeURIComponent(name));
+    assert.ok(name.startsWith('a'.repeat(59)));
+});
+
+test('free space for a shared recording: its size and a margin no larger than itself', () => {
+    const MB = 1024 * 1024;
+    assert.strictEqual(f.sharedAudioWontFit(MB, 3 * MB), false);
+    assert.strictEqual(f.sharedAudioWontFit(MB, 1.5 * MB), true);
+    assert.strictEqual(f.sharedAudioWontFit(300 * MB, 340 * MB), false);
+    assert.strictEqual(f.sharedAudioWontFit(300 * MB, 320 * MB), true);
+    for (const unknown of [null, undefined, 0, NaN]) assert.strictEqual(f.sharedAudioWontFit(300 * MB, unknown), false);
+});
+
+test('why a recording could not be sent', () => {
+    const cases = [
+        [{ code: 'NO_SPACE' }, 'noSpace'],
+        [{ code: 'FAILED', message: 'write failed: ENOSPC (No space left on device)' }, 'noSpace'],
+        [new Error('E2EE locked'), 'locked'],
+        [new Error('open failed: ENOENT (No such file or directory)'), 'missing'],
+        [{ code: 'audio_too_large' }, 'tooLarge'],
+        [new Error('java.lang.OutOfMemoryError: Failed to allocate a 9 byte allocation'), 'tooLarge'],
+        [{ code: 'BAD_TAG', message: 'Invalid ciphertext' }, 'unreadable'],
+        [new Error('Invalid ciphertext format'), 'unreadable'],
+        [new Error('read failed: EIO (I/O error)'), 'unreadable'],
+        [new Error('Failed to share the file'), 'failed'],
+        [null, 'failed'],
+    ];
+    for (const [error, expected] of cases) assert.strictEqual(f.shareAudioProblem(error), expected, String(error?.message));
+});

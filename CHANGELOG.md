@@ -12,6 +12,7 @@
 - Exports with recordings (the ZIP and Export for Obsidian) include long recordings again: they were silently left out above 12 MB. Recordings are decrypted and written into the ZIP from file to file, and if one still cannot be added, the export says which notes' recordings are missing and why.
 - An export with recordings no longer needs twice their size in free space: each recording is decrypted straight into the ZIP instead of into a temporary copy first. When the phone is out of space, the export says so (and suggests exporting without recordings) instead of reporting the recordings as unreadable.
 - Importing a large ZIP (an export with long recordings, a Google Takeout archive with photos) no longer runs out of memory: only the notes' text files are read from it. A file that cannot be imported is named.
+- "Send recording…" works for long recordings: they were refused above 12 MB. The recording is decrypted from file to file, the note shows that it is being prepared, and a full phone, a locked key, a damaged file or a recording not downloaded yet is said in words. The copy given to the other app stays for an hour, so a slow upload is not cut off.
 - After a fresh sign-in, the unlock result no longer reports fewer readable notes than the account has while the notes are still being downloaded.
 - A recording in "Text and audio" whose file was lost plays the note's re-downloaded audio again, and only when its length matches the note's.
 

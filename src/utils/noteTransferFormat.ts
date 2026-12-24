@@ -307,6 +307,8 @@ export const audioFileBaseName = (title: string, createdAt?: string | null, fall
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 60)
+        // Half an emoji at the cut: encodeURIComponent throws on it.
+        .replace(/[\uD800-\uDBFF]$/, '')
         .replace(/[. ]+$/, '')
         .replace(/^[. ]+/, '');
     const stamp = localDateStamp(createdAt);
@@ -475,6 +477,30 @@ export const isNoSpaceError = (error: unknown): boolean => {
     if (!value) return false;
     if (value.code === 'NO_SPACE' || value.message === NO_SPACE) return true;
     return typeof value.message === 'string' && /ENOSPC|No space left on device/i.test(value.message);
+};
+
+/**
+ * Whether decrypted recordings of `bytes` surely do not fit in `freeBytes`
+ * (null when unknown). Leaves room for the rest of the phone, but no more than
+ * the recordings' own size: a short one is still sent from a nearly full phone.
+ */
+export const sharedAudioWontFit = (bytes: number, freeBytes: number | null | undefined): boolean => {
+    if (typeof freeBytes !== 'number' || !Number.isFinite(freeBytes) || freeBytes <= 0) return false;
+    return bytes + Math.min(bytes, EXPORT_FREE_SPACE_MARGIN) > freeBytes;
+};
+
+export type ShareAudioProblem = 'noSpace' | 'locked' | 'missing' | 'tooLarge' | 'unreadable' | 'failed';
+
+/** Why a recording could not be sent, from the native code's error codes and the JS side's messages. */
+export const shareAudioProblem = (error: unknown): ShareAudioProblem => {
+    if (isNoSpaceError(error)) return 'noSpace';
+    const value = error as { code?: unknown; message?: unknown } | null | undefined;
+    const message = typeof value?.message === 'string' ? value.message : '';
+    if (/E2EE locked|Master key missing|key ?store|secure ?store/i.test(message)) return 'locked';
+    if (/ENOENT|No such file/i.test(message)) return 'missing';
+    if (recordingSkipReason(error) === 'tooLarge' || /OutOfMemoryError|Out of memory|Failed to allocate a \d+ byte allocation/i.test(message)) return 'tooLarge';
+    if (value?.code === 'BAD_TAG' || value?.code === 'UNSUPPORTED' || /invalid (ciphertext|tag|hex)|ghash tag|\bEIO\b|\bEACCES\b/i.test(message)) return 'unreadable';
+    return 'failed';
 };
 
 export type RecordingSkipReason = 'tooLarge' | 'unreadable';

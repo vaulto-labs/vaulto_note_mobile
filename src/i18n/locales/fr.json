@@ -877,7 +877,13 @@
       "image": "Envoyer en image…",
       "audio": "Envoyer l’enregistrement…",
       "audioMissing": "L’enregistrement n’est pas encore sur cet appareil. Ouvrez-le une fois pour le télécharger, puis réessayez.",
-      "audioFailed": "Impossible de préparer l’enregistrement."
+      "audioFailed": "Impossible de préparer l’enregistrement.",
+      "audioPreparing": "Préparation de l’enregistrement…",
+      "audioNoSpace": "Pas assez d’espace libre sur cet appareil pour préparer l’enregistrement. Libérez de l’espace, puis réessayez.",
+      "audioLocked": "La clé de cet enregistrement n’est pas disponible pour le moment. Si le chiffrement est verrouillé, déverrouillez-le dans les Paramètres, puis réessayez.",
+      "audioUnreadable": "Impossible de lire l’enregistrement : son fichier est endommagé ou chiffré avec une autre clé.",
+      "audioTooLarge": "Cet enregistrement est trop volumineux pour être envoyé depuis cet appareil.",
+      "audioSkippedCount": "Enregistrements non envoyés : {{count}}. Ils sont illisibles ou trop volumineux pour être envoyés depuis cet appareil."
     },
     "firstActions": {
       "findTasks": "Trouver les tâches",

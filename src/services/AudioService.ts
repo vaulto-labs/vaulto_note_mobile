@@ -21,6 +21,7 @@ import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_
 import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordingMode, noteRecordingPart } from './recordingJournal';
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
 import { clearExportTemp, exportShareDir, isExportRunning } from './exportTemp';
+import { sweepSharedAudio } from './audioShareFiles';
 
 export const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000; // 5 minutes in milliseconds
 
@@ -675,6 +676,30 @@ class AudioServiceClass {
     }
 
     /**
+     * A stored recording as a plain audio file at `targetUri` (sharing it).
+     * Natively from file to file, whatever its size; a format only the JS code
+     * reads, or without the native module (iOS), through JS memory within its
+     * limit (AudioTooLargeError over it). Returns base64 of the first bytes, for
+     * utils/audioFormat. Nothing is left at `targetUri` on failure.
+     */
+    async decryptAudioTo(uri: string, targetUri: string): Promise<string> {
+        if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        const natively = await this.withStoredFile(sourceUri, (native, key) => native.decryptFile(sourceUri, targetUri, keyHex(key)));
+        if (natively) return natively.head;
+        // A locked key is said as such, before the size JS could take.
+        await v3DecryptionKey(await readStoredHead(sourceUri));
+        const plainBase64 = await this.readAudioBase64(sourceUri);
+        try {
+            await FileSystem.writeAsStringAsync(targetUri, plainBase64, { encoding: 'base64' });
+        } catch (error) {
+            await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => undefined);
+            throw error;
+        }
+        return plainBase64.slice(0, 64);
+    }
+
+    /**
      * Runs `run` with a stored recording's file URI and its key (hex) when the
      * native code reads it (the module is there and matched the JS code, the
      * file is in the phone's v3 format): the notes export decrypts it straight
@@ -863,7 +888,7 @@ class AudioServiceClass {
         await sweep(`${cache}Audio/`, isRecorderOutputName, true);
         await sweep(`${cache}shared/`, () => true);
         // Decrypted copies handed to the share sheet (notesTransfer.shareNoteAudio).
-        await sweep(`${cache}audio-share/`, () => true);
+        removed += await sweepSharedAudio(now);
         // A notes export killed half-way: its decrypted recordings go at once,
         // the ZIPs it handed to the share sheet once the receiving app has long read them.
         if (!isExportRunning()) {
