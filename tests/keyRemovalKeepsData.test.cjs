@@ -1547,6 +1547,46 @@ for (const what of ['text', 'recording']) test(`a sync that began before encrypt
     } finally { p.close(); }
 });
 
+test('a note protected without encryption, so kept on this phone only, survives encryption turned on elsewhere', async () => {
+    const p = phone();
+    try {
+        Object.assign(p.server, { mode: 'off' });
+        const a = launch(p);
+        const { storage } = a.load('src/utils/storage.ts');
+        await storage.setCryptoMode('local', USER);
+        await storage.setSyncEnabled(true, USER);
+        await storage.setAutoEncryptionOptOut(USER, true);
+        await storage.setKeyEpoch(USER, 1);
+        await storage.setVaultGeneration(USER, 1);
+        a.syncService.syncEnabled = true;
+        await a.db.saveNoteLocal(USER, { id: 'p1', title: 'Secret title', content: 'synced before', synced: 0, dirty: true });
+        await a.db.saveImprovementLocal(USER, { id: 'pv1', note_id: 'p1', encrypted_content: await a.crypto.encrypt('secret summary'), synced: 0, dirty: true });
+        await a.syncService.syncNowAndWait('manual', true);
+        // "Protect": it stays here until encryption is on, the server copy goes; then it is edited.
+        await a.db.updateSyncStateLocal(USER, 'notes', 'p1', { is_protected: true, pending_server_delete: true, dirty: true, updated_at: new Date().toISOString() });
+        await a.syncService.syncNowAndWait('manual', true);
+        assert.equal(p.server.notes.get('p1').deleted, true);
+        await a.db.saveNoteLocal(USER, { ...await a.note('p1'), content: 'secret text', encrypted_content: await a.crypto.encrypt('secret text'), updated_at: new Date().toISOString(), synced: 0, dirty: false });
+        p.server.requests.length = 0;
+        a.kill();
+        // Another phone turns encryption on; here the account is unlocked.
+        const key = new Uint8Array(crypto.randomBytes(32));
+        const code = a.e2ee.recoveryCodeFromMasterKey(key);
+        Object.assign(p.server, { mode: 'e2ee', epoch: 2, bundle: await a.e2ee.wrapMasterKey(key, code, 'recovery_code') });
+        const b = launch(p);
+        assert.equal((await b.open()).status, 'locked');
+        await b.render().unlock(code);
+        const here = await b.note('p1');
+        assert.equal(here?.content, 'secret text');
+        assert.deepEqual(here.improvements.map((version) => version.content), ['secret summary']);
+        await b.syncService.syncNowAndWait('manual', true);
+        const there = p.server.notes.get('p1');
+        assert.ok(!there.deleted && /^v3m\./.test(there.content_ciphertext), 'and syncs, end-to-end encrypted');
+        assert.ok(!p.server.improvements.get('pv1').deleted);
+        assertSecretNeverSent(p);
+    } finally { p.close(); }
+});
+
 /** What older apps left on the server: a deleted note whose versions are still there, encrypted. */
 const orphaned = (p, a, note = 'd1', versions = ['dv1']) => {
     const now = new Date().toISOString();

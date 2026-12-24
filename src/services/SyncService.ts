@@ -50,6 +50,7 @@ import {
     improvementNeedsPush,
     incomingNeedsLocalCopy,
     isProtectedOnServer,
+    keptWithoutServerCopy,
     isSyncableNote,
     noteNeedsPush,
     unprotectedElsewhere,
@@ -2673,6 +2674,13 @@ class SyncService {
             if (serverNote.deleted) {
                 if (await editedMeanwhile(serverNote.id, existing)) {
                     deferEdited(serverNote);
+                    continue;
+                }
+                if (existing && keptWithoutServerCopy(existing)) {
+                    await updateSyncStateLocal(userId, 'notes', serverNote.id, {
+                        version: serverNote.version ?? existing.version,
+                        dirty: true,
+                    });
                     continue;
                 }
                 await hardDeleteNoteLocal(this.currentUserId, serverNote.id);

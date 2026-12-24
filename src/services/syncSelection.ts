@@ -106,6 +106,17 @@ export const unprotectedElsewhere = (
     && (serverNote.version ?? 0) > (note.version ?? 0)
 );
 
+/**
+ * A protected note that stayed on this phone while the account was not end-to-end
+ * encrypted: its server copy was deleted, or it was edited here since. Once
+ * encryption is on (another device turned it on) the note syncs again, and the old
+ * deletion the server still lists is not about it: it may be the only copy.
+ */
+export const keptWithoutServerCopy = (note: NoteFlags): boolean => (
+    !!note.is_protected && !note.dirty && note.synced !== 1
+    && !note.deleted && !note.pending_delete && !note.pending_server_delete
+);
+
 /** A note change (edit or deletion) waiting to go up. */
 export const noteNeedsPush = (note: NoteFlags, e2ee: boolean): boolean => (
     (isSyncableNote(note, e2ee) || !!note.pending_server_delete || isProtectedDeletion(note))
