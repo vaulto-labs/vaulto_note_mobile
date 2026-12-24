@@ -1256,7 +1256,9 @@ export const SettingsScreen = () => {
             const status = await import('../services/SyncService').then(m =>
                 m.syncService.getSyncStatus(userId ?? user.id)
             );
-            setUnsyncedCount(status.unsyncedCount);
+            // Recordings the server refused for their size exist only here:
+            // deleting this device's data on sign-out loses them too.
+            setUnsyncedCount(status.unsyncedCount + (status.audioKeptLocalCount ?? 0));
         } catch (error) {
             console.error('[Settings] Failed to check sync status', error);
         }

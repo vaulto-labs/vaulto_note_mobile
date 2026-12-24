@@ -1958,7 +1958,7 @@ export const repairUnlinkedNoteAudio = async (userId: string): Promise<number> =
         for (const repair of repairs) {
             // The same conditions again: a save since the read wins.
             await withDbRetry('link note audio', (database) => database.runAsync(
-                `UPDATE notes SET audio_file_path = ?, audio_duration = ?, audio_synced = 0, audio_sha256 = NULL
+                `UPDATE notes SET audio_file_path = ?, audio_duration = ?, audio_synced = 0, audio_sha256 = NULL, audio_too_large = 0
                   WHERE id = ? AND user_id = ? AND has_audio = 1
                     AND (audio_file_path IS NULL OR audio_file_path = '') AND COALESCE(audio_remote, 0) = 0`,
                 [repair.audio_file_path, repair.audio_duration, repair.noteId, userId],

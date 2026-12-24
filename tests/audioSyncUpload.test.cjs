@@ -26,7 +26,8 @@ const method = source.slice(source.indexOf('    private async uploadNoteAudio(')
 const methodCode = ts.transpileModule('class Harness {\n'+method+'\n}\nexports.Harness=Harness;', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
 // opts: storedUpload (the size known from the stored file, null: another format),
 // uploadBytes (the upload copy's size), maxSize (upload-url's max_size_bytes),
-// urlError / commitError (a rejected request), limit (the limit known before).
+// urlError / commitError (a rejected request), limit (the limit known before),
+// known (false: the server has not named its limit in this run yet).
 function harness(payload, mode, status=200, opts={}) {
  const calls={writes:[],deletes:[],commits:[],targets:[],states:[],uploads:[],sizes:[]};
  const exports={};
@@ -40,7 +41,7 @@ function harness(payload, mode, status=200, opts={}) {
   setNoteAudioSyncState:async(...args)=>calls.states.push(args),
  });
  const service=new exports.Harness();
- Object.assign(service,{audioSyncLimitBytes:opts.limit ?? sizeExports.AUDIO_SYNC_MAX_BYTES,currentKeyEpoch:7,currentVaultGeneration:3,currentTransitionToken:null,reconcileEncryptionState:async()=>false});
+ Object.assign(service,{audioSyncLimitBytes:opts.limit ?? sizeExports.AUDIO_SYNC_MAX_BYTES,audioSyncLimitKnown:opts.known ?? true,audioRefusedThisRun:new Map(),currentKeyEpoch:7,currentVaultGeneration:3,currentTransitionToken:null,reconcileEncryptionState:async()=>false});
  return {service,calls};
 }
 const fixtures={wav:Buffer.from('RIFFxxxxWAVEfmt '),m4a:Buffer.from('\0\0\0\x18ftypM4A '),mp3:Buffer.from('ID3'),aac:Buffer.from([255,241,80,128]),ogg:Buffer.from('OggS\0OpusHead'),flac:Buffer.from('fLaC\0'),webm:Buffer.from([26,69,223,163]),amr:Buffer.from('#!AMR\n')};
@@ -112,10 +113,35 @@ test('413 from /audio/commit marks the recording instead of uploading it again n
  // Whatever limit the 413 named, this size now counts as refused.
  assert.ok(service.audioSyncLimitBytes<60*MiB);
 });
-test('a bare 413 (no limit in it) still holds the mark under the known limit',async()=>{
+// A 413 naming no limit (a proxy's) must not lower the limit for everything:
+// at 10 MB-1 every larger recording would be refused before it was sent.
+test('a bare 413 (no limit in it) holds this file for the run, the known limit stays',async()=>{
  const {service,calls}=harness(fixtures.wav.toString('base64'),'off',200,{uploadBytes:10*MiB,commitError:http413(undefined)});
  assert.equal(await service.uploadNoteAudio('own-qa',{id:'n',audio_file_path:'private/stored'}),'too_large');
- assert.ok(service.audioSyncLimitBytes<10*MiB);assert.equal(tooLargeMark(calls),10*MiB);
+ assert.equal(service.audioSyncLimitBytes,64*MiB);assert.equal(tooLargeMark(calls),10*MiB);
+ assert.equal(service.audioRefusedThisRun.get('n'),'private/stored');
+});
+// Д-2 review: a user whose only big recording was refused never retried it after
+// the server raised its limit (the limit was learned only from another upload).
+test('before the server names its limit, a recording over the default asks upload-url first and goes up if it is raised',async()=>{
+ const upload=100*MiB;
+ const {service,calls}=harness(fixtures.wav.toString('base64'),'e2ee',200,{known:false,storedUpload:upload,uploadBytes:upload,maxSize:200*MiB});
+ assert.equal(await service.uploadNoteAudio('own-qa',{id:'big',audio_file_path:'private/stored'}),'uploaded');
+ assert.equal(calls.targets[0][1],'application/octet-stream');assert.equal(calls.targets[0][2],upload);
+ assert.equal(service.audioSyncLimitKnown,true);assert.equal(service.audioSyncLimitBytes,200*MiB);
+ assert.equal(calls.uploads.length,1);assert.equal(calls.states.at(-1)[2].audio_too_large,0);
+});
+test('the probe refused with the limit named: no encryption, and the limit is known',async()=>{
+ const {service,calls}=harness(fixtures.wav.toString('base64'),'off',200,{known:false,storedUpload:100*MiB,urlError:http413(`Audio exceeds the ${64*MiB} byte limit.`)});
+ assert.equal(await service.uploadNoteAudio('own-qa',{id:'big',audio_file_path:'private/stored'}),'too_large');
+ assert.equal(calls.writes.length,0);assert.equal(calls.uploads.length,0);assert.equal(calls.targets.length,1);
+ assert.equal(service.audioSyncLimitKnown,true);assert.equal(tooLargeMark(calls),100*MiB);
+ assert.equal(service.audioRefusedThisRun.size,0,'the mark holds by the limit');
+});
+test('the probe answered with the same limit: refused with no encryption',async()=>{
+ const {service,calls}=harness(fixtures.wav.toString('base64'),'off',200,{known:false,storedUpload:100*MiB});
+ assert.equal(await service.uploadNoteAudio('own-qa',{id:'big',audio_file_path:'private/stored'}),'too_large');
+ assert.equal(calls.writes.length,0);assert.equal(calls.targets.length,1);assert.equal(service.audioSyncLimitKnown,true);
 });
 test('other commit errors are thrown, not taken for "too large"',async()=>{
  const {service,calls}=harness(fixtures.wav.toString('base64'),'off',200,{commitError:Object.assign(new Error('x'),{response:{status:409}})});

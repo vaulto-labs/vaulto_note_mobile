@@ -114,6 +114,18 @@ export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean, syncLimitBytes
     && !audioSyncRefused(note, syncLimitBytes)
 );
 
+/**
+ * Recordings that exist only on this phone because the server refused their
+ * size: not "unsynced" (sync will not send them), but deleting this device's
+ * data loses them, so signing out must still warn about them.
+ */
+export const countAudioKeptLocal = (notes: NoteSyncMeta[], e2ee: boolean, syncLimitBytes = 0): number => (
+    notes.filter((note) => (
+        audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_file_path && !note.audio_synced
+        && audioSyncRefused(note, syncLimitBytes)
+    )).length
+);
+
 /** Changes not yet on the server: notes, versions and recordings. */
 export const countUnsynced = (
     notes: NoteSyncMeta[],

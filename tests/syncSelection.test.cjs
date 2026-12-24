@@ -73,3 +73,18 @@ test('audio the server refused for its size is not sent again nor counted, until
     // The note itself still syncs its text.
     assert.equal(sel.noteNeedsPush({ ...refused, dirty: true }, true), true);
 });
+
+// Д-2 review: a recording the server refused is not "unsynced", but only this
+// phone has it, so sign-out (delete this device's data) must still warn.
+test('countAudioKeptLocal counts refused recordings that exist only on this phone', () => {
+    const { countAudioKeptLocal } = require('../.test-build/syncSelection/syncSelection.js');
+    const base = { has_audio: 1, audio_file_path: 'a', audio_synced: 0, synced: 1, storage_scope: 'sync' };
+    const notes = [
+        { ...base, id: 'big', audio_too_large: 100 },
+        { ...base, id: 'fits', audio_too_large: 10 },
+        { ...base, id: 'synced', audio_too_large: 100, audio_synced: 1 },
+        { ...base, id: 'none', audio_too_large: 0 },
+    ];
+    assert.equal(countAudioKeptLocal(notes, false, 50), 1);
+    assert.equal(countAudioKeptLocal(notes, false, 200), 0);
+});
