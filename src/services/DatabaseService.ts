@@ -982,12 +982,22 @@ export const hardDeleteImprovementLocal = async (userId: string, id: string): Pr
     }
 };
 
-export const saveImprovementLocal = async (userId: string, improvement: NoteImprovement): Promise<void> => {
+/** Resolves to whether the version was stored (false: a failed write, or an edit that landed first). */
+export const saveImprovementLocal = async (
+    userId: string,
+    improvement: NoteImprovement,
+    options: {
+        /** Compare-and-set, as in saveNoteLocal: overwrite only a row whose updated_at is still this value. */
+        expectedUpdatedAt?: string | null;
+    } = {},
+): Promise<boolean> => {
     userId = currentLocalOwner(userId);
-    if (!userId || !improvement || !improvement.id) return;
+    if (!userId || !improvement || !improvement.id) return false;
+    const casStamp = options.expectedUpdatedAt === undefined ? undefined : options.expectedUpdatedAt ?? '';
     if (Platform.OS === 'web') {
         const notes = getWebStore(userId);
         const index = notes.findIndex(n => n.id === improvement.id);
+        if (casStamp !== undefined && index >= 0 && (notes[index].updated_at ?? '') !== casStamp) return false;
         const childNote: Note = {
             ...improvement,
             parent_id: improvement.note_id,
@@ -1002,7 +1012,7 @@ export const saveImprovementLocal = async (userId: string, improvement: NoteImpr
         if (index >= 0) { notes[index] = { ...notes[index], ...safeChild }; }
         else { notes.push(safeChild); }
         saveWebStore(userId, notes);
-        return;
+        return true;
     }
 
     try {
@@ -1010,7 +1020,7 @@ export const saveImprovementLocal = async (userId: string, improvement: NoteImpr
         const isDeleted = improvement.deleted ? 1 : 0;
         const isActive = improvement.is_active ? 1 : 0;
 
-        await withDbRetry('save improvement', (database) => (
+        const result = await withDbRetry('save improvement', (database) => (
             database.runAsync(
                 `INSERT INTO note_improvements (
                     id, note_id, user_id, encrypted_content, encrypted_title, content_nonce, label, option_id,
@@ -1023,17 +1033,21 @@ export const saveImprovementLocal = async (userId: string, improvement: NoteImpr
                     created_at=excluded.created_at, updated_at=excluded.updated_at, synced=excluded.synced,
                     dirty=excluded.dirty, deleted=excluded.deleted, version=excluded.version,
                     server_updated_at=excluded.server_updated_at, is_active=excluded.is_active
+                ${casStamp !== undefined ? "WHERE COALESCE(note_improvements.updated_at, '') = ?" : ''}
                 `,
                 [
                     improvement.id, improvement.note_id, userId, improvement.encrypted_content, improvement.encrypted_title || null,
                     improvement.content_nonce || null, improvement.label || null, improvement.option_id || null,
                     improvement.created_at || new Date().toISOString(), improvement.updated_at || new Date().toISOString(),
-                    improvement.synced ?? 1, isDirty, isDeleted, improvement.version ?? 0, improvement.server_updated_at || null, isActive
+                    improvement.synced ?? 1, isDirty, isDeleted, improvement.version ?? 0, improvement.server_updated_at || null, isActive,
+                    ...(casStamp !== undefined ? [casStamp] : []),
                 ]
             )
         ));
+        return casStamp === undefined || (result?.changes ?? 0) > 0;
     } catch (e) {
         console.error('[DatabaseService] Failed to save improvement', e);
+        return false;
     }
 };
 

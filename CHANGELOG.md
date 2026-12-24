@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- Text typed into an AI version while the app is syncing is no longer replaced by the server's copy of the older text.
+
 ## [1.0.128] - 2026-12-22
 
 ### Changed

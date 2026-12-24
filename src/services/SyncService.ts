@@ -724,6 +724,11 @@ class SyncService {
                 allNoteMeta.map((n) => [n.id, n.updated_at ?? null]),
             );
             dirtyNotes.forEach((n) => noteStamps.set(n.id, n.updated_at ?? null));
+            // The same for the versions.
+            const improvementStamps = new Map<string, string | null>(
+                allImprovementMeta.map((imp) => [imp.id, imp.updated_at ?? null]),
+            );
+            dirtyImprovements.forEach((imp) => improvementStamps.set(imp.id, imp.updated_at ?? null));
 
             // 2. Prepare changes for server
             const changes: SyncChangeRequest[] = [];
@@ -966,6 +971,7 @@ class SyncService {
                 const res = await this.applyServerImprovements(
                     safeIncomingImprovements,
                     !uploadLocalChanges,
+                    improvementStamps,
                 );
                 deferredSeqs.push(...res.deferredSeqs);
             }
@@ -1098,7 +1104,7 @@ class SyncService {
                         dirty: false,
                         synced: 1,
                         version: acceptedVersion,
-                    }, localImprovement.updated_at ?? null);
+                    }, improvementStamps.get(change.id) ?? null);
                     if (!acked) {
                         await updateSyncStateLocal(this.currentUserId, 'note_improvements', change.id, {
                             version: acceptedVersion,
@@ -1389,6 +1395,7 @@ class SyncService {
     private async applyServerImprovements(
         improvements: ServerImprovement[],
         preserveAllDirty = false,
+        stamps: Map<string, string | null> = new Map(),
     ): Promise<{ deferredSeqs: number[] }> {
         const deferredSeqs: number[] = [];
         if (!this.currentUserId) return { deferredSeqs };
@@ -1405,13 +1412,30 @@ class SyncService {
             ? await getAllImprovementsLocal(this.currentUserId)
             : [];
         const localImprovementsById = new Map(localImprovements.map((item) => [item.id, item]));
+        // A version edited here after this pass read it (typing while the
+        // server was answering) keeps its text: the server copy, often just the
+        // echo of the older text this pass sent, is written only over the row
+        // the pass started from. The edit stays queued, and the server copy is
+        // pulled again after it went up. The same rule as for notes below.
+        const store = async (incoming: ServerImprovement, row: any): Promise<void> => {
+            const existing = localImprovementsById.get(incoming.id);
+            const expected = stamps.has(incoming.id)
+                ? { expectedUpdatedAt: stamps.get(incoming.id) ?? null }
+                : existing ? { expectedUpdatedAt: existing.updated_at ?? null } : {};
+            if (await saveImprovementLocal(this.currentUserId!, row, expected)) {
+                stamps.set(incoming.id, row.updated_at ?? null);
+                return;
+            }
+            console.log(`[SyncService] Version ${incoming.id} was edited during sync or could not be stored; applying the server copy later.`);
+            if (incoming.server_seq != null) deferredSeqs.push(incoming.server_seq);
+        };
         let processed = 0;
         let skippedExpectedDecryptFailures = 0;
         const YIELD_EVERY = 20;
         for (const improvement of improvements) {
             const existingLocalImprovement = localImprovementsById.get(improvement.id);
             if (preserveAllDirty && existingLocalImprovement?.dirty) {
-                await saveImprovementLocal(this.currentUserId, {
+                await store(improvement, {
                     ...existingLocalImprovement,
                     version: Math.max(
                         existingLocalImprovement.version ?? 0,
@@ -1458,7 +1482,7 @@ class SyncService {
 
                 if (isTagError) {
                     console.warn(`[SyncService] Key mismatch or corruption for improvement ${improvement.id}. Saving as [Encrypted].`);
-                    await saveImprovementLocal(this.currentUserId, {
+                    await store(improvement, {
                         id: improvement.id,
                         note_id: improvement.note_id,
                         encrypted_content: improvement.content_ciphertext || '',
@@ -1469,7 +1493,7 @@ class SyncService {
                         updated_at: improvement.updated_at,
                         synced: 1,
                         dirty: false,
-                    } as any);
+                    });
                     processed += 1;
                     continue;
                 }
@@ -1478,7 +1502,7 @@ class SyncService {
                 continue;
             }
 
-            await saveImprovementLocal(this.currentUserId, {
+            await store(improvement, {
                 id: improvement.id,
                 note_id: improvement.note_id,
                 encrypted_content: await encrypt(content),
@@ -1493,7 +1517,7 @@ class SyncService {
                 synced: 1,
                 dirty: false,
                 is_active: improvement.is_active ?? false,
-            } as any);
+            });
             processed += 1;
             if (processed % YIELD_EVERY === 0) {
                 await breathe();
