@@ -1523,8 +1523,15 @@ class SyncService {
                     return changed;
                 }
                 if (outcome === 'later') {
+                    // The others would wait out the same dead network, one at each
+                    // pass, with the text behind them: they wait with this one.
+                    if (transport) {
+                        for (const other of queued) {
+                            if (other.id !== note.id) this.audioRetries.failed(`delete:${other.id}`, other.audio_delete_object_id!, false, Date.now());
+                        }
+                    }
                     this.audioRetries.failed(retryId, objectId, transport, Date.now());
-                    if (transport) return changed; // the others would wait out the same dead network
+                    if (transport) return changed;
                     continue;
                 }
                 if (outcome === 'replaced') await this.keepReplacingAudio(userId, note.id, objectId);
@@ -1588,6 +1595,27 @@ class SyncService {
         // deletion was cut short is seen as stale and downloaded anew.
         await setNoteAudioSyncState(userId, noteId, { audio_remote: 1, audio_server_size: size }, path);
         await finishNoteAudioDelete(userId, noteId, objectId);
+    }
+
+    /**
+     * A recording about to go up in the place of a deleted one whose deletion
+     * has no answer yet. Its commit replaces whatever the server has: fine for
+     * the deleted one, but another phone's new recording is taken into the note
+     * instead, as when the deletion itself finds it.
+     */
+    private async tookReplacingAudio(userId: string, note: NoteSyncMeta): Promise<boolean> {
+        const deletedId = note.audio_delete_object_id!;
+        let current: string | null;
+        try {
+            current = audioObjectIdFrom((await audioApi.getDownloadUrl(note.id, this.currentTransitionToken)).audio_object_id);
+        } catch (error: any) {
+            if (error?.response?.status === 404) return false; // nothing there
+            throw error;
+        }
+        if (!current || current === deletedId) return false;
+        await this.keepReplacingAudio(userId, note.id, deletedId);
+        this.scheduleAutoSync(); // downloads it
+        return true;
     }
 
     /** Ensure no server audio would be stranded by a key/mode transition. */
@@ -1731,6 +1759,7 @@ class SyncService {
      * without keeping any trace of it.
      */
     private async replacedOnServer(userId: string, note: NoteSyncMeta): Promise<boolean> {
+        if (this.audioDeleteWaits(note) && await this.tookReplacingAudio(userId, note)) return true;
         if (!isServerAudioCopy(note) || !note.audio_remote) return false;
         const state: { audio_local_size?: number; audio_server_size?: number } = {};
         if (audioCopyUnmeasured(note)) {

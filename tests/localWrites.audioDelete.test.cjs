@@ -148,6 +148,51 @@ test('while the deletion waits, another phone\'s new recording is not dropped by
     assert.equal(a.files.get(a.state(id).audio_file_path), 'newer one');
 });
 
+test('while the deletion waits, the recording left in the note does not replace another phone\'s new one', async () => {
+    const server = fakeServer();
+    const a = device(server);
+    const { id, file } = await a.voiceNote();
+    await a.record(id, '/audio/second.m4a', 'second!');
+    server.commitFromElsewhere(id, 'newer one');
+    server.fail = server.answer(503, { error: 'audio_storage_unavailable' });
+    await a.deleteRecording(id, file);
+    await a.sync();
+    await a.sync();
+    assert.equal(server.blob(id), 'newer one');
+    assert.equal(a.files.get(a.state(id).audio_file_path), 'newer one');
+    assert.deepEqual((await a.db.getVoiceRecordingsLocal(USER, id)).map((r) => a.files.get(r.file_path)), ['second!']);
+});
+
+test('while the deletion waits, the recording left in the note replaces the deleted one', async () => {
+    const server = fakeServer();
+    const a = device(server);
+    const { id, file } = await a.voiceNote();
+    await a.record(id, '/audio/second.m4a', 'second!');
+    server.fail = server.answer(503, { error: 'audio_storage_unavailable' });
+    await a.deleteRecording(id, file);
+    await a.sync();
+    assert.equal(server.blob(id), 'second!');
+    assert.equal(a.state(id).audio_delete_object_id, null);
+});
+
+test('a dead network: one deletion is asked per pause, not one per note before each text', async () => {
+    const server = fakeServer();
+    const a = device(server);
+    const first = await a.voiceNote('first');
+    const second = await a.voiceNote('other');
+    server.fail = server.timeout();
+    await a.deleteRecording(first.id, first.file);
+    await a.deleteRecording(second.id, second.file);
+    for (let pass = 0; pass < 3; pass++) await a.sync();
+    assert.equal(server.deletes.length, 1);
+    assert.ok(server.pushes.some((change) => change.id === second.id && change.has_audio), 'the texts went meanwhile');
+    server.fail = null;
+    a.later();
+    await a.sync();
+    assert.equal(server.blob(first.id), null);
+    assert.equal(server.blob(second.id), null);
+});
+
 test('the answer lost after the server deleted it: the repeat is harmless', async () => {
     const server = fakeServer();
     const a = device(server);
