@@ -313,6 +313,39 @@ test('a drawing made in a plain text note stays when words arrive from another p
     assert.ok(screen.page().html().includes(DRAWING));
 });
 
+test('a save does not decrypt again what the list has read', async (t) => {
+    const { app, id, screen } = await openNote(t, 'buy bread');
+    for (const label of ['Polite', 'Short']) await app.notes().createImprovement(id, { content: `${label} bread`, title: label, label, optionId: 'agent' });
+    await app.run(500);
+    const encryption = app.device.load('src/crypto/encryption.ts');
+    const real = encryption.decrypt;
+    const texts = [];
+    encryption.decrypt = (text) => { texts.push(text); return real(text); };
+    for (const word of [' today', ' or', ' tomorrow']) {
+        await screen.type(word);
+        await app.run(2000);
+    }
+    assert.equal(plain(await app.stored(id)).trim(), 'buy bread today or tomorrow');
+    assert.ok(texts.length > 0);
+    assert.equal(new Set(texts).size, texts.length, 'each stored text is decrypted once');
+});
+
+test('a key typed does not go through the stored text again', async (t) => {
+    const { app, screen } = await openNote(t, 'buy bread');
+    await screen.type(' today');
+    await app.run(3000);
+    const embeds = app.device.load('src/utils/audioEmbeds.ts');
+    const real = embeds.stripTransientAudioEmbedState;
+    let parsed = 0;
+    embeds.stripTransientAudioEmbedState = (content) => { parsed += 1; return real(content); };
+    for (let key = 0; key < 5; key += 1) {
+        await screen.type('a', 0);
+        await app.run(100);
+    }
+    embeds.stripTransientAudioEmbedState = real;
+    assert.ok(parsed <= 5, `once a key at most, for the text typed: ${parsed}`);
+});
+
 test('a save that fails is made again over what is stored by then', async (t) => {
     const { app, id, screen } = await openNote(t, 'buy bread');
     app.device.hook.before = async (sql) => { if (/INSERT INTO notes\b/.test(sql)) throw new Error('database or disk is full'); };

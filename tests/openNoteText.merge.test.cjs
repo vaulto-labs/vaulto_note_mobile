@@ -116,3 +116,17 @@ test('a save changes the stored title only when it was changed in the editor', (
     assert.deepEqual(textToStore(open, { title: 'New plan', content: 'a' }, { title: 'My plan', content: 'b' }), { title: 'My plan', content: 'b' });
     assert.deepEqual(textToStore(open, { title: 'New plan', content: 'a' }, { content: 'b' }), { content: 'b' });
 });
+
+test('a save over the text the editor comes from parses nothing', () => {
+    const embeds = device.load('src/utils/audioEmbeds.ts');
+    const real = embeds.stripTransientAudioEmbedState;
+    const open = openTextOf({ title: 'Plan', content: p('a', 'b') });
+    let parsed = 0;
+    embeds.stripTransientAudioEmbedState = (content) => { parsed += 1; return real(content); };
+    try {
+        assert.equal(textToStore(open, { title: 'Plan', content: p('a', 'b') }, { title: 'Plan', content: p('a') }).content, p('a'));
+    } finally {
+        embeds.stripTransientAudioEmbedState = real;
+    }
+    assert.equal(parsed, 0);
+});

@@ -38,6 +38,10 @@ export const openTextOf = (stored?: { title?: string | null; content?: string | 
     text: stripAudioEmbedsFromRichContent(stored?.content || ''),
 });
 
+/** What is stored is the text the editor's own comes from. The usual case: no parsing when nothing else wrote the note. */
+export const isOpenText = (open: OpenText, stored?: string | null): boolean =>
+    (stored || '') === open.text || stripAudioEmbedsFromRichContent(stored || '') === open.text;
+
 /** Titles are stored trimmed; the field may still hold the space just typed. */
 export const isSameTitle = (a: string, b: string): boolean =>
     stripStoredTitleMarkdown(a || '').trim() === stripStoredTitleMarkdown(b || '').trim();
@@ -56,7 +60,9 @@ export const textToStore = (
         title: open.title !== undefined && isSameTitle(mine.title, open.title) ? stored.title || '' : mine.title,
     }),
     ...(mine.content === undefined ? {} : {
-        content: mergeNoteText({ base: open.text, mine: mine.content, theirs: stripAudioEmbedsFromRichContent(stored.content || '') }),
+        content: isOpenText(open, stored.content)
+            ? mine.content
+            : mergeNoteText({ base: open.text, mine: mine.content, theirs: stripAudioEmbedsFromRichContent(stored.content || '') }),
     }),
 });
 
