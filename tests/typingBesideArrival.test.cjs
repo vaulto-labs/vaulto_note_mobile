@@ -241,3 +241,76 @@ test(`${RUNS} random orders of the save, the place in the text and the typing`, 
     }
     assert.deepEqual(failed, [], `${failed.length} of ${RUNS}`);
 });
+
+/** Nobody types: the note is what the other device sent. A load drops the space at the end of a line. */
+for (const [stored, sent, want] of [
+    ['<p>buy milk </p>', '<p>buy milk and eggs</p>', 'buy milk and eggs'],
+    ['<p>buy milk </p>', '<p>buy milk, eggs</p>', 'buy milk, eggs'],
+    ['<p>a</p><p>call mom </p><p>z</p>', '<p>a</p><p>z</p>', 'a\nz'],
+]) for (const wait of [null, 0, 200, 500, 900]) {
+    test(`a line with a space at its end, changed on another device ${wait === null ? 'before the page is up' : `${wait} ms after`}: ${stored} -> ${sent}`, async (t) => {
+        const app = await openApp(t);
+        app.newEditorEachRender = true;
+        const { id } = await app.notes().createNote({ title: 'Plan', content: stored });
+        await app.run(300);
+        const screen = await app.open({ noteId: id });
+        const send = () => { void app.notes().updateNoteWith(id, () => ({ content: sent })); };
+        if (wait === null) { send(); await app.run(300); }
+        await screen.ready();
+        if (wait !== null) { await app.run(wait, 20); send(); }
+        await app.run(15000, 100);
+        const shown = screen.text();
+        await screen.back();
+        await app.run(8000, 100);
+        assert.deepEqual({ shown, saved: plain(await app.stored(id)) }, { shown: want, saved: want });
+    });
+}
+
+/** The original, a version, the original again; the text comes while the page is still on its way back. Each message of the page is a task of its own (steps of 1 ms). */
+for (const from of ['a transcript', 'another device']) for (const lag of [300, 1000]) for (const isTyping of [false, true]) {
+    test(`a text that comes right after a look at a version stays out of it: ${from}, page ${lag} ms behind${isTyping ? ', typing' : ''}`, async (t) => {
+        const app = await openApp(t);
+        app.newEditorEachRender = true;
+        const { id } = await app.notes().createNote({ title: 'Plan', content: '<p>start</p>' });
+        await app.notes().createImprovement(id, { content: '<p>Short</p>', title: 'Short', label: 'Short', optionId: 'agent' });
+        await app.notes().setActiveVariant(id, null);
+        await app.run(300);
+        const screen = await app.open({ noteId: id });
+        await screen.ready();
+        await app.run(3000);
+        if (from === 'a transcript') {
+            screen.find('VoiceRecorder').props.onFinish({ uri: 'file:///cache/voice.m4a', duration: 4 }, true);
+            await app.run(1500);
+        }
+        Object.assign(app, { pageLag: lag, reportLag: 1000 });
+        const typed = { start: '', Short: '' };
+        let count = 0;
+        const key = async () => {
+            if (!isTyping) return;
+            const word = ` k${count}q`;
+            count += 1;
+            typed[screen.page().html().includes('start') ? 'start' : 'Short'] += word;
+            screen.page().type(word, 0);
+            await settle();
+        };
+        for (const step of [1, -1]) {
+            await key();
+            screen.props.onHorizontalSwipe(step);
+            await settle();
+            await app.run(1000, 1);
+        }
+        if (from === 'a transcript') app.answer(HEARD);
+        else void app.notes().updateNoteWith(id, (note) => ({ content: `${note.content}<p>${HEARD}</p>` }));
+        await settle();
+        await app.run(1000, 1);
+        for (let i = 0; i < 5; i += 1) { await key(); await app.run(200, 1); }
+        await app.run(30000, 100);
+        await screen.back();
+        await app.run(15000, 100);
+        const note = await app.device.db.getNoteById('alice', id);
+        // Keys of the first look at the original may follow the ones after it.
+        const words = (text) => text.split('\n').map((line) => (line === HEARD ? line : line.split(' ').sort().join(' ')));
+        assert.deepEqual([words(plain(note.content)), words(plain(note.improvements[0].content))],
+            [[...words(`start${typed.start}`), HEARD], words(`Short${typed.Short}`)]);
+    });
+}

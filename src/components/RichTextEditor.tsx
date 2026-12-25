@@ -1548,9 +1548,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         const page = normalizeEditorHtml(reported);
         const now = latestHtmlRef.current;
         if (!left || left.isStart) return;
-        if (!isShown && !isEditOfTextBefore(left.page ?? left.html, following?.html ?? now, page)) return;
-        // Texts it had not taken yet are of that version all the same.
-        const html = withAdopts(page, left.adopts);
+        if (!isShown && !isEditOfTextBefore(left.page ?? left.html, following?.html ?? pendingProgrammaticHtmlRef.current ?? now, page)) return;
+        // Texts it had not taken yet are of that version all the same; the ones waiting now are of another.
+        const html = withAdopts(page, left.adopts ?? []);
         if (left.adopts) left.page = page;
         if (isSameText(left.html, html)) return;
         const base = left.html;

@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { phone } = require('./localWritesApp.cjs');
-const { runInPage } = require('./pageDocument.cjs');
+const { loadedHtml, runInPage } = require('./pageDocument.cjs');
 
 const device = phone();
 test.after(() => device.close());
@@ -77,6 +77,54 @@ test('a page without an editor answers nothing: it is asked again', () => {
     new Function('window', 'document', buildAdoptJs({ id: 1, base: p('a'), next: p('b') }))(
         { ReactNativeWebView: { postMessage: (message) => said.push(message) } }, { querySelector: () => null });
     assert.deepEqual(said, []);
+});
+
+test('spaces the page dropped as it loaded the note are not typing', () => {
+    for (const [base, next] of [
+        [p('buy milk '), p('buy milk and eggs')], [p('buy milk '), p('buy milk, eggs')], [p('a', 'call mom ', 'z'), p('a', 'z')],
+        [p('buy milk '), p('buy milk', 'eggs')], [p('buy milk '), p('buy milk ', 'eggs')], [p('buy  milk'), p('buy  milk and eggs')],
+        [p('buy  milk'), p('buy milk and eggs')], [p('buy  milk'), p('buy  oat milk')], [p('one ', 'two '), p('one 1', 'two 2')],
+        [p(' buy milk'), p('buy oat milk')], [p('x', 'ok '), p('x')], [p('x', ' ', 'y'), p('x', 'y')], [p('x '), p('')], [p('x '), p('new text')],
+        [p('x ', 'x'), p('x')], [list('milk ', 'eggs '), list('milk 2l', 'eggs ')], [list('milk ', 'eggs '), list('eggs ')], [list('milk ') + p('z'), p('z')],
+        [tasks(['milk ']), tasks(['milk ', true])], [tasks(['milk '], ['eggs']), tasks(['eggs'])], [p('a <strong>b </strong>'), p('a <strong>b </strong>c')],
+        [p('buy milk '), list('buy milk ')], [p('a<br> b '), p('a<br> b c')],
+    ]) assert.equal(loadedHtml(merged(base, next, loadedHtml(base))), loadedHtml(next), `${base} -> ${next}`);
+});
+
+test('words typed where the page dropped a space stay beside the change', () => {
+    assert.equal(merged(p('buy milk '), p('buy milk and eggs'), p('buy milk, please')), p('buy milk, please and eggs'));
+    assert.equal(merged(p('buy milk ', 'z'), p('buy milk ', 'z', HEARD), p('buy milk typed', 'z')), p('buy milk typed', 'z', HEARD));
+    assert.equal(merged(p('a  b', 'z'), p('a  b more', 'z'), p('do a b', 'z')), p('do a b more', 'z'));
+    assert.equal(merged(p('buy'), p('buy milk '), p('buy milk')), p('buy milk'), 'the page has it already');
+});
+
+test('a space that was just typed stays', () => {
+    assert.equal(merged(p('hello'), p('hello', HEARD), p('hello ')), p('hello ', HEARD), 'the app has not heard of it');
+    assert.equal(merged(p('hello '), p('hello ', HEARD), p('hello ')), p('hello ', HEARD));
+    assert.equal(merged(p('hello '), p('hello', HEARD), p('hello ')), p('hello ', HEARD), 'the stored text came without it');
+    assert.equal(merged(p('hello '), p('hello world'), p('hello ')), p('hello world'));
+    assert.equal(merged(p('hello'), p('hello '), p('hello')), p('hello '), 'a load took it, it is given back');
+    assert.equal(merged(p('a'), p('a', 'hello '), p('a')), p('a', 'hello '));
+    assert.equal(merged(p('a', 'b'), p('b'), p('a ', 'b')), p('a ', 'b'), 'a line typed in is not removed');
+    assert.equal(merged(p('a  b'), p('a  b', HEARD), p('a  b ')), p('a  b ', HEARD));
+});
+
+test('a very long note is there once and at once, changed at both ends on both sides', () => {
+    const lines = (count, change, line = (i) => `line ${i} lorem ipsum`) => Array.from({ length: count }, (_, i) => `${line(i)}${change[i] ?? ''}`);
+    const count = 2000;
+    const [theirs, mine] = [{ 1: ' theirs', 1990: ' theirs' }, { 3: ' typed', 1980: ' typed' }];
+    const started = Date.now();
+    assert.equal(merged(p(...lines(count, {})), p(...lines(count, theirs)), p(...lines(count, mine))), p(...lines(count, { ...theirs, ...mine })));
+    // Lines there are many of, empty ones too.
+    const same = (i) => (i % 2 ? '' : `item ${i % 7}`);
+    const [one, two] = [{ 2: ' theirs', 1990: ' theirs' }, { 4: ' typed', 1980: ' typed' }];
+    assert.equal(merged(p(...lines(count, {}, same)), p(...lines(count, one, same)), p(...lines(count, two, same))), p(...lines(count, { ...one, ...two }, same)));
+    // Every line with a space the page does not have.
+    const spaced = (i) => `line ${i} lorem ipsum `;
+    const base = p(...lines(count, {}, spaced));
+    assert.equal(loadedHtml(merged(base, p(...lines(count, { 1: 'theirs', 1990: 'theirs' }, spaced)), loadedHtml(base))), p(...lines(count, theirs)));
+    assert.equal(loadedHtml(merged(loadedHtml(base), base, p(...lines(count, mine)))), p(...lines(count, mine)));
+    assert.ok(Date.now() - started < 60000, `${Date.now() - started} ms`);
 });
 
 test('random changes on both sides: every block of either side is there once', () => {

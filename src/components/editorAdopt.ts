@@ -43,24 +43,89 @@ export const buildAdoptJs = ({ id, base, next }: { id: number; base: string; nex
     var children = function (node) { var list = []; node.forEach(function (child) { list.push(child); }); return list; };
     // Colours are written in more than one way.
     var keyOf = function (node) { return JSON.stringify(node.toJSON(), function (name, value) { return name === 'color' ? undefined : value; }); };
-    // For each block of a its index in b, or -1 (longest common subsequence).
-    var align = function (a, b) {
-      var x = a.map(keyOf), y = b.map(keyOf), at = x.map(function () { return -1; });
-      var start = 0, endA = x.length, endB = y.length, i, j;
-      while (start < endA && start < endB && x[start] === y[start]) { at[start] = start; start += 1; }
-      while (endA > start && endB > start && x[endA - 1] === y[endB - 1]) { endA -= 1; endB -= 1; at[endA] = endB; }
-      if ((endA - start) * (endB - start) > 1000000) return at;
-      var lengths = [];
-      for (i = endA; i >= start; i -= 1) {
-        lengths[i] = [];
-        for (j = endB; j >= start; j -= 1) {
-          lengths[i][j] = i === endA || j === endB ? 0
-            : x[i] === y[j] ? lengths[i + 1][j + 1] + 1 : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
+    // A block as the page has it once it is loaded: without spaces at the ends of a line, and one for several.
+    var loaded = function (node) {
+      if (node.isLeaf || node.type.spec.code) return node;
+      var list = [], bare = true;
+      node.forEach(function (child) {
+        if (!node.isTextblock) { list.push(loaded(child)); return; }
+        if (!child.isText) { list.push(child); bare = child.type.name === 'hardBreak'; return; }
+        var text = child.text.replace(/[ \\t\\r\\n\\f]+/g, ' ');
+        if (bare && text[0] === ' ') text = text.slice(1);
+        if (!text) return;
+        bare = text[text.length - 1] === ' ';
+        list.push(view.state.schema.text(text, child.marks));
+      });
+      var last = list[list.length - 1];
+      if (node.isTextblock && last && last.isText && bare) {
+        list.pop();
+        if (last.text.length > 1) list.push(view.state.schema.text(last.text.slice(0, -1), last.marks));
+      }
+      return node.copy(node.content.constructor.from(list));
+    };
+    var loadedKeyOf = function (node) { return keyOf(loaded(node)); };
+    // For each key of x its index in y, or -1 (longest common subsequence).
+    var align = function (x, y) {
+      var at = x.map(function () { return -1; }), tries = 10000000;
+      var fill = function (startA, endA, startB, endB) {
+        var i, j;
+        while (startA < endA && startB < endB && x[startA] === y[startB]) { at[startA] = startB; startA += 1; startB += 1; }
+        while (endA > startA && endB > startB && x[endA - 1] === y[endB - 1]) { endA -= 1; endB -= 1; at[endA] = endB; }
+        if (startA === endA || startB === endB) return;
+        if ((endA - startA) * (endB - startB) > 1000000) { split(startA, endA, startB, endB); return; }
+        var lengths = [];
+        for (i = endA; i >= startA; i -= 1) {
+          lengths[i] = [];
+          for (j = endB; j >= startB; j -= 1) {
+            lengths[i][j] = i === endA || j === endB ? 0
+              : x[i] === y[j] ? lengths[i + 1][j + 1] + 1 : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
+          }
         }
-      }
-      for (i = start, j = start; i < endA && j < endB;) {
-        if (x[i] === y[j]) { at[i] = j; i += 1; j += 1; } else if (lengths[i + 1][j] >= lengths[i][j + 1]) i += 1; else j += 1;
-      }
+        for (i = startA, j = startB; i < endA && j < endB;) {
+          if (x[i] === y[j]) { at[i] = j; i += 1; j += 1; } else if (lengths[i + 1][j] >= lengths[i][j + 1]) i += 1; else j += 1;
+        }
+      };
+      // Too long for that: first the blocks there is one of on each side, the most of them that
+      // are in the same order, then what is between them.
+      var split = function (startA, endA, startB, endB) {
+        var inX = new Map(), inY = new Map(), tails = [], before = {}, i, j;
+        for (i = startA; i < endA; i += 1) inX.set(x[i], inX.has(x[i]) ? -1 : i);
+        for (j = startB; j < endB; j += 1) inY.set(y[j], inY.has(y[j]) ? -1 : j);
+        var placeOf = function (index) { return inY.get(x[index]); };
+        for (i = startA; i < endA; i += 1) {
+          if (inX.get(x[i]) < 0 || !(placeOf(i) >= 0)) continue;
+          var low = 0, high = tails.length;
+          while (low < high) { var middle = (low + high) >> 1; if (placeOf(tails[middle]) < placeOf(i)) low = middle + 1; else high = middle; }
+          before[i] = low ? tails[low - 1] : -1;
+          tails[low] = i;
+        }
+        if (!tails.length) {
+          // None: the same lines over and over. On from the nearest place where two in a row are the same.
+          for (i = startA, j = startB; i < endA && j < endB;) {
+            if (x[i] === y[j]) { at[i] = j; i += 1; j += 1; continue; }
+            var skip = null;
+            for (var sum = 1; sum <= 400 && !skip && tries > 0; sum += 1) {
+              for (var over = Math.max(0, sum - (endB - 1 - j)); over <= sum && i + over < endA && !skip; over += 1) {
+                tries -= 1;
+                if (x[i + over] === y[j + sum - over] && x[i + over + 1] === y[j + sum - over + 1]) skip = [over, sum - over];
+              }
+            }
+            i += skip ? skip[0] : 1;
+            j += skip ? skip[1] : 1;
+          }
+          return;
+        }
+        var found = [];
+        for (i = tails[tails.length - 1]; i >= 0; i = before[i]) found.unshift(i);
+        found.forEach(function (index) {
+          at[index] = placeOf(index);
+          fill(startA, index, startB, at[index]);
+          startA = index + 1;
+          startB = at[index] + 1;
+        });
+        fill(startA, endA, startB, endB);
+      };
+      fill(0, x.length, 0, y.length);
       return at;
     };
     // How much of the shorter block both have at the start and the end; 0: not one block changed into the other.
@@ -92,7 +157,7 @@ export const buildAdoptJs = ({ id, base, next }: { id: number; base: string; nex
             var like = likeness(a[x], b[y]);
             if (like && best[x][y] === like + best[x + 1][y + 1]) { paired[x] = y; x += 1; y += 1; } else if (best[x][y] === best[x + 1][y]) x += 1; else y += 1;
           }
-        }
+        } else for (x = i, y = free; x < end && y < limit; x += 1, y += 1) if (likeness(a[x], b[y])) paired[x] = y;
         i = end;
       }
       return paired;
@@ -105,6 +170,11 @@ export const buildAdoptJs = ({ id, base, next }: { id: number; base: string; nex
       var over = Math.max(0, from - Math.min(end.a, end.b));
       return { from: from, to: end.a + over, end: end.b + over };
     };
+    // Of the forms of a block (with the stored spaces, without them) the one that needs the fewest characters replaced.
+    var nearest = function (forms, sizeOf) {
+      return forms.reduce(function (best, form) { return sizeOf(form) < sizeOf(best) ? form : best; });
+    };
+    var replaced = function (change) { return change ? change.to - change.from : 0; };
     // Changed here and there: both stay, the typed one first.
     var keepBoth = function (after, now, theirs) {
       if (theirs.textContent && now.textContent.indexOf(theirs.textContent) >= 0) return;
@@ -112,9 +182,12 @@ export const buildAdoptJs = ({ id, base, next }: { id: number; base: string; nex
     };
     // was -> theirs is the change; now, at pos, is what the page has of was.
     var mergeNode = function (was, theirs, now, pos) {
-      if (keyOf(now) === keyOf(theirs)) return;
+      var key = keyOf(now);
+      if (key === keyOf(theirs)) return;
       var end = pos + now.nodeSize;
-      var untouched = keyOf(now) === keyOf(was);
+      var untouched = key === keyOf(was) || key === loadedKeyOf(was);
+      // Only the spaces that a load drops are gone there, or the page took the same words without them.
+      if (keyOf(theirs) === loadedKeyOf(was) || (!untouched && key === loadedKeyOf(theirs))) return;
       if (was.type !== theirs.type || was.type !== now.type || was.isLeaf) {
         if (untouched) edits.push({ from: pos, to: end, content: theirs });
         else keepBoth(end, now, theirs);
@@ -122,7 +195,11 @@ export const buildAdoptJs = ({ id, base, next }: { id: number; base: string; nex
       }
       if (!was.isTextblock) mergeChildren(was, theirs, now, pos + 1);
       else {
-        var change = stretch(was, theirs);
+        // The spaces of the stored text may have been dropped as the page loaded it: that is not typing.
+        var isChanged = !was.content.eq(theirs.content);
+        if (key !== keyOf(was)) was = nearest([loaded(was), was], function (form) { return replaced(stretch(form, now)); });
+        theirs = nearest([theirs, loaded(theirs)], function (form) { return replaced(stretch(was, form)); });
+        var change = isChanged ? stretch(was, theirs) : null;
         var typed = stretch(was, now);
         if (change) {
           var shift = 0;
@@ -142,14 +219,17 @@ export const buildAdoptJs = ({ id, base, next }: { id: number; base: string; nex
       var a = children(was), b = children(theirs), c = children(now);
       var places = [start];
       c.forEach(function (node) { places.push(places[places.length - 1] + node.nodeSize); });
-      var toB = align(a, b), toC = align(a, c);
+      var keysA = a.map(keyOf), loadedA = a.map(loadedKeyOf), known = {}, own = {};
+      keysA.forEach(function (key, index) { own[key] = loadedA[index]; });
+      // A block is as it was with the spaces of the stored text and without them. A space more is typed.
+      var toB = align(keysA, b.map(keyOf));
+      var toC = align(loadedA, c.map(function (node) { var key = keyOf(node); return own[key] || key; }));
       var inB = pair(toB, a, b), inC = pair(toC, a, c);
-      var known = {}, own = {};
-      a.forEach(function (node) { own[keyOf(node)] = true; });
+      loadedA.forEach(function (key) { own[key] = own[key] || key; });
       c.forEach(function (node) { if (node.textContent && !own[keyOf(node)]) known[keyOf(node)] = true; });
       // Blocks b has of its own, unless they were typed here as well.
       var add = function (place, nodes) {
-        var added = nodes.filter(function (node) { return !known[keyOf(node)]; });
+        var added = nodes.filter(function (node) { return !known[keyOf(node)] && !known[loadedKeyOf(node)]; });
         if (added.length) edits.push({ from: place, to: place, content: added });
       };
       for (var i = 0, j = 0; i <= a.length; i += 1, j += 1) {

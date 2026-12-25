@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { phone, USER } = require('./localWritesApp.cjs');
-const { runInPage } = require('./pageDocument.cjs');
+const { loadedHtml, runInPage } = require('./pageDocument.cjs');
 
 const root = path.resolve(__dirname, '..');
 globalThis.__DEV__ = false;
@@ -150,7 +150,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-24T09:00:00Z') });
     const { React, mount } = smallReact(() => app.reactLag);
     const app = {
-        logs: [], screens: [], pageLag, reportLag: 0, reactLag: { render: 0, effects: 0 }, newEditorEachRender: false, tiptap: (html) => html,
+        logs: [], screens: [], pageLag, reportLag: 0, reactLag: { render: 0, effects: 0 }, newEditorEachRender: false, tiptap: loadedHtml,
         /** What the server answers: resolve it with app.answer(text). */
         answer: null,
         shown: { alerts: [] },
@@ -162,12 +162,12 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
         const bridge = { options, refresh: new Set(), state: {}, page: null };
         const deliver = (type, payload) => options.bridgeExtensions.forEach((extension) => extension.onEditorMessage?.({ type, payload }, bridge));
         const lagOf = (lag) => (typeof lag === 'function' ? lag() : lag);
-        /** From the page to the app: late on a busy phone, never out of order. */
+        /** From the page to the app: late on a busy phone, one by one, never out of order. */
         let heard = 0;
         const out = (run) => {
             const wait = lagOf(app.reportLag);
             if (!wait && heard <= Date.now()) { run(); return; }
-            heard = Math.max(heard, Date.now() + wait);
+            heard = Math.max(heard + 1, Date.now() + wait);
             setTimeout(run, heard - Date.now());
         };
         const send = (type, payload) => out(() => deliver(type, payload));

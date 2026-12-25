@@ -15,7 +15,25 @@ const encode = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').repla
 const MARKS = { strong: 'bold', b: 'bold', em: 'italic', i: 'italic', u: 'underline', s: 'strike', code: 'code', mark: 'highlight' };
 const attribute = (tag, name) => { const found = new RegExp(`\\b${name}="([^"]*)"`).exec(tag); return found ? decode(found[1]) : null; };
 
-const parse = (html) => {
+/** What a load drops (setContent, the first text): spaces at the ends of a line, and all but one of several. */
+const loadedHtml = (html) => {
+    let isOpen = true;
+    return html
+        .replace(/<[^>]+>|[^<]+/g, (token) => {
+            if (token[0] === '<') {
+                if (/^<\/?(p|h\d|li|ul|ol|blockquote|div|br)\b/i.test(token)) isOpen = true;
+                return token;
+            }
+            const text = token.replace(/[ \t\r\n\f]+/g, ' ').replace(/^ /, isOpen ? '' : ' ');
+            if (text) isOpen = text.endsWith(' ');
+            return text;
+        })
+        .replace(/ ((?:<\/(?:strong|b|em|i|u|s|code|mark|span)>)*<\/(?:p|h\d)>)/g, '$1');
+};
+
+/** As ProseMirror's parser: without `preserveWhitespace` the spaces go as in a load. */
+const parse = (html, { preserveWhitespace = true } = {}) => {
+    if (!preserveWhitespace) return parse(loadedHtml(html));
     const root = { type: 'doc', content: [] };
     const stack = [{ node: root, tag: '' }];
     let marks = [];
@@ -84,7 +102,7 @@ const htmlOf = (node) => {
     }
 };
 
-schema.cached.domParser = { parse: (holder) => parse(holder.innerHTML) };
+schema.cached.domParser = { parse: (holder, { preserveWhitespace = false } = {}) => parse(holder.innerHTML, { preserveWhitespace }) };
 
 /**
  * Runs an injected script on `html` with the caret at the end of top-level block `caret`.
@@ -106,4 +124,4 @@ const runInPage = (js, { html, caret, memory, post }) => {
     return { html: changed() ? htmlOf(memory.state.doc) : html, caret: memory.state.selection.$head.index(0), changed: changed() };
 };
 
-module.exports = { parse, htmlOf, runInPage };
+module.exports = { parse, htmlOf, loadedHtml, runInPage };
