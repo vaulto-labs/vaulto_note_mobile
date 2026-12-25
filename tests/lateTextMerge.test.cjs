@@ -66,6 +66,29 @@ for (const pageLag of [100, 1000]) for (const from of ['a transcript', 'another 
     });
 }
 
+for (const pageLag of [100, 1000, 3000]) for (const wait of [20, 400, 1500]) {
+    test(`a version chosen ${wait} ms after a transcript came, the page has not taken it yet (page ${pageLag} ms)`, async (t) => {
+        const { app, screen, saved } = await start(t, { version: '<p>Short</p>' });
+        await screen.ready();
+        await app.run(800);
+        await record(app, screen);
+        app.pageLag = pageLag;
+        app.reportLag = pageLag;
+        await screen.focus();
+        for (const key of ' one') { screen.page().key(key); await app.run(100, 20); }
+        app.answer(HEARD);
+        await settle();
+        for (const key of ' two') { screen.page().key(key); await app.run(wait / 4, 5); }
+        await screen.focus(false);
+        screen.props.onHorizontalSwipe(1);
+        await app.run(40000, 100);
+        const { original, version } = await saved();
+        assert.equal(original, `start one two\n${HEARD}`);
+        assert.equal(version, 'Short');
+        assert.equal(screen.text(), 'Short', 'on screen');
+    });
+}
+
 for (const pageLag of [20, 300]) for (const every of [120, 350]) {
     test(`typing goes on while a transcript comes in: a key every ${every} ms, page ${pageLag} ms`, async (t) => {
         const { app, screen, saved } = await start(t, {});

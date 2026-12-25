@@ -6,6 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { phone, USER } = require('./localWritesApp.cjs');
+const { runInPage } = require('./pageDocument.cjs');
 
 const root = path.resolve(__dirname, '..');
 globalThis.__DEV__ = false;
@@ -141,6 +142,7 @@ const paragraphs = (html) => (html.match(/<(p|h[1-6]|ul|ol|blockquote)\b[\s\S]*?
 
 /**
  * `t`: the test (its clock is mocked). `pageLag`: ms the editor page takes for each command.
+ * `app.reportLag`: ms until what the page says reaches the app, in order; a number or a function.
  * `app.reactLag`: see smallReact; none unless a test sets it.
  * `app.newEditorEachRender`: as tentap does, so effects that depend on the editor run after every render.
  */
@@ -148,7 +150,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-24T09:00:00Z') });
     const { React, mount } = smallReact(() => app.reactLag);
     const app = {
-        logs: [], screens: [], pageLag, reactLag: { render: 0, effects: 0 }, newEditorEachRender: false, tiptap: (html) => html,
+        logs: [], screens: [], pageLag, reportLag: 0, reactLag: { render: 0, effects: 0 }, newEditorEachRender: false, tiptap: (html) => html,
         /** What the server answers: resolve it with app.answer(text). */
         answer: null,
         shown: { alerts: [] },
@@ -158,39 +160,66 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
     const { useState, useEffect, useMemo } = React;
     const createBridge = (options) => {
         const bridge = { options, refresh: new Set(), state: {}, page: null };
-        const send = (type, payload) => options.bridgeExtensions.forEach((extension) => extension.onEditorMessage?.({ type, payload }, bridge));
+        const deliver = (type, payload) => options.bridgeExtensions.forEach((extension) => extension.onEditorMessage?.({ type, payload }, bridge));
+        const lagOf = (lag) => (typeof lag === 'function' ? lag() : lag);
+        /** From the page to the app: late on a busy phone, never out of order. */
+        let heard = 0;
+        const out = (run) => {
+            const wait = lagOf(app.reportLag);
+            if (!wait && heard <= Date.now()) { run(); return; }
+            heard = Math.max(heard, Date.now() + wait);
+            setTimeout(run, heard - Date.now());
+        };
+        const send = (type, payload) => out(() => deliver(type, payload));
         const newPage = () => {
             let blocks = paragraphs(app.tiptap(options.initialContent || '<p></p>'));
-            const page = { ready: false, alive: true, focused: false, free: 0 };
+            const page = { ready: false, alive: true, focused: false, free: 0, caret: blocks.length - 1 };
+            const memory = {};
             const report = () => {
-                bridge.state = { ...bridge.state, isReady: page.ready, isFocused: page.focused };
-                bridge.refresh.forEach((run) => run());
+                const { ready, focused } = page;
+                out(() => {
+                    bridge.state = { ...bridge.state, isReady: ready, isFocused: focused };
+                    bridge.refresh.forEach((run) => run());
+                });
             };
             const changed = () => { send(app.snapshotType, page.html()); report(); };
             const queue = (run) => {
                 if (!page.ready || !page.alive) return;
-                page.free = Math.max(page.free, Date.now()) + app.pageLag;
+                page.free = Math.max(page.free, Date.now()) + lagOf(app.pageLag);
                 setTimeout(() => { if (page.alive) run(); }, page.free - Date.now());
             };
             return Object.assign(page, {
                 html: () => blocks.join(''),
                 queue,
-                load: (html) => { blocks = paragraphs(app.tiptap(html)); changed(); },
+                load: (html) => { blocks = paragraphs(app.tiptap(html)); page.caret = blocks.length - 1; changed(); },
+                inject: (js) => {
+                    // tiptap tells of the change in a task after the script's own answer.
+                    const after = runInPage(js, { html: page.html(), caret: page.caret, memory, post: ({ type, payload }) => send(type, payload) });
+                    page.adopts += 1;
+                    if (!after.changed) return;
+                    blocks = paragraphs(after.html);
+                    page.caret = after.caret;
+                    changed();
+                },
+                adopts: 0,
+                /** A key at the caret (the end of its block): a loaded text puts it at the end. */
+                key: (text) => page.type(text, page.caret),
                 /** Keys come ahead of the waiting commands, at the end of the text (or of block `at`). */
                 type: (text, at = blocks.length - 1) => {
                     blocks[at] = blocks[at].replace(/(<\/[a-z0-9]+>)$/, `${text}$1`);
                     changed();
                 },
-                edit: (html) => { blocks = paragraphs(html); changed(); },
+                edit: (html) => { blocks = paragraphs(html); page.caret = blocks.length - 1; changed(); },
                 focus: (on) => { page.focused = on; report(); },
                 becomeReady: () => { page.ready = true; page.free = Date.now(); send('editor-ready'); report(); },
             });
         };
-        const ask = (read) => new Promise((resolve) => { bridge.page.queue(() => resolve(read())); });
+        const ask = (read) => new Promise((resolve) => { bridge.page.queue(() => { const answer = read(); out(() => resolve(answer)); }); });
         return Object.assign(bridge, {
             newPage: () => { bridge.page = newPage(); return bridge.page; },
             webviewRef: { current: { requestFocus: never } },
-            injectJS: never, injectCSS: never, setPlaceholder: never, updateScrollThresholdAndMargin: never, setSelection: never,
+            /** Of the injected scripts only the ones that put a text into the note are run. */
+            injectJS: (js) => { if (js.includes('vaultoAdopted')) bridge.page.queue(() => bridge.page.inject(js)); }, injectCSS: never, setPlaceholder: never, updateScrollThresholdAndMargin: never, setSelection: never,
             focus: never,
             blur: () => bridge.page.queue(() => { if (bridge.page.focused) bridge.page.focus(false); }),
             setContent: (html) => bridge.page.queue(() => bridge.page.load(html)),

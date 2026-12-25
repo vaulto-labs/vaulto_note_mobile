@@ -2320,8 +2320,8 @@ export const NoteEditScreen = () => {
         setPendingCreationAutoScaleNoteId(newNoteId);
     }, [autoScalingEnabled, draftOriginalChecklistScaleFactor, pendingCreationAutoScaleNoteId, persistChecklistScaleLock]);
 
-    /** `adopt`: the text came to the note from elsewhere; keys typed before the page shows it stay. */
-    const syncVisibleContent = useCallback((nextContent: string, options?: { syncEditor?: boolean; adopt?: boolean }) => {
+    /** `adopt`: the text came to the note from elsewhere, added to `base`; keys typed before the page shows it stay. */
+    const syncVisibleContent = useCallback((nextContent: string, options?: { syncEditor?: boolean; adopt?: { base: string } }) => {
         stageOriginalCreationAutoScale(activeVariantIdRef.current, nextContent);
         setContent(nextContent);
         currentContentRef.current = nextContent;
@@ -2331,7 +2331,7 @@ export const NoteEditScreen = () => {
         if (options?.syncEditor === false) {
             editorRef.current?.loadNextContent();
         } else if (editMode === 'visual') {
-            if (options?.adopt) editorRef.current?.adoptContent(nextContent, activeVariantIdRef.current);
+            if (options?.adopt) editorRef.current?.adoptContent(nextContent, activeVariantIdRef.current, options.adopt.base);
             else editorRef.current?.setContent(nextContent, activeVariantIdRef.current);
         }
     }, [editMode, stageOriginalCreationAutoScale]);
@@ -3280,7 +3280,7 @@ export const NoteEditScreen = () => {
                 currentVariantContent = stripAudioEmbedsFromRichContent(pushed);
             }
             const showInEditor = (text: string) => {
-                if (isAddition) editorRef.current?.adoptContent(text, variantId);
+                if (isAddition) editorRef.current?.adoptContent(text, variantId, currentVariantContent);
                 else editorRef.current?.setContent(text, variantId);
             };
             const sanitizedText = stripAudioEmbedsFromRichContent(
@@ -4565,7 +4565,7 @@ export const NoteEditScreen = () => {
         } else {
             replaceCurrentHistoryState(variantId, currentTitleRef.current, next);
         }
-        syncVisibleContent(next, { adopt: true });
+        syncVisibleContent(next, { adopt: { base: mine } });
         if (!isSaved) debouncedSave(next, currentTitleRef.current);
     };
     useEffect(() => {
