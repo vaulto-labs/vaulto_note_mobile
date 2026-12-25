@@ -142,6 +142,8 @@ export interface RichTextEditorHandle {
      * typed into the page before it gets there are kept beside it.
      */
     adoptContent: (content: string, textKey?: string) => void;
+    /** Another note is on screen: the next render's text is loaded, whatever it is. */
+    loadNextContent: () => void;
     /** The text that flushPendingChanges and latestReportedContent answer with. */
     textKey: () => string | undefined;
     insertAudioEmbed: (payload: InsertAudioEmbedPayload) => void;
@@ -1225,14 +1227,18 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const pendingEchoes = useRef<string[]>([]);
     const givenToScreen = (html: string): string => {
         if (pendingEchoes.current[pendingEchoes.current.length - 1] !== html) {
-            pendingEchoes.current = [...pendingEchoes.current.slice(-3), html];
+            pendingEchoes.current.push(html);
         }
         return html;
     };
     const reportEdit = (html: string) => {
+        typedSinceLoadRef.current = true;
         onChange(givenToScreen(html), textKeyRef.current);
     };
-    const lastExternalContentRef = useRef(initialContent);
+    /** The screen's text the editor last took in; null: whatever comes next is to be loaded. */
+    const lastExternalContentRef = useRef<string | null>(initialContent);
+    /** The page was typed in since its last load, as far as it reported (for the log). */
+    const typedSinceLoadRef = useRef(false);
     const lastHtmlRef = useRef(initialEditorHtmlRef.current);
     const latestHtmlRef = useRef(initialEditorHtmlRef.current);
     const lastReparseTriggerRef = useRef(reparseTrigger);
@@ -1414,6 +1420,15 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             lastExternalContentRef.current = content;
             return;
         }
+        // Lengths only. `by`: a call of the screen, or a render with a text the editor did not know.
+        console.log('[RichTextEditor] Loading a text into the page', {
+            by: nextHtmlOverride === undefined ? 'call' : 'render',
+            otherVersion: isOtherText,
+            chars: nextHtml.length,
+            shown: (snapshotHtmlRef.current ?? latestHtmlRef.current).length,
+            typed: typedSinceLoadRef.current || (snapshotHtmlRef.current !== null && snapshotHtmlRef.current !== lastHtmlRef.current),
+        });
+        typedSinceLoadRef.current = false;
         const keyboardOnPrimer = supersedePrimer();
         primerIsPartRef.current = true;
         textStampRef.current += 1;
@@ -2387,19 +2402,19 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             return;
         }
 
-        const reparseChanged = reparseTrigger !== lastReparseTriggerRef.current || textKey !== textKeyRef.current;
-        if (consumeEditorEcho(pendingEchoes.current, initialContent, reparseChanged)) {
+        // A render with a text the editor already has is no reason to load it: on
+        // a busy phone it comes seconds late, and the page has been typed in since.
+        // A new `reparseTrigger` does not change that: the text went to the editor
+        // itself (setContent), or the page is told to expect it (loadNextContent).
+        lastReparseTriggerRef.current = reparseTrigger;
+        const isOtherText = textKey !== textKeyRef.current;
+        if (!isOtherText && initialContent === lastExternalContentRef.current) {
+            return;
+        }
+        if (consumeEditorEcho(pendingEchoes.current, initialContent, isOtherText)) {
             lastExternalContentRef.current = initialContent;
             return;
         }
-        const contentChanged = initialContent !== lastExternalContentRef.current;
-        const renderedHtmlChanged = renderedExternalHtml !== lastHtmlRef.current;
-
-        if (!reparseChanged && !contentChanged && !renderedHtmlChanged) {
-            return;
-        }
-
-        lastReparseTriggerRef.current = reparseTrigger;
         applyProgrammaticContent(initialContent, renderedExternalHtml, textKey);
     }, [editorState.isReady, initialContent, renderedExternalHtml, reparseTrigger, textKey]);
 
@@ -2610,11 +2625,17 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         },
         setContent: (content: string, key?: string) => {
             screenLoadsRef.current += 1;
+            pendingEchoes.current.push(content);
             applyProgrammaticContent(content, undefined, key);
         },
         adoptContent: (content: string, key?: string) => {
             screenLoadsRef.current += 1;
+            pendingEchoes.current.push(content);
             adoptProgrammaticContent(content, key);
+        },
+        loadNextContent: () => {
+            pendingEchoes.current = [];
+            lastExternalContentRef.current = null;
         },
         textKey: () => textKeyRef.current,
         insertAudioEmbed: (payload: InsertAudioEmbedPayload) => {

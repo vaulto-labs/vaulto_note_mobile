@@ -2328,7 +2328,9 @@ export const NoteEditScreen = () => {
         // In the same render as the text: the character count briefly showed the
         // previous version's until the editor reported back.
         setVisualPlainText(richContentToPlainText(nextContent));
-        if (options?.syncEditor !== false && editMode === 'visual') {
+        if (options?.syncEditor === false) {
+            editorRef.current?.loadNextContent();
+        } else if (editMode === 'visual') {
             if (options?.adopt) editorRef.current?.adoptContent(nextContent, activeVariantIdRef.current);
             else editorRef.current?.setContent(nextContent, activeVariantIdRef.current);
         }

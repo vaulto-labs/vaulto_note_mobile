@@ -16,6 +16,7 @@
 - The last letters typed just before switching to another version of a note are saved, and words typed after a transcript are still there when you come back from a version.
 - Words typed into a new note in its first seconds are no longer lost or put in the wrong order when the phone is busy.
 - On a busy phone, the automatic save no longer puts a slightly older copy of the note over the words you are typing.
+- Words are no longer lost when you type for a while on a busy phone: a copy of the note from a few seconds earlier could replace them, also right after Undo and when leaving the note.
 - Switching quickly between the original and an AI version on a busy phone no longer puts the text of one into the other.
 - In a new note, lines typed after "- ", "1. " or "[ ] " before the editor has finished loading become items of that list.
 - In a new note, a drawing made or text typed after Enter in the title before the editor has finished loading is kept.
