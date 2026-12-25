@@ -148,7 +148,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-24T09:00:00Z') });
     const { React, mount } = smallReact(() => app.reactLag);
     const app = {
-        logs: [], screens: [], pageLag, reactLag: { render: 0, effects: 0 }, newEditorEachRender: false,
+        logs: [], screens: [], pageLag, reactLag: { render: 0, effects: 0 }, newEditorEachRender: false, tiptap: (html) => html,
         /** What the server answers: resolve it with app.answer(text). */
         answer: null,
         shown: { alerts: [] },
@@ -160,7 +160,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
         const bridge = { options, refresh: new Set(), state: {}, page: null };
         const send = (type, payload) => options.bridgeExtensions.forEach((extension) => extension.onEditorMessage?.({ type, payload }, bridge));
         const newPage = () => {
-            let blocks = paragraphs(options.initialContent || '<p></p>');
+            let blocks = paragraphs(app.tiptap(options.initialContent || '<p></p>'));
             const page = { ready: false, alive: true, focused: false, free: 0 };
             const report = () => {
                 bridge.state = { ...bridge.state, isReady: page.ready, isFocused: page.focused };
@@ -175,7 +175,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
             return Object.assign(page, {
                 html: () => blocks.join(''),
                 queue,
-                load: (html) => { blocks = paragraphs(html); changed(); },
+                load: (html) => { blocks = paragraphs(app.tiptap(html)); changed(); },
                 /** Keys come ahead of the waiting commands, at the end of the text (or of block `at`). */
                 type: (text, at = blocks.length - 1) => {
                     blocks[at] = blocks[at].replace(/(<\/[a-z0-9]+>)$/, `${text}$1`);

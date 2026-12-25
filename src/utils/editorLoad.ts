@@ -6,6 +6,7 @@
  * shown; the page stayed empty, Back saved it empty and typing replaced it.
  * Pure: no React Native imports.
  */
+import { isSameText } from './openNoteText';
 import { isEditorRenderingOf } from './richContent';
 
 export type EditorLoadStep =
@@ -26,7 +27,8 @@ export const editorLoadStep = (load: {
 }): EditorLoadStep => {
     if (load.shown === undefined) return 'wait';
     if (isEditorRenderingOf(load.loaded, load.shown)) return 'landed';
-    return load.shown === load.before ? 'resend' : 'edited';
+    // Perhaps as the page writes it: a stored Markdown list comes back as other HTML.
+    return load.before !== null && isSameText(load.before, load.shown) ? 'resend' : 'edited';
 };
 
 /** How long the page has to answer one question. */

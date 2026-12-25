@@ -18,6 +18,9 @@
 - On a busy phone, the automatic save no longer puts a slightly older copy of the note over the words you are typing.
 - Words are no longer lost when you type for a while on a busy phone: a copy of the note from a few seconds earlier could replace them, also right after Undo and when leaving the note.
 - Switching quickly between the original and an AI version on a busy phone no longer puts the text of one into the other.
+- Letters typed just before switching to another version no longer erase a transcript, or an edit from another device, that arrives in the version you left; both are kept.
+- Words typed without a pause while a transcript is being added to the note are no longer lost.
+- Choosing another version while a note with a list or checklist is still opening no longer replaces that version's text with the one shown before, and a transcript that arrives at that moment stays in the note.
 - In a new note, lines typed after "- ", "1. " or "[ ] " before the editor has finished loading become items of that list.
 - In a new note, a drawing made or text typed after Enter in the title before the editor has finished loading is kept.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.

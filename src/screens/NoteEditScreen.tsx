@@ -3269,7 +3269,20 @@ export const NoteEditScreen = () => {
                 // A transcript added to a new note while it is being typed.
                 editorRef.current?.reportPrimerText?.();
             }
-            const currentVariantContent = resolveVariantContent(variantId);
+            let currentVariantContent = resolveVariantContent(variantId);
+            // A text added while the person types: the keys the editor has not
+            // reported yet are part of what it is added to.
+            const isAddition = typeof newText === 'function';
+            const pushed = isAddition && editMode === 'visual' && variantId === activeVariantIdRef.current && editorHoldsShown()
+                ? editorRef.current?.pushedContent?.()
+                : undefined;
+            if (typeof pushed === 'string' && !isUneditedRenderingOf(currentVariantContent, pushed)) {
+                currentVariantContent = stripAudioEmbedsFromRichContent(pushed);
+            }
+            const showInEditor = (text: string) => {
+                if (isAddition) editorRef.current?.adoptContent(text, variantId);
+                else editorRef.current?.setContent(text, variantId);
+            };
             const sanitizedText = stripAudioEmbedsFromRichContent(
                 typeof newText === 'function' ? newText(currentVariantContent) : newText
             );
@@ -3292,7 +3305,7 @@ export const NoteEditScreen = () => {
                     // an effect's extra render (seconds on a busy phone).
                     setVisualPlainText(richContentToPlainText(sanitizedText));
                     if (editMode === 'visual') {
-                        editorRef.current?.setContent(sanitizedText, variantId);
+                        showInEditor(sanitizedText);
                     }
                 }
                 if (updateHistoryState) {
@@ -3332,7 +3345,7 @@ export const NoteEditScreen = () => {
                 currentContentRef.current = sanitizedText;
                 setVisualPlainText(richContentToPlainText(sanitizedText));
                 if (editMode === 'visual') {
-                    editorRef.current?.setContent(sanitizedText, variantId);
+                    showInEditor(sanitizedText);
                 }
             }
             improvementDraftsRef.current[variantId] = sanitizedText;
@@ -4682,13 +4695,16 @@ export const NoteEditScreen = () => {
 
     useEffect(() => () => flushNoteTitleSave(), [flushNoteTitleSave]);
 
-    /** `textKey`: the version the edit was made in, as the editor says. */
-    const handleContentChange = useCallback((text: string, textKey = activeVariantIdRef.current) => {
+    /** `textKey`: the version the edit was made in, as the editor says; `base`: its text before the edit. */
+    const handleContentChange = useCallback((text: string, textKey = activeVariantIdRef.current, base?: string) => {
         const sanitizedText = stripAudioEmbedsFromRichContent(text);
         const variantId = activeVariantIdRef.current;
         if (textKey !== variantId) {
-            // Keys typed before the version was left, reported after: they are saved there.
-            void setVariantContentWithOptions(textKey, sanitizedText).catch((error) => {
+            // Keys typed before the version was left, reported after: they are saved there,
+            // beside a text (a transcript, a sync) stored there meanwhile.
+            void setVariantContentWithOptions(textKey, (committed) => (base === undefined ? sanitizedText : mergeNoteText({
+                base: stripAudioEmbedsFromRichContent(base), mine: sanitizedText, theirs: committed,
+            }))).catch((error) => {
                 console.error('Failed to save the last words of a version that was left:', error);
             });
             return;

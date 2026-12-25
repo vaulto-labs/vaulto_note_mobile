@@ -98,7 +98,8 @@ interface RichTextEditorProps {
      * longer be this one: a busy page is behind the screen.
      */
     textKey?: string;
-    onChange: (text: string, textKey?: string) => void;
+    /** `base`: with a `textKey` that was left, the text of it the edit was made on. */
+    onChange: (text: string, textKey?: string, base?: string) => void;
     onPlainTextChange?: (text: string) => void;
     onSelectionChange?: (selection: { start: number; end: number }) => void;
     onActiveStylesChange?: (styles: MarkdownFormatType[]) => void;
@@ -164,6 +165,8 @@ export interface RichTextEditorHandle {
      * that waits for them (flushPendingChanges) only finishes once the app is back.
      */
     latestReportedContent: () => string;
+    /** The page's last pushed copy: it has the keys typed since the last onChange. Undefined: none, or of a text about to be replaced. */
+    pushedContent: () => string | undefined;
     /** Current document as Markdown, serialized from the editor's own JSON. */
     getMarkdown: () => Promise<string>;
     blur: () => void;
@@ -1248,6 +1251,10 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // What the editor showed before the pending programmatic load: a late
     // report of it is stale, not an edit.
     const htmlBeforeProgrammaticRef = useRef<string | null>(null);
+    /** Also as the page writes it: a stored Markdown list comes back as other HTML. */
+    const isTextBeforeLoad = (html: string): boolean => (
+        htmlBeforeProgrammaticRef.current !== null && isSameText(htmlBeforeProgrammaticRef.current, html)
+    );
     /** The load under way is a text that came from elsewhere (adoptContent): what the page has shown since before it, and each text sent. */
     const adoptedLoadsRef = useRef<string[] | null>(null);
     const pendingFlushTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1290,7 +1297,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             onLeftTextEditRef.current(nextHtml, false);
             return;
         }
-        if (pendingProgrammaticHtmlRef.current !== null && nextHtml === htmlBeforeProgrammaticRef.current) return;
+        if (pendingProgrammaticHtmlRef.current !== null && isTextBeforeLoad(nextHtml)) return;
         if (editorReportIsStale(nextHtml)) return;
         nextHtml = keepWithAdoptedText(nextHtml) ?? nextHtml;
         snapshotHtmlRef.current = nextHtml;
@@ -1369,10 +1376,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const adoptProgrammaticContent = (content: string, key?: string) => {
         const sent = pendingProgrammaticHtmlRef.current;
         const loads = sent === null ? null : adoptedLoadsRef.current ?? [htmlBeforeProgrammaticRef.current ?? sent, sent];
+        // Typed since the last report: the next keys go on from there.
+        const typed = snapshotHtmlRef.current;
         applyProgrammaticContent(content, undefined, key);
         const loaded = pendingProgrammaticHtmlRef.current;
         const before = htmlBeforeProgrammaticRef.current;
-        if (loaded !== null && before !== null) adoptedLoadsRef.current = [...(loads ?? [before]), loaded];
+        if (loaded !== null && before !== null) adoptedLoadsRef.current = [...(loads ?? [before]), ...(typed === null ? [] : [typed]), loaded];
     };
 
     // The page reported this while it may still show a version that was left
@@ -1387,7 +1396,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         const base = left.html;
         left.html = html;
         if (left.key !== textKeyRef.current) {
-            onChange(html, left.key);
+            onChange(html, left.key, base);
             return;
         }
         // Left and opened again meanwhile: the page is still to get it, without these keys.
@@ -1410,8 +1419,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             textKeyRef.current = key;
             if (unreported !== null && !isSameText(left.html, unreported)) {
                 // The last keys, still on their way to the screen.
+                const base = left.html;
                 left.html = unreported;
-                onChange(unreported, left.key);
+                onChange(unreported, left.key, base);
             }
         } else if (
             nextHtml === lastHtmlRef.current
@@ -1554,7 +1564,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
         if (
             pendingProgrammaticHtmlRef.current !== null
-            && nextHtml === htmlBeforeProgrammaticRef.current
+            && isTextBeforeLoad(nextHtml)
             && !isEditorRenderingOf(pendingProgrammaticHtmlRef.current, nextHtml)
         ) {
             // The page does not show the loaded text yet. The note is that text:
@@ -2344,7 +2354,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 return;
             }
             // A late report of the text shown before the load.
-            if (normalizedEditorHtml === htmlBeforeProgrammaticRef.current) {
+            if (isTextBeforeLoad(normalizedEditorHtml)) {
                 return;
             }
             if (keepWithAdoptedText(normalizedEditorHtml) !== null) return;
@@ -2711,6 +2721,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         },
         holdsPrimerText: () => primerOwnsContentRef.current !== null && primerForwardedRef.current === null,
         latestReportedContent: () => givenToScreen(snapshotHtmlRef.current ?? latestHtmlRef.current),
+        pushedContent: () => (
+            snapshotHtmlRef.current === null || lastExternalContentRef.current === null
+                ? undefined
+                : givenToScreen(snapshotHtmlRef.current)
+        ),
         getMarkdown: async () => (primerActive()
             // The page is still empty.
             ? richContentToMarkdown(richContentToEditorHtml(primerTextToHtml(primerTextRef.current)))
