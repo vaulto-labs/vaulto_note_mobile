@@ -122,3 +122,122 @@ test(`${RUNS} random orders of the page's lag, the arrival and the typing`, asyn
     }
     assert.deepEqual(failed, [], `${failed.length} of ${RUNS}`);
 });
+
+const NEWS = 'Dinner is at eight.';
+/**
+ * The text is on the page; the person types in it or deletes a part of it while the database is
+ * still busy with it. `write`: ms a write takes; `wait`: ms from the text to the first key;
+ * `place`: where in the text; `act`: 'type', 'delete'; `news`: another device adds a new text
+ * meanwhile; `leaves`: Back right after the last key.
+ */
+const playInside = async (t, { from, write, wait, place, act, news, leaves, lag = 100, every = 200 }) => {
+    const app = await openApp(t);
+    app.newEditorEachRender = true;
+    let id;
+    let screen;
+    const slow = () => {
+        app.device.hook.before = async (sql) => {
+            const ms = typeof write === 'function' ? write() : write;
+            if (ms > 0 && /^\s*(INSERT|UPDATE|DELETE)/i.test(sql)) await new Promise((resolve) => { setTimeout(resolve, ms); });
+        };
+    };
+    if (from === 'a shared file') {
+        slow();
+        screen = await app.share();
+        await screen.ready();
+        for (let i = 0; i < 600 && !app.answer; i += 1) await app.run(100);
+        assert.ok(app.answer, 'the recording was sent');
+    } else {
+        ({ id } = await app.notes().createNote({ title: 'Plan', content: '<p>start</p>' }));
+        await app.run(300);
+        screen = await app.open({ noteId: id });
+        await screen.ready();
+        await app.run(800);
+        slow();
+        if (from === 'a transcript') {
+            screen.find('VoiceRecorder').props.onFinish({ uri: 'file:///cache/voice.m4a', duration: 4 }, true);
+            for (let i = 0; i < 600 && !app.answer; i += 1) await app.run(100);
+        }
+    }
+    app.pageLag = lag;
+    app.reportLag = lag;
+    if (from === 'another device') void app.notes().updateNoteWith(id, (note) => ({ content: `${note.content}<p>${HEARD}</p>` }));
+    else app.answer(HEARD);
+    for (let i = 0; i < 3000 && !screen.text().includes(HEARD); i += 1) await app.run(100, 50);
+    assert.ok(screen.text().includes(HEARD), 'the text came');
+    await app.run(wait, 50);
+    const page = screen.page();
+    await screen.focus();
+    const own = from === 'a shared file' ? '' : 'start\n';
+    let now = HEARD;
+    const change = (next) => { page.edit(page.html().replace(now, next)); now = next; };
+    const steps = act === 'delete' ? 8 : 30;
+    const typed = Array.from({ length: 10 }, (_, i) => `k${i}`).join(' ').slice(0, steps);
+    // Another device has the note only once it is stored here.
+    let isSent = !news;
+    const sendNews = () => {
+        if (isSent || !app.list()[0]) return;
+        isSent = true;
+        void app.notes().updateNoteWith(app.list()[0].id, (note) => ({ content: `${note.content}<p>${NEWS}</p>` }));
+    };
+    for (let i = 0; i < steps; i += 1) {
+        if (i >= 4) sendNews();
+        change(act === 'delete' ? now.slice(0, place) + now.slice(place + 1) : now.slice(0, place + i) + (typed[i] ?? '.') + now.slice(place + i));
+        await settle();
+        await app.run(every, 50);
+    }
+    for (let i = 0; i < 600 && !isSent; i += 1) { await app.run(100); sendNews(); }
+    let shown = null;
+    if (!leaves) {
+        await app.run(3000, 100);
+        await screen.focus(false);
+        await app.run(150000, 250);
+        shown = screen.text();
+    }
+    await screen.back();
+    for (let i = 0; i < 1200 && !screen.left; i += 1) await app.run(100);
+    assert.ok(screen.left, 'the note is closed');
+    await app.run(150000, 250);
+    const saved = plain(await app.stored(app.list()[0].id));
+    const problems = [];
+    for (const [where, text] of [...(shown === null ? [] : [['on screen', shown]]), ['saved', saved]]) {
+        const rest = news ? text.replace(NEWS, '').trim() : text;
+        if (rest !== `${own}${now}`.trim()) problems.push(`${where}: ${JSON.stringify(text)}, not ${JSON.stringify(now)}`);
+        if (news && text.split(NEWS).length !== 2) problems.push(`${where}, the new text: ${JSON.stringify(text)}`);
+    }
+    return problems;
+};
+
+for (const from of ['a shared file', 'a transcript', 'another device']) for (const act of ['type', 'delete']) for (const leaves of [false, true]) {
+    test(`the text that came is changed inside while it is still being saved: ${from}, ${act}${leaves ? ', then Back' : ''}`, async (t) => {
+        assert.deepEqual(await playInside(t, { from, act, leaves, write: 1500, wait: 200, place: 30 }), []);
+    });
+}
+
+for (const from of ['a shared file', 'another device']) {
+    test(`a new text from another device stays beside words typed inside the one before: ${from}`, async (t) => {
+        assert.deepEqual(await playInside(t, { from, act: 'type', news: true, leaves: false, write: 600, wait: 200, place: 30 }), []);
+    });
+}
+
+test(`${RUNS} random orders of the save, the place in the text and the typing`, async (t) => {
+    const failed = [];
+    for (let seed = 1; seed <= RUNS; seed += 1) {
+        await t.test(`order ${seed}`, async (sub) => {
+            const next = random(seed + 5000);
+            const pick = (list) => list[Math.floor(next() * list.length)];
+            const slowest = pick([300, 2000, 6000, 6000]);
+            const act = pick(['type', 'type', 'delete']);
+            const plan = {
+                from: pick(['a shared file', 'a shared file', 'a transcript', 'another device']), act,
+                write: () => next() * slowest, wait: pick([0, 0, 300, 2000]),
+                place: Math.floor(next() * (HEARD.length - 10)) + 1,
+                news: act === 'type' && next() < 0.25, leaves: false, lag: pick([20, 300, 1000]), every: pick([60, 200, 600]),
+            };
+            plan.leaves = !plan.news && next() < 0.4;
+            const problems = await playInside(sub, plan).catch((error) => [String(error.message)]);
+            if (problems.length) failed.push(`${seed} (${plan.from}, ${act}, writes to ${slowest} ms, first key after ${plan.wait} ms, at ${plan.place}${plan.news ? ', a new text' : ''}${plan.leaves ? ', Back' : ''}): ${problems.join('; ')}`);
+        });
+    }
+    assert.deepEqual(failed, [], `${failed.length} of ${RUNS}`);
+});

@@ -21,6 +21,7 @@
 - Letters typed just before switching to another version no longer erase a transcript, or an edit from another device, that arrives in the version you left; both are kept.
 - Words typed without a pause while a transcript is being added to the note are no longer lost.
 - On a busy phone, a transcript or an edit from another device that arrives while you type goes in beside your words; the paragraph being typed is no longer repeated or broken up.
+- Typing inside a transcript that has just come in, or deleting a part of it, no longer adds the whole transcript to the note a second time.
 - Choosing another version while a note with a list or checklist is still opening no longer replaces that version's text with the one shown before, and a transcript that arrives at that moment stays in the note.
 - In a new note, lines typed after "- ", "1. " or "[ ] " before the editor has finished loading become items of that list.
 - In a new note, a drawing made or text typed after Enter in the title before the editor has finished loading is kept.

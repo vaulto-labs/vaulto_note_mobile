@@ -291,23 +291,6 @@ const normalizeTextForComparison = (value: string): string =>
 const areTextsEquivalent = (a: string, b: string): boolean =>
     normalizeTextForComparison(a) === normalizeTextForComparison(b);
 
-const countNormalizedOccurrences = (haystack: string, needle: string): number => {
-    if (!needle) return 0;
-
-    let count = 0;
-    let offset = 0;
-
-    while (true) {
-        const index = haystack.indexOf(needle, offset);
-        if (index === -1) break;
-        count += 1;
-        offset = index + needle.length;
-    }
-
-    return count;
-};
-
-
 const insertBlockAtSelection = (
     base: string,
     block: string,
@@ -3246,6 +3229,8 @@ export const NoteEditScreen = () => {
              * and what waits for "the text is in" must not wait for it.
              */
             onShown?: () => void;
+            /** The text is in the stored note with this id. */
+            onSaved?: (noteId: string) => void;
             /** Throw when the text did not reach the database: the caller is about to delete its other copy. */
             mustSave?: boolean;
         }
@@ -3324,6 +3309,7 @@ export const NoteEditScreen = () => {
                     try {
                         await countTextWrite(updateNote(noteId, { content: sanitizedText }, open));
                         unsavedWritesRef.current.delete(unsavedKey);
+                        options?.onSaved?.(noteId);
                     } catch (error) {
                         // Not saved: claiming otherwise would let the
                         // duplicate-save check drop the retry.
@@ -3437,6 +3423,7 @@ export const NoteEditScreen = () => {
         dictatedText: string,
         /** The text is in the editor (the save may still be running). */
         onShown?: () => void,
+        onSaved?: (noteId: string) => void,
     ): Promise<boolean> => {
         const normalizedText = dictatedText.trim();
         if (!normalizedText) return false;
@@ -3450,6 +3437,7 @@ export const NoteEditScreen = () => {
                 persist: true,
                 updateHistory: true,
                 onShown,
+                onSaved,
             },
         );
     }, [buildInsertedTextForVariant, setVariantContentWithOptions]);
@@ -6922,6 +6910,12 @@ export const NoteEditScreen = () => {
             // takes them from the editor when it is. The queue still hears of the
             // answer only after its entry exists (below).
             let textShownAtAnswer = false;
+            // This editor put the words into the note (stored, or created with them).
+            // From then on they are the person's: typed in or deleted, they are not
+            // looked for in the text again, nor put in a second time.
+            let wordsAreIn: string | null = null;
+            const NOTE_TO_CREATE = 'new';
+            const wordsSaved = (noteId: string) => { wordsAreIn = noteId; };
             const textAtAnswer = early && showsTextAtAnswer({
                 uploadedFirst: true,
                 newNote: wasNewNoteCreation,
@@ -6939,7 +6933,9 @@ export const NoteEditScreen = () => {
                 const noteText = instant.list && isTodoImprovementVariant(targetVariantId, contentBefore)
                     ? instant.list.items.join('\n')
                     : instant.noteText;
-                const inserted = await applyPlainTextToVariant(targetVariantId, noteText);
+                const inserted = await applyPlainTextToVariant(targetVariantId, noteText, () => {
+                    if (!localNoteIdRef.current && isMounted.current) wordsSaved(NOTE_TO_CREATE);
+                }, wordsSaved);
                 if (inserted) {
                     registerTranscribedInsertion(noteText);
                     textShownAtAnswer = true;
@@ -7292,7 +7288,7 @@ export const NoteEditScreen = () => {
                         insertedPlainTextEarly = true;
                     } else {
                         if (instantList) contentBeforeInstantList = resolveVariantContent(targetVariantId);
-                        insertedPlainTextEarly = await applyPlainTextToVariant(targetVariantId, noteText);
+                        insertedPlainTextEarly = await applyPlainTextToVariant(targetVariantId, noteText, undefined, wordsSaved);
                         if (insertedPlainTextEarly) {
                             registerTranscribedInsertion(noteText);
                         }
@@ -7398,7 +7394,8 @@ export const NoteEditScreen = () => {
                 // reaches the stored note. The words go there directly, or stay queued
                 // with the recording for the note to insert when opened; the queue entry
                 // goes only once they are in the note's text.
-                if (!isMounted.current || localNoteIdRef.current !== currentNoteId) {
+                const hasLeft = !isMounted.current || localNoteIdRef.current !== currentNoteId;
+                if (hasLeft && wordsAreIn !== currentNoteId && wordsAreIn !== NOTE_TO_CREATE) {
                     const forNoteAI = !instantTick && !instantList && !insertedPlainTextEarly
                         && shouldUseAgentModeForThisRecording && !shouldBypassAgentForThisRecording;
                     const delivered = await deliverTranscriptAfterLeaving({
@@ -7413,6 +7410,7 @@ export const NoteEditScreen = () => {
                     leftBeforeInsert = true;
                 } else {
                     await removePendingTranscription(ownerId, currentNoteId, voiceId);
+                    leftBeforeInsert = hasLeft;
                 }
             }
             // Keep meeting parts for a restart until every attempted segment returned.
@@ -7525,26 +7523,6 @@ export const NoteEditScreen = () => {
                     agentRoute,
                 });
                 return;
-            }
-
-            const normalizedTranscript = normalizeTextForComparison(noteText);
-            if (normalizedTranscript && (shouldBypassAgentForThisRecording || !shouldUseAgentModeForThisRecording)) {
-                const initialPlainText = normalizeTextForComparison(
-                    richContentToPlainText(targetVariantContentAtStart)
-                );
-                const currentPlainText = normalizeTextForComparison(
-                    richContentToPlainText(resolveVariantContent(targetVariantId))
-                );
-                const initialOccurrences = countNormalizedOccurrences(initialPlainText, normalizedTranscript);
-                const currentOccurrences = countNormalizedOccurrences(currentPlainText, normalizedTranscript);
-
-                if (currentOccurrences <= initialOccurrences) {
-                    const insertedAfterSave = await applyPlainTextToVariant(targetVariantId, noteText);
-                    if (insertedAfterSave) {
-                        insertedPlainTextEarly = true;
-                        registerTranscribedInsertion(noteText);
-                    }
-                }
             }
 
             if (shouldBypassAgentForThisRecording || !shouldUseAgentModeForThisRecording) {
