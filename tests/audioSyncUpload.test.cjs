@@ -127,6 +127,7 @@ function download(target, stored, decrypt, opts={}) {
   },
   isAudioFileReferenced:async(_user,file)=>(opts.referenced||[]).includes(file),
   setNoteAudioSyncState:async(...args)=>{calls.states.push(args);return opts.applied ?? true;},
+  storeTrashedNoteAudio:async()=>({stored:false}), // the note is not in the trash
  });
  return {service:Object.assign(new exports.Harness(),{currentUserId:'own-qa'}),calls};
 }

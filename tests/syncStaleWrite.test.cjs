@@ -1120,20 +1120,40 @@ test('a replaced copy that is one of the recordings made here keeps its file', a
     } finally { await a.close(); }
 });
 
+// What this phone held when the audio was removed here, the removal not sent yet.
+async function removeSyncedCopy(a) {
+    await seedSyncedCopy(a);
+    const current = await a.note('v1');
+    await a.db.saveNoteLocal(USER, {
+        ...current, has_audio: false, audio_file_path: undefined, dirty: true, synced: 0,
+        updated_at: '2026-12-18T19:05:00.000Z',
+    });
+}
+
 test('an audio removal not yet sent is not undone by the server audio', async () => {
     const a = audioApp();
     try {
-        await seedSyncedCopy(a);
-        const current = await a.note('v1');
-        await a.db.saveNoteLocal(USER, {
-            ...current, has_audio: false, audio_file_path: undefined, dirty: true, synced: 0,
-            updated_at: '2026-12-18T19:05:00.000Z',
-        });
-        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await removeSyncedCopy(a);
+        // The server still has A, the recording removed here.
+        a.server.respond = async () => response({ server_changes: [replacedOnServer({ audio_size_bytes: 132, audio_duration: 4 })] });
         await a.syncService.syncNow('auto', false, false);
         const stored = await a.note('v1');
         assert.ok(!stored.has_audio, 'the removal still goes up');
         assert.ok(!stored.audio_file_path);
+    } finally { await a.close(); }
+});
+
+test('an audio removal not yet sent does not delete the recording another device put there since', async () => {
+    const a = audioApp();
+    try {
+        await removeSyncedCopy(a);
+        // B: "no audio" would drop it from the server, and from the device that made it.
+        a.server.respond = async () => response({ server_changes: [replacedOnServer()] });
+        await a.syncService.syncNow('auto', false, false);
+        const stored = await a.note('v1');
+        assert.ok(stored.has_audio, 'the next push must not remove B');
+        assert.ok(!stored.audio_file_path);
+        assert.equal(stored.audio_duration, 9);
     } finally { await a.close(); }
 });
 
