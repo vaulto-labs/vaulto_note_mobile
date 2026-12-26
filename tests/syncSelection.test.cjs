@@ -148,3 +148,20 @@ test('a too-large local recording is never stale; a synced copy is stale only ag
     assert.equal(sel.localAudioStale(copy), false, 'the same object');
     assert.equal(sel.localAudioStale({ ...copy, audio_server_size: 41 }), true, 'another object');
 });
+
+test('a deletion waits only for a recording the server has and this phone does not', () => {
+    const trashed = { deleted: true, dirty: true, has_audio: true, audio_remote: 1, audio_file_path: null };
+    assert.equal(sel.deletionAwaitsAudio(trashed, false), true, 'never downloaded');
+    const copy = { audio_file_path: 'a.m4a', audio_synced: 1, audio_local_size: 100 };
+    assert.equal(sel.deletionAwaitsAudio({ ...trashed, ...copy, audio_server_size: 200 }, false), true, 'an older copy');
+    assert.equal(sel.deletionAwaitsAudio({ ...trashed, ...copy, audio_server_size: 100 }, false), false, 'the same recording');
+    assert.equal(sel.deletionAwaitsAudio({ ...trashed, audio_remote: 0 }, false), false, 'nothing on the server');
+    assert.equal(sel.deletionAwaitsAudio({ ...trashed, has_audio: false }, false), false, 'released: deleted for good');
+    assert.equal(sel.deletionAwaitsAudio({ ...trashed, deleted: false }, false), false, 'not deleted');
+    assert.equal(sel.deletionAwaitsAudio({ ...trashed, pending_server_delete: true }, false), false, 'sync turned off for it');
+    assert.equal(sel.deletionAwaitsAudio({ ...trashed, storage_scope: 'local_only' }, false), false);
+    assert.equal(sel.deletionAwaitsAudio({ ...trashed, is_protected: true }, false), false, 'does not sync without E2EE');
+    assert.equal(sel.deletionAwaitsAudio({ ...trashed, is_protected: true }, true), true);
+    // Still a change waiting to go up: counted, so sync keeps trying.
+    assert.equal(sel.countUnsynced([{ id: 'n', synced: 0, ...trashed }], [], false), 1);
+});

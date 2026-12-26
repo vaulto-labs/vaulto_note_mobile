@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, useEffect } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { Note, NoteImprovement, NotePrivacy, StorageScope } from '../api/notes';
 import { encrypt } from '../crypto/encryption';
 import { getMasterKey, subscribeMasterKey } from '../crypto/e2ee';
@@ -12,6 +12,7 @@ import {
     saveImprovementLocal,
     setActiveVariant as setActiveVariantDB,
     getNoteById,
+    getNoteSyncMetaByIdLocal,
     getVoiceRecordingsLocal,
     deleteVoiceRecordingLocal,
     saveVoiceRecordingLocal,
@@ -24,6 +25,8 @@ import {
     getTrashEntries,
     removeTrashEntry,
     purgeTrash,
+    reviveTrashedNote,
+    trashedNoteAwaitsAudio,
     TRASH_RETENTION_DAYS,
     localDataStamp,
     type TrashEntry,
@@ -35,6 +38,7 @@ import { generateUUID } from '../utils/uuid';
 import { restoredRecordingIds } from '../utils/pendingQueueLink';
 import { movePendingTranscriptionsToRestoredNote } from '../services/pendingTranscriptions';
 import { syncService } from '../services/SyncService';
+import { deletionAwaitsAudio, serverAudioMissingHere } from '../services/syncSelection';
 import { AudioService } from '../services/AudioService';
 import { drawingWordsIn, hasMeaningfulRichContent, richContentToMarkdown, richContentToPlainText, stripAudioEmbedsFromRichContent } from '../utils/richContent';
 import { reconcileReminders } from '../services/notifications';
@@ -1005,6 +1009,8 @@ export const useNotes = () => {
      * including on the server; restoring creates it again.
      * `markDeleted` runs once the snapshot is stored. If it fails the note stays
      * as it is, with its recordings, and the snapshot goes.
+     * A recording only the server has comes into the snapshot with the next
+     * audio pass, before the server is told of the deletion (deletionAwaitsAudio).
      */
     const moveToTrash = async (existing: Note, markDeleted: () => Promise<void>) => {
         if (!userId) return;
@@ -1015,6 +1021,7 @@ export const useNotes = () => {
             || hasMeaningfulRichContent(existing.content || '')
             || recordings.length > 0
             || !!existing.audio_file_path
+            || serverAudioMissingHere(existing)
             || (existing.improvements || []).some((imp) => !imp.deleted && hasMeaningfulRichContent(imp.content || ''));
         if (!hasSomething) {
             await markDeleted();
@@ -1074,7 +1081,10 @@ export const useNotes = () => {
 
     const deleteFromTrash = useCallback(async (ids?: string[]) => {
         if (!userId) return 0;
-        return purgeTrash(userId, ids ? { ids } : {});
+        const purged = await purgeTrash(userId, ids ? { ids } : {});
+        // A deletion that waited for the note's recording goes up now.
+        if (purged) syncService.scheduleAutoSync();
+        return purged;
     }, [userId]);
 
     // Expired trash goes away on its own, and so do stale unencrypted recordings.
@@ -1105,17 +1115,36 @@ export const useNotes = () => {
                 return true;
             }
 
+            // A file lost from this phone: the server's copy is the only one, as
+            // for a recording never downloaded.
+            const fileLost = Platform.OS !== 'web' && !!existing.audio_remote && !!existing.audio_file_path
+                && await AudioService.getFileSize(existing.audio_file_path) === 0;
+            const note: Note = fileLost ? { ...existing, audio_file_path: undefined, audio_synced: 0 } : existing;
+            // Its recording is on the server only: the mark stays on the deleted
+            // note until the audio pass has brought it into the trash.
+            const awaitsAudio = Platform.OS !== 'web'
+                && deletionAwaitsAudio({ ...note, deleted: true }, getCryptoMode() === 'e2ee');
             const marked: Note = {
-                ...existing,
+                ...note,
                 deleted: true, // Soft delete
-                has_audio: false,
-                audio_file_path: undefined,
-                audio_duration: undefined,
+                ...(awaitsAudio ? {} : { has_audio: false, audio_file_path: undefined, audio_duration: undefined }),
                 synced: 0,
                 dirty: shouldSyncNote(existing) || !!existing.pending_server_delete,
                 updated_at: new Date().toISOString(),
             };
-            await moveToTrash(existing, async () => { await storeNote(userId, marked); });
+            try {
+                await moveToTrash(note, async () => {
+                    await storeNote(userId, marked, {
+                        expectedAudioPath: existing.audio_file_path ?? '', ...(awaitsAudio && !fileLost ? { audio: 'stored' as const } : {}),
+                    });
+                });
+            } catch (err) {
+                // The audio pass stored another file since the note was read: the
+                // trash must have that one, so once more from the note as it is now.
+                const now = await getNoteSyncMetaByIdLocal(userId, id);
+                if (!now || (now.audio_file_path ?? '') === (existing.audio_file_path ?? '')) throw err;
+                return await deleteNoteNow(id, onlyIf);
+            }
             return true;
         } catch (err) {
             setError('Failed to delete note');
@@ -1491,16 +1520,41 @@ export const useNotes = () => {
         [normalizePrivacy, normalizeStorageScope, refreshFromLocal, shouldSyncNote, userId]
     );
 
-    /** Brings a trashed note back as a new note, with its recordings and AI versions. */
+    /** Brings a trashed note back, as a new note once its deletion could go up, with its recordings and AI versions. */
     const restoringRef = useRef<Set<string>>(new Set());
     const restoreFromTrash = useCallback(async (id: string): Promise<string | null> => {
         if (!userId || restoringRef.current.has(id)) return null;
         // Two quick taps must not create two notes sharing the same audio files.
         restoringRef.current.add(id);
         try {
-            const entry = (await getTrashEntries(userId)).find((item) => item.id === id);
+            const read = async () => (await getTrashEntries(userId)).find((item) => item.id === id);
+            let entry = await read();
             if (!entry) return null;
-            const mainRecording = entry.recordings[0];
+            if (await trashedNoteAwaitsAudio(userId, id)) {
+                // The deletion has not gone up, and the recording is still on the
+                // server only: the same note comes back, and its recording is
+                // downloaded as for any note. A new note would have no sound.
+                for (const recording of entry.recordings) {
+                    await saveVoiceRecordingLocal(userId, {
+                        ...recording, id: recording.id ?? await generateUUID(), note_id: id, created_at: new Date().toISOString(),
+                    });
+                }
+                if (await noteWrites.enqueue(id, () => reviveTrashedNote(userId, id))) {
+                    await afterNoteWrite();
+                    return id;
+                }
+                entry = await read(); // the recording has just come into the trash
+                if (!entry) return null;
+            }
+            // The note's own audio comes back as such: the one from another phone
+            // has no recording row, and taking the first recording instead left
+            // that sound out of the restored note.
+            const ownPath = entry.audio_file_path || '';
+            const ownListed = entry.recordings.find((recording) => recording.file_path === ownPath);
+            const ownUnlisted = !!ownPath && !ownListed
+                && (entry.recordings.length === 0
+                    || await AudioService.getFileSize(ownPath).then((size) => size > 0, () => false));
+            const mainRecording = ownUnlisted ? undefined : ownListed ?? entry.recordings[0];
             const mainAudio = mainRecording
                 ? { filePath: mainRecording.file_path, duration: mainRecording.duration, transcription: mainRecording.transcription }
                 : (entry.audio_file_path ? { filePath: entry.audio_file_path, duration: entry.audio_duration ?? 0 } : undefined);

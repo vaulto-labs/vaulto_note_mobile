@@ -23,6 +23,8 @@ export type NoteSyncMeta = {
     audio_too_large?: number;
     audio_local_size?: number | null;
     audio_server_size?: number | null;
+    audio_object_id?: string | null;
+    audio_delete_object_id?: string | null;
     synced?: number;
     dirty?: boolean;
     deleted?: boolean;
@@ -161,6 +163,12 @@ export const audioTransferable = (note: AudioFlags, e2ee: boolean): boolean => (
     isSyncableNote(note, e2ee) && !note.deleted && !note.pending_delete && !note.pending_server_delete
 );
 
+/** A recording deleted here whose copy on the server is still to be deleted, by its id. */
+export const audioDeletePending = (
+    note: NoteFlags & { audio_delete_object_id?: string | null },
+    e2ee: boolean,
+): boolean => audioTransferable(note, e2ee) && !!note.audio_delete_object_id;
+
 /** A local recording not yet in server storage (and not one the server refused for its size). */
 export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean, syncLimitBytes = 0): boolean => (
     audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_file_path && !note.audio_synced
@@ -247,6 +255,23 @@ export const localAudioStale = (note: AudioCopyFlags): boolean => (
     && !audioCopyUnmeasured(note)
     && note.audio_server_size != null
     && note.audio_local_size !== note.audio_server_size
+);
+
+/**
+ * A deleted note whose recording the trash does not have yet: this phone never
+ * downloaded it, or holds an older one than the server. The server erases a
+ * note's recording together with the note, so the deletion goes up only once
+ * the audio pass has brought the recording into the trash. A note deleted for
+ * good, or whose recording cannot come, has no has_audio left and waits for
+ * nothing. The same in SQL: DatabaseService.TRASH_AWAITS_AUDIO_SQL.
+ */
+export const deletionAwaitsAudio = (note: AudioFlags, e2ee: boolean): boolean => (
+    !!note.deleted && isSyncableNote(note, e2ee) && !note.pending_server_delete && serverAudioMissingHere(note)
+);
+
+/** The server has a recording of the note that this phone does not (or not the current one). */
+export const serverAudioMissingHere = (note: Pick<AudioFlags, 'has_audio'> & AudioCopyFlags): boolean => (
+    !!note.has_audio && !!note.audio_remote && (!note.audio_file_path || localAudioStale(note))
 );
 
 /** Changes not yet on the server: notes, versions and recordings. */

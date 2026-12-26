@@ -21,6 +21,8 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync(root+'/src/utils/audioForm
 const sizeExports = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(root+'/src/utils/audioSizeLimit.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,{exports:sizeExports});
 const MiB=1024*1024;
+const objectExports = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(root+'/src/utils/audioObjectDelete.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,{exports:objectExports});
 const selectionExports = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(root+'/src/services/syncSelection.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,{exports:selectionExports});
 const source = fs.readFileSync(root+'/src/services/SyncService.ts','utf8');
@@ -35,7 +37,7 @@ function harness(payload, mode, status=200, opts={}) {
  const calls={writes:[],deletes:[],commits:[],targets:[],states:[],uploads:[],sizes:[]};
  const exports={};
  vm.runInNewContext(methodCode,{
-  exports, ...formatExports, serverAudioPlainSize:selectionExports.serverAudioPlainSize, audioTransferable:selectionExports.audioTransferable, audioSyncLimitFrom:sizeExports.audioSyncLimitFrom, console:{log:()=>{},warn:()=>{}},
+  exports, ...formatExports, ...objectExports, serverAudioPlainSize:selectionExports.serverAudioPlainSize, audioTransferable:selectionExports.audioTransferable, audioSyncLimitFrom:sizeExports.audioSyncLimitFrom, console:{log:()=>{},warn:()=>{}},
   getCryptoMode:()=>mode,
   // Writes the upload bytes natively (VAE1 for E2EE) and gives the hash of the audio's base64.
   AudioService:{syncUploadBytes:async(stored,scheme)=>{calls.sizes.push([stored,scheme]);return opts.storedUpload ?? null;},getFileSize:async(uri)=>opts.uploadBytes ?? 1000,prepareAudioUpload:async(stored,uri,scheme)=>{assert.equal(stored,'private/stored');assert.equal(scheme,mode==='e2ee'?'e2ee':'none');calls.writes.push([uri,scheme==='e2ee'?Buffer.from('encrypted:'+payload).toString('base64'):payload]);return {sha256:'f'.repeat(64),head:payload.slice(0,64),size:Buffer.from(payload,'base64').length};}},
@@ -104,7 +106,7 @@ function download(target, stored, decrypt, opts={}) {
  const calls={decrypts:[],written:[],states:[],deleted:[],fetched:[],urls:0};
  const exports={};
  vm.runInNewContext(dlCode,{
-  exports, console:{log:()=>{},warn:()=>{}},
+  exports, ...objectExports, console:{log:()=>{},warn:()=>{}},
   hasMasterKey:()=>true,
   AUDIO_NOT_E2EE_ERROR:'Audio is not end-to-end encrypted',
   getErrorMessage:(error)=>error?.message ?? String(error),
@@ -125,6 +127,7 @@ function download(target, stored, decrypt, opts={}) {
   },
   isAudioFileReferenced:async(_user,file)=>(opts.referenced||[]).includes(file),
   setNoteAudioSyncState:async(...args)=>{calls.states.push(args);return opts.applied ?? true;},
+  storeTrashedNoteAudio:async()=>({stored:false}), // the note is not in the trash
  });
  return {service:Object.assign(new exports.Harness(),{currentUserId:'own-qa'}),calls};
 }
@@ -145,11 +148,11 @@ for (const [label,fail] of [['JS',()=>{throw new Error('Audio is not end-to-end 
   const {service,calls}=download({enc_scheme:'e2ee',sha256},'PLAIN',async()=>fail());
   await service.downloadNoteAudio('own-qa',{id:'n'});
   assert.deepEqual(calls.written,[]);
-  assert.equal(JSON.stringify(calls.states.map((s)=>s[2])),JSON.stringify([{audio_remote:0}]));
+  assert.equal(JSON.stringify(calls.states.map((s)=>s[2])),JSON.stringify([{audio_remote:0,audio_object_id:null}]));
   // A stale copy kept here is then the only one: no longer compared with the server's.
   const held=download({enc_scheme:'e2ee',sha256},'PLAIN',async()=>fail());
   await held.service.downloadNoteAudio('own-qa',{id:'n',audio_file_path:'file:///old.m4a'});
-  assert.equal(JSON.stringify(held.calls.states.map((s)=>s[2])),JSON.stringify([{audio_remote:0,audio_server_size:null}]));
+  assert.equal(JSON.stringify(held.calls.states.map((s)=>s[2])),JSON.stringify([{audio_remote:0,audio_object_id:null,audio_server_size:null}]));
  }
 });
 test('a download records the size counted while storing, and its own hash, never the server\'s',async()=>{
