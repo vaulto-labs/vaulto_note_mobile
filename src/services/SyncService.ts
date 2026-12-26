@@ -441,9 +441,12 @@ class SyncService {
         throwOnError = false,
         uploadLocalChanges = true,
     ): Promise<void> {
+        // An encryption change stops at a timeout and has to be started again:
+        // on a slow phone the notes of a large account take longer than that.
+        const limitMs = throwOnError || reason === 'e2ee_migration' ? 120000 : 15000;
         // Wait for any in-flight sync to finish first
         const startWait = Date.now();
-        while (this.isSyncing && Date.now() - startWait < 15000) {
+        while (this.isSyncing && Date.now() - startWait < limitMs) {
             await new Promise<void>((resolve) => setTimeout(resolve, 100));
         }
         if (this.isSyncing) {
@@ -460,7 +463,7 @@ class SyncService {
         await this.syncNow(reason, throwOnError, uploadLocalChanges);
         // Wait for the sync we just started to complete
         const startSync = Date.now();
-        while (this.isSyncing && Date.now() - startSync < 15000) {
+        while (this.isSyncing && Date.now() - startSync < limitMs) {
             await new Promise<void>((resolve) => setTimeout(resolve, 100));
         }
         if (this.isSyncing && throwOnError) {
@@ -2690,7 +2693,7 @@ class SyncService {
                         ? 0
                         : existing.audio_synced,
                     dirty: true,
-                }, casOptions(serverNote.id, existing));
+                }, { ...casOptions(serverNote.id, existing), keepUploadState: serverHasAudio || !keepLocalAudio });
                 if (!rebased) {
                     if (copyId) await hardDeleteNoteLocal(userId, copyId);
                     deferEdited(serverNote);
@@ -2918,6 +2921,7 @@ class SyncService {
                 const stored = await saveNoteLocal(this.currentUserId, merged, {
                     throwOnError: true,
                     ...casOptions(serverNote.id, existing),
+                    keepUploadState: !!existing && !serverRemovedAudio,
                 });
                 if (!stored) {
                     deferEdited(serverNote);

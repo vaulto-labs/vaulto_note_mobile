@@ -293,14 +293,21 @@ function launch(p, { user = USER, signedIn = true } = {}) {
                 fetchState: async (token) => { await alive(); if (server.offline) throw new Error('Network Error'); return server.state(token); },
                 fetchKeyBundle: async () => server.bundle,
                 setConfig: async () => {},
+                enableWithBundle: async (bundle, _epoch, _seq, token) => {
+                    if (server.mode !== 'e2ee') Object.assign(server, { mode: 'e2ee', epoch: server.epoch + 1, transition: 'enabling_e2ee', token, bundle });
+                    return server.state(token);
+                },
                 disableAtSnapshot: async (_epoch, seq, token) => {
                     if (server.mode === 'e2ee' && seq !== server.seq) throw new Error('server_changed');
                     server.log.push('disable');
                     if (server.mode === 'e2ee') Object.assign(server, { mode: 'off', epoch: server.epoch + 1, transition: 'disabling_e2ee', token });
                     return server.state(token);
                 },
-                validateDataMode: async () => {
-                    if (server.encryptedLeft().length) throw new Error('data_mode_incomplete');
+                validateDataMode: async (mode) => {
+                    const encrypted = server.encryptedLeft();
+                    const plain = [...server.notes.values()].filter((note) => !note.deleted && (!/^v[23]m?\./.test(note.content_ciphertext ?? '')
+                        || (server.audio.has(note.id) && !isSealedAudio(server.audio.get(note.id)))));
+                    if (mode === 'e2ee' ? plain.length : encrypted.length) throw new Error('data_mode_incomplete');
                     Object.assign(server, { transition: null, token: null });
                 },
                 deleteKeyBundle: async () => { server.log.push('delete bundle'); server.bundle = null; return 'deleted'; },
@@ -551,6 +558,45 @@ test('turning encryption off, interrupted while the recordings go up, sends only
         const again = p.nativeRuns.slice(sentBefore).filter((run) => run.startsWith('upload'));
         for (const id of done) assert.ok(!again.some((run) => run.includes(`audioup_${id}_`)), `${id} was sent twice`);
         for (const id of ids) assert.equal(p.server.audio.get(id).toString(), `sound of ${id}`);
+        b.kill();
+    } finally { p.close(); }
+});
+
+test('turning encryption on, interrupted while the recordings go up, sends only the rest after a restart', async () => {
+    const p = phone();
+    try {
+        const a = launch(p);
+        const { storage } = a.load('src/utils/storage.ts');
+        Object.assign(p.server, { mode: 'off', epoch: 0 });
+        await storage.setCryptoMode('local', USER);
+        await storage.setSyncEnabled(true, USER);
+        a.crypto.setCryptoMode('local');
+        Object.assign(a.syncService, { syncEnabled: true, currentKeyEpoch: 0 });
+        const ids = ['m1', 'm2', 'm3', 'm4', 'm5'];
+        for (const id of ids) {
+            await a.db.saveNoteLocal(USER, { id, title: id, content: `text ${id}`, has_audio: true, audio_file_path: await record(p, a, `sound of ${id}`), synced: 0, dirty: true });
+        }
+        await a.syncService.syncNow('manual');
+        await a.syncService.syncAudioNowAndWait();
+        const sealed = () => ids.filter((id) => isSealedAudio(p.server.audio.get(id)));
+        assert.equal(p.server.audio.size, 5);
+        assert.deepEqual(sealed(), []);
+        await Promise.race([
+            new Promise((resolve) => { p.hook.native = (op) => (op === 'upload' && sealed().length === 3 ? (a.kill(), resolve(), new Promise(() => {})) : undefined); }),
+            a.encryption.enableE2EEWithRecoveryKey().catch(() => {}),
+        ]);
+        p.hook.native = null;
+        const done = sealed();
+        assert.equal(done.length, 3);
+
+        const sentBefore = p.nativeRuns.length;
+        const b = launch(p);
+        await b.open();
+        for (let i = 0; i < 1500 && (p.server.transition || sealed().length < 5); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.equal(sealed().length, 5);
+        assert.equal(p.server.transition, null, 'it finished');
+        const again = p.nativeRuns.slice(sentBefore).filter((run) => run.startsWith('upload'));
+        for (const id of done) assert.ok(!again.some((run) => run.includes(`audioup_${id}_`)), `${id} was sent twice`);
         b.kill();
     } finally { p.close(); }
 });

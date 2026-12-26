@@ -713,7 +713,9 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
                     const hasPendingChanges = await syncService.hasUnsyncedChanges(currentUserId);
                     if (hasPendingChanges) {
-                        await syncService.resetSyncState(currentUserId);
+                        // The recordings were marked before the key was published; those
+                        // sent since are done, also in a run that was interrupted.
+                        await syncService.resetSyncState(currentUserId, { keepAudio: true });
                     }
 
                     reportProgress(97);
@@ -730,7 +732,14 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                     // Local dirty=0 is not enough to prove that every server row
                     // and audio descriptor was migrated. Keep the crash-resume
                     // marker until the server audits the active dataset.
-                    await e2eeApi.validateDataMode('e2ee', transitionToken);
+                    try {
+                        await e2eeApi.validateDataMode('e2ee', transitionToken);
+                    } catch (error) {
+                        // The server still holds something unencrypted that counts as
+                        // sent here: the next run sends everything again.
+                        if ((error as Error | null)?.name === 'E2EETransitionError') await syncService.resetSyncState(currentUserId);
+                        throw error;
+                    }
 
                     await storage.clearEncryptionMigrationState(currentUserId);
                     await clearEncryptionTransitionToken(currentUserId);

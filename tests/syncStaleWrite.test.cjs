@@ -1619,6 +1619,33 @@ test('a text merge does not put back the file the audio pass replaced meanwhile'
     } finally { await a.close(); }
 });
 
+test('a text merge does not mark a recording unsent that went up meanwhile', async () => {
+    for (const dirty of [false, true]) {
+        const a = audioApp();
+        try {
+            await seedUpgradedCopy(a);
+            await a.db.markAllDirty(USER); // an encryption change: it goes up again
+            if (!dirty) await a.db.updateSyncStateLocal(USER, 'notes', 'v1', { dirty: false, synced: 1 });
+            const before = await a.note('v1');
+            assert.equal(before.audio_synced, 0);
+            const measure = a.audio.storedAudioPlainSize;
+            let size;
+            a.audio.storedAudioPlainSize = async (uri) => {
+                size = await measure(uri);
+                // The audio pass sends this very file while the merge is under way.
+                await a.db.setNoteAudioSyncState(USER, 'v1', { audio_synced: 1, audio_sha256: 'sent' }, before.audio_file_path);
+                return size;
+            };
+            const { audio_size_bytes: _other, ...note } = replacedOnServer({ version: 4, content_ciphertext: 'New text' });
+            a.server.respond = async () => response({ server_changes: [{ ...note, audio_size_bytes: await measure(before.audio_file_path) + 32 }] });
+            await a.syncService.syncNow('auto', false, false);
+            assert.ok(size, 'the merge was reached');
+            const stored = await a.note('v1');
+            assert.deepEqual([stored.audio_file_path, stored.audio_synced, stored.audio_sha256], [before.audio_file_path, 1, 'sent'], dirty ? 'edited here' : 'as synced');
+        } finally { await a.close(); }
+    }
+});
+
 test('recordings recovered after an encryption reset go up again: the reset erased them on the server', async () => {
     const a = audioApp();
     try {

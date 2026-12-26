@@ -45,7 +45,7 @@ function harness(payload, mode, status=200, opts={}) {
   setNoteAudioSyncState:async(...args)=>calls.states.push(args),
  });
  const service=new exports.Harness();
- Object.assign(service,{currentUserId:'own-qa',audioSyncLimitBytes:opts.limit ?? sizeExports.AUDIO_SYNC_MAX_BYTES,audioSyncLimitKnown:opts.known ?? true,audioRefusedThisRun:new Map(),sentAudio:new Map(),currentKeyEpoch:7,currentVaultGeneration:3,currentTransitionToken:null,reconcileEncryptionState:async()=>false});
+ Object.assign(service,{currentUserId:'own-qa',audioSyncLimitBytes:opts.limit ?? sizeExports.AUDIO_SYNC_MAX_BYTES,audioSyncLimitKnown:opts.known ?? true,audioRefusedThisRun:new Map(),sentAudio:new Map(),currentKeyEpoch:7,currentVaultGeneration:3,currentTransitionToken:null,reconcileEncryptionState:async()=>false,noteServerAudioScheme:()=>{}});
  return {service,calls};
 }
 const fixtures={wav:Buffer.from('RIFFxxxxWAVEfmt '),m4a:Buffer.from('\0\0\0\x18ftypM4A '),mp3:Buffer.from('ID3'),aac:Buffer.from([255,241,80,128]),ogg:Buffer.from('OggS\0OpusHead'),flac:Buffer.from('fLaC\0'),webm:Buffer.from([26,69,223,163]),amr:Buffer.from('#!AMR\n')};

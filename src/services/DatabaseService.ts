@@ -923,6 +923,12 @@ const writeNoteRow = async (
          * Omitted (the sync engine): everything is the caller's.
          */
         audio?: 'stored' | 'file';
+        /**
+         * For a merge of the server's answer: the upload state of the same file
+         * stays as stored. The audio pass runs beside the text sync, and the copy
+         * being merged may have been read before its recording went up.
+         */
+        keepUploadState?: boolean;
     } = {},
 ): Promise<boolean> => {
     userId = currentLocalOwner(userId);
@@ -999,6 +1005,7 @@ const writeNoteRow = async (
         const { expectedAudioPath } = options;
         const keepsAudio = options.audio === 'stored';
         const ownsAudioState = options.audio === undefined;
+        const uploadStateFrom = ownsAudioState && !options.keepUploadState ? 'excluded' : 'notes';
         const conditions = [
             ...(casStamp !== undefined ? ["COALESCE(notes.updated_at, '') = ?"] : []),
             ...(expectedAudioPath !== undefined ? ["COALESCE(notes.audio_file_path, '') = ?"] : []),
@@ -1033,8 +1040,8 @@ const writeNoteRow = async (
                     is_protected=excluded.is_protected,
                     ${keepsAudio ? '' : `-- A different recording invalidates the upload state no matter
                     -- what the caller passed (UI paths just spread the old note).
-                    audio_synced=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN ${ownsAudioState ? 'excluded' : 'notes'}.audio_synced ELSE 0 END,
-                    audio_sha256=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN ${ownsAudioState ? 'excluded' : 'notes'}.audio_sha256 ELSE NULL END,
+                    audio_synced=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN ${uploadStateFrom}.audio_synced ELSE 0 END,
+                    audio_sha256=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN ${uploadStateFrom}.audio_sha256 ELSE NULL END,
                     -- Only the sync engine sets it (setNoteAudioSyncState); another file is asked about again.
                     audio_too_large=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_too_large ELSE 0 END,
                     audio_local_size=CASE WHEN excluded.audio_file_path IS notes.audio_file_path THEN notes.audio_local_size ELSE NULL END,`}
