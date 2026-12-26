@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -113,7 +113,7 @@ export const TrashScreen = () => {
         const deletedOn = new Date(entry.deleted_at).toLocaleDateString(i18n.language, { day: 'numeric', month: 'short' });
         const left = daysLeft(entry.deleted_at);
         return (
-            <View key={entry.id} style={styles.card}>
+            <View style={styles.card}>
                 {voice ? (
                     <View style={styles.voiceRow}>
                         <MaterialIcons name="mic-none" size={18} color={colors.textSecondary} />
@@ -183,26 +183,35 @@ export const TrashScreen = () => {
                 </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={styles.list} showsVerticalScrollIndicator={false}>
-                <View style={styles.heading}>
-                    <Text style={styles.headerTitle} accessibilityRole="header">{t('trash.title', 'Trash')}</Text>
-                    <Text style={styles.headerSubtitle}>
-                        {t('trash.subtitle', 'Deleted notes are kept for {{days}} days, then erased.', { days: TRASH_RETENTION_DAYS })}
-                    </Text>
-                </View>
-                {entries === null ? (
-                    <ActivityIndicator style={{ marginTop: spacing.xl }} color={colors.textSecondary} />
-                ) : entries.length === 0 ? (
-                    <Text style={styles.emptyText}>{t('trash.empty', 'The trash is empty')}</Text>
-                ) : (
-                    <>
-                        {entries.map(renderEntry)}
-                        <TouchableOpacity style={styles.emptyAllButton} onPress={handleEmpty} accessibilityRole="button" activeOpacity={0.6}>
-                            <Text style={styles.emptyAllText}>{t('trash.emptyAll', 'Empty trash')}</Text>
-                        </TouchableOpacity>
-                    </>
+            {/* Only what is near the screen is drawn: a month of deleted notes can be hundreds. */}
+            <FlatList
+                data={entries ?? []}
+                keyExtractor={(entry) => entry.id}
+                renderItem={({ item }) => renderEntry(item)}
+                extraData={busyId}
+                initialNumToRender={8}
+                windowSize={7}
+                contentContainerStyle={styles.list}
+                showsVerticalScrollIndicator={false}
+                ListHeaderComponent={(
+                    <View style={styles.heading}>
+                        <Text style={styles.headerTitle} accessibilityRole="header">{t('trash.title', 'Trash')}</Text>
+                        <Text style={styles.headerSubtitle}>
+                            {t('trash.subtitle', 'Deleted notes are kept for {{days}} days, then erased.', { days: TRASH_RETENTION_DAYS })}
+                        </Text>
+                    </View>
                 )}
-            </ScrollView>
+                ListEmptyComponent={entries === null ? (
+                    <ActivityIndicator style={{ marginTop: spacing.xl }} color={colors.textSecondary} />
+                ) : (
+                    <Text style={styles.emptyText}>{t('trash.empty', 'The trash is empty')}</Text>
+                )}
+                ListFooterComponent={entries?.length ? (
+                    <TouchableOpacity style={styles.emptyAllButton} onPress={handleEmpty} accessibilityRole="button" activeOpacity={0.6}>
+                        <Text style={styles.emptyAllText}>{t('trash.emptyAll', 'Empty trash')}</Text>
+                    </TouchableOpacity>
+                ) : null}
+            />
 
             <UndoSnackbar
                 message={restored ? t('trash.restored', 'Note restored') : null}
