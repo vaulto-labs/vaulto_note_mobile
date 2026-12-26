@@ -98,6 +98,23 @@ const RESUME_SYNC_THRESHOLD_MS = 30000; // 30 seconds
 /** One recording may take this long before whoever waits for the audio pass gives up. */
 const AUDIO_PASS_STALL_MS = 15 * 60 * 1000;
 
+/**
+ * Waits until `busy` ends, at most `limitMs` since the start or the last progress.
+ * Timers stand still while the app is in the background: a long gap between two
+ * looks was no waiting, and the time starts over when the app comes back.
+ */
+const waitWhile = async (busy: () => boolean, limitMs: number, progressAt: () => number = () => 0): Promise<void> => {
+    let since = Date.now();
+    let last = since;
+    while (busy()) {
+        const now = Date.now();
+        if (now - last > limitMs / 2) since = now;
+        last = now;
+        if (now - Math.max(since, progressAt()) >= limitMs) return;
+        await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    }
+};
+
 type SyncReason = 'app_start' | 'resume' | 'auto' | 'manual' | 'variant_switch' | 'e2ee_migration';
 type SyncListener = () => void;
 type EncryptionConflictInfo = {
@@ -445,10 +462,7 @@ class SyncService {
         // on a slow phone the notes of a large account take longer than that.
         const limitMs = throwOnError || reason === 'e2ee_migration' ? 120000 : 15000;
         // Wait for any in-flight sync to finish first
-        const startWait = Date.now();
-        while (this.isSyncing && Date.now() - startWait < limitMs) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 100));
-        }
+        await waitWhile(() => this.isSyncing, limitMs);
         if (this.isSyncing) {
             // The pass asked for (a full pull after unlock, say) still has to
             // run: one more pass once the running one ends. Not for a pull-only
@@ -462,10 +476,7 @@ class SyncService {
 
         await this.syncNow(reason, throwOnError, uploadLocalChanges);
         // Wait for the sync we just started to complete
-        const startSync = Date.now();
-        while (this.isSyncing && Date.now() - startSync < limitMs) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 100));
-        }
+        await waitWhile(() => this.isSyncing, limitMs);
         if (this.isSyncing && throwOnError) {
             throw syncError('sync_timeout', 'SyncTimeoutError');
         }
@@ -1607,13 +1618,7 @@ class SyncService {
     public async syncAudioNowAndWait(allowUploads = true): Promise<void> {
         // The running pass may have a hundred recordings to send, minutes of work: it
         // is waited for while it moves. A transfer that stands still ends by itself.
-        const startedAt = Date.now();
-        while (
-            this.audioSyncInProgress
-            && Date.now() - Math.max(startedAt, this.audioSyncProgressAt) < AUDIO_PASS_STALL_MS
-        ) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 100));
-        }
+        await waitWhile(() => this.audioSyncInProgress, AUDIO_PASS_STALL_MS, () => this.audioSyncProgressAt);
         if (this.audioSyncInProgress) {
             throw syncError('sync_timeout', 'SyncTimeoutError');
         }

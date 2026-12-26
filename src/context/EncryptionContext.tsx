@@ -180,6 +180,52 @@ const createProgressReporter = (onProgress?: EncryptionProgressCallback): Encryp
     };
 };
 
+const RESUME_RETRY_MS = 30000;
+const RESUME_RETRY_MAX_MS = 5 * 60000;
+
+/**
+ * Goes on with an unfinished encryption change now, when the app comes back and
+ * when the network does. A try that stopped with the app open is repeated by
+ * itself: nothing else would start it until the app is left and opened again.
+ */
+const keepResuming = (
+    resume: () => Promise<unknown>,
+    unfinished: (result: unknown) => Promise<boolean>,
+): (() => void) => {
+    let stopped = false;
+    let retryMs = RESUME_RETRY_MS;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const run = async (): Promise<void> => {
+        const result = await resume();
+        if (stopped || !await unfinished(result) || stopped) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(start, retryMs);
+        (timer as { unref?: () => void }).unref?.();
+        retryMs = Math.min(retryMs * 2, RESUME_RETRY_MAX_MS);
+    };
+    const start = () => {
+        void run().catch((error) => console.warn('[Encryption] Could not go on with the encryption change:', error));
+    };
+    start();
+    const appState = AppState.addEventListener('change', (nextState) => {
+        if (nextState === 'active') start();
+    });
+    let unsubscribeNetInfo: (() => void) | undefined;
+    try {
+        unsubscribeNetInfo = NetInfo.addEventListener((state) => {
+            if (state.isConnected) start();
+        });
+    } catch (error) {
+        console.warn('[Encryption] No network events; the encryption change goes on when the app comes back.', error);
+    }
+    return () => {
+        stopped = true;
+        if (timer) clearTimeout(timer);
+        appState.remove();
+        unsubscribeNetInfo?.();
+    };
+};
+
 export const EncryptionProvider = ({ children }: { children: React.ReactNode }) => {
     const { userId, isGuest, isAuthenticated } = useAuth();
     const [status, setStatus] = useState<EncryptionStatus>('loading');
@@ -1781,29 +1827,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     useEffect(() => {
         if (!userId || !isAuthenticated || isGuest) return;
 
-        void resumePendingEncryptionMigration();
-
-        const appStateSubscription = AppState.addEventListener('change', (nextState) => {
-            if (nextState === 'active') {
-                void resumePendingEncryptionMigration();
-            }
-        });
-
-        let unsubscribeNetInfo: (() => void) | undefined;
-        try {
-            unsubscribeNetInfo = NetInfo.addEventListener((state) => {
-                if (state.isConnected) {
-                    void resumePendingEncryptionMigration();
-                }
-            });
-        } catch (error) {
-            console.warn('[Encryption] NetInfo native module not found. Pending E2EE migration will resume on app foreground.', error);
-        }
-
-        return () => {
-            appStateSubscription.remove();
-            unsubscribeNetInfo?.();
-        };
+        return keepResuming(
+            resumePendingEncryptionMigration,
+            async () => !!await storage.getEncryptionMigrationState(userId),
+        );
     }, [userId, isAuthenticated, isGuest, resumePendingEncryptionMigration]);
 
     const enableE2EE = useCallback(async (
@@ -2648,22 +2675,13 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     useEffect(() => {
         if (!userId || !isAuthenticated || isGuest) return;
 
-        void resumePendingDisable();
-        const appStateSubscription = AppState.addEventListener('change', (nextState) => {
-            if (nextState === 'active') void resumePendingDisable();
-        });
-        let unsubscribeNetInfo: (() => void) | undefined;
-        try {
-            unsubscribeNetInfo = NetInfo.addEventListener((state) => {
-                if (state.isConnected) void resumePendingDisable();
-            });
-        } catch (error) {
-            console.warn('[Encryption] Pending disable will resume on app foreground.', error);
-        }
-        return () => {
-            appStateSubscription.remove();
-            unsubscribeNetInfo?.();
-        };
+        return keepResuming(resumePendingDisable, async (error) => (
+            // These two wait for the person: an answer, or free space.
+            !(error instanceof ProtectedNotesDecisionNeededError)
+            && (error as Error | null)?.name !== 'EncryptionRescueIncompleteError'
+            && await storage.getEncryptionTransitionKind(userId) === 'disable'
+            && !!await storage.getEncryptionTransitionToken(userId)
+        ));
     }, [userId, isAuthenticated, isGuest, resumePendingDisable]);
 
     const resetEncryption = useCallback(

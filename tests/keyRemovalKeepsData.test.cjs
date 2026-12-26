@@ -294,24 +294,28 @@ function launch(p, { user = USER, signedIn = true } = {}) {
                 fetchKeyBundle: async () => server.bundle,
                 setConfig: async () => {},
                 enableWithBundle: async (bundle, _epoch, _seq, token) => {
+                    await alive();
                     if (server.mode !== 'e2ee') Object.assign(server, { mode: 'e2ee', epoch: server.epoch + 1, transition: 'enabling_e2ee', token, bundle });
                     return server.state(token);
                 },
                 disableAtSnapshot: async (_epoch, seq, token) => {
+                    await alive();
                     if (server.mode === 'e2ee' && seq !== server.seq) throw new Error('server_changed');
                     server.log.push('disable');
                     if (server.mode === 'e2ee') Object.assign(server, { mode: 'off', epoch: server.epoch + 1, transition: 'disabling_e2ee', token });
                     return server.state(token);
                 },
                 validateDataMode: async (mode) => {
+                    await alive();
                     const encrypted = server.encryptedLeft();
                     const plain = [...server.notes.values()].filter((note) => !note.deleted && (!/^v[23]m?\./.test(note.content_ciphertext ?? '')
                         || (server.audio.has(note.id) && !isSealedAudio(server.audio.get(note.id)))));
                     if (mode === 'e2ee' ? plain.length : encrypted.length) throw new Error('data_mode_incomplete');
                     Object.assign(server, { transition: null, token: null });
                 },
-                deleteKeyBundle: async () => { server.log.push('delete bundle'); server.bundle = null; return 'deleted'; },
+                deleteKeyBundle: async () => { await alive(); server.log.push('delete bundle'); server.bundle = null; return 'deleted'; },
                 resetSyncData: async () => {
+                    await alive();
                     for (const row of [...server.notes.values(), ...server.improvements.values()]) Object.assign(row, { deleted: true, version: row.version + 1, server_seq: ++server.seq, content_ciphertext: '' });
                     Object.assign(server, { mode: 'off', epoch: server.epoch + 1, generation: server.generation + 1, bundle: null });
                     return server.state();
@@ -388,7 +392,11 @@ function launch(p, { user = USER, signedIn = true } = {}) {
         async note(id) { return (await app.db.getNotesLocal(user)).find((note) => note.id === id); },
         async played(uri) { return Buffer.from(await app.audio.readAudioBase64(uri), 'base64').toString(); },
         /** The process dies: whatever is running never comes back. */
-        kill() { dead = true; syncService.syncEnabled = false; clearTimeout(syncService.syncTimeout); },
+        kill() {
+            dead = true; syncService.syncEnabled = false; clearTimeout(syncService.syncTimeout);
+            // Whoever polled for a pass that died with the run would keep the test process alive.
+            Object.assign(syncService, { isSyncing: false, audioSyncInProgress: false });
+        },
     };
     apps.push(app);
     return app;
@@ -624,6 +632,54 @@ test('an audio pass of many minutes is waited for while it moves, and not when i
         }
         a.kill();
     } finally { Date.now = realNow; p.close(); }
+});
+
+test('time in the background, where timers stand still, is not counted as waiting for a sync', async () => {
+    const p = phone();
+    const realNow = Date.now;
+    try {
+        const a = await encrypted(p);
+        const service = a.syncService;
+        let away = 0;
+        Date.now = () => realNow() + away;
+        service.isSyncing = true;
+        const waiting = service.syncNowAndWait('manual', true);
+        setTimeout(() => { away = 10 * 60000; }, 250);
+        setTimeout(() => { service.isSyncing = false; }, 700);
+        await waiting;
+        a.kill();
+    } finally { Date.now = realNow; p.close(); }
+});
+
+test('turning encryption off that stopped with the app open goes on by itself', async () => {
+    const p = phone();
+    const realTimeout = global.setTimeout;
+    try {
+        const a = await encrypted(p);
+        const files = await fill(p, a);
+        await Promise.race([
+            new Promise((resolve) => { p.hook.native = (op) => (op === 'upload' && p.server.mode === 'off' ? (a.kill(), resolve(), new Promise(() => {})) : undefined); }),
+            a.encryption.resetEncryption().catch(() => {}),
+        ]);
+        p.hook.native = null;
+        assert.equal(p.server.transition, 'disabling_e2ee');
+
+        // The first try after the restart finds no server; no app or network event follows.
+        const retries = [];
+        global.setTimeout = (fn, ms, ...rest) => (ms >= 30000 && ms <= 300000 ? (retries.push(ms), realTimeout(fn, 20, ...rest)) : realTimeout(fn, ms, ...rest));
+        p.server.offline = true;
+        const b = launch(p);
+        await b.open();
+        for (let i = 0; i < 500 && retries.length < 2; i++) await new Promise((resolve) => realTimeout(resolve, 20));
+        assert.ok(retries.length >= 2, 'it tries again');
+        assert.equal(p.server.transition, 'disabling_e2ee');
+        p.server.offline = false;
+        for (let i = 0; i < 1500 && (secretOf(p, 'master_key').length || p.server.transition); i++) await new Promise((resolve) => realTimeout(resolve, 20));
+        assert.equal(p.server.transition, null, 'it finished');
+        assert.deepEqual(secretOf(p, 'master_key'), []);
+        b.kill();
+        await assertAllReadable(p, files);
+    } finally { global.setTimeout = realTimeout; p.close(); }
 });
 
 test('a full database after the server switched keeps the key until the rest is moved', async () => {

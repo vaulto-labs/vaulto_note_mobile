@@ -7,7 +7,7 @@
 
 ### Fixed
 - Turning end-to-end encryption off, or moving to a new encryption key, no longer leaves recordings and the trash unreadable: everything on the phone is re-encrypted before the old key is deleted. If the phone runs out of space or the app is closed, the key stays and the next try goes on from there.
-- Turning end-to-end encryption on or off no longer gets stuck with many recordings: it waits for them however long they take, and after an interruption sends only those not sent yet.
+- Turning end-to-end encryption on or off no longer gets stuck with many recordings: it waits for them however long they take, and after an interruption sends only those not sent yet. If it stops while the app is open, it goes on by itself.
 - A recording sent while the notes are syncing is no longer marked as unsent and sent again.
 - Turning end-to-end encryption off no longer brings back deleted versions, and notes kept only on this phone stay only there.
 - Turning end-to-end encryption off no longer gets stuck on protected notes: it asks first whether to remove their protection or keep them only on this phone. Deleting a note also deletes its versions from the server.
