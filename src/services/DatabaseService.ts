@@ -2376,10 +2376,12 @@ export const getTrashEntries = async (userId: string): Promise<TrashEntry[]> => 
         'SELECT payload FROM trash WHERE user_id = ? ORDER BY deleted_at DESC',
         [userId],
     ));
+    // All in one native batch: one by one, hundreds of them took seconds.
+    const plain = await decryptBatch(rows.map((row) => row.payload)).catch(() => new Map<string, string>());
     const entries: TrashEntry[] = [];
     for (const row of rows) {
         try {
-            entries.push(JSON.parse(await decrypt(row.payload)) as TrashEntry);
+            entries.push(JSON.parse(plain.get(row.payload) ?? await decrypt(row.payload)) as TrashEntry);
         } catch {
             // Unreadable with the current key: it will be purged when it expires.
         }
