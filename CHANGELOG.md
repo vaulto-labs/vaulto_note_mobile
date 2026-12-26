@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The trash opens quickly also with hundreds of deleted notes.
+
 ## [1.0.129] - 2026-12-26
 
 ### Added
