@@ -288,6 +288,26 @@ check(
     'a\nb'
 );
 
+// --- numbered lists ---------------------------------------------------------
+const NUMBERED_HTML = '<ol><li><p>one</p></li><li><p>two</p></li></ol><p>after</p>';
+check('card preview keeps the numbers', richContentToPreviewText(NUMBERED_HTML), '1. one\n2. two\nafter');
+check('markdown keeps the numbers', richContentToMarkdown(NUMBERED_HTML), '1. one\n2. two\nafter');
+check('the AI is sent the numbers', richContentToAgentMarkdown(NUMBERED_HTML), '1. one\n2. two\nafter');
+check(
+    'numbering goes on around a nested list and starts where the list says',
+    richContentToMarkdown('<ol start="3"><li><p>a</p><ul><li><p>x</p></li></ul></li><li><p>b</p><ol><li><p>y</p></li></ol></li><li><p>c</p></li></ol>'),
+    '3. a\n  - x\n4. b\n  1. y\n5. c'
+);
+check(
+    'bulleted, numbered and task lists side by side',
+    richContentToMarkdown('<ul><li><p>m</p></li></ul><ol><li><p>n</p></li></ol><ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>t</p></li></ul>'),
+    '- m\n1. n\n- [x] t'
+);
+for (const text of ['1. one\n2. two\nafter', '1. Top\n  - In\n2. Next', '1. Top\n  1. In\n2. Next']) {
+    const html = markdownToTiptapHtml(text);
+    check(`numbered list survives markdown and back: ${JSON.stringify(text)}`, markdownToTiptapHtml(richContentToMarkdown(html)), html);
+}
+
 // --- links ------------------------------------------------------------------
 check(
     'markdown link becomes an editor link',
