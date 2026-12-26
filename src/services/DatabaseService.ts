@@ -2205,7 +2205,8 @@ export const isAudioFileReferenced = async (userId: string, filePath: string): P
     return !!row;
 };
 
-export const markAllDirty = async (userId: string): Promise<void> => {
+/** `keepAudio`: which recordings go up again was decided already (markAllLocalAudioForResync). */
+export const markAllDirty = async (userId: string, { keepAudio = false } = {}): Promise<void> => {
     userId = currentLocalOwner(userId);
     if (!userId) return;
     if (Platform.OS === 'web') {
@@ -2224,8 +2225,10 @@ export const markAllDirty = async (userId: string): Promise<void> => {
             // (AUDIO_COPY_UNMEASURED): once audio_synced is gone nothing else
             // tells it from a recording made here, and it is compared with the
             // server's before it goes up.
-            await database.runAsync(
-                `UPDATE notes SET dirty = 1, synced = 0,
+            await database.runAsync(keepAudio
+                ? `UPDATE notes SET dirty = 1, synced = 0
+                 WHERE user_id = ? AND (storage_scope IS NULL OR storage_scope = 'sync')`
+                : `UPDATE notes SET dirty = 1, synced = 0,
                      audio_synced = CASE WHEN ${STALE_AUDIO_SQL} THEN audio_synced ELSE 0 END,
                      audio_local_size = CASE WHEN COALESCE(audio_file_path, '') != '' AND COALESCE(audio_synced, 0) != 0
                          THEN COALESCE(audio_local_size, ${AUDIO_COPY_UNMEASURED}) ELSE audio_local_size END

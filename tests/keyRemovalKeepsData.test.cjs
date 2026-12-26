@@ -522,6 +522,64 @@ test('the app killed in the middle of turning encryption off finishes after a re
     }
 });
 
+test('turning encryption off, interrupted while the recordings go up, sends only the rest after a restart', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const ids = ['m1', 'm2', 'm3', 'm4', 'm5'];
+        for (const id of ids) {
+            await a.db.saveNoteLocal(USER, { id, title: id, content: `text ${id}`, has_audio: true, audio_file_path: await record(p, a, `sound of ${id}`), synced: 0, dirty: true });
+        }
+        await a.syncService.syncNow('manual');
+        await a.syncService.syncAudioNowAndWait();
+        assert.equal(p.server.encryptedLeft().length, 5);
+        const plain = () => ids.filter((id) => !isSealedAudio(p.server.audio.get(id)));
+        await Promise.race([
+            new Promise((resolve) => { p.hook.native = (op) => (op === 'upload' && plain().length === 3 ? (a.kill(), resolve(), new Promise(() => {})) : undefined); }),
+            a.encryption.resetEncryption().catch(() => {}),
+        ]);
+        p.hook.native = null;
+        const done = plain();
+        assert.equal(done.length, 3);
+
+        const sentBefore = p.nativeRuns.length;
+        const b = launch(p);
+        await b.open();
+        for (let i = 0; i < 1500 && (secretOf(p, 'master_key').length || b.render().status !== 'uninitialized'); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.deepEqual(p.server.encryptedLeft(), []);
+        assert.deepEqual(secretOf(p, 'master_key'), [], 'it finished');
+        const again = p.nativeRuns.slice(sentBefore).filter((run) => run.startsWith('upload'));
+        for (const id of done) assert.ok(!again.some((run) => run.includes(`audioup_${id}_`)), `${id} was sent twice`);
+        for (const id of ids) assert.equal(p.server.audio.get(id).toString(), `sound of ${id}`);
+        b.kill();
+    } finally { p.close(); }
+});
+
+test('an audio pass of many minutes is waited for while it moves, and not when it stands still', async () => {
+    const p = phone();
+    const realNow = Date.now;
+    try {
+        const a = await encrypted(p);
+        const service = a.syncService;
+        for (const moves of [true, false]) {
+            let clock = realNow();
+            const started = clock;
+            Date.now = () => (clock += 20000);
+            service.audioSyncInProgress = true;
+            service.audioSyncProgressAt = clock;
+            const pass = setInterval(() => {
+                if (moves) service.audioSyncProgressAt = clock;
+                if (moves && clock - started > 40 * 60000) service.audioSyncInProgress = false;
+            }, 50);
+            try {
+                if (moves) await service.syncAudioNowAndWait();
+                else await assert.rejects(service.syncAudioNowAndWait(), { name: 'SyncTimeoutError' });
+            } finally { clearInterval(pass); Date.now = realNow; service.audioSyncInProgress = false; }
+        }
+        a.kill();
+    } finally { Date.now = realNow; p.close(); }
+});
+
 test('a full database after the server switched keeps the key until the rest is moved', async () => {
     const p = phone();
     try {

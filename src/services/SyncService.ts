@@ -95,6 +95,8 @@ const SYNC_SEQ_KEY = 'vaulto_last_sync_seq';
 const SENT_TEXTS_KEY = 'vaulto_sync_sent_texts';
 const SYNC_DEBOUNCE_MS = 5000;
 const RESUME_SYNC_THRESHOLD_MS = 30000; // 30 seconds
+/** One recording may take this long before whoever waits for the audio pass gives up. */
+const AUDIO_PASS_STALL_MS = 15 * 60 * 1000;
 
 type SyncReason = 'app_start' | 'resume' | 'auto' | 'manual' | 'variant_switch' | 'e2ee_migration';
 type SyncListener = () => void;
@@ -397,12 +399,12 @@ class SyncService {
         return false;
     }
 
-    public async resetSyncState(userId?: string | null) {
+    public async resetSyncState(userId?: string | null, options: { keepAudio?: boolean } = {}) {
         this.lastSyncSeq = null;
         const effectiveUserId = userId ?? this.currentUserId;
         if (effectiveUserId) {
             await AsyncStorage.removeItem(`${SYNC_SEQ_KEY}_${effectiveUserId}`);
-            await markAllDirty(effectiveUserId);
+            await markAllDirty(effectiveUserId, options);
         }
         this.notifyListeners();
     }
@@ -640,7 +642,8 @@ class SyncService {
         if (pending) {
             console.log('[SyncService] bootstrapSync found pending decrypt sync — forcing full push');
             await clearPendingDecryptSync(userId);
-            await this.resetSyncState(userId);
+            // Its recordings were marked before the marker was written; those sent since are done.
+            await this.resetSyncState(userId, { keepAudio: true });
         }
 
         const stored = await AsyncStorage.getItem(`${SYNC_SEQ_KEY}_${userId}`);
@@ -1109,6 +1112,7 @@ class SyncService {
             ];
             const uniqueIncoming = new Map<string, ServerNote>();
             serverNotes.forEach(n => uniqueIncoming.set(n.id, n));
+            uniqueIncoming.forEach((note) => this.noteServerAudioScheme(note.id, note.audio_available ? note.audio_enc_scheme : null));
 
             // Only the notes whose deletion the server took: a refused one (another
             // device edited the note) still lives there, and its versions with it.
@@ -1536,6 +1540,10 @@ class SyncService {
     private versionsWithoutNote = false;
 
     private audioSyncInProgress = false;
+    /** When the running audio pass last got to another recording. */
+    private audioSyncProgressAt = 0;
+    /** Notes whose recording lies unencrypted on the server, as it last said (enc_scheme). */
+    private plainServerAudio = new Set<string>();
     /** The server's per-recording limit: its default until /audio/upload-url reports one. */
     private audioSyncLimitBytes = AUDIO_SYNC_MAX_BYTES;
     /**
@@ -1557,6 +1565,11 @@ class SyncService {
     private audioRetryTimer: ReturnType<typeof setTimeout> | null = null;
     /** Note id -> its recording already in storage, waiting only for the commit. */
     private sentAudio = new Map<string, SentAudio>();
+
+    private noteServerAudioScheme(noteId: string, scheme: string | null | undefined): void {
+        if (scheme === 'none') this.plainServerAudio.add(noteId);
+        else this.plainServerAudio.delete(noteId);
+    }
 
     private resetAudioRetries(): void {
         this.audioRetries.reset();
@@ -1589,8 +1602,13 @@ class SyncService {
     }
 
     public async syncAudioNowAndWait(allowUploads = true): Promise<void> {
+        // The running pass may have a hundred recordings to send, minutes of work: it
+        // is waited for while it moves. A transfer that stands still ends by itself.
         const startedAt = Date.now();
-        while (this.audioSyncInProgress && Date.now() - startedAt < 60000) {
+        while (
+            this.audioSyncInProgress
+            && Date.now() - Math.max(startedAt, this.audioSyncProgressAt) < AUDIO_PASS_STALL_MS
+        ) {
             await new Promise<void>((resolve) => setTimeout(resolve, 100));
         }
         if (this.audioSyncInProgress) {
@@ -1869,8 +1887,12 @@ class SyncService {
      * copy another device has since replaced is left alone: uploading it would
      * bring the replaced recording back on every device. It is downloaded
      * again instead (ensureAllRemoteAudioAvailable runs first).
+     *
+     * `keepPlain`, for turning encryption off, right after a full pull: a recording
+     * the server already has unencrypted is done. Marked again at every resume, a
+     * hundred of them went up from the first one each time and it never finished.
      */
-    public async markAllLocalAudioForResync(userId: string): Promise<void> {
+    public async markAllLocalAudioForResync(userId: string, { keepPlain = false } = {}): Promise<void> {
         const notes = await getNoteSyncMetaLocal(userId);
         for (const note of notes) {
             if (
@@ -1883,6 +1905,7 @@ class SyncService {
                     console.warn(`[SyncService] Local audio of note ${note.id} was replaced on the server; not uploaded.`);
                     continue;
                 }
+                if (keepPlain && this.plainServerAudio.has(note.id)) continue;
                 await setNoteAudioSyncState(userId, note.id, {
                     audio_synced: 0,
                     ...(audioCopyUnmeasured(note) ? { audio_local_size: AUDIO_COPY_UNMEASURED } : {}),
@@ -2039,6 +2062,7 @@ class SyncService {
             );
             for (const listed of notes) {
                 if (!wantsUpload(listed) && !wantsDownload(listed)) continue;
+                this.audioSyncProgressAt = Date.now();
                 if (userId !== this.currentUserId) return; // user switched mid-pass
                 if (!everything && this.audioRetries.waits(listed.id, versionOf(listed), Date.now())) continue;
                 try {
@@ -2152,6 +2176,7 @@ class SyncService {
                 throw error; // no answer, or not now: the object stays, only the commit is repeated
             }
             this.sentAudio.delete(note.id);
+            this.noteServerAudioScheme(note.id, scheme);
             const committedSize = serverAudioPlainSize(committed?.audio_size_bytes, committed?.audio_enc_scheme ?? scheme);
             await setNoteAudioSyncState(userId, note.id, {
                 audio_synced: 1,

@@ -2500,11 +2500,11 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 });
             }
             await moveEverythingOffMasterKey(userId, { markDirty: true });
-            await syncService.markAllLocalAudioForResync(userId);
+            await syncService.markAllLocalAudioForResync(userId, { keepPlain: true });
             console.log('[Encryption] Everything on this phone is off the master key');
 
             await setPendingDecryptSync(userId);
-            await syncService.resetSyncState(userId);
+            await syncService.resetSyncState(userId, { keepAudio: true });
             await syncService.syncNowAndWait('manual', true);
             await syncService.syncAudioNowAndWait();
 
