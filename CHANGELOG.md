@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.0.129] - 2026-12-26
 
 ### Added
 - Settings → Export for Obsidian: all notes as a folder of Markdown files in one ZIP, with title, dates and tags as properties, transcripts, drawings as pictures linked from the text, and recordings and AI versions if you choose. A recording or drawing that cannot be added is named after the export. The folder opens as a vault in Obsidian; importing the ZIP back into Vaulto brings the notes' text, not the drawings and recordings. Protected notes are left out, and nothing is sent to a server.
