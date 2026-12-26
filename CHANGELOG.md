@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A paragraph with extra spaces inside it is no longer shown twice when it is edited here and on another device at the same time.
+
 ## [1.0.129] - 2026-12-26
 
 ### Added

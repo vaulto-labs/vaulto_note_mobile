@@ -140,11 +140,19 @@ export const buildAdoptJs = ({ id, base, next }: { id: number; base: string; nex
     // The blocks of a that b has changed, too: paired in order with what is most like them between the same neighbours.
     var pair = function (at, a, b) {
       var paired = at.slice(), i = 0, free = 0;
+      a = a.slice();
+      b = b.slice();
       while (i < at.length) {
         if (at[i] >= 0) { free = at[i] + 1; i += 1; continue; }
         var end = i;
         while (end < at.length && at[end] < 0) end += 1;
         var limit = end < at.length ? at[end] : b.length;
+        // The spaces that a load drops do not make it another block.
+        var k;
+        if (limit > free) {
+          for (k = i; k < end; k += 1) a[k] = loaded(a[k]);
+          for (k = free; k < limit; k += 1) b[k] = loaded(b[k]);
+        }
         if ((end - i) * (limit - free) <= 40000) {
           var best = [], x, y;
           for (x = end; x >= i; x -= 1) {
