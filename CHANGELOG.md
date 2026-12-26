@@ -21,7 +21,7 @@
 - A sync that began just before encryption was turned off no longer sends a protected note or its recording unencrypted.
 - While end-to-end encryption is still being set up, a note or AI version changed both here and on another device no longer loses the other device's text: it is kept as a local copy marked ↔.
 
-## 1.0.129 (not released yet)
+## [1.0.129] - 2026-12-26
 
 ### Added
 - Settings → Export for Obsidian: all notes as a folder of Markdown files in one ZIP, with title, dates and tags as properties, transcripts, drawings as pictures linked from the text, and recordings and AI versions if you choose. A recording or drawing that cannot be added is named after the export. The folder opens as a vault in Obsidian; importing the ZIP back into Vaulto brings the notes' text, not the drawings and recordings. Protected notes are left out, and nothing is sent to a server.
@@ -36,6 +36,15 @@
 - An open note now shows text that arrives for it: a transcript that was still being made when you went back, or an edit from another device. Typing over it no longer replaces that text; both are kept.
 - The last letters typed just before switching to another version of a note are saved, and words typed after a transcript are still there when you come back from a version.
 - Words typed into a new note in its first seconds are no longer lost or put in the wrong order when the phone is busy.
+- On a busy phone, the automatic save no longer puts a slightly older copy of the note over the words you are typing.
+- Words are no longer lost when you type for a while on a busy phone: a copy of the note from a few seconds earlier could replace them, also right after Undo and when leaving the note.
+- Switching quickly between the original and an AI version on a busy phone no longer puts the text of one into the other.
+- Letters typed just before switching to another version no longer erase a transcript, or an edit from another device, that arrives in the version you left; both are kept.
+- Words typed without a pause while a transcript is being added to the note are no longer lost.
+- On a busy phone, a transcript or an edit from another device that arrives while you type goes in beside your words; the paragraph being typed is no longer repeated or broken up.
+- Typing inside a transcript that has just come in, or deleting a part of it, no longer adds the whole transcript to the note a second time.
+- Choosing another version while a note with a list or checklist is still opening no longer replaces that version's text with the one shown before, and a transcript that arrives at that moment stays in the note.
+- In a new note, lines typed after "- ", "1. " or "[ ] " before the editor has finished loading become items of that list.
 - In a new note, a drawing made or text typed after Enter in the title before the editor has finished loading is kept.
 - A recording deleted from a note is not downloaded back into it, and deleting a recording made on this phone keeps the audio that came from another one.
 - Audio replaced on another device arrives on this one instead of the old copy being kept or sent back.

@@ -3,7 +3,7 @@
     "name": "Vaulto Note",
     "slug": "vaulto-note-mobile",
     "owner": "random1k11",
-    "version": "1.0.128",
+    "version": "1.0.129",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -12,7 +12,7 @@
     ],
     "ios": {
       "supportsTablet": true,
-      "buildNumber": "128",
+      "buildNumber": "129",
       "infoPlist": {
         "NSCameraUsageDescription": "Vaulto Note uses your camera to scan a recovery key QR code when you restore access to your encrypted notes.",
         "NSPhotoLibraryUsageDescription": "Vaulto Note lets you choose photos to add to drawings or import an image of your recovery key QR code to unlock encrypted notes.",
@@ -58,7 +58,7 @@
         "android.permission.SCHEDULE_EXACT_ALARM"
       ],
       "package": "com.vaultonotemobile",
-      "versionCode": 128
+      "versionCode": 129
     },
     "web": {
       "favicon": "./assets/favicon.png"

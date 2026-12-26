@@ -6,6 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { phone, USER } = require('./localWritesApp.cjs');
+const { loadedHtml, runInPage } = require('./pageDocument.cjs');
 
 const root = path.resolve(__dirname, '..');
 globalThis.__DEV__ = false;
@@ -16,9 +17,18 @@ const settle = async () => { for (let i = 0; i < 12; i += 1) await macrotask(); 
 const never = () => {};
 const sameDeps = (a, b) => !!a && !!b && a.length === b.length && a.every((item, i) => Object.is(item, b[i]));
 
-/** Hooks of several mounted components; a component's output is not rendered further by itself. */
-const smallReact = () => {
+/**
+ * Hooks of several mounted components; a component's output is not rendered further by itself.
+ * `lags()`: ms from a new state to its render, and from a commit to its useEffect effects. On a
+ * phone both are tasks of their own: a timer, a database answer or the editor page's message
+ * runs ahead of them, with the refs of now and the effects of the render before.
+ */
+const smallReact = (lags = () => ({ render: 0, effects: 0 })) => {
     let current = null;
+    let committing = false;
+    let waiting = [];
+    /** React runs what is left of the last commit before it renders again. */
+    const runEffects = () => { const runs = waiting; waiting = []; runs.forEach((run) => run()); };
     const slot = (make) => {
         const index = current.cursor;
         current.cursor += 1;
@@ -26,6 +36,7 @@ const smallReact = () => {
         return current.hooks[index];
     };
     const render = (instance) => {
+        if (!committing) runEffects();
         const outer = current;
         instance.dirty = false;
         instance.cursor = 0;
@@ -38,13 +49,25 @@ const smallReact = () => {
             current = outer;
         }
         instance.layoutEffects.forEach((run) => run());
-        instance.onRender?.();
-        instance.effects.forEach((run) => run());
+        const late = lags().effects;
+        const parent = committing;
+        committing = late > 0;
+        try { instance.onRender?.(); } finally { committing = parent; }
+        const { effects } = instance;
+        if (late > 0) {
+            waiting.push(() => { if (instance.mounted) effects.forEach((run) => run()); });
+            if (!committing) setTimeout(runEffects, late);
+        } else effects.forEach((run) => run());
     };
     const schedule = (instance) => {
         if (instance.dirty || !instance.mounted) return;
+        // Part of its parent's commit.
+        if (committing) { render(instance); return; }
         instance.dirty = true;
-        queueMicrotask(() => { if (instance.mounted && instance.dirty) render(instance); });
+        const run = () => { if (instance.mounted && instance.dirty) render(instance); };
+        const late = lags().render;
+        if (late > 0) setTimeout(run, late);
+        else queueMicrotask(run);
     };
     const useState = (initial) => {
         const instance = current;
@@ -117,12 +140,17 @@ const stub = (known = {}) => new Proxy(known, {
 
 const paragraphs = (html) => (html.match(/<(p|h[1-6]|ul|ol|blockquote)\b[\s\S]*?<\/\1>|<img\b[^>]*>/g) ?? ['<p></p>']);
 
-/** `t`: the test (its clock is mocked). `pageLag`: ms the editor page takes for each command. */
+/**
+ * `t`: the test (its clock is mocked). `pageLag`: ms the editor page takes for each command.
+ * `app.reportLag`: ms until what the page says reaches the app, in order; a number or a function.
+ * `app.reactLag`: see smallReact; none unless a test sets it.
+ * `app.newEditorEachRender`: as tentap does, so effects that depend on the editor run after every render.
+ */
 const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-24T09:00:00Z') });
-    const { React, mount } = smallReact();
+    const { React, mount } = smallReact(() => app.reactLag);
     const app = {
-        logs: [], screens: [], pageLag,
+        logs: [], screens: [], pageLag, reportLag: 0, reactLag: { render: 0, effects: 0 }, newEditorEachRender: false, tiptap: loadedHtml,
         /** What the server answers: resolve it with app.answer(text). */
         answer: null,
         shown: { alerts: [] },
@@ -132,39 +160,66 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
     const { useState, useEffect, useMemo } = React;
     const createBridge = (options) => {
         const bridge = { options, refresh: new Set(), state: {}, page: null };
-        const send = (type, payload) => options.bridgeExtensions.forEach((extension) => extension.onEditorMessage?.({ type, payload }, bridge));
+        const deliver = (type, payload) => options.bridgeExtensions.forEach((extension) => extension.onEditorMessage?.({ type, payload }, bridge));
+        const lagOf = (lag) => (typeof lag === 'function' ? lag() : lag);
+        /** From the page to the app: late on a busy phone, one by one, never out of order. */
+        let heard = 0;
+        const out = (run) => {
+            const wait = lagOf(app.reportLag);
+            if (!wait && heard <= Date.now()) { run(); return; }
+            heard = Math.max(heard + 1, Date.now() + wait);
+            setTimeout(run, heard - Date.now());
+        };
+        const send = (type, payload) => out(() => deliver(type, payload));
         const newPage = () => {
-            let blocks = paragraphs(options.initialContent || '<p></p>');
-            const page = { ready: false, alive: true, focused: false, free: 0 };
+            let blocks = paragraphs(app.tiptap(options.initialContent || '<p></p>'));
+            const page = { ready: false, alive: true, focused: false, free: 0, caret: blocks.length - 1 };
+            const memory = {};
             const report = () => {
-                bridge.state = { ...bridge.state, isReady: page.ready, isFocused: page.focused };
-                bridge.refresh.forEach((run) => run());
+                const { ready, focused } = page;
+                out(() => {
+                    bridge.state = { ...bridge.state, isReady: ready, isFocused: focused };
+                    bridge.refresh.forEach((run) => run());
+                });
             };
             const changed = () => { send(app.snapshotType, page.html()); report(); };
             const queue = (run) => {
                 if (!page.ready || !page.alive) return;
-                page.free = Math.max(page.free, Date.now()) + app.pageLag;
+                page.free = Math.max(page.free, Date.now()) + lagOf(app.pageLag);
                 setTimeout(() => { if (page.alive) run(); }, page.free - Date.now());
             };
             return Object.assign(page, {
                 html: () => blocks.join(''),
                 queue,
-                load: (html) => { blocks = paragraphs(html); changed(); },
+                load: (html) => { blocks = paragraphs(app.tiptap(html)); page.caret = blocks.length - 1; changed(); },
+                inject: (js) => {
+                    // tiptap tells of the change in a task after the script's own answer.
+                    const after = runInPage(js, { html: page.html(), caret: page.caret, memory, post: ({ type, payload }) => send(type, payload) });
+                    page.adopts += 1;
+                    if (!after.changed) return;
+                    blocks = paragraphs(after.html);
+                    page.caret = after.caret;
+                    changed();
+                },
+                adopts: 0,
+                /** A key at the caret (the end of its block): a loaded text puts it at the end. */
+                key: (text) => page.type(text, page.caret),
                 /** Keys come ahead of the waiting commands, at the end of the text (or of block `at`). */
                 type: (text, at = blocks.length - 1) => {
                     blocks[at] = blocks[at].replace(/(<\/[a-z0-9]+>)$/, `${text}$1`);
                     changed();
                 },
-                edit: (html) => { blocks = paragraphs(html); changed(); },
+                edit: (html) => { blocks = paragraphs(html); page.caret = blocks.length - 1; changed(); },
                 focus: (on) => { page.focused = on; report(); },
                 becomeReady: () => { page.ready = true; page.free = Date.now(); send('editor-ready'); report(); },
             });
         };
-        const ask = (read) => new Promise((resolve) => { bridge.page.queue(() => resolve(read())); });
+        const ask = (read) => new Promise((resolve) => { bridge.page.queue(() => { const answer = read(); out(() => resolve(answer)); }); });
         return Object.assign(bridge, {
             newPage: () => { bridge.page = newPage(); return bridge.page; },
             webviewRef: { current: { requestFocus: never } },
-            injectJS: never, injectCSS: never, setPlaceholder: never, updateScrollThresholdAndMargin: never, setSelection: never,
+            /** Of the injected scripts only the ones that put a text into the note are run. */
+            injectJS: (js) => { if (js.includes('vaultoAdopted')) bridge.page.queue(() => bridge.page.inject(js)); }, injectCSS: never, setPlaceholder: never, updateScrollThresholdAndMargin: never, setSelection: never,
             focus: never,
             blur: () => bridge.page.queue(() => { if (bridge.page.focused) bridge.page.focus(false); }),
             setContent: (html) => bridge.page.queue(() => bridge.page.load(html)),
@@ -180,7 +235,8 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
         TenTapStartKit: [],
         RichText: 'RichText',
         editorHtml: '<html><head></head></html>',
-        useEditorBridge: (options) => { const bridge = useMemo(() => createBridge(options), []); bridge.options.bridgeExtensions = options.bridgeExtensions; app.lastBridge = bridge; return bridge; },
+        useEditorBridge: (options) => { const bridge = useMemo(() => createBridge(options), []); Object.assign(bridge.options, options); app.lastBridge = bridge;
+            return app.newEditorEachRender ? Object.create(bridge) : bridge; },
         useBridgeState: (bridge) => {
             const [value, set] = useState({});
             useEffect(() => { const run = () => set(bridge.state); bridge.refresh.add(run); return () => bridge.refresh.delete(run); }, []);

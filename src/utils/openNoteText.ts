@@ -350,3 +350,14 @@ export const editDuringLoads = (loads: string[], reported: string): string | nul
     if (typedInto === loads.length - 1) return null;
     return mergeNoteText({ base: loads[typedInto], mine: reported, theirs: last });
 };
+
+/**
+ * The page is on its way from the text of one version (`before`) to another's
+ * (`next`) and reported this: were keys typed into the first? Not when it is one
+ * of the two itself, or as near to the second.
+ */
+export const isEditOfTextBefore = (before: string, next: string, reported: string): boolean => {
+    if (isEditorRenderingOf(next, reported)) return false;
+    const page = richContentToMarkdown(reported);
+    return editSize(richContentToMarkdown(before), page) < editSize(richContentToMarkdown(next), page);
+};

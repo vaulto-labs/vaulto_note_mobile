@@ -1,6 +1,6 @@
 {
   "name": "vaulto-note-mobile",
-  "version": "1.0.128",
+  "version": "1.0.129",
   "main": "node_modules/expo/AppEntry.js",
   "scripts": {
     "postinstall": "patch-package",
@@ -47,7 +47,7 @@
     "test:encryption-lifecycle": "node --test tests/encryptionLifecycle.test.cjs tests/syncStaleWrite.test.cjs tests/voiceNoteKeepsAudio.test.cjs tests/offlineKeyLaunch.test.cjs tests/keyRemovalKeepsData.test.cjs tests/audioCrypto.test.cjs tests/textBatchDecrypt.test.cjs",
     "test:sync-stale-write": "node --test tests/syncStaleWrite.test.cjs tests/voiceNoteKeepsAudio.test.cjs",
     "test:local-writes": "node --test tests/localWrites.*.test.cjs",
-    "test:open-note-text": "node --test tests/openNoteText.merge.test.cjs tests/openNoteText.test.cjs",
+    "test:open-note-text": "node --test tests/openNoteText.merge.test.cjs tests/openNoteText.test.cjs tests/versionSwitchTexts.test.cjs tests/typingEchoes.test.cjs tests/lateTextMerge.test.cjs tests/editorAdopt.test.cjs tests/typingBesideArrival.test.cjs",
     "test:sync-selection": "tsc --ignoreConfig src/services/syncSelection.ts --target ES2020 --module commonjs --outDir .test-build/syncSelection --skipLibCheck --esModuleInterop && node --test tests/syncSelection.test.cjs",
     "test:utils": "tsc --ignoreConfig src/utils/checklistScale.ts src/utils/openaiCompat.ts src/utils/errorMessage.ts src/utils/whisperText.ts src/utils/cardPreview.ts src/utils/toolbarLayout.ts src/utils/recoveryKeyGate.ts src/utils/voiceDuration.ts --target ES2020 --module commonjs --outDir .test-build/utils --skipLibCheck --esModuleInterop && node tests/utils.test.cjs",
     "test:versions": "tsc --ignoreConfig src/i18n/variantLabels.ts src/utils/textDiff.ts --target ES2020 --module commonjs --outDir .test-build/versions --skipLibCheck --esModuleInterop && node --test tests/versions.test.cjs",

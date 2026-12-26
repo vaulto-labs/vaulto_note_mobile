@@ -186,7 +186,7 @@ test('order in the recording flow: written down, stored, saved, queued, and only
     before(flow, 'whenAnswered(early.transcription', 'await createNote(', 'not after the note is created');
     const atAnswer = bodyOf(flow, 'whenAnswered(early.transcription', ') : null;');
     assert.doesNotMatch(atAnswer, /saveVoiceRecordingLocal|enqueuePendingTranscription|removePendingTranscription|recordIntake|finishIntake/, 'the bookkeeping keeps its order');
-    assert.match(atAnswer, /await applyPlainTextToVariant\(targetVariantId, noteText\)/);
+    assert.match(atAnswer, /await applyPlainTextToVariant\(targetVariantId, noteText[,)]/);
     assert.match(flow, /if \(atAnswer\?\.inserted\) \{/, 'not put in a second time below');
     assert.match(flow, /if \(!textShownAtAnswer\) \{\s*setTrackedIsTranscribing\(true\);/, 'no "Transcribing…" again after its text is in');
     // Whichever save creates the note names it in the journal (a kill then finishes

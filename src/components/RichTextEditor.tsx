@@ -48,7 +48,8 @@ import {
     richContentToMarkdown,
     richContentToPlainText,
 } from '../utils/richContent';
-import { editDuringLoads } from '../utils/openNoteText';
+import { editDuringLoads, isEditOfTextBefore, isSameText, mergeNoteText } from '../utils/openNoteText';
+import { buildAdoptJs, EDITOR_ADOPT_MESSAGE_TYPE, type EditorAdopt, type EditorAdoptAnswer } from './editorAdopt';
 import {
     buildAudioEmbedPreviewSrc,
     stripTransientAudioEmbedState,
@@ -60,8 +61,8 @@ import {
     PRIMER_HANDOVER_MESSAGE_TYPE,
     buildPrimerEditJs,
     buildPrimerHandoverJs,
+    buildPrimerListsJs,
     buildPrimerMarkJs,
-    buildPrimerShortcutJs,
     editorTextCoversPrimer,
     isPrimerEcho,
     isReportFromBeforeHandover,
@@ -70,10 +71,12 @@ import {
     primerFocusMoveWait,
     primerHandoffWait,
     primerHandoverLanded,
+    primerLists,
     primerSettleWait,
     primerShortcutAt,
     primerTextToHtml,
     primerTextWithDrawing,
+    type PrimerMarker,
 } from '../utils/keyboardPrimer';
 import {
     countChecklistItems,
@@ -90,7 +93,14 @@ import {
 
 interface RichTextEditorProps {
     initialContent: string;
-    onChange: (text: string) => void;
+    /**
+     * Which text of the note `initialContent` is: the original or a version.
+     * An edit is reported with the key of the text it was made in, which may no
+     * longer be this one: a busy page is behind the screen.
+     */
+    textKey?: string;
+    /** `base`: with a `textKey` that was left, the text of it the edit was made on. */
+    onChange: (text: string, textKey?: string, base?: string) => void;
     onPlainTextChange?: (text: string) => void;
     onSelectionChange?: (selection: { start: number; end: number }) => void;
     onActiveStylesChange?: (styles: MarkdownFormatType[]) => void;
@@ -127,12 +137,18 @@ export interface RichTextEditorHandle {
      * characters typed elsewhere while the editor was taking focus.
      */
     insertTextAtCaret: (text: string) => void;
-    setContent: (content: string) => void;
+    /** `textKey`: as the prop, which follows with the next render. */
+    setContent: (content: string, textKey?: string) => void;
     /**
      * As setContent, for a text that came to the note from elsewhere: keys
-     * typed into the page before it gets there are kept beside it.
+     * typed into the page before it gets there are kept beside it. `base`: the
+     * text of the note `content` was made from.
      */
-    adoptContent: (content: string) => void;
+    adoptContent: (content: string, textKey?: string, base?: string) => void;
+    /** Another note is on screen: the next render's text is loaded, whatever it is. */
+    loadNextContent: () => void;
+    /** The text that flushPendingChanges and latestReportedContent answer with. */
+    textKey: () => string | undefined;
     insertAudioEmbed: (payload: InsertAudioEmbedPayload) => void;
     setAudioEmbedState: (payload: AudioEmbedRuntimeState) => void;
     /** Inserts a new drawing, replaces the one with this id, or removes it (src null). */
@@ -151,6 +167,8 @@ export interface RichTextEditorHandle {
      * that waits for them (flushPendingChanges) only finishes once the app is back.
      */
     latestReportedContent: () => string;
+    /** The page's last pushed copy: it has the keys typed since the last onChange. Undefined: none, or of a text about to be replaced. */
+    pushedContent: () => string | undefined;
     /** Current document as Markdown, serialized from the editor's own JSON. */
     getMarkdown: () => Promise<string>;
     blur: () => void;
@@ -949,6 +967,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
     const {
         initialContent,
+        textKey,
         onChange,
         onPlainTextChange,
         onSelectionChange,
@@ -1028,6 +1047,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // Dark-mode drawing pictures (see darkDrawingCssRule), cached per drawing src.
     const darkDrawingRulesRef = useRef(new Map<string, string | null>());
     const lastDarkDrawingCssRef = useRef('');
+    /** The page has taken a text that came from elsewhere (editorAdopt.ts). */
+    const onAdoptAnswerRef = useRef<(answer: EditorAdoptAnswer) => void>(() => undefined);
     const taskItemRefocusBridge = useMemo(() => (
         new BridgeExtension({
             forceName: 'vaultoTaskItemRefocusBridge',
@@ -1044,6 +1065,10 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 }
                 if (message.type === EDITOR_SNAPSHOT_MESSAGE_TYPE) {
                     if (typeof message.payload === 'string') onEditorSnapshotRef.current?.(message.payload);
+                    return true;
+                }
+                if (message.type === EDITOR_ADOPT_MESSAGE_TYPE) {
+                    onAdoptAnswerRef.current(message.payload as EditorAdoptAnswer);
                     return true;
                 }
                 if (message.type === HORIZONTAL_SWIPE_MESSAGE_TYPE) {
@@ -1154,7 +1179,56 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // The bridge is ready, and so is the page now mounted (a replaced page
     // needs its styles and scripts again).
     const bridgeReady = !!editorState.isReady && (pageGeneration === 0 || editorPageReady);
-    const editorHtml = useEditorContent(editor, {
+    // ---- Which text of the note the page shows (the original or a version).
+    // The page shows a text only once it has gone through everything sent to it
+    // before. Until it answers a question asked after that text was sent, its
+    // reports may still be about the text before: taken for edits of the new
+    // one, they put one version's text into the other.
+    const textKeyRef = useRef(textKey);
+    /** Counts the loads that changed the version. */
+    const versionLoadRef = useRef(0);
+    /** `versionLoadRef` when the page now shown was mounted. */
+    const mountedAtLoadRef = useRef(0);
+    /**
+     * The texts of versions left that the page may still show, oldest first;
+     * `load`: the one that replaced it. No edit is taken from an `isStart`
+     * one: what a new page shows before it gets the note.
+     */
+    const leftTextsRef = useRef<{
+        key?: string;
+        html: string;
+        load: number;
+        isStart?: boolean;
+        /** Texts the page had not taken yet when it was left, and what it showed then. */
+        adopts?: EditorAdopt[];
+        page?: string;
+    }[]>([]);
+    const onLeftTextEditRef = useRef<(html: string, isShown: boolean) => void>(() => undefined);
+    /** The page's HTML; `isLeft`: of a version that was left after the question. */
+    const askPage = useCallback(async (): Promise<{ html: string; isLeft: boolean }> => {
+        const asked = versionLoadRef.current;
+        const hasNote = !pageDownRef.current;
+        const html = await editor.getHTML();
+        leftTextsRef.current = leftTextsRef.current.filter(({ load }) => load > asked);
+        const isLeft = asked !== versionLoadRef.current;
+        if (isLeft && hasNote) onLeftTextEditRef.current(html, true);
+        return { html, isLeft };
+    }, [editor]);
+    /** Counts the texts the editor went over to: loaded, or answered by the page. */
+    const textStampRef = useRef(0);
+    /** The last answer `editorHtml` got, and its count. */
+    const pulledRef = useRef<{ html?: string; stamp: number }>({ stamp: 0 });
+    const pulledEditor = useMemo(() => Object.assign(Object.create(editor) as typeof editor, {
+        getHTML: async () => {
+            const { html, isLeft } = await askPage();
+            // Never answered: it is not this text's.
+            if (isLeft) return new Promise<string>(() => undefined);
+            textStampRef.current += 1;
+            pulledRef.current = { html, stamp: textStampRef.current };
+            return html;
+        },
+    }), [askPage, editor]);
+    const editorHtml = useEditorContent(pulledEditor, {
         type: 'html',
         debounceInterval: 150,
     });
@@ -1165,21 +1239,55 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
 
     // React can echo a debounced edit after the WebView has moved on.
     // Never feed that snapshot back through setContent and reset the caret.
+    // That goes for every text the screen gets from here, also one it asks for:
+    // a save on a busy phone takes the page's last copy and keeps it as its
+    // state. Taken for a text to load, that copy replaced what had been typed
+    // since ("[ ] milk", "eggs", "after" was left without "eggs").
     const pendingEchoes = useRef<string[]>([]);
-    const reportEdit = (html: string) => {
-        pendingEchoes.current = [...pendingEchoes.current.slice(-3), html];
-        onChange(html);
+    const givenToScreen = (html: string): string => {
+        if (pendingEchoes.current[pendingEchoes.current.length - 1] !== html) {
+            pendingEchoes.current.push(html);
+        }
+        return html;
     };
-    const lastExternalContentRef = useRef(initialContent);
+    const reportEdit = (html: string) => {
+        typedSinceLoadRef.current = true;
+        onChange(givenToScreen(html), textKeyRef.current);
+    };
+    /** The screen's text the editor last took in; null: whatever comes next is to be loaded. */
+    const lastExternalContentRef = useRef<string | null>(initialContent);
+    /** The page was typed in since its last load, as far as it reported (for the log). */
+    const typedSinceLoadRef = useRef(false);
     const lastHtmlRef = useRef(initialEditorHtmlRef.current);
     const latestHtmlRef = useRef(initialEditorHtmlRef.current);
     const lastReparseTriggerRef = useRef(reparseTrigger);
+    /** Texts the screen has loaded itself (setContent, adoptContent), ahead of its render. */
+    const screenLoadsRef = useRef(0);
     const pendingProgrammaticHtmlRef = useRef<string | null>(null);
     // What the editor showed before the pending programmatic load: a late
     // report of it is stale, not an edit.
     const htmlBeforeProgrammaticRef = useRef<string | null>(null);
-    /** The load under way is a text that came from elsewhere (adoptContent): what the page has shown since before it, and each text sent. */
-    const adoptedLoadsRef = useRef<string[] | null>(null);
+    /** Also as the page writes it: a stored Markdown list comes back as other HTML. */
+    const isTextBeforeLoad = (html: string): boolean => (
+        htmlBeforeProgrammaticRef.current !== null && isSameText(htmlBeforeProgrammaticRef.current, html)
+    );
+    /**
+     * The load under way is a text that came from elsewhere and could not go
+     * into the page beside its text (the page is new, or shows another version):
+     * the note it was made from, what the page has shown since before it, and it.
+     */
+    const adoptedLoadRef = useRef<{ base: string; shown: string[]; loaded: string; typed?: EditorAdopt } | null>(null);
+    /**
+     * Texts from elsewhere the page has not taken yet, oldest first
+     * (editorAdopt.ts). Until it says so, its reports are of the note without
+     * them; the note the screen gets has them (withAdopts).
+     */
+    const adoptsRef = useRef<EditorAdopt[]>([]);
+    const adoptIdRef = useRef(0);
+    const adoptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const adoptReportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    /** The page's own text, as it last reported it. */
+    const pageHtmlRef = useRef(initialEditorHtmlRef.current);
     const pendingFlushTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const loadCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const unmountedRef = useRef(false);
@@ -1187,7 +1295,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         unmountedRef.current = false;
         return () => {
             unmountedRef.current = true;
-            if (loadCheckTimerRef.current) clearTimeout(loadCheckTimerRef.current);
+            [loadCheckTimerRef, adoptTimerRef, adoptReportTimerRef].forEach((timerRef) => {
+                if (timerRef.current) clearTimeout(timerRef.current);
+            });
         };
     }, []);
     const lastFocusedRef = useRef(false);
@@ -1215,9 +1325,15 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // Kept apart from latestHtmlRef: a slower pull can land after it and is older.
     onEditorSnapshotRef.current = (html: string) => {
         let nextHtml = normalizeEditorHtml(html);
-        if (pendingProgrammaticHtmlRef.current !== null && nextHtml === htmlBeforeProgrammaticRef.current) return;
+        if (leftTextsRef.current.length > 0) {
+            // What it is of the new text is in the answer the page still owes.
+            onLeftTextEditRef.current(nextHtml, false);
+            return;
+        }
+        if (pendingProgrammaticHtmlRef.current !== null && isTextBeforeLoad(nextHtml)) return;
         if (editorReportIsStale(nextHtml)) return;
-        nextHtml = keepWithAdoptedText(nextHtml) ?? nextHtml;
+        pageHtmlRef.current = nextHtml;
+        nextHtml = keepWithAdoptedText(nextHtml) ?? withAdopts(nextHtml);
         snapshotHtmlRef.current = nextHtml;
         if (nextHtml === primerReportGateRef.current.before) {
             // All text was deleted right after the handover. The report of it
@@ -1268,40 +1384,226 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         [checklistSourceHtml, placeholder]
     );
 
-    /**
-     * Keys typed while an adopted text was on its way to the page: they stay,
-     * and so does that text. Returns what the note holds then, or null for a
-     * report that is not about such keys.
-     */
-    const keepWithAdoptedText = (html: string): string | null => {
-        const loads = adoptedLoadsRef.current;
-        if (!loads || pendingProgrammaticHtmlRef.current === null) return null;
-        const kept = editDuringLoads(loads, html);
-        if (kept === null) return null;
-        if (kept === pendingProgrammaticHtmlRef.current) {
-            // Not the page's older text: latestReportedContent would save that one.
-            latestHtmlRef.current = kept;
-            return kept;
-        }
-        applyProgrammaticContent(kept, kept);
-        // The next keys go into the text just reported, or into one that lands first.
-        adoptedLoadsRef.current = [...loads.slice(-30), html, kept];
-        reportEdit(kept);
-        return kept;
+    /** The note, of what the page reports before it has taken `adopts`. */
+    const withAdopts = (html: string, adopts = adoptsRef.current): string => (
+        adopts.reduce((mine, { base, next }) => mergeNoteText({ base, mine, theirs: next }), html)
+    );
+
+    /** The screen gets the note as it now is: the caller may be the screen in the middle of its own save. */
+    const reportNoteSoon = () => {
+        if (adoptReportTimerRef.current) return;
+        adoptReportTimerRef.current = setTimeout(() => {
+            adoptReportTimerRef.current = null;
+            const html = snapshotHtmlRef.current ?? latestHtmlRef.current;
+            if (leftTextsRef.current.length > 0 || isSameText(lastHtmlRef.current, html)) return;
+            // An answer of the page from before is older.
+            textStampRef.current += 1;
+            latestHtmlRef.current = html;
+            lastHtmlRef.current = html;
+            reportEdit(html);
+        }, 300);
     };
 
-    const applyProgrammaticContent = (content: string, nextHtmlOverride?: string) => {
-        const nextHtml = nextHtmlOverride ?? richContentToEditorHtml(content);
-        adoptedLoadsRef.current = null;
+    const queueAdopt = (base: string, next: string): EditorAdopt => {
+        adoptIdRef.current += 1;
+        const adopt = { id: adoptIdRef.current, base, next, sent: false };
+        adoptsRef.current = [...adoptsRef.current, adopt];
+        sendAdopts();
+        return adopt;
+    };
 
-        if (
+    /** Again until the page answers: one still starting hears nothing. It takes each text once. */
+    const sendAdopts = (attempt = 0) => {
+        if (adoptTimerRef.current) clearTimeout(adoptTimerRef.current);
+        adoptTimerRef.current = null;
+        if (adoptsRef.current.length === 0) return;
+        // A whole text on its way to the page comes first.
+        const waits = pendingProgrammaticHtmlRef.current !== null || pageDownRef.current || readyGenerationRef.current !== pageGenerationRef.current;
+        if (!waits) {
+            adoptsRef.current.forEach((adopt) => {
+                // One already sent is on its way unless this is a new try.
+                if (adopt.sent && attempt === 0) return;
+                adopt.sent = true;
+                editorApi.injectJS?.(buildAdoptJs(adopt));
+            });
+        }
+        adoptTimerRef.current = setTimeout(() => sendAdopts(waits ? 0 : attempt + 1), waits ? 200 : Math.min(3000 * 2 ** attempt, 24000));
+    };
+
+    onAdoptAnswerRef.current = ({ id, html, error }) => {
+        const left = leftTextsRef.current[0];
+        if (left) {
+            // Of the version that was left: the page went over to the next one after this.
+            if (!left.adopts?.some((adopt) => adopt.id === id) || typeof html !== 'string') return;
+            left.adopts = left.adopts.filter((adopt) => adopt.id > id);
+            onLeftTextEditRef.current(html, true);
+            return;
+        }
+        if (!adoptsRef.current.some((adopt) => adopt.id === id)) return;
+        if (typeof html !== 'string') {
+            console.warn('[RichTextEditor] The page could not take a text beside its own; loading the note', { error });
+            const note = snapshotHtmlRef.current ?? latestHtmlRef.current;
+            adoptsRef.current = [];
+            lastHtmlRef.current = pageHtmlRef.current;
+            applyProgrammaticContent(note, note);
+            reportEdit(note);
+            return;
+        }
+        adoptsRef.current = adoptsRef.current.filter((adopt) => adopt.id > id);
+        const page = normalizeEditorHtml(html);
+        const note = withAdopts(page);
+        console.log('[RichTextEditor] The page took a text beside its own', { chars: page.length, waiting: adoptsRef.current.length });
+        textStampRef.current += 1;
+        pageHtmlRef.current = page;
+        snapshotHtmlRef.current = note;
+        latestHtmlRef.current = note;
+        if (isSameText(lastHtmlRef.current, note)) lastHtmlRef.current = note;
+        else reportNoteSoon();
+        sendAdopts();
+    };
+
+    /**
+     * Keys typed while an adopted text was loading into the page: the load
+     * replaces them there, so they go in after it. Returns what the note holds,
+     * or null for a report that is not about such keys.
+     */
+    const keepWithAdoptedText = (html: string): string | null => {
+        const load = adoptedLoadRef.current;
+        if (!load || pendingProgrammaticHtmlRef.current === null) return null;
+        if (editDuringLoads([...load.shown, load.loaded], html) === null) return null;
+        if (load.shown.some((shown) => isEditorRenderingOf(shown, html))) return latestHtmlRef.current;
+        load.shown = [...load.shown.slice(-30), html];
+        const next = mergeNoteText({ base: load.base, mine: html, theirs: load.loaded });
+        if (load.typed) load.typed.next = next;
+        else {
+            // Ahead of the texts that came after the load.
+            const later = adoptsRef.current;
+            adoptsRef.current = [];
+            load.typed = queueAdopt(load.loaded, next);
+            adoptsRef.current = [load.typed, ...later];
+            // The page takes them by their number.
+            adoptsRef.current.forEach((adopt) => { adoptIdRef.current += 1; adopt.id = adoptIdRef.current; });
+        }
+        const note = withAdopts(load.loaded);
+        latestHtmlRef.current = note;
+        reportNoteSoon();
+        return note;
+    };
+
+    /** The page heard nothing of the adopted load and was typed in: the text goes in beside that. */
+    const adoptInsteadOfLoad = (page: string): boolean => {
+        const load = adoptedLoadRef.current;
+        if (!load || editDuringLoads([...load.shown, load.loaded], page) === null) return false;
+        const later = adoptsRef.current.filter((adopt) => adopt !== load.typed);
+        adoptedLoadRef.current = null;
+        pendingProgrammaticHtmlRef.current = null;
+        adoptsRef.current = [];
+        const first = queueAdopt(load.base, load.loaded);
+        adoptsRef.current = [first, ...later];
+        later.forEach((adopt) => { adoptIdRef.current += 1; adopt.id = adoptIdRef.current; });
+        const note = withAdopts(page);
+        snapshotHtmlRef.current = note;
+        latestHtmlRef.current = note;
+        reportNoteSoon();
+        sendAdopts();
+        return true;
+    };
+
+    /** `content`, made from `base`, came to the note from elsewhere: it goes into the page beside what is typed there. */
+    const adoptProgrammaticContent = (content: string, key = textKeyRef.current, base?: string) => {
+        const note = snapshotHtmlRef.current ?? latestHtmlRef.current;
+        const from = base === undefined ? note : richContentToEditorHtml(base);
+        if (key !== textKeyRef.current || primerActive() || primerOwnsContentRef.current !== null || pageDownRef.current || newNotePageLoading()) {
+            const typed = snapshotHtmlRef.current;
+            applyProgrammaticContent(content, undefined, key);
+            const loaded = pendingProgrammaticHtmlRef.current;
+            const before = htmlBeforeProgrammaticRef.current;
+            if (loaded !== null && before !== null) {
+                adoptedLoadRef.current = { base: typed ?? before, shown: [before, ...(typed === null ? [] : [typed])], loaded };
+            }
+            return;
+        }
+        const next = richContentToEditorHtml(content);
+        lastExternalContentRef.current = content;
+        if (isSameText(from, next)) return;
+        const merged = mergeNoteText({ base: from, mine: note, theirs: next });
+        textStampRef.current += 1;
+        if (pendingFlushTimeoutRef.current) {
+            clearTimeout(pendingFlushTimeoutRef.current);
+            pendingFlushTimeoutRef.current = null;
+        }
+        // The screen has `content`; keys it was not told of follow.
+        lastHtmlRef.current = next;
+        latestHtmlRef.current = merged;
+        snapshotHtmlRef.current = merged;
+        queueAdopt(from, next);
+        if (!isSameText(next, merged)) reportNoteSoon();
+    };
+
+    // The page reported this while it may still show a version that was left
+    // (`isShown`: it surely does). Keys typed into that version, late on a busy
+    // phone, go where they were typed.
+    onLeftTextEditRef.current = (reported: string, isShown: boolean) => {
+        const [left, following] = leftTextsRef.current;
+        const page = normalizeEditorHtml(reported);
+        const now = latestHtmlRef.current;
+        if (!left || left.isStart) return;
+        if (!isShown && !isEditOfTextBefore(left.page ?? left.html, following?.html ?? pendingProgrammaticHtmlRef.current ?? now, page)) return;
+        // Texts it had not taken yet are of that version all the same; the ones waiting now are of another.
+        const html = withAdopts(page, left.adopts ?? []);
+        if (left.adopts) left.page = page;
+        if (isSameText(left.html, html)) return;
+        const base = left.html;
+        left.html = html;
+        if (left.key !== textKeyRef.current) {
+            onChange(html, left.key, base);
+            return;
+        }
+        // Left and opened again meanwhile: the page is still to get it, without these keys.
+        const kept = mergeNoteText({ base, mine: html, theirs: now });
+        if (isSameText(now, kept)) return;
+        adoptProgrammaticContent(kept);
+        reportEdit(lastHtmlRef.current);
+    };
+
+    const applyProgrammaticContent = (content: string, nextHtmlOverride?: string, key = textKeyRef.current) => {
+        const nextHtml = nextHtmlOverride ?? richContentToEditorHtml(content);
+        const isOtherText = key !== textKeyRef.current;
+
+        if (isOtherText) {
+            const unreported = snapshotHtmlRef.current;
+            versionLoadRef.current += 1;
+            const left = { key: textKeyRef.current, html: lastHtmlRef.current, load: versionLoadRef.current, ...(adoptsRef.current.length ? { adopts: adoptsRef.current, page: pageHtmlRef.current } : {}) };
+            if (!pageDownRef.current) leftTextsRef.current.push(left);
+            textKeyRef.current = key;
+            if (unreported !== null && !isSameText(left.html, unreported)) {
+                // The last keys, still on their way to the screen.
+                const base = left.html;
+                left.html = unreported;
+                onChange(unreported, left.key, base);
+            }
+        } else if (
             nextHtml === lastHtmlRef.current
             || (primerActive() && isPrimerEcho(nextHtml, richContentToEditorHtml(primerTextToHtml(primerTextRef.current))))
         ) {
             lastExternalContentRef.current = content;
             return;
         }
+        // Lengths only. `by`: a call of the screen, or a render with a text the editor did not know.
+        console.log('[RichTextEditor] Loading a text into the page', {
+            by: nextHtmlOverride === undefined ? 'call' : 'render',
+            otherVersion: isOtherText,
+            chars: nextHtml.length,
+            shown: (snapshotHtmlRef.current ?? latestHtmlRef.current).length,
+            typed: typedSinceLoadRef.current || (snapshotHtmlRef.current !== null && snapshotHtmlRef.current !== lastHtmlRef.current),
+        });
+        typedSinceLoadRef.current = false;
+        // The whole note is on its way: what was to go into the page before is in it, or given up.
+        adoptedLoadRef.current = null;
+        adoptsRef.current = [];
         const keyboardOnPrimer = supersedePrimer();
+        primerIsPartRef.current = true;
+        textStampRef.current += 1;
 
         if (pendingFlushTimeoutRef.current) {
             clearTimeout(pendingFlushTimeoutRef.current);
@@ -1317,6 +1619,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         lastHtmlRef.current = nextHtml;
         lastExternalContentRef.current = content;
         editor.setContent(nextHtml);
+        if (isOtherText) void askPage().catch(() => undefined);
         if (keyboardOnPrimer) {
             // The caret goes to the end of the loaded text, then the keyboard.
             requestHandover({ text: '', focus: true, selection: null });
@@ -1328,6 +1631,18 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         // Confirm the rendering directly instead, and send the text again if
         // the page never got it (see editorLoad.ts).
         followProgrammaticLoad(nextHtml);
+    };
+
+    /** The page shows the text it was sent, as it writes it. */
+    const loadLanded = (page: string) => {
+        pendingProgrammaticHtmlRef.current = null;
+        adoptedLoadRef.current = null;
+        pageHtmlRef.current = page;
+        const note = withAdopts(page);
+        latestHtmlRef.current = note;
+        if (adoptsRef.current.length === 0 || isSameText(lastHtmlRef.current, note)) lastHtmlRef.current = note;
+        else reportNoteSoon();
+        sendAdopts();
     };
 
     const followProgrammaticLoad = (nextHtml: string, attempt = 0) => {
@@ -1346,7 +1661,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 return;
             }
             const html = await Promise.race([
-                editor.getHTML().catch(() => undefined),
+                askPage().then((answer) => (answer.isLeft ? undefined : answer.html)).catch(() => undefined),
                 new Promise<undefined>((resolve) => { setTimeout(() => resolve(undefined), EDITOR_LOAD_ANSWER_MS); }),
             ]);
             // Another load took over (it has its own check), or the screen closed.
@@ -1356,12 +1671,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             const shown = typeof html === 'string' ? normalizeEditorHtml(html) : undefined;
             const step = editorLoadStep({ loaded: nextHtml, before: htmlBeforeProgrammaticRef.current, shown });
             if (step === 'landed' && shown !== undefined) {
-                pendingProgrammaticHtmlRef.current = null;
-                lastHtmlRef.current = shown;
-                latestHtmlRef.current = shown;
+                textStampRef.current += 1;
+                loadLanded(shown);
                 return;
             }
             if (step === 'edited') {
+                if (shown !== undefined) adoptInsteadOfLoad(shown);
                 return;
             }
             if (step === 'resend') {
@@ -1415,20 +1730,22 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             }
             return held;
         }
-        const nextHtml = normalizeEditorHtml(await editor.getHTML());
-        if (editorReportIsStale(nextHtml)) {
+        const answer = await askPage();
+        const page = normalizeEditorHtml(answer.html);
+        if (answer.isLeft || editorReportIsStale(page)) {
             return lastHtmlRef.current;
         }
         if (
             pendingProgrammaticHtmlRef.current !== null
-            && nextHtml === htmlBeforeProgrammaticRef.current
-            && !isEditorRenderingOf(pendingProgrammaticHtmlRef.current, nextHtml)
+            && isTextBeforeLoad(page)
+            && !isEditorRenderingOf(pendingProgrammaticHtmlRef.current, page)
         ) {
             // The page does not show the loaded text yet. The note is that text:
             // answering with the old page saved a transcript as an empty note.
-            return pendingProgrammaticHtmlRef.current;
+            return latestHtmlRef.current;
         }
-        latestHtmlRef.current = nextHtml;
+        textStampRef.current += 1;
+        pageHtmlRef.current = page;
 
         if (pendingFlushTimeoutRef.current) {
             clearTimeout(pendingFlushTimeoutRef.current);
@@ -1436,16 +1753,17 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
 
         if (pendingProgrammaticHtmlRef.current !== null) {
-            if (isEditorRenderingOf(pendingProgrammaticHtmlRef.current, nextHtml)) {
-                pendingProgrammaticHtmlRef.current = null;
-                lastHtmlRef.current = nextHtml;
-                return nextHtml;
+            if (isEditorRenderingOf(pendingProgrammaticHtmlRef.current, page)) {
+                loadLanded(page);
+                return latestHtmlRef.current;
             }
-            const withTyped = keepWithAdoptedText(nextHtml);
+            const withTyped = keepWithAdoptedText(page);
             if (withTyped !== null) return withTyped;
             // Neither the old text nor the loaded one: an edit made after the load.
             pendingProgrammaticHtmlRef.current = null;
         }
+        const nextHtml = withAdopts(page);
+        latestHtmlRef.current = nextHtml;
 
         if (nextHtml !== lastHtmlRef.current) {
             lastHtmlRef.current = nextHtml;
@@ -1528,6 +1846,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // Commands given while the page was still loading: they run on the text
     // once it is there.
     const primerCommandsRef = useRef<(() => void)[]>([]);
+    // Markers ("- ", "# ") typed and not yet made into lists by the page.
+    const primerMarkersRef = useRef<PrimerMarker[]>([]);
+    // The note got words that were not typed into the primer: the page is not
+    // checked against the primer's text any more (buildPrimerMarkJs).
+    const primerIsPartRef = useRef(false);
     // Timers run after renders: they use the latest editor and callbacks.
     const primerLatestRef = useRef({ editor, editorApi, onChange, onPlainTextChange, onFocus, onBlur });
     primerLatestRef.current = { editor, editorApi, onChange, onPlainTextChange, onFocus, onBlur };
@@ -1575,8 +1898,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         const { onChange: report, onPlainTextChange: reportText } = primerLatestRef.current;
         primerReportedRef.current = [...primerReportedRef.current.slice(-39), lastHtmlRef.current];
         // Its echo may come back after the page took over and moved on.
-        pendingEchoes.current = [...pendingEchoes.current.slice(-3), lastHtmlRef.current];
-        report(lastHtmlRef.current);
+        report(givenToScreen(lastHtmlRef.current));
         reportText?.(primerTextRef.current);
     }, []);
     primerMirrorFlushRef.current = flushPrimerMirror;
@@ -1627,7 +1949,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             const mark = primerMarkRef.current;
             if (!mark.asked) {
                 primerMarkRef.current = { token: mark.token + 1, asked: true, answered: false };
-                primerLatestRef.current.editorApi.injectJS?.(buildPrimerMarkJs(mark.token + 1));
+                primerLatestRef.current.editorApi.injectJS?.(
+                    buildPrimerMarkJs(mark.token + 1, primerIsPartRef.current ? null : primerForwardedRef.current)
+                );
                 return;
             }
             if (!mark.answered) {
@@ -1811,8 +2135,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             // The field reports its caret only after the text.
             const caret = shortcut.caret - primerPrefixRef.current.length;
             primerSelectionRef.current = { start: caret, end: caret };
+            primerMarkersRef.current.push({ line: shortcut.line, below: text.slice(shortcut.caret).split('\n').length - 1 });
             onHandedOverPageRef.current(() => {
-                primerLatestRef.current.editorApi.injectJS?.(buildPrimerShortcutJs(shortcut.line));
+                // All at once: a page that was loading has the lines typed since.
+                const lists = primerLists(primerTextRef.current, primerMarkersRef.current.splice(0));
+                if (lists.length > 0) primerLatestRef.current.editorApi.injectJS?.(buildPrimerListsJs(lists));
             });
         }
     }, [mirrorPrimerText, scheduleFocusMove, tellPrimerFocus]);
@@ -1951,6 +2278,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         const generation = pageGenerationRef.current + 1;
         console.warn('[RichTextEditor] Mounting a new editor page', { reason, generation, automaticRemounts: recoveryRef.current.automaticRemounts });
         pageDownRef.current = true;
+        // The note as last held has them; the new page gets it whole.
+        if (adoptsRef.current.length > 0) pendingProgrammaticHtmlRef.current = null;
+        adoptsRef.current = [];
+        adoptedLoadRef.current = null;
+        leftTextsRef.current = [];
+        mountedAtLoadRef.current = versionLoadRef.current;
         recoveryRef.current.readyAt = null;
         if (autoFocusPendingRef.current && primerForwardedRef.current !== null && primerOwnsContentRef.current !== null && !primerLandedRef.current) {
             // The page died before it took the text: the note is the primer's again.
@@ -1991,7 +2324,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         const unconfirmedHandover = !primerHolds && primerOwnsContentRef.current !== null
             ? richContentToEditorHtml(primerTextToHtml(primerTextRef.current))
             : null;
-        const html = contentForNewPage({
+        let html = contentForNewPage({
             primerHolds,
             unconfirmedHandover,
             snapshot: snapshotHtmlRef.current,
@@ -2013,6 +2346,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             new Promise<undefined>((resolve) => { setTimeout(() => resolve(undefined), EDITOR_LOAD_ANSWER_MS); }),
         ]);
         if (unmountedRef.current || pageGenerationRef.current !== generation) return;
+        // Another version was opened since the page was mounted: the page gets that one.
+        const isOtherText = versionLoadRef.current !== mountedAtLoadRef.current;
+        if (isOtherText) html = lastHtmlRef.current;
         // No answer: what its source was given.
         const before = normalizeEditorHtml(typeof shown === 'string' ? shown : pageStartHtml);
         // Typed into the page that died, pushed as its snapshot, not reported
@@ -2021,9 +2357,10 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             lastHtmlRef.current = html;
             reportEdit(html);
         }
+        textStampRef.current += 1;
         latestHtmlRef.current = html;
         pageDownRef.current = false;
-        if (isEditorRenderingOf(html, before)) {
+        if (isEditorRenderingOf(html, before) && !(isOtherText && shown === undefined)) {
             pendingProgrammaticHtmlRef.current = null;
             lastHtmlRef.current = before;
             latestHtmlRef.current = before;
@@ -2038,7 +2375,10 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         pendingProgrammaticHtmlRef.current = html;
         snapshotHtmlRef.current = null;
         lastHtmlRef.current = html;
+        versionLoadRef.current += 1;
+        leftTextsRef.current = [{ html: before, load: versionLoadRef.current, isStart: true }];
         editor.setContent(html);
+        void askPage().catch(() => undefined);
         followProgrammaticLoad(html);
         console.log('[RichTextEditor] New editor page ready; the note sent to it', { generation, chars: html.length });
     };
@@ -2140,8 +2480,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             // Exactly the text from before the last load: a late report rather
             // than an edit (a transcript "vanished" and came back). Ask the page.
             if (nextHtml === htmlBeforeProgrammaticRef.current && nextHtml !== lastHtmlRef.current) {
-                nextHtml = normalizeEditorHtml(await editor.getHTML());
-                if (pendingProgrammaticHtmlRef.current !== null || unmountedRef.current) {
+                const answer = await askPage();
+                nextHtml = withAdopts(normalizeEditorHtml(answer.html));
+                if (answer.isLeft || pendingProgrammaticHtmlRef.current !== null || unmountedRef.current) {
                     return;
                 }
                 latestHtmlRef.current = nextHtml;
@@ -2172,28 +2513,32 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         if (pageDownRef.current) {
             return;
         }
+        // This effect runs again, and late on a busy phone: the answer is older
+        // than a text loaded or reported since, perhaps of another version.
+        if (pulledRef.current.html !== editorHtml || pulledRef.current.stamp !== textStampRef.current) {
+            return;
+        }
 
-        const normalizedEditorHtml = currentEditorHtml;
-        if (editorReportIsStale(normalizedEditorHtml) || isReportFromBeforeHandover(primerReportGateRef.current, normalizedEditorHtml)) {
+        const pageHtml = currentEditorHtml;
+        if (editorReportIsStale(pageHtml) || isReportFromBeforeHandover(primerReportGateRef.current, pageHtml)) {
             return;
         }
         if (pendingProgrammaticHtmlRef.current !== null) {
             // Tiptap's rendering of what it was given, not an edit.
-            if (isEditorRenderingOf(pendingProgrammaticHtmlRef.current, normalizedEditorHtml)) {
-                pendingProgrammaticHtmlRef.current = null;
-                lastHtmlRef.current = normalizedEditorHtml;
-                latestHtmlRef.current = normalizedEditorHtml;
+            if (isEditorRenderingOf(pendingProgrammaticHtmlRef.current, pageHtml)) {
+                loadLanded(pageHtml);
                 return;
             }
             // A late report of the text shown before the load.
-            if (normalizedEditorHtml === htmlBeforeProgrammaticRef.current) {
+            if (isTextBeforeLoad(pageHtml)) {
                 return;
             }
-            if (keepWithAdoptedText(normalizedEditorHtml) !== null) return;
+            if (keepWithAdoptedText(pageHtml) !== null) return;
             // Anything else is an edit made after the load: report it, or it is
             // neither saved nor undoable.
             pendingProgrammaticHtmlRef.current = null;
         }
+        const normalizedEditorHtml = withAdopts(pageHtml);
         latestHtmlRef.current = normalizedEditorHtml;
 
         if (normalizedEditorHtml === lastHtmlRef.current) {
@@ -2217,7 +2562,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         };
     }, [currentEditorHtml, editor, editorState.isReady, normalizeEditorHtml, onChange]);
 
+    const screenLoadsAtRender = screenLoadsRef.current;
     useEffect(() => {
+        // The screen has loaded another text since this render, and renders with
+        // it next: the text of this render came to the page after that one.
+        if (screenLoadsRef.current !== screenLoadsAtRender) return;
         if (primerActive()) {
             // The screen echoes the primer's own text; anything else is a text
             // loaded by the app (a transcript, a version), page ready or not.
@@ -2229,7 +2578,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 lastExternalContentRef.current = initialContent;
                 return;
             }
-            applyProgrammaticContent(initialContent, renderedExternalHtml);
+            applyProgrammaticContent(initialContent, renderedExternalHtml, textKey);
             return;
         }
         if (!editorState.isReady) {
@@ -2240,21 +2589,21 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             return;
         }
 
-        const reparseChanged = reparseTrigger !== lastReparseTriggerRef.current;
-        if (consumeEditorEcho(pendingEchoes.current, initialContent, reparseChanged)) {
+        // A render with a text the editor already has is no reason to load it: on
+        // a busy phone it comes seconds late, and the page has been typed in since.
+        // A new `reparseTrigger` does not change that: the text went to the editor
+        // itself (setContent), or the page is told to expect it (loadNextContent).
+        lastReparseTriggerRef.current = reparseTrigger;
+        const isOtherText = textKey !== textKeyRef.current;
+        if (!isOtherText && initialContent === lastExternalContentRef.current) {
+            return;
+        }
+        if (consumeEditorEcho(pendingEchoes.current, initialContent, isOtherText)) {
             lastExternalContentRef.current = initialContent;
             return;
         }
-        const contentChanged = initialContent !== lastExternalContentRef.current;
-        const renderedHtmlChanged = renderedExternalHtml !== lastHtmlRef.current;
-
-        if (!reparseChanged && !contentChanged && !renderedHtmlChanged) {
-            return;
-        }
-
-        lastReparseTriggerRef.current = reparseTrigger;
-        applyProgrammaticContent(initialContent, renderedExternalHtml);
-    }, [editorState.isReady, initialContent, renderedExternalHtml, reparseTrigger]);
+        applyProgrammaticContent(initialContent, renderedExternalHtml, textKey);
+    }, [editorState.isReady, initialContent, renderedExternalHtml, reparseTrigger, textKey]);
 
     const activeFormats = useMemo(
         () => mapEditorStateToFormats(editorState),
@@ -2458,18 +2807,24 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 return;
             }
             if (primerActive()) handOverPrimer('command');
+            primerIsPartRef.current = true;
             editorApi.injectJS?.(buildTextCaretJs({ place: 'keep', text }));
         },
-        setContent: (content: string) => {
-            applyProgrammaticContent(content);
+        setContent: (content: string, key?: string) => {
+            screenLoadsRef.current += 1;
+            pendingEchoes.current.push(content);
+            applyProgrammaticContent(content, undefined, key);
         },
-        adoptContent: (content: string) => {
-            const loads = pendingProgrammaticHtmlRef.current === null ? null : adoptedLoadsRef.current;
-            applyProgrammaticContent(content);
-            const loaded = pendingProgrammaticHtmlRef.current;
-            const before = htmlBeforeProgrammaticRef.current;
-            if (loaded !== null && before !== null) adoptedLoadsRef.current = [...(loads ?? [before]), loaded];
+        adoptContent: (content: string, key?: string, base?: string) => {
+            screenLoadsRef.current += 1;
+            pendingEchoes.current.push(content);
+            adoptProgrammaticContent(content, key, base);
         },
+        loadNextContent: () => {
+            pendingEchoes.current = [];
+            lastExternalContentRef.current = null;
+        },
+        textKey: () => textKeyRef.current,
         insertAudioEmbed: (payload: InsertAudioEmbedPayload) => {
             const previewSrc = buildAudioEmbedPreviewSrc({
                 path: payload.path,
@@ -2537,12 +2892,17 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             applyProgrammaticContent(html);
             reportEdit(lastHtmlRef.current);
         },
-        flushPendingChanges: () => flushPendingContent(),
+        flushPendingChanges: async () => givenToScreen(await flushPendingContent()),
         reportPrimerText: () => {
             if (primerActive()) flushPrimerMirror();
         },
         holdsPrimerText: () => primerOwnsContentRef.current !== null && primerForwardedRef.current === null,
-        latestReportedContent: () => snapshotHtmlRef.current ?? latestHtmlRef.current,
+        latestReportedContent: () => givenToScreen(snapshotHtmlRef.current ?? latestHtmlRef.current),
+        pushedContent: () => (
+            snapshotHtmlRef.current === null || lastExternalContentRef.current === null
+                ? undefined
+                : givenToScreen(snapshotHtmlRef.current)
+        ),
         getMarkdown: async () => (primerActive()
             // The page is still empty.
             ? richContentToMarkdown(richContentToEditorHtml(primerTextToHtml(primerTextRef.current)))

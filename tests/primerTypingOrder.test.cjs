@@ -370,6 +370,51 @@ test('the page as it was before the handover, looked at again after it, is not a
     assert.equal(primer.isReportFromBeforeHandover({ before: null }, '<p></p>'), false);
 });
 
+// ---- Lists, and the check before focus moves ----------------------------------
+
+test('the lines after a marker go on with it until an empty one', () => {
+    const lists = (text) => primer.primerLists(text, primer.primerMarkers(text)).map(({ line, items, ends }) => [line, items, ends]);
+    assert.deepEqual(lists('- milk'), [[0, 0, false]]);
+    assert.deepEqual(lists('- milk\neggs\n\nafter'), [[0, 1, true]]);
+    // The caret waits in the next, still empty item.
+    assert.deepEqual(lists('Shop\n1. one\n'), [[1, 1, false]]);
+    // Marked by hand: only those lines.
+    assert.deepEqual(lists('- milk\n- eggs\n5-7 pm'), [[0, 0, false], [1, 0, false]]);
+    // The empty line is gone when the next list is made.
+    assert.deepEqual(lists('# Head\n- a\n\n[ ] b\nc'), [[0, 0, false], [1, 0, true], [2, 1, false]]);
+    // Lines that stood below when the marker was typed are not its items.
+    assert.deepEqual(primer.primerLists('- a\nb\nold', [{ line: 0, below: 1 }]), [{ line: 0, items: 1, ends: false }]);
+});
+
+test('before focus moves the page is checked for the words typed', () => {
+    const mark = (page, text) => { page.js(primer.buildPrimerMarkJs(1, text)); return page.messages.at(-1).payload; };
+    const page = handedOver('one two', null);
+    assert.deepEqual(mark(page, 'one two'), { action: 'mark', token: 1 });
+    // More than was typed (a transcript) is not a loss.
+    page.view.dispatch(page.view.state.tr.insertText('said ', 1));
+    assert.equal(mark(page, 'one two').restored, undefined);
+    assert.equal(page.text(), 'said one two');
+    // A word is missing: the typed text is the note.
+    const short = handedOver('one two', null);
+    assert.equal(mark(short, 'one two\nthree four').restored, true);
+    assert.equal(short.text(), 'one two\nthree four');
+    assert.equal(short.caret(), short.text().length);
+    // Not asked to check: only the mark.
+    const other = handedOver('one two', null);
+    assert.equal(mark(other, null).restored, undefined);
+    assert.equal(other.text(), 'one two');
+});
+
+test('a late key does not go to a mark that is no longer where the typing ended', () => {
+    const page = handedOver('one\ntwo', null);
+    page.js(primer.buildPrimerMarkJs(1));
+    // Another text since: the mark is some place in it, the caret at its end.
+    const { state } = page.view;
+    page.view.dispatch(state.tr.insertText('longer ', 1));
+    page.js(primer.buildPrimerEditJs(primer.primerEdit('one\ntwo', 'one\ntwo!'), true));
+    assert.equal(page.text(), 'longer one\ntwo!');
+});
+
 // ---- A text loaded by the app -------------------------------------------------
 
 test('the screen echoing the primer is told from a text loaded by the app', () => {

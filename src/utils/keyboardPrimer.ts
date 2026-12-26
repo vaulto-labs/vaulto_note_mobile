@@ -203,6 +203,45 @@ export const primerShortcutAt = (previous: string, current: string): { line: num
         : null;
 };
 
+/** A marker typed in the primer: its line, and how many lines stood below it then. */
+export interface PrimerMarker { line: number; below: number }
+
+/** What the page makes of a marker: the lines after it that go on with it, and whether an empty line ends it. */
+export interface PrimerList { line: number; items: number; ends: boolean }
+
+const hasMarker = (line: string | undefined): boolean => line !== undefined && new RegExp(LINE_SHORTCUT).test(line);
+
+/** Every marked line of a text, as if typed from the top. */
+export const primerMarkers = (text: string): PrimerMarker[] => text.split('\n')
+    .flatMap((line, index) => (hasMarker(line) ? [{ line: index, below: 0 }] : []));
+
+/**
+ * The lists to make of a text typed before the page took it. A line typed after
+ * a marker is what Enter makes of it in the editor: the next item, and an empty
+ * one ends the list and is not kept. Lines marked by hand ("- milk", "- eggs")
+ * are the whole list. In the order to be made; `line` allows for the empty
+ * lines gone by then.
+ */
+export const primerLists = (text: string, markers: readonly PrimerMarker[]): PrimerList[] => {
+    const lines = text.split('\n');
+    const goesOn = (line: string | undefined): boolean => hasMarker(line) && !line!.startsWith('#');
+    let gone = 0;
+    return [...markers].sort((a, b) => a.line - b.line).map(({ line, below }) => {
+        const end = lines.length - below;
+        let items = 0;
+        let ends = false;
+        if (goesOn(lines[line]) && !goesOn(lines[line - 1])) {
+            for (let next = line + 1; next < end && !ends && !hasMarker(lines[next]); next += 1) {
+                if (lines[next] === '' && next < end - 1) ends = true;
+                else items += 1;
+            }
+        }
+        const list = { line: line - gone, items, ends };
+        if (ends) gone += 1;
+        return list;
+    });
+};
+
 const escapeHtml = (value: string): string => value
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -299,8 +338,72 @@ const PRIMER_PAGE_HELPERS = `
           if (typeof editor.commands.enter === 'function') editor.commands.enter();
           else editor.commands.splitBlock();
         }
-        if (line) view.dispatch(view.state.tr.insertText(line).scrollIntoView());
+        // The space after a marker is a key like any other: the page's rules see it.
+        const word = line.replace(/ $/, '');
+        if (word) view.dispatch(view.state.tr.insertText(word).scrollIntoView());
+        if (word === line) return;
+        const { from, to } = view.state.selection;
+        if (view.someProp?.('handleTextInput', (type) => type(view, from, to, ' '))) return;
+        view.dispatch(view.state.tr.insertText(' ').scrollIntoView());
       });
+    };`;
+
+// Page side, for a text that is in the page as one paragraph per line.
+const PRIMER_LIST_HELPERS = `
+    const marked = new RegExp(${JSON.stringify(LINE_SHORTCUT)});
+    const paragraphs = (text) => text.split(/\\r\\n|\\r|\\n/).map((line) => (
+      view.state.schema.nodes.paragraph.create(null, line ? view.state.schema.text(line) : null)
+    ));
+    const lineAt = (doc, line) => {
+      let index = 0;
+      let found = null;
+      doc.descendants((node, pos, parent) => {
+        if (!node.isTextblock) return true;
+        if (index === line) found = { node, pos, parent };
+        index += 1;
+        return false;
+      });
+      return found;
+    };
+    // The space of the marker is typed again, for the page's own input rules to
+    // make the list; then the lines after it go in. The caret stays before the
+    // same text. Nothing happens if the line no longer has the marker.
+    const makeList = ({ line, items, ends }) => {
+      const found = lineAt(view.state.doc, line);
+      const marker = found && found.node.type.name === 'paragraph' && found.parent === view.state.doc
+        && marked.exec(found.node.textContent);
+      if (!marker) return;
+      const before = flat(view.state.doc);
+      const caret = before.at.indexOf(view.state.selection.head);
+      let left = before.at.length - caret;
+      const at = found.pos + 1 + marker[1].length;
+      view.dispatch(select(view.state.tr.delete(at, at + 1), at, at));
+      if (!view.someProp('handleTextInput', (type) => type(view, at, at, ' '))) {
+        view.dispatch(view.state.tr.insertText(' ', at));
+      }
+      const made = lineAt(view.state.doc, line);
+      if (made.parent !== view.state.doc && (items || ends)) {
+        const tr = view.state.tr;
+        const list = tr.doc.resolve(made.pos).node(1);
+        let end = tr.doc.resolve(made.pos).after(1);
+        for (let i = 0; i < items; i += 1) {
+          const next = tr.doc.nodeAt(end);
+          if (!next || next.type.name !== 'paragraph') break;
+          const item = list.type.name === 'blockquote' ? next : list.lastChild.type.create(null, next);
+          tr.delete(end, end + next.nodeSize).insert(end - 1, item);
+          end += item.nodeSize;
+        }
+        const empty = tr.doc.nodeAt(end);
+        if (ends && empty && empty.isTextblock && !empty.content.size) {
+          tr.delete(end, end + empty.nodeSize);
+          const emptyAt = before.text.split('\\n').slice(0, line + items + 1).join('\\n').length + 1;
+          if (caret < emptyAt) left -= 1;
+        }
+        view.dispatch(tr);
+      }
+      const after = flat(view.state.doc);
+      const place = after.at[after.at.length - left];
+      if (caret >= 0 && place !== undefined) view.dispatch(select(view.state.tr, place, place).setMeta('addToHistory', false).scrollIntoView());
     };`;
 
 /**
@@ -329,24 +432,21 @@ export const buildPrimerHandoverJs = ({ token, text, focus, selection = null }: 
   try {
     const editor = document.querySelector('.ProseMirror')?.editor;
     if (!editor) { report({ action: 'no-editor' }); return; }
-    const view = editor.view;${PRIMER_PAGE_HELPERS}
+    const view = editor.view;${PRIMER_PAGE_HELPERS}${PRIMER_LIST_HELPERS}
     if (view.vaultoPrimerHandover === ${token}) { report({ action: 'none', again: true }); return; }
     const text = ${JSON.stringify(text)};
     const selection = ${JSON.stringify(selection)};
     const doc = view.state.doc;
     const current = doc.textBetween(0, doc.content.size, '\\n', ' ');
     let action = 'none';
-    // Exact text, spaces included: a parsed HTML copy drops a trailing space.
-    const paragraphs = () => text.split(/\\r\\n|\\r|\\n/).map((line) => (
-      view.state.schema.nodes.paragraph.create(null, line ? view.state.schema.text(line) : null)
-    ));
     if (text && !current.startsWith(text)) {
       const tr = view.state.tr;
       if (text.startsWith(current)) {
-        tr.replaceWith(0, doc.content.size, paragraphs());
+        // Exact text, spaces included: a parsed HTML copy drops a trailing space.
+        tr.replaceWith(0, doc.content.size, paragraphs(text));
         action = 'replace';
       } else {
-        tr.insert(0, paragraphs());
+        tr.insert(0, paragraphs(text));
         action = 'prepend';
       }
       view.dispatch(tr);
@@ -375,12 +475,42 @@ true;
  * takes keys ahead of the scripts still waiting for it, so moving on while it
  * is busy (3.4 s seen) puts the next words before the last ones. The primer
  * keeps the typing meanwhile; a page mounted anew is asked again.
+ *
+ * With `text` (the primer's, all of the note until this moment) the page first
+ * checks that it has every word of it, in order, and takes the text again if it
+ * lacks one: an edit repeated in a list may not find its place (Enter twice
+ * leaves the list, where the primer has an empty line). Not with a picture in it.
  */
-export const buildPrimerMarkJs = (token: number): string => `
+export const buildPrimerMarkJs = (token: number, text: string | null = null): string => `
 (() => {
-  const view = document.querySelector('.ProseMirror')?.editor?.view;
+  const editor = document.querySelector('.ProseMirror')?.editor;
+  const view = editor?.view;
+  let restored = false;
+  try {
+    const text = ${JSON.stringify(text)};
+    if (view && text !== null) {${PRIMER_PAGE_HELPERS}${PRIMER_LIST_HELPERS}
+      const words = (value) => value.split('\\n').map((line) => {
+        let rest = line;
+        while (marked.test(rest)) rest = rest.replace(marked, '');
+        return rest;
+      }).join(' ').split(/\\s+/).filter(Boolean);
+      const now = flat(view.state.doc).text;
+      const typed = words(text);
+      let found = 0;
+      words(now).forEach((word) => { if (word === typed[found]) found += 1; });
+      if (found < typed.length && !now.includes('\\ufffc')) {
+        view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, paragraphs(text)));
+        const { at } = flat(view.state.doc);
+        view.dispatch(select(view.state.tr, at[at.length - 1], at[at.length - 1]));
+        ${JSON.stringify(text === null ? [] : primerLists(text, primerMarkers(text)))}.forEach(makeList);
+        restored = true;
+      }
+    }
+  } catch (error) {
+    console.warn('Checking the primer text failed', error);
+  }
   if (view) view.vaultoPrimerMark = view.state.selection.head;
-  window.ReactNativeWebView?.postMessage(JSON.stringify({ type: '${PRIMER_HANDOVER_MESSAGE_TYPE}', payload: { action: 'mark', token: ${token} } }));
+  window.ReactNativeWebView?.postMessage(JSON.stringify({ type: '${PRIMER_HANDOVER_MESSAGE_TYPE}', payload: { action: 'mark', token: ${token}, ...(restored ? { restored } : {}) } }));
 })();
 true;
 `;
@@ -400,19 +530,50 @@ export const buildPrimerEditJs = (edit: PrimerEdit, late = false): string => `
     const view = editor.view;${PRIMER_PAGE_HELPERS}
     const edit = ${JSON.stringify(edit)};
     const mark = ${late ? 'view.vaultoPrimerMark' : 'undefined'};
-    const late = typeof mark === 'number' && mark <= view.state.doc.content.size;
+    // The mark is a place in the text it was set in. After a text loaded since
+    // it is any place ("e" of "eggs" went in below "after").
+    const isMark = () => {
+      if (typeof mark !== 'number' || mark > view.state.doc.content.size) return false;
+      const $mark = view.state.doc.resolve(mark);
+      if (!$mark.parent.isTextblock) return false;
+      const line = $mark.parent.textBetween(0, $mark.parentOffset, '\\n', '\\ufffc');
+      const typed = (edit.before + edit.removed).split('\\n').pop();
+      if (edit.start + edit.removed.length < edit.length) return true;
+      return typed ? typed.endsWith(line) || line.endsWith(typed) : !line;
+    };
+    const late = isMark();
+    // Enter where the typing ended; returns the place after it.
+    const enterAt = (pos) => {
+      const { state } = view;
+      const $pos = state.doc.resolve(pos);
+      const holder = $pos.depth > 1 ? $pos.node(-1).type.name : '';
+      const isItem = /item$/i.test(holder);
+      const leave = isItem ? editor.commands.liftListItem : editor.commands.lift;
+      if (holder && $pos.parentOffset === 0 && leave) {
+        // Nothing in the line before it: Enter ends the list. The text keeps its lines.
+        const before = flat(state.doc);
+        const line = before.at.indexOf(pos);
+        const caret = before.at.indexOf(state.selection.head);
+        view.dispatch(select(state.tr, pos, pos));
+        leave(holder);
+        const { at } = flat(view.state.doc);
+        view.dispatch(select(view.state.tr, at[caret], at[caret]));
+        return at[line];
+      }
+      const depth = isItem ? 2 : 1;
+      const isHeading = $pos.parent.type.name === 'heading';
+      view.dispatch(state.tr.split(pos, depth, isHeading ? [{ type: state.schema.nodes.paragraph }] : undefined));
+      return pos + depth * 2;
+    };
     // The keys typed into the page after the mark, and its caret, stay behind it.
     const insertLate = (tr, pos, text) => {
+      if (tr.docChanged) view.dispatch(tr);
       text.split(/\\r\\n|\\r|\\n/).forEach((line, index) => {
-        if (index > 0) {
-          const depth = tr.doc.resolve(pos).depth > 1 ? 2 : 1;
-          tr.split(pos, depth);
-          pos += depth * 2;
-        }
-        if (line) { tr.insertText(line, pos); pos += line.length; }
+        if (index > 0) pos = enterAt(pos);
+        if (line) { view.dispatch(view.state.tr.insertText(line, pos)); pos += line.length; }
       });
       view.vaultoPrimerMark = pos;
-      view.dispatch(tr.scrollIntoView());
+      view.dispatch(view.state.tr.scrollIntoView());
     };
     const append = (text) => {
       if (late) insertLate(view.state.tr, mark, text);
@@ -456,38 +617,14 @@ export const buildPrimerEditJs = (edit: PrimerEdit, late = false): string => `
 true;
 `;
 
-/**
- * Line `line` of the handed text, begun with a marker in the primer: its space
- * is typed again, for the page's own input rules to make the list. The caret
- * stays before the same text. Nothing happens if the line no longer has it.
- */
-export const buildPrimerShortcutJs = (line: number): string => `
+/** The lists of the handed text (primerLists), made in the page. */
+export const buildPrimerListsJs = (lists: readonly PrimerList[]): string => `
 (() => {
   try {
     const editor = document.querySelector('.ProseMirror')?.editor;
     if (!editor) return;
-    const view = editor.view;${PRIMER_PAGE_HELPERS}
-    let index = 0;
-    let found = null;
-    view.state.doc.descendants((node, pos, parent) => {
-      if (!node.isTextblock) return true;
-      if (index === ${line} && node.type.name === 'paragraph' && parent === view.state.doc) found = { node, pos };
-      index += 1;
-      return false;
-    });
-    const marker = found && new RegExp(${JSON.stringify(LINE_SHORTCUT)}).exec(found.node.textContent);
-    if (!marker) return;
-    const before = flat(view.state.doc);
-    const caret = before.at.indexOf(view.state.selection.head);
-    const at = found.pos + 1 + marker[1].length;
-    const tr = view.state.tr.delete(at, at + 1);
-    view.dispatch(select(tr, at, at));
-    if (!view.someProp('handleTextInput', (type) => type(view, at, at, ' '))) {
-      view.dispatch(view.state.tr.insertText(' ', at));
-    }
-    const after = flat(view.state.doc);
-    const place = after.at[after.at.length - (before.at.length - caret)];
-    if (caret >= 0 && place !== undefined) view.dispatch(select(view.state.tr, place, place).setMeta('addToHistory', false).scrollIntoView());
+    const view = editor.view;${PRIMER_PAGE_HELPERS}${PRIMER_LIST_HELPERS}
+    ${JSON.stringify(lists)}.forEach(makeList);
   } catch (error) {
     console.warn('A primer shortcut failed', error);
   }
