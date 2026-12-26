@@ -106,13 +106,45 @@ const listDepthAt = (html: string, index: number): number => {
     return Math.max(0, opened - closed - 1);
 };
 
+const ITEM_NUMBER_ATTRIBUTE = 'data-md-number';
+
+/**
+ * Writes on each item of a numbered list the number the reader sees. Done before
+ * the items are rewritten one by one: by then their neighbours are gone.
+ */
+const numberOrderedItems = (html: string): string => {
+    if (!/<ol\b/i.test(html)) {
+        return html;
+    }
+    // One entry per open list: the next number, or null in a bulleted list.
+    const lists: (number | null)[] = [];
+    return html.replace(/<(\/?)(ul|ol|li)\b([^>]*)>/gi, (tag, slash: string, name: string, attributes: string) => {
+        const kind = name.toLowerCase();
+        if (kind !== 'li') {
+            if (slash) {
+                lists.pop();
+            } else {
+                const start = /\bstart=(["']?)(\d+)\1/i.exec(attributes);
+                lists.push(kind === 'ol' ? Number(start?.[2] ?? 1) : null);
+            }
+            return tag;
+        }
+        const number = lists[lists.length - 1];
+        if (slash || number === null || number === undefined) {
+            return tag;
+        }
+        lists[lists.length - 1] = number + 1;
+        return `<li ${ITEM_NUMBER_ATTRIBUTE}="${number}"${attributes}>`;
+    });
+};
+
 /**
  * Rewrites list items innermost-first, so a nested list keeps its own lines and
  * its indentation instead of being glued onto the end of its parent bullet
  * ("- Top Child"), which is what a single flat regex pass produced.
  */
 const convertListItemsToMarkdown = (html: string): string => {
-    let current = html;
+    let current = numberOrderedItems(html);
 
     // Each pass removes one <li>, so the loop always terminates; the bound is
     // only a backstop for pathological input.
@@ -125,7 +157,8 @@ const convertListItemsToMarkdown = (html: string): string => {
         const [block, attributes, inner] = match;
         const isTask = /data-type=(["'])taskItem\1/i.test(attributes);
         const checked = /data-checked=(["'])true\1/i.test(attributes);
-        const marker = isTask ? `- [${checked ? 'x' : ' '}] ` : '- ';
+        const number = new RegExp(`${ITEM_NUMBER_ATTRIBUTE}="(\\d+)"`).exec(attributes)?.[1];
+        const marker = isTask ? `- [${checked ? 'x' : ' '}] ` : number ? `${number}. ` : '- ';
         const indent = '  '.repeat(listDepthAt(current, match.index));
 
         const lines = richHtmlFragmentToRawLines(inner);
