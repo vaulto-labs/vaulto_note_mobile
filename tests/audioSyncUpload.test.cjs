@@ -35,7 +35,7 @@ function harness(payload, mode, status=200, opts={}) {
  const calls={writes:[],deletes:[],commits:[],targets:[],states:[],uploads:[],sizes:[]};
  const exports={};
  vm.runInNewContext(methodCode,{
-  exports, ...formatExports, serverAudioPlainSize:selectionExports.serverAudioPlainSize, audioSyncLimitFrom:sizeExports.audioSyncLimitFrom, console:{log:()=>{},warn:()=>{}},
+  exports, ...formatExports, serverAudioPlainSize:selectionExports.serverAudioPlainSize, audioTransferable:selectionExports.audioTransferable, audioSyncLimitFrom:sizeExports.audioSyncLimitFrom, console:{log:()=>{},warn:()=>{}},
   getCryptoMode:()=>mode,
   // Writes the upload bytes natively (VAE1 for E2EE) and gives the hash of the audio's base64.
   AudioService:{syncUploadBytes:async(stored,scheme)=>{calls.sizes.push([stored,scheme]);return opts.storedUpload ?? null;},getFileSize:async(uri)=>opts.uploadBytes ?? 1000,prepareAudioUpload:async(stored,uri,scheme)=>{assert.equal(stored,'private/stored');assert.equal(scheme,mode==='e2ee'?'e2ee':'none');calls.writes.push([uri,scheme==='e2ee'?Buffer.from('encrypted:'+payload).toString('base64'):payload]);return {sha256:'f'.repeat(64),head:payload.slice(0,64),size:Buffer.from(payload,'base64').length};}},
