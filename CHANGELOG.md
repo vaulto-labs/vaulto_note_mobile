@@ -20,6 +20,7 @@
 - A note protected while encryption is off, and so kept only on this phone, is no longer deleted when encryption is turned on from another device: it syncs again, encrypted.
 - A sync that began just before encryption was turned off no longer sends a protected note or its recording unencrypted.
 - While end-to-end encryption is still being set up, a note or AI version changed both here and on another device no longer loses the other device's text: it is kept as a local copy marked ↔.
+- A paragraph with extra spaces inside it is no longer shown twice when it is edited here and on another device at the same time.
 
 ## [1.0.129] - 2026-12-26
 
