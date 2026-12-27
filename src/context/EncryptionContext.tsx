@@ -115,6 +115,10 @@ interface EncryptionContextType {
      * the notes and recordings here could not all be moved off it (no space).
      */
     keyRescuePaused: boolean;
+    /** The account already left encryption, and this phone has not finished it: it goes on by itself. */
+    turningOff: boolean;
+    /** Goes on with it now; throws what to tell the person when it does not finish. */
+    retryTurningOff: () => Promise<void>;
     /** Goes on with that; throws what to tell the person when it does not finish. */
     retryKeyRescue: () => Promise<void>;
     forceResetEncryption: () => Promise<ResetEncryptionResult>;
@@ -226,6 +230,18 @@ const keepResuming = (
     };
 };
 
+/**
+ * Turning encryption off is not finished here: a new key now would replace the
+ * one the rest of the notes still wait for, and the server would refuse it.
+ */
+const refuseWhileTurningOff = async (userId: string): Promise<void> => {
+    const [kind, token] = await Promise.all([
+        storage.getEncryptionTransitionKind(userId),
+        storage.getEncryptionTransitionToken(userId),
+    ]);
+    if (kind === 'disable' && token) throw encryptionError('encryption_turning_off', 'EncryptionTurningOffError');
+};
+
 export const EncryptionProvider = ({ children }: { children: React.ReactNode }) => {
     const { userId, isGuest, isAuthenticated } = useAuth();
     const [status, setStatus] = useState<EncryptionStatus>('loading');
@@ -254,6 +270,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     const disableTransitionInFlightRef = useRef(false);
     const [protectedNotesQuestion, setProtectedNotesQuestion] = useState<ProtectedNotesQuestion | null>(null);
     const [keyRescuePaused, setKeyRescuePaused] = useState(false);
+    const [turningOff, setTurningOff] = useState(false);
     const keyRescueRetryRef = useRef<Promise<void> | null>(null);
     const encryptionReconciliationInFlightRef = useRef<Promise<void> | null>(null);
     // A launch check that got the server state but not its key bundle, on a
@@ -388,6 +405,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
     const clearEncryptionTransitionToken = useCallback(async (currentUserId: string) => {
         await storage.clearEncryptionTransitionToken(currentUserId);
         syncService.setEncryptionTransitionToken(null);
+        setTurningOff(false);
     }, []);
 
     const prepareForRemoteKeyGeneration = useCallback(async (
@@ -866,6 +884,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         setResetRecoveryPending(storedResetRecoveryPending);
         let storedTransitionToken = storedTransitionTokenRead;
         syncService.setEncryptionTransitionToken(storedTransitionToken);
+        setTurningOff(!!storedTransitionToken && storedTransitionKind === 'disable' && storedCryptoMode === 'local');
         let shouldEnableSync = isAuthReady
             && !destructiveResetMarker
             && !storedResetRecoveryPending
@@ -1846,6 +1865,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             throw encryptionError('encryption_sign_in_required', 'EncryptionSignInRequiredError');
         }
 
+        await refuseWhileTurningOff(userId);
         const existingMigration = await storage.getEncryptionMigrationState(userId);
         if (existingMigration) {
             const resumed = await completeEncryptionMigration(userId, onProgress);
@@ -1933,6 +1953,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         if (enableInFlightRef.current) throw encryptionError('encryption_busy', 'EncryptionBusyError');
         enableInFlightRef.current = true;
         try {
+            await refuseWhileTurningOff(userId);
             const masterKey = await ExpoCrypto.getRandomBytesAsync(32);
             const recoveryKey = recoveryCodeFromMasterKey(masterKey);
             await storage.setRecoveryKeySaved(userId, false);
@@ -2313,7 +2334,12 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         let transitionToken: string;
         let protectedDecision: ProtectedNotesDecision | null = null;
         const previousSyncEnabled = await storage.getSyncEnabled(userId).catch(() => null);
+        // Resumed after the server switched: true also while the server cannot be asked.
+        let serverDisabled = false;
         try {
+            serverDisabled = await storage.getEncryptionTransitionKind(userId) === 'disable'
+                && !!await storage.getEncryptionTransitionToken(userId)
+                && await storage.getCryptoMode(userId) === 'local';
             // Kept before the token: a resumed disable never finds an answer
             // given for an earlier one.
             if (decision !== 'resume') await storage.setProtectedNotesDecision(userId, decision);
@@ -2327,7 +2353,6 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
 
         let syncSucceeded = false;
         let keyDeleted = false;
-        let serverDisabled = false;
         // Stopped before anything was changed, to ask or tell the person something:
         // nothing may go on by itself afterwards, and sync stays as it was.
         let notBegun = false;
@@ -2389,6 +2414,10 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 console.warn('[Encryption] Server encryption state is unavailable; disable not started.');
                 throw encryptionError('encryption_server_failed', 'EncryptionServerError');
             }
+            // Resumed after the server switched: whatever stops this run, the
+            // account stays off encryption.
+            serverDisabled = initialState.enc_mode === 'off';
+            if (serverDisabled) setTurningOff(true);
             if (initialState.transition_state && !initialState.transition_owned) {
                 console.warn('[Encryption] Another device is changing encryption:', initialState.transition_state);
                 throw encryptionError('encryption_busy_elsewhere', 'EncryptionBusyElsewhereError');
@@ -2415,10 +2444,6 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                 await deleteKeyMaterial();
                 return { purged: true, syncSucceeded: true };
             }
-
-            // Resumed after the server switched: whatever stops this run, the
-            // account stays off encryption.
-            serverDisabled = initialState.enc_mode === 'off';
 
             // --- STEP 1: capture server-only notes while still E2EE + unlocked.
             syncService.setSyncEnabled(true);
@@ -2507,6 +2532,7 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
                     transitionToken,
                 );
                 serverDisabled = state.enc_mode === 'off';
+                if (serverDisabled) setTurningOff(true);
                 syncService.setKeyEpoch(state.key_epoch);
                 await storage.setKeyEpoch(userId, state.key_epoch);
                 syncService.setVaultGeneration(state.vault_generation);
@@ -2683,6 +2709,16 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
             && !!await storage.getEncryptionTransitionToken(userId)
         ));
     }, [userId, isAuthenticated, isGuest, resumePendingDisable]);
+
+    const retryTurningOff = async (): Promise<void> => {
+        if (!userId) return;
+        const error = await resumePendingDisable();
+        if (error) throw error;
+        // Running already, or something has not gone up yet.
+        await refuseWhileTurningOff(userId);
+    };
+    const retryTurningOffRef = useRef(retryTurningOff);
+    retryTurningOffRef.current = retryTurningOff;
 
     const resetEncryption = useCallback(
         (decision?: ProtectedNotesDecision): Promise<ResetEncryptionResult> => resetSync(decision ?? null),
@@ -3069,11 +3105,13 @@ export const EncryptionProvider = ({ children }: { children: React.ReactNode }) 
         protectedNotesQuestion,
         keyRescuePaused,
         retryKeyRescue: () => retryKeyRescueRef.current(),
+        turningOff,
+        retryTurningOff: () => retryTurningOffRef.current(),
         forceResetEncryption,
         keepResetArchiveLocal,
         resumeStandardSyncAfterReset,
         lock,
-    }), [status, statusKey, stateKey, localReadyKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, autoEncryptionWaiting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetEncryption, protectedNotesQuestion, keyRescuePaused, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
+    }), [status, statusKey, stateKey, localReadyKey, mode, syncEnabled, syncUnlocked, resetRecoveryPending, hasRemoteKeyBundle, bundle, recoveryCode, enableE2EE, enableE2EEWithRecoveryKey, recoveryKeyNeedsSaving, confirmRecoveryKeySaved, autoEncrypting, autoEncryptionWaiting, keyBackup, keyBackupChecked, setupWithRecoveryCode, unlock, changePin, setSyncEnabledPreference, resetEncryption, protectedNotesQuestion, keyRescuePaused, turningOff, forceResetEncryption, keepResetArchiveLocal, resumeStandardSyncAfterReset, lock]);
 
     return (
         <EncryptionContext.Provider value={value}>

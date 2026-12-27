@@ -682,6 +682,49 @@ test('turning encryption off that stopped with the app open goes on by itself', 
     } finally { global.setTimeout = realTimeout; p.close(); }
 });
 
+test('turning encryption off that is not finished is shown, and "Turn on" does not touch the key', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const files = await fill(p, a);
+        await Promise.race([
+            new Promise((resolve) => { p.hook.native = (op) => (op === 'upload' && p.server.mode === 'off' ? (a.kill(), resolve(), new Promise(() => {})) : undefined); }),
+            a.encryption.resetEncryption().catch(() => {}),
+        ]);
+        p.hook.native = null;
+        const keyBefore = p.secrets.get(secretOf(p, 'master_key')[0]);
+
+        // Without a connection nothing can finish it, and nothing goes back to encrypting.
+        p.server.offline = true;
+        const b = launch(p);
+        const { storage } = b.load('src/utils/storage.ts');
+        await b.open();
+        await assert.rejects(b.encryption.retryTurningOff());
+        assert.equal(b.render().turningOff, true);
+        assert.equal(b.render().mode, 'local');
+        assert.equal(await storage.getCryptoMode(USER), 'local');
+
+        await storage.setRecoveryKeySaved(USER, true);
+        for (const offline of [true, false]) {
+            p.server.offline = offline;
+            await assert.rejects(b.encryption.enableE2EEWithRecoveryKey(), { name: 'EncryptionTurningOffError' });
+        }
+        assert.equal(p.secrets.get(secretOf(p, 'master_key')[0]), keyBefore, 'the key the notes wait for is still here');
+        assert.equal(await storage.getCryptoMode(USER), 'local');
+        assert.equal(await storage.getEncryptionMigrationState(USER), null);
+
+        // One begun by the app itself may be running already.
+        for (let i = 0; i < 500 && b.render().turningOff; i++) {
+            await b.encryption.retryTurningOff().catch(() => {});
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        assert.equal(b.render().turningOff, false);
+        assert.deepEqual(p.server.encryptedLeft(), []);
+        b.kill();
+        await assertAllReadable(p, files);
+    } finally { p.close(); }
+});
+
 test('a full database after the server switched keeps the key until the rest is moved', async () => {
     const p = phone();
     try {

@@ -179,6 +179,12 @@ const ENCRYPTION_FAILURES: { code: string; name: string; key: string; fallback: 
         fallback: 'Encryption is already being changed on this phone. Wait for it to finish, then try again.',
     },
     {
+        code: 'encryption_turning_off',
+        name: 'EncryptionTurningOffError',
+        key: 'errors.encryptionTurningOff',
+        fallback: 'End-to-end encryption is still being turned off. This goes on by itself while the app is open and online.',
+    },
+    {
         code: 'encryption_busy_elsewhere',
         name: 'EncryptionBusyElsewhereError',
         key: 'errors.encryptionBusyElsewhere',

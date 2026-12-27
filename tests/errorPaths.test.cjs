@@ -155,6 +155,7 @@ const ENCRYPTION_ERRORS = {
     encryption_sign_in_required: ['EncryptionSignInRequiredError', 'encryptionSignIn', /Sign in to your account to use encrypted sync/],
     encryption_already_on: ['EncryptionAlreadyOnError', 'encryptionAlreadyOn', /already turned on.*Unlock it on this phone/],
     encryption_busy: ['EncryptionBusyError', 'encryptionBusy', /already being changed on this phone\. Wait/],
+    encryption_turning_off: ['EncryptionTurningOffError', 'encryptionTurningOff', /still being turned off/],
     encryption_busy_elsewhere: ['EncryptionBusyElsewhereError', 'encryptionBusyElsewhere', /changed on another device\. Wait for it to finish there/],
     encryption_enabled_elsewhere: ['E2EEEnableConflictError', 'encryptionEnabledElsewhere', /turned on .* from another device at the same time/],
     encryption_server_failed: ['EncryptionServerError', 'encryptionServer', /Could not finish the encryption change with the server/],

@@ -20,10 +20,30 @@ export const protectedNotesCopy = (t: TFunction, question: ProtectedNotesQuestio
     cancel: question.disableStarted ? t('common.notNow', 'Not now') : t('common.cancel', 'Cancel'),
 });
 
+/** Puts the question, and turns encryption off with the answer. */
+export const askAboutProtectedNotes = (
+    t: TFunction,
+    question: ProtectedNotesQuestion,
+    resetEncryption: (decision: ProtectedNotesDecision) => Promise<unknown>,
+): void => {
+    const copy = protectedNotesCopy(t, question);
+    const answer = (choice: ProtectedNotesDecision['choice']) => {
+        resetEncryption({ choice, ids: question.ids }).catch((error) => {
+            if (error instanceof ProtectedNotesDecisionNeededError) askAboutProtectedNotes(t, error.question, resetEncryption);
+            else appAlert(t('common.failedTitle', 'Failed'), getErrorMessage(error, t('aux.disableEncryptionFailed', 'Failed to disable encryption.')));
+        });
+    };
+    appAlert(copy.title, [copy.intro, copy.unprotectDesc, copy.keepDesc, copy.later].join('\n\n'), [
+        { text: copy.cancel, style: 'cancel' },
+        { text: copy.unprotect, onPress: () => answer('unprotect') },
+        { text: copy.keep, onPress: () => answer('keep_local') },
+    ]);
+};
+
 /**
  * Turning encryption off was cut short (the app was closed, or an older version
  * could not finish it) and protected notes still wait for a decision. Asked once
- * per run of the app; Settings → "Turn off end-to-end encryption" asks again.
+ * per run of the app; Settings → "End-to-end encryption" → "Continue" asks again.
  */
 export const ProtectedNotesPrompt = () => {
     const { t } = useTranslation();
@@ -33,21 +53,7 @@ export const ProtectedNotesPrompt = () => {
     useEffect(() => {
         if (!protectedNotesQuestion || askedRef.current) return;
         askedRef.current = true;
-        const ask = (question: ProtectedNotesQuestion) => {
-            const copy = protectedNotesCopy(t, question);
-            const answer = (choice: ProtectedNotesDecision['choice']) => {
-                resetEncryption({ choice, ids: question.ids }).catch((error) => {
-                    if (error instanceof ProtectedNotesDecisionNeededError) ask(error.question);
-                    else appAlert(t('common.failedTitle', 'Failed'), getErrorMessage(error, t('aux.disableEncryptionFailed', 'Failed to disable encryption.')));
-                });
-            };
-            appAlert(copy.title, [copy.intro, copy.unprotectDesc, copy.keepDesc, copy.later].join('\n\n'), [
-                { text: copy.cancel, style: 'cancel' },
-                { text: copy.unprotect, onPress: () => answer('unprotect') },
-                { text: copy.keep, onPress: () => answer('keep_local') },
-            ]);
-        };
-        ask(protectedNotesQuestion);
+        askAboutProtectedNotes(t, protectedNotesQuestion, resetEncryption);
     }, [protectedNotesQuestion, resetEncryption, t]);
 
     return null;
