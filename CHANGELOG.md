@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## [1.0.130] - 2026-12-27
 
 ### Added
 - Tap ink written during a recording to see what was being said and hear it from there.
+- Drawing: "Handwriting language" in the page settings, for notes written in another language than the app's.
 
 ### Fixed
 - Turning end-to-end encryption on or off always reads the whole account from the server first, also when another sync was just running: it could read only the newest changes, and after a restart recordings already sent were sent again.
@@ -11,7 +12,7 @@
 - The trash opens quickly also with hundreds of deleted notes.
 - A new note begun with its title: letters typed right after Enter are not lost while the keyboard moves on to the text.
 - Text typed right after Enter in the title keeps the order of its first letters on a slow phone ("body" could become "obdy"), no longer stays in the title, and the end of the title is no longer copied into the text.
-- Numbered lists keep their numbers on note cards, in the Markdown view, in exports and in the text sent to the AI; they used to turn into bullets.
+- Numbered lists keep their numbers on note cards, in the Markdown view and copy, in Markdown exports, and in the text sent to "Ask your notes" and voice commands; they used to turn into bullets.
 - A recording deleted on this phone is deleted from the server by its own id (once the server supports it): a newer recording another device put in its place stays, and this phone gets it. The deletion is sent after a restart or without a connection too.
 - A recording deleted while it was still being uploaded no longer comes back on other devices (with the same server support).
 - A note restored from the trash gets back the sound that came from another phone, not only the recordings made here.
