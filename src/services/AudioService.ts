@@ -12,7 +12,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { NativeModules, Platform } from 'react-native';
 import {
     encrypt, decrypt, currentEncryptionKey, deviceEncryptionKey, encryptAudioBase64ForSync, decryptAudioBase64FromSync,
-    isDamagedCiphertextError, isMasterCiphertext, isV3Ciphertext, masterTextToDevice, UnreadableCiphertextError, v3DecryptionKey, v3StoredAudioBytes,
+    isDamagedCiphertextError, isMasterStoredHead, isV3StoredHead, masterTextToDevice, UnreadableCiphertextError, v3DecryptionKey, v3StoredAudioBytes,
 } from '../crypto/encryption';
 import { getMasterKey } from '../crypto/e2ee';
 import { isUnsupportedAudioFile, keyHex, nativeAudioFiles, readPlainHead, readStoredHead, type AudioFileResult } from '../crypto/nativeAudioFile';
@@ -841,7 +841,7 @@ class AudioServiceClass {
             if ((error as { code?: string } | null)?.code === 'BAD_TAG' || isDamagedCiphertextError(error)) return 0;
             // The native code opens a whole v3 file of any size: one it left to the
             // JS code, which has no room for it, is cut short or damaged.
-            if (isAudioTooLarge(error) && await nativeAudioFiles() && isV3Ciphertext(await readStoredHead(sourceUri))) return 0;
+            if (isAudioTooLarge(error) && await nativeAudioFiles() && isV3StoredHead(await readStoredHead(sourceUri))) return 0;
             throw error;
         } finally {
             await FileSystem.deleteAsync(copyUri, { idempotent: true }).catch(() => undefined);
@@ -944,9 +944,9 @@ class AudioServiceClass {
         // Shorter than prefix + nonce: no ciphertext (reading the head of an empty file fails).
         if (info.size < 30) return 'kept';
         const head = await readStoredHead(fileUri);
-        if (!isMasterCiphertext(head)) return 'kept';
+        if (!isMasterStoredHead(head)) return 'kept';
 
-        const native = isV3Ciphertext(head) ? await nativeAudioFiles() : null;
+        const native = isV3StoredHead(head) ? await nativeAudioFiles() : null;
         if (native) {
             const { key, prefix } = await deviceEncryptionKey();
             try {
@@ -955,7 +955,7 @@ class AudioServiceClass {
             } catch (error) {
                 if ((error as { code?: string } | null)?.code === 'BAD_TAG') {
                     // Unless another run has just moved it.
-                    return isMasterCiphertext(await readStoredHead(fileUri)) ? 'unreadable' : 'kept';
+                    return isMasterStoredHead(await readStoredHead(fileUri)) ? 'unreadable' : 'kept';
                 }
                 if (!isUnsupportedAudioFile(error)) {
                     // Deleted meanwhile (its note was): nothing left to keep.
@@ -990,7 +990,7 @@ class AudioServiceClass {
     async isUnderMasterKey(uri: string): Promise<boolean> {
         if (Platform.OS === 'web') return false;
         const fileUri = AudioServiceClass.fileUri(uri);
-        return await this.getFileSize(fileUri) >= 30 && isMasterCiphertext(await readStoredHead(fileUri));
+        return await this.getFileSize(fileUri) >= 30 && isMasterStoredHead(await readStoredHead(fileUri));
     }
 
     /**

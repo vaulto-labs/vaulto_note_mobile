@@ -6,6 +6,7 @@
 - Tap ink written during a recording to see what was being said and hear it from there.
 
 ### Fixed
+- A note that starts with a version number ("v2.0 plan") is no longer taken for an encrypted one: without end-to-end encryption it stopped the sync of the whole account, and another phone could not open it (with the same server support).
 - The trash opens quickly also with hundreds of deleted notes.
 - A new note begun with its title: letters typed right after Enter are not lost while the keyboard moves on to the text.
 - Text typed right after Enter in the title keeps the order of its first letters on a slow phone ("body" could become "obdy"), no longer stays in the title, and the end of the title is no longer copied into the text.
