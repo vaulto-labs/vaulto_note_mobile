@@ -145,6 +145,12 @@ const SYNC_FAILURES: { code: string; name: string; key: string; fallback: string
         key: 'errors.audioNotDownloaded',
         fallback: 'Some recordings have not downloaded to this phone yet. Stay online and try again.',
     },
+    {
+        code: 'protected_copy_incomplete',
+        name: 'ProtectedCopyIncompleteError',
+        key: 'errors.protectedCopyIncomplete',
+        fallback: 'This phone does not have a full copy of a protected note yet, so nothing was deleted from the server. Check your connection and free space, then try again.',
+    },
 ];
 
 /**
@@ -173,6 +179,12 @@ const ENCRYPTION_FAILURES: { code: string; name: string; key: string; fallback: 
         fallback: 'Encryption is already being changed on this phone. Wait for it to finish, then try again.',
     },
     {
+        code: 'encryption_turning_off',
+        name: 'EncryptionTurningOffError',
+        key: 'errors.encryptionTurningOff',
+        fallback: 'End-to-end encryption is still being turned off. This goes on by itself while the app is open and online.',
+    },
+    {
         code: 'encryption_busy_elsewhere',
         name: 'EncryptionBusyElsewhereError',
         key: 'errors.encryptionBusyElsewhere',
@@ -189,6 +201,18 @@ const ENCRYPTION_FAILURES: { code: string; name: string; key: string; fallback: 
         name: 'EncryptionServerError',
         key: 'errors.encryptionServer',
         fallback: 'Could not finish the encryption change with the server. Check your connection and try again.',
+    },
+    {
+        code: 'encryption_rescue_incomplete',
+        name: 'EncryptionRescueIncompleteError',
+        key: 'errors.encryptionRescueIncomplete',
+        fallback: 'Not all notes and recordings on this phone could be re-encrypted, so your encryption key was kept and nothing is lost. Free up some storage space and try again: it will continue where it stopped.',
+    },
+    {
+        code: 'versions_in_trash',
+        name: 'VersionsInTrashError',
+        key: 'errors.versionsInTrash',
+        fallback: 'Some deleted notes in the trash still have AI versions on the server. Restore those notes or empty the trash, then turn encryption off again. Nothing has changed yet.',
     },
     {
         code: 'wrong_passphrase',

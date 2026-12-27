@@ -38,6 +38,22 @@ export const setCryptoMode = (mode: CryptoMode) => {
 
 export const getCryptoMode = () => cryptoMode;
 
+/** The key store can report a write a full disk did not take: read back what everything will depend on. */
+const assertDeviceKeyStored = async (key: Uint8Array): Promise<void> => {
+    if (await storage.getDeviceKey() !== bytesToHex(key)) throw new Error('The device key could not be stored');
+};
+
+/**
+ * Before the master key is given up for it: the device key in use is really in
+ * the key store, not only in memory. Stored again if it is missing; throws if
+ * that fails, and then nothing may be moved to it.
+ */
+export async function ensureDeviceKeyStored(): Promise<void> {
+    const key = await getOrCreateDeviceKey();
+    if (await storage.getDeviceKey() === null) await storage.setDeviceKey(bytesToHex(key));
+    await assertDeviceKeyStored(key);
+}
+
 const getOrCreateDeviceKey = async (): Promise<Uint8Array> => {
     if (cachedDeviceKey) return cachedDeviceKey;
     // Concurrent first saves must share one key. Otherwise each save can use a
@@ -48,6 +64,7 @@ const getOrCreateDeviceKey = async (): Promise<Uint8Array> => {
             if (existing) return hexToBytes(existing);
             const randomKey = await Crypto.getRandomBytesAsync(32);
             await storage.setDeviceKey(bytesToHex(randomKey));
+            await assertDeviceKeyStored(randomKey);
             return randomKey;
         })();
     }
@@ -113,29 +130,35 @@ const decryptWithKey = async (ciphertext: string, key: Uint8Array, prefix: strin
     return bytesToUtf8Async(decrypted);
 };
 
-export const isMasterCiphertext = (ciphertext: string): boolean => {
-    // Explicitly exclude device-encrypted notes which are NOT master-encrypted
-    if (isDeviceCiphertext(ciphertext)) return false;
-    
-    return (
-        ciphertext.startsWith(V3_MASTER_PREFIX) || 
-        ciphertext.startsWith(V3_COMPAT_PREFIX) ||
-        ciphertext.startsWith(V2_MASTER_PREFIX) || 
-        ciphertext.startsWith(V2_COMPAT_PREFIX)
-    );
-};
+/**
+ * The oldest format, `v3.`/`v2.` + nonce hex + `.` + data hex. People start notes
+ * that way too ("v2.0 plan"), so the prefix counts only with the nonce behind it:
+ * such a note was taken for a locked one, on this phone and on the server.
+ */
+const COMPAT_CIPHERTEXT = /^v([23])\.[0-9a-f]{24,}\./i;
+const compatVersion = (ciphertext: string): '2' | '3' | null => (
+    (COMPAT_CIPHERTEXT.exec(ciphertext)?.[1] as '2' | '3' | undefined) ?? null
+);
+const isV3Master = (text: string): boolean => text.startsWith(V3_MASTER_PREFIX) || compatVersion(text) === '3';
+const isV2Master = (text: string): boolean => text.startsWith(V2_MASTER_PREFIX) || compatVersion(text) === '2';
+
+export const isMasterCiphertext = (ciphertext: string): boolean => isV3Master(ciphertext) || isV2Master(ciphertext);
 
 export const isDeviceCiphertext = (ciphertext: string): boolean => {
     return ciphertext.startsWith(V3_DEVICE_PREFIX) || ciphertext.startsWith(V2_DEVICE_PREFIX);
 };
 
-export const isV3Ciphertext = (ciphertext: string): boolean => {
-    return ciphertext.startsWith(V3_MASTER_PREFIX) || ciphertext.startsWith(V3_DEVICE_PREFIX) || ciphertext.startsWith(V3_COMPAT_PREFIX);
-};
-
-export const isV2Ciphertext = (ciphertext: string): boolean => {
-    return ciphertext.startsWith(V2_MASTER_PREFIX) || ciphertext.startsWith(V2_DEVICE_PREFIX) || ciphertext.startsWith(V2_COMPAT_PREFIX);
-};
+/**
+ * The same for the first bytes of a stored recording, which end before the nonce
+ * does. The prefix is enough there: an unencrypted recording is binary or base64
+ * and never starts with "v3.".
+ */
+export const isMasterStoredHead = (head: string): boolean => (
+    [V3_MASTER_PREFIX, V3_COMPAT_PREFIX, V2_MASTER_PREFIX, V2_COMPAT_PREFIX].some((prefix) => head.startsWith(prefix))
+);
+export const isV3StoredHead = (head: string): boolean => (
+    [V3_MASTER_PREFIX, V3_DEVICE_PREFIX, V3_COMPAT_PREFIX].some((prefix) => head.startsWith(prefix))
+);
 
 /**
  * The key and prefix encrypt() uses now. Audio files are encrypted natively
@@ -226,6 +249,48 @@ export async function encryptForDevice(plaintext: string): Promise<string> {
     return encryptWithKey(plaintext, await getOrCreateDeviceKey(), V3_DEVICE_PREFIX);
 }
 
+/** The device key and prefix, whatever the mode: encryptForDevice() for a stored file. */
+export async function deviceEncryptionKey(): Promise<{ key: Uint8Array; prefix: string }> {
+    return { key: await getOrCreateDeviceKey(), prefix: V3_DEVICE_PREFIX };
+}
+
+/** A ciphertext that is damaged or belongs to another key: trying again cannot help. */
+export class UnreadableCiphertextError extends Error {
+    constructor() {
+        super('Invalid ciphertext');
+        this.name = 'UnreadableCiphertextError';
+    }
+}
+
+const DAMAGED_CIPHERTEXT = /invalid ciphertext|invalid (?:ghash )?tag|less than tagLen|hex string expected|empty nonce|nonce must be|encrypted data must be/i;
+
+/** What decrypt() throws for a ciphertext this key will never open, as opposed to a passing failure or a missing key. */
+export const isDamagedCiphertextError = (error: unknown): boolean =>
+    DAMAGED_CIPHERTEXT.test(error instanceof Error ? error.message : String(error));
+
+/**
+ * A text (or a stored file read whole) under the account's master key, encrypted
+ * anew with this phone's device key: what must happen to everything before that
+ * master key is deleted. The key is passed in, so neither the crypto mode nor
+ * the key open at the moment matters. UnreadableCiphertextError when this key
+ * will never open it; any other error is passing and may be tried again.
+ */
+export async function masterTextToDevice(ciphertext: string, masterKey: Uint8Array): Promise<string> {
+    const prefix = [V3_MASTER_PREFIX, V3_COMPAT_PREFIX, V2_MASTER_PREFIX, V2_COMPAT_PREFIX]
+        .find((candidate) => ciphertext.startsWith(candidate));
+    if (!prefix) throw new Error('Not a master key ciphertext');
+    let plaintext: string;
+    try {
+        plaintext = await decryptWithKey(ciphertext, masterKey, prefix);
+    } catch (error) {
+        if (isDamagedCiphertextError(error)) {
+            throw new UnreadableCiphertextError();
+        }
+        throw error;
+    }
+    return encryptForDevice(plaintext);
+}
+
 export async function encryptForSync(plaintext: string): Promise<string> {
     if (!plaintext) return '';
     if (cryptoMode === 'local') {
@@ -244,14 +309,14 @@ export async function encryptForSync(plaintext: string): Promise<string> {
 export async function decrypt(ciphertext: string): Promise<string> {
     if (!ciphertext) return '';
     try {
-        if (ciphertext.startsWith(V3_MASTER_PREFIX) || ciphertext.startsWith(V3_COMPAT_PREFIX)) {
+        if (isV3Master(ciphertext)) {
             const masterKey = getMasterKey();
             if (!masterKey) throw new Error('E2EE locked');
             const prefix = ciphertext.startsWith(V3_MASTER_PREFIX) ? V3_MASTER_PREFIX : V3_COMPAT_PREFIX;
             return await decryptWithKey(ciphertext, masterKey, prefix);
         }
         
-        if (ciphertext.startsWith(V2_MASTER_PREFIX) || ciphertext.startsWith(V2_COMPAT_PREFIX)) {
+        if (isV2Master(ciphertext)) {
             const masterKey = getMasterKey();
             if (!masterKey) throw new Error('E2EE locked');
             const prefix = ciphertext.startsWith(V2_MASTER_PREFIX) ? V2_MASTER_PREFIX : V2_COMPAT_PREFIX;
@@ -416,7 +481,7 @@ export async function decryptBatch(ciphertexts: Iterable<string>): Promise<Map<s
     const device = new Set<string>();
     for (const text of ciphertexts) {
         if (!text || text.length > NATIVE_TEXT_MAX_CHARS) continue;
-        if (text.startsWith(V3_MASTER_PREFIX) || text.startsWith(V3_COMPAT_PREFIX)) {
+        if (isV3Master(text)) {
             if (masterKey) master.add(text);
         } else if (text.startsWith(V3_DEVICE_PREFIX)) {
             device.add(text);
@@ -538,12 +603,8 @@ export async function decryptFromSync(ciphertext: string): Promise<string> {
             // In local mode with no master key, if ciphertext is a known plaintext-looking
             // string (no encryption prefix), return it as-is.
             if (
-                !ciphertext.startsWith(V3_MASTER_PREFIX) &&
-                !ciphertext.startsWith(V3_COMPAT_PREFIX) &&
-                !ciphertext.startsWith(V2_MASTER_PREFIX) &&
-                !ciphertext.startsWith(V2_COMPAT_PREFIX) &&
-                !ciphertext.startsWith(V3_DEVICE_PREFIX) &&
-                !ciphertext.startsWith(V2_DEVICE_PREFIX)
+                !isMasterCiphertext(ciphertext) &&
+                !isDeviceCiphertext(ciphertext)
             ) {
                 // Looks like plaintext
                 return ciphertext;

@@ -12,13 +12,14 @@ import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognizerOption
 import com.google.mlkit.vision.digitalink.recognition.Ink
 import com.google.mlkit.vision.digitalink.recognition.RecognitionContext
 import com.google.mlkit.vision.digitalink.recognition.WritingArea
+import expo.modules.kotlin.Promise
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
  * Handwriting recognition on the device (ML Kit Digital Ink). The ink never
  * leaves the phone; only the language model is downloaded once from Google.
- * Every call blocks, so it runs on Expo's background queue (AsyncFunction).
+ * Every call but the download blocks, so it runs on Expo's background queue (AsyncFunction).
  */
 object InkRecognizer {
   private val recognizers = ConcurrentHashMap<String, DigitalInkRecognizer>()
@@ -45,11 +46,19 @@ object InkRecognizer {
     return if (downloaded) "ready" else "missing"
   }
 
-  /** Downloads the language model (any network). True when it is on the device. */
-  fun download(tag: String): Boolean {
-    val model = modelFor(tag) ?: return false
-    Tasks.await(manager.download(model, DownloadConditions.Builder().build()), 5, TimeUnit.MINUTES)
-    return true
+  /**
+   * Downloads the language model (any network); resolves with true once it is
+   * on the device. Does not block: every module's async calls share one queue,
+   * and writing is still read in the previous language meanwhile.
+   */
+  fun download(tag: String, promise: Promise) {
+    val model = modelFor(tag)
+    if (model == null) {
+      promise.resolve(false)
+      return
+    }
+    manager.download(model, DownloadConditions.Builder().build())
+      .addOnCompleteListener { task -> promise.resolve(task.isSuccessful) }
   }
 
   private fun recognizerFor(tag: String): DigitalInkRecognizer? {

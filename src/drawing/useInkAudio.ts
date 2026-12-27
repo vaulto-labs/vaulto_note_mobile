@@ -3,6 +3,7 @@ import { NativeModules, Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { AudioRecording, AudioService, MAX_MEETING_DURATION_MS, MEETING_SEGMENT_MS } from '../services/AudioService';
 import { Sound } from '../services/audioPlayback';
+import { openRecording } from '../services/openRecording';
 
 // Recording while drawing, and playing it back, for the drawing editor.
 // A drawing session can be a whole lecture, so it records like a meeting:
@@ -201,7 +202,7 @@ export const useInkPlayer = () => {
         current.current = { rec, path, sound: null, temp: null };
         setPlayback({ rec, positionMs: fromMs, durationMs: 0, playing: false, loading: true });
         try {
-            const uri = await AudioService.readAudioFile(path, 'inkplay');
+            const uri = await openRecording(path, 'inkplay');
             if (mine !== token.current) {
                 if (uri !== path) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
                 return true;

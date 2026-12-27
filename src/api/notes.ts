@@ -55,6 +55,10 @@ export interface Note {
     // Plaintext sizes of the synced audio (DatabaseService audio sync migration).
     audio_local_size?: number | null;
     audio_server_size?: number | null;
+    /** Server's id of the recording the local file is a copy of; null when it gave none. */
+    audio_object_id?: string | null;
+    /** Id of a recording deleted here and not yet confirmed deleted on the server. */
+    audio_delete_object_id?: string | null;
     is_pinned?: boolean;
     // Protected notes never leave the device unencrypted: no cloud AI, no cloud
     // transcription, and they sync only end-to-end encrypted (or not at all).
@@ -180,6 +184,8 @@ export interface ServerNote {
     audio_enc_scheme?: AudioEncScheme | null;
     audio_enc_epoch?: number | null;
     audio_mime_type?: string | null;
+    /** Opaque id of the stored recording (servers that can delete exactly that one). */
+    audio_object_id?: string | null;
 }
 
 export interface ServerImprovement {

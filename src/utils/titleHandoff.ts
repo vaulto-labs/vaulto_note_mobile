@@ -4,8 +4,21 @@
  * typed into the title in that window belongs to the text.
  */
 
-/** How long after Enter title typing still counts as typing into the text. */
+/** How long after the title lost focus its last keys may still arrive. */
 export const TITLE_HANDOFF_WINDOW_MS = 2000;
+
+/** The longest wait for the title to lose focus after Enter. */
+export const TITLE_HANDOFF_LIMIT_MS = 8000;
+
+/**
+ * Until when title typing counts as typing into the text. The keyboard writes
+ * into the title until focus really moves, and on a busy phone that takes
+ * longer than any fixed time after Enter ("Shop", Enter, "body" stayed in the
+ * title as "Shopbody"): the short window starts when the title loses focus.
+ */
+export const titleHandoffEndsAt = (startedAt: number, blurredAt: number | null): number => (
+    blurredAt === null ? startedAt + TITLE_HANDOFF_LIMIT_MS : blurredAt + TITLE_HANDOFF_WINDOW_MS
+);
 
 /** A repeated submit this soon after Enter is the same key press reported twice. */
 export const TITLE_HANDOFF_DUPLICATE_SUBMIT_MS = 250;

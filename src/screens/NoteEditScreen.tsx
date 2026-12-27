@@ -92,6 +92,7 @@ import { announceNotice, readableTimeout } from '../utils/screenReader';
 import { notesPendingDelete } from '../utils/notesPendingDelete';
 
 import { AudioService, AudioRecording } from '../services/AudioService';
+import { openRecording } from '../services/openRecording';
 import { forgetSilentRecording, markRecordingSilent, silentRecordingPaths } from '../services/silentRecordings';
 import { currentLocalOwner } from '../utils/localOwner';
 import { isUnreadableNote } from '../utils/unreadableNote';
@@ -109,7 +110,7 @@ import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLoc
 import { hasSharedAudioKeepAlive, holdTranscriptionKeepAlive, releaseSharedAudioKeepAlive, shouldKeepAliveForRecording } from '../services/transcriptionForeground';
 import { watchTranscriptionForResume } from '../services/transcriptionResume';
 import { getCryptoMode } from '../crypto/encryption';
-import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
+import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, queueNoteAudioDelete, isAudioFileInUse, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
 import { shareNoteAudio } from '../services/notesTransfer';
 import { pickNoteAudioFiles, shareAudioProblem } from '../utils/noteTransferFormat';
 import { pickPlayableRecording } from '../utils/playableRecording';
@@ -194,7 +195,7 @@ import { createVariantWriteQueue } from '../utils/variantWriteQueue';
 import {
     splitTitleHandoffText,
     TITLE_HANDOFF_DUPLICATE_SUBMIT_MS,
-    TITLE_HANDOFF_WINDOW_MS,
+    titleHandoffEndsAt,
 } from '../utils/titleHandoff';
 import {
     isHistoryEchoExpected,
@@ -2743,11 +2744,6 @@ export const NoteEditScreen = () => {
     // On a busy phone effects run late: another version may be on screen by
     // then. The refs that say which one, and its text, are set together with
     // the state and never from an effect, which would put the older ones back.
-    // Sync currentTitleRef
-    useEffect(() => {
-        if (activeVariantIdRef.current === activeVariantId) currentTitleRef.current = title;
-    }, [title]);
-
     useEffect(() => {
         if ((existingNote?.title || '').trim()) {
             titleLockRef.current = true;
@@ -3600,7 +3596,7 @@ export const NoteEditScreen = () => {
         tempPrefix: string = 'temp'
     ): Promise<string | null> => {
         try {
-            return await AudioService.readAudioFile(path, tempPrefix);
+            return await openRecording(path, tempPrefix);
         } catch (error: any) {
             if (error?.message?.includes('ENOENT') || error?.code === 'ENOENT' || error?.message?.includes('No such file')) {
                 console.log('[Audio] File not found (deleted?):', path);
@@ -6123,6 +6119,7 @@ export const NoteEditScreen = () => {
                                         activeVariantIdRef.current = improvement.id;
                                         optimisticActiveVariant.current = improvement.id;
                                         setTitle(improvementTitle);
+                                        currentTitleRef.current = improvementTitle;
                                         setContent(newText);
                                         currentContentRef.current = newText;
                                         await setActiveVariant(targetNoteId, improvement.id);
@@ -8093,6 +8090,7 @@ export const NoteEditScreen = () => {
             activeVariantIdRef.current = improvement.id;
             optimisticActiveVariant.current = improvement.id;
             setTitle(improvementTitle);
+            currentTitleRef.current = improvementTitle;
             setContent(finalText);
             currentContentRef.current = finalText;
             setReparseTrigger(prev => prev + 1);
@@ -9041,6 +9039,8 @@ export const NoteEditScreen = () => {
         }
 
         if (userId) {
+            // First: the app may be closed at any step below.
+            if (localNoteId) await queueNoteAudioDelete(userId, localNoteId, path);
             await deleteVoiceRecordingLocal(userId, id);
             if (localNoteId) {
                 const jobs = await getPendingTranscriptions(userId, localNoteId);
@@ -9051,7 +9051,8 @@ export const NoteEditScreen = () => {
             }
         }
         void removeMeetingPartial(id).catch(() => undefined);
-        await AudioService.deleteAudioFile(path);
+        // Unless another note plays it (a restore from the trash that was cut short).
+        if (!userId || !await isAudioFileInUse(userId, path, localNoteId ?? '').catch(() => true)) await AudioService.deleteAudioFile(path);
 
         // Calculate new list state
         const remaining = voiceRecordings.filter(r => r.id !== id);
@@ -9129,7 +9130,7 @@ export const NoteEditScreen = () => {
     // text and is moved there (it used to be lost). The title input keeps showing
     // those characters until the handoff ends: resetting it at once restarted the
     // keyboard's input mid-typing and lost the next key.
-    const titleHandoffRef = useRef<{ title: string; moved: string; startedAt: number } | null>(null);
+    const titleHandoffRef = useRef<{ title: string; moved: string; startedAt: number; blurredAt: number | null } | null>(null);
     const [titleHandoffShown, setTitleHandoffShown] = useState<string | null>(null);
     const titleHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const endTitleHandoff = useCallback(() => {
@@ -9142,12 +9143,21 @@ export const NoteEditScreen = () => {
     }, []);
     const activeTitleHandoff = () => {
         const handoff = titleHandoffRef.current;
-        if (handoff && Date.now() - handoff.startedAt > TITLE_HANDOFF_WINDOW_MS) {
+        if (handoff && Date.now() > titleHandoffEndsAt(handoff.startedAt, handoff.blurredAt)) {
             endTitleHandoff();
             return null;
         }
         return handoff;
     };
+    const scheduleTitleHandoffEnd = useCallback(() => {
+        const handoff = titleHandoffRef.current;
+        if (!handoff) return;
+        if (titleHandoffTimerRef.current) clearTimeout(titleHandoffTimerRef.current);
+        titleHandoffTimerRef.current = setTimeout(
+            endTitleHandoff,
+            Math.max(0, titleHandoffEndsAt(handoff.startedAt, handoff.blurredAt) - Date.now())
+        );
+    }, [endTitleHandoff]);
     useEffect(() => () => {
         if (titleHandoffTimerRef.current) clearTimeout(titleHandoffTimerRef.current);
     }, []);
@@ -9169,11 +9179,11 @@ export const NoteEditScreen = () => {
             title: activeVariantIdRef.current === 'original' ? currentTitleRef.current : noteTitleRef.current,
             moved: '',
             startedAt: Date.now(),
+            blurredAt: null,
         };
-        if (titleHandoffTimerRef.current) clearTimeout(titleHandoffTimerRef.current);
-        titleHandoffTimerRef.current = setTimeout(endTitleHandoff, TITLE_HANDOFF_WINDOW_MS);
+        scheduleTitleHandoffEnd();
         editorRef.current?.focusBlockAt(0, 0);
-    }, [endTitleHandoff]);
+    }, [endTitleHandoff, scheduleTitleHandoffEnd]);
     const handleHeaderTitleChange = useCallback((text: string) => {
         const handoff = activeTitleHandoff();
         const split = handoff ? splitTitleHandoffText(handoff.title, handoff.moved, text) : null;
@@ -9204,7 +9214,12 @@ export const NoteEditScreen = () => {
     // Formatting does not apply to the plain-text title: the toolbar greys out.
     const handleHeaderTitleBlur = useCallback(() => {
         setTitleFocused(false);
-    }, []);
+        const handoff = titleHandoffRef.current;
+        if (handoff && handoff.blurredAt === null) {
+            handoff.blurredAt = Date.now();
+            scheduleTitleHandoffEnd();
+        }
+    }, [scheduleTitleHandoffEnd]);
 
     /** True when the note's text already holds these words (spacing and case aside). */
     const noteContainsText = useCallback((text: string): boolean => {
@@ -10652,6 +10667,7 @@ export const NoteEditScreen = () => {
                     onSave={handleDrawingSave}
                     onAutosave={handleDrawingAutosave}
                     onClose={handleDrawingClose}
+                    noteRecordings={voiceRecordings}
                     getNoteText={getNoteTextForDrawing}
                     onWriteNote={handleDrawingNoteWrite}
                     aiOnDeviceOnly={isProtected || !isAuthenticated || isGuest}

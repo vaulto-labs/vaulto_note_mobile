@@ -55,7 +55,8 @@ import { DeleteAccountModal } from '../components/DeleteAccountModal';
 import { SuccessModal } from '../components/SuccessModal';
 import { authApi } from '../api/auth';
 import Purchases from 'react-native-purchases';
-import { useEncryption } from '../context/EncryptionContext';
+import { ProtectedNotesDecisionNeededError, useEncryption } from '../context/EncryptionContext';
+import { askAboutProtectedNotes } from '../components/ProtectedNotesPrompt';
 import { EnableSyncModal } from '../components/EnableSyncModal';
 import { UnlockSyncModal } from '../components/UnlockSyncModal';
 import { UnlockingOverlay } from '../components/UnlockingOverlay';
@@ -653,6 +654,10 @@ export const SettingsScreen = () => {
         autoEncrypting,
         autoEncryptionWaiting,
         keyBackup,
+        turningOff,
+        retryTurningOff,
+        protectedNotesQuestion,
+        resetEncryption,
     } = useEncryption();
 
     // The key is the notes: show it only after the phone's own unlock (fingerprint,
@@ -705,6 +710,25 @@ export const SettingsScreen = () => {
             setOverlayKind('unlock');
         }
     }, [enableE2EEWithRecoveryKey, t]);
+
+    // Turning encryption off was cut short: the row shows it and goes on with it.
+    const [continuingTurnOff, setContinuingTurnOff] = useState(false);
+    const handleContinueTurnOff = useCallback(async () => {
+        if (protectedNotesQuestion) {
+            askAboutProtectedNotes(t, protectedNotesQuestion, resetEncryption);
+            return;
+        }
+        setContinuingTurnOff(true);
+        try {
+            await retryTurningOff();
+        } catch (error) {
+            // ProtectedNotesPrompt puts that question.
+            if (error instanceof ProtectedNotesDecisionNeededError) return;
+            appAlert(t('settings.sync.e2eeTitle', 'End-to-end encryption'), getErrorMessage(error, t('common.errorOccurred', 'An error occurred')));
+        } finally {
+            setContinuingTurnOff(false);
+        }
+    }, [protectedNotesQuestion, resetEncryption, retryTurningOff, t]);
 
     const [apiKey, setApiKeyState] = useState('');
     const [openAIBaseUrl, setOpenAIBaseUrlState] = useState(DEFAULT_OPENAI_BASE_URL);
@@ -1974,22 +1998,33 @@ export const SettingsScreen = () => {
                                 <Divider />
                                 <Row
                                     title={t('settings.sync.e2eeTitle', 'End-to-end encryption')}
-                                    detail={autoEncrypting
+                                    detail={turningOff
+                                        ? protectedNotesQuestion
+                                            ? t('settings.sync.e2eeTurnOffAsks', 'Turning it off waits for your answer about protected notes')
+                                            : t('settings.sync.e2eeTurningOff', 'Still turning off. Keep the app open and online')
+                                        : autoEncrypting
                                         ? t('settings.sync.e2eeTurningOn', 'Turning on…')
                                         : autoEncryptionWaiting
                                             ? t('settings.sync.e2eeWaiting', 'Sync waits until encryption is on. Trying again…')
                                             : t('settings.sync.e2eeOffDesc', 'No one but you can read your notes')}
-                                    disabled={autoEncrypting}
+                                    detailLines={turningOff ? 2 : undefined}
+                                    disabled={turningOff ? continuingTurnOff : autoEncrypting}
                                     onPress={() => {
+                                        if (turningOff) {
+                                            void handleContinueTurnOff();
+                                            return;
+                                        }
                                         if (isGuestOrAnonymous) {
                                             setShowSecurityAuthModal(true);
                                             return;
                                         }
                                         void handleEnableEncryption();
                                     }}
-                                    accessory={autoEncrypting
+                                    accessory={(turningOff ? continuingTurnOff : autoEncrypting)
                                         ? <ActivityIndicator size="small" color={colors.textSecondary} />
-                                        : <Text style={styles.rowAction}>{t('settings.sync.turnOn', 'Turn on')}</Text>}
+                                        : <Text style={styles.rowAction}>{turningOff
+                                            ? t('settings.sync.continueTurnOff', 'Continue')
+                                            : t('settings.sync.turnOn', 'Turn on')}</Text>}
                                 />
                             </>
                         ) : encryptionStatus === 'locked' ? (
@@ -2459,7 +2494,13 @@ export const SettingsScreen = () => {
                 }}
                 onDelete={() => {
                     setShowSignOutDialog(false);
-                    void signOut({ keepLocalNotes: false, wipeLocal: true }).catch((error) => {
+                    void signOut({ keepLocalNotes: false, wipeLocal: true }).then(({ keyLeftBehind }) => {
+                        if (!keyLeftBehind) return;
+                        appAlert(
+                            t('settings.ui.signOutKeyLeftTitle', 'The encryption key is still on this phone'),
+                            t('settings.ui.signOutKeyLeft', 'You are signed out and your notes are deleted from this device, but the phone’s secure storage didn’t let Vaulto delete the encryption key. Vaulto will try again the next time it opens. To remove it now, clear the app’s data in the phone’s settings.'),
+                        );
+                    }).catch((error) => {
                         appAlert(t('common.error', 'Error'), getErrorMessage(error));
                     });
                 }}

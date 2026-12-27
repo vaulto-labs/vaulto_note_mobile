@@ -1,5 +1,10 @@
 import client from './client';
 import { AudioEncScheme, ServerNote } from './notes';
+import { AudioObjectDeleteOutcome, outcomeOfDeleteAnswer, outcomeOfDeleteError } from '../utils/audioObjectDelete';
+import { isTransportFailure } from '../utils/transportFailure';
+
+/** The text sync waits for it: shorter than the client's own 30 s. */
+const DELETE_OBJECT_TIMEOUT_MS = 15_000;
 
 export interface AudioUploadTarget {
     url: string;
@@ -34,6 +39,8 @@ export interface AudioDownloadTarget {
     sha256: string | null;
     mime_type: string | null;
     duration: number | null;
+    /** See ServerNote.audio_object_id. */
+    audio_object_id?: string | null;
 }
 
 /**
@@ -69,6 +76,30 @@ export const audioApi = {
                 : undefined,
         });
         return response.data;
+    },
+    /**
+     * Deletes the stored recording `objectId`, and only it. Never throws: what
+     * the answer means is in the outcome (utils/audioObjectDelete), and
+     * `transport` says that the network, not the server, failed.
+     */
+    deleteAudioObject: async (
+        noteId: string,
+        objectId: string,
+        vaultGeneration = 0,
+        transitionToken?: string | null,
+    ): Promise<{ outcome: AudioObjectDeleteOutcome; transport: boolean }> => {
+        try {
+            const response = await client.delete(`/sync/notes/${noteId}/audio/object`, {
+                params: { if_object: objectId, vault_generation: vaultGeneration },
+                headers: transitionToken
+                    ? { 'X-Encryption-Transition-Token': transitionToken }
+                    : undefined,
+                timeout: DELETE_OBJECT_TIMEOUT_MS,
+            });
+            return { outcome: outcomeOfDeleteAnswer(response.data), transport: false };
+        } catch (error) {
+            return { outcome: outcomeOfDeleteError(error), transport: isTransportFailure(error) };
+        }
     },
     deleteAudio: async (noteId: string, vaultGeneration = 0, transitionToken?: string | null): Promise<void> => {
         await client.delete(`/sync/notes/${noteId}/audio`, {

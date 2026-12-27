@@ -19,6 +19,13 @@ import {
     getAllImprovementsLocal,
     saveImprovementLocal,
     markAllDirty,
+    finishNoteAudioDelete,
+    settleCutShortAudioDelete,
+    queueUploadedAudioDelete,
+    takeReplacedNoteAudio,
+    isNoteInTrash,
+    releaseTrashedNote,
+    storeTrashedNoteAudio,
     isAudioFileReferenced,
     migrateGuestData,
     registerResyncCallback,
@@ -31,29 +38,39 @@ import {
     getImprovementSyncMetaLocal,
     getNotesByIdsLocal,
     getImprovementsByIdsLocal,
+    findIdsKeptHere,
+    findNoteIdByAudioPath,
+    repointRecordingFile,
 } from './DatabaseService';
 import {
     ImprovementSyncMeta,
     NoteSyncMeta,
+    audioDeletePending,
     audioNeedsUpload,
     audioTransferable,
     AUDIO_COPY_UNMEASURED,
     audioCopyUnmeasured,
     countAudioKeptLocal,
     countUnsynced,
+    deletionAwaitsAudio,
     isServerAudioCopy,
     localAudioStale,
+    serverAudioMissingHere,
     serverAudioPlainSize,
     improvementNeedsPush,
     incomingNeedsLocalCopy,
+    isProtectedOnServer,
+    keptWithoutServerCopy,
     isSyncableNote,
     noteNeedsPush,
+    unprotectedElsewhere,
 } from './syncSelection';
 import { AudioService } from './AudioService';
 import { audioSyncMimeType } from '../utils/audioFormat';
 import { incomingContentUpdatedAt } from '../utils/contentDate';
 import { audioApi } from '../api/audio';
 import { AudioTransferError, cancelAudioTransfers, downloadAudio, uploadAudio } from './audioTransfer';
+import { audioObjectIdFrom, withoutDeletedAudio } from '../utils/audioObjectDelete';
 import { AudioRetryPlan } from '../utils/audioRetryPlan';
 import { isTransportFailure } from '../utils/transportFailure';
 import { AUDIO_SYNC_MAX_BYTES, audioSyncLimitFrom } from '../utils/audioSizeLimit';
@@ -75,7 +92,7 @@ import {
     rebasedClientTimestamp,
     shouldPauseForEncryptionState,
 } from './encryptionState';
-import { isOwnSentText, parseSentTexts, withSentTexts } from './sentTexts';
+import { isOwnSentText, parseSentTexts, withSentTexts, type SentTexts } from './sentTexts';
 import { isNetworkError } from '../utils/errorMessage';
 import { breathe } from '../utils/eventLoopBreath';
 import { conflictCopyTitle, parseServerTime } from '../utils/conflictCopy';
@@ -89,6 +106,25 @@ const SYNC_SEQ_KEY = 'vaulto_last_sync_seq';
 const SENT_TEXTS_KEY = 'vaulto_sync_sent_texts';
 const SYNC_DEBOUNCE_MS = 5000;
 const RESUME_SYNC_THRESHOLD_MS = 30000; // 30 seconds
+/** One recording may take this long before whoever waits for the audio pass gives up. */
+const AUDIO_PASS_STALL_MS = 15 * 60 * 1000;
+
+/**
+ * Waits until `busy` ends, at most `limitMs` since the start or the last progress.
+ * Timers stand still while the app is in the background: a long gap between two
+ * looks was no waiting, and the time starts over when the app comes back.
+ */
+const waitWhile = async (busy: () => boolean, limitMs: number, progressAt: () => number = () => 0): Promise<void> => {
+    let since = Date.now();
+    let last = since;
+    while (busy()) {
+        const now = Date.now();
+        if (now - last > limitMs / 2) since = now;
+        last = now;
+        if (now - Math.max(since, progressAt()) >= limitMs) return;
+        await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    }
+};
 
 type SyncReason = 'app_start' | 'resume' | 'auto' | 'manual' | 'variant_switch' | 'e2ee_migration';
 type SyncListener = () => void;
@@ -133,6 +169,25 @@ const syncError = (code: string, name: string): Error => {
     error.name = name;
     return error;
 };
+
+/** What deletes a version on the server; it carries no text. */
+const versionDeletion = (
+    version: { id: string; note_id: string; version?: number; updated_at?: string },
+    encEpoch: number,
+): SyncImprovementChangeRequest => ({
+    id: version.id,
+    note_id: version.note_id,
+    content_ciphertext: '',
+    content_nonce: null,
+    encrypted_title: null,
+    label: null,
+    option_id: null,
+    deleted: true,
+    base_version: version.version ?? 0,
+    client_updated_at: version.updated_at || new Date().toISOString(),
+    is_active: false,
+    enc_epoch: encEpoch,
+});
 
 /** A recording whose bytes were sent, but the server's record of it was not confirmed. */
 type SentAudio = {
@@ -372,12 +427,12 @@ class SyncService {
         return false;
     }
 
-    public async resetSyncState(userId?: string | null) {
+    public async resetSyncState(userId?: string | null, options: { keepAudio?: boolean } = {}) {
         this.lastSyncSeq = null;
         const effectiveUserId = userId ?? this.currentUserId;
         if (effectiveUserId) {
             await AsyncStorage.removeItem(`${SYNC_SEQ_KEY}_${effectiveUserId}`);
-            await markAllDirty(effectiveUserId);
+            await markAllDirty(effectiveUserId, options);
         }
         this.notifyListeners();
     }
@@ -399,7 +454,7 @@ class SyncService {
         // A migration preflight must never upload local dirty rows. In
         // particular, a retained E2EE reset archive must not briefly reach a
         // standard-mode server as plaintext before E2EE is established.
-        await this.syncNowAndWait(reason, true, false);
+        await this.syncNowAndWait(reason, true, false, true);
     }
 
     /** A deleted local database must never reuse its old incremental cursor. */
@@ -413,12 +468,13 @@ class SyncService {
         reason: SyncReason = 'manual',
         throwOnError = false,
         uploadLocalChanges = true,
+        fromStart = false,
     ): Promise<void> {
+        // An encryption change stops at a timeout and has to be started again:
+        // on a slow phone the notes of a large account take longer than that.
+        const limitMs = throwOnError || reason === 'e2ee_migration' ? 120000 : 15000;
         // Wait for any in-flight sync to finish first
-        const startWait = Date.now();
-        while (this.isSyncing && Date.now() - startWait < 15000) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 100));
-        }
+        await waitWhile(() => this.isSyncing, limitMs);
         if (this.isSyncing) {
             // The pass asked for (a full pull after unlock, say) still has to
             // run: one more pass once the running one ends. Not for a pull-only
@@ -430,12 +486,12 @@ class SyncService {
             return;
         }
 
+        // The pass waited for has written its cursor over the one cleared before it:
+        // the full pull would bring only what is newer. Nothing runs in between here.
+        if (fromStart) this.lastSyncSeq = null;
         await this.syncNow(reason, throwOnError, uploadLocalChanges);
         // Wait for the sync we just started to complete
-        const startSync = Date.now();
-        while (this.isSyncing && Date.now() - startSync < 15000) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 100));
-        }
+        await waitWhile(() => this.isSyncing, limitMs);
         if (this.isSyncing && throwOnError) {
             throw syncError('sync_timeout', 'SyncTimeoutError');
         }
@@ -469,7 +525,7 @@ class SyncService {
         let readableImprovements: ImprovementSyncMeta[] = [];
         try {
             readableImprovements = (await getImprovementsByIdsLocal(effectiveUserId, pendingImprovementIds))
-                .map((imp) => ({ id: imp.id, note_id: imp.note_id, dirty: !!imp.dirty, deleted: !!imp.deleted }));
+                .map((imp) => ({ id: imp.id, note_id: imp.note_id, dirty: !!imp.dirty, deleted: !!imp.deleted, synced: imp.synced }));
         } catch (e) {
             console.warn('[SyncService] Could not read pending versions to count them', e);
         }
@@ -615,7 +671,8 @@ class SyncService {
         if (pending) {
             console.log('[SyncService] bootstrapSync found pending decrypt sync — forcing full push');
             await clearPendingDecryptSync(userId);
-            await this.resetSyncState(userId);
+            // Its recordings were marked before the marker was written; those sent since are done.
+            await this.resetSyncState(userId, { keepAudio: true });
         }
 
         const stored = await AsyncStorage.getItem(`${SYNC_SEQ_KEY}_${userId}`);
@@ -708,6 +765,30 @@ class SyncService {
         }
     }
 
+    /**
+     * Keeps another device's text, which an edit made here is about to replace,
+     * as a separate note on this phone only, without sharing audio paths. Not
+     * this device's own earlier text (a push whose reply was lost): the edit
+     * only continues it. Nothing to keep when the server's revision is not
+     * newer, says the same or cannot be read, or the note was deleted on either
+     * side. Resolves to the copy's id, null without one.
+     */
+    private async keepServerNote(
+        server: ServerNote,
+        local: Note,
+        sentTexts: SentTexts,
+        serverVersion = server.version ?? 0,
+    ): Promise<string | null> {
+        if (server.deleted || !server.content_ciphertext || serverVersion <= (local.version ?? 0)
+            || local.deleted || local.pending_delete || isOwnSentText(sentTexts, server)) return null;
+        const revision = await this.readServerRevision(server);
+        if (!revision || (revision.content === (local.content ?? '') && revision.title === (local.title ?? ''))) return null;
+        return this.saveConflictCopy(revision, local.title, server.updated_at, {
+            is_protected: !!local.is_protected || !!server.is_protected,
+            privacy: local.privacy,
+        });
+    }
+
     public async syncNow(
         reason: SyncReason,
         throwOnError = false,
@@ -778,6 +859,7 @@ class SyncService {
 
         console.log(`[SyncService] Starting sync for user ${this.currentUserId}. Reason: ${reason}`);
         this.passesStarted++;
+        this.versionsWithoutNote = false;
         // A full pass sends everything the hold kept back.
         if (uploadsHeldForSetup) this.uploadsHeld = true;
         else if (uploadLocalChanges) this.uploadsHeld = false;
@@ -793,19 +875,27 @@ class SyncService {
             // the texts; only the notes and versions that go up are read in
             // full (and decrypted).
             const e2ee = isE2ee();
-            const allNoteMeta = await getNoteSyncMetaLocal(this.currentUserId);
+            let allNoteMeta = await getNoteSyncMetaLocal(this.currentUserId);
+            // Recordings deleted here go from the server by their id, before the
+            // push: its has_audio=false drops whatever recording the server has,
+            // another device's new one included.
+            if (uploadLocalChanges && await this.deleteQueuedAudioObjects(this.currentUserId, allNoteMeta)) {
+                allNoteMeta = await getNoteSyncMetaLocal(this.currentUserId);
+            }
             const noteMetaById = new Map(allNoteMeta.map((n) => [n.id, n]));
             const allImprovementMeta = uploadLocalChanges
                 ? await getImprovementSyncMetaLocal(this.currentUserId)
                 : [];
+            // A deletion erases the note's recording on the server too: it waits
+            // until the audio pass has brought that recording into the trash.
+            const goesUp = (n: Note | NoteSyncMeta) => noteNeedsPush(n, e2ee) && !deletionAwaitsAudio(n, e2ee);
             const dirtyNoteIds = new Set(
-                uploadLocalChanges ? allNoteMeta.filter((n) => noteNeedsPush(n, e2ee)).map((n) => n.id) : [],
+                uploadLocalChanges ? allNoteMeta.filter(goesUp).map((n) => n.id) : [],
             );
             const dirtyImprovementIds = allImprovementMeta
                 .filter((imp) => improvementNeedsPush(imp, noteMetaById.get(imp.note_id), e2ee))
                 .map((imp) => imp.id);
-            const dirtyNotes = (await getNotesByIdsLocal(this.currentUserId, dirtyNoteIds))
-                .filter((n) => noteNeedsPush(n, e2ee));
+            const dirtyNotes = (await getNotesByIdsLocal(this.currentUserId, dirtyNoteIds)).filter(goesUp);
             const dirtyImprovements = (await getImprovementsByIdsLocal(this.currentUserId, dirtyImprovementIds))
                 .filter((imp) => improvementNeedsPush(imp, noteMetaById.get(imp.note_id), e2ee));
             // The version each note shows (what a full read lists as
@@ -836,6 +926,8 @@ class SyncService {
             const improvementChanges: SyncImprovementChangeRequest[] = [];
             const noteMap = new Map<string, Note>();
             const improvementMap = new Map<string, typeof dirtyImprovements[number]>();
+            /** Notes this pass deletes on the server. */
+            const deletedNoteIds = new Set<string>();
 
             let processedNotes = 0;
             const YIELD_EVERY = 20;
@@ -860,7 +952,11 @@ class SyncService {
                     continue;
                 }
 
+                if (shouldDelete) deletedNoteIds.add(note.id);
                 const titleToSync = shouldDelete ? '' : await encryptForSync(note.title || '');
+                // The deletion of its recording by id has no answer yet: the text
+                // goes, the server's audio is left to that deletion.
+                const audioDeleteWaits = !shouldDelete && !note.has_audio && this.audioDeleteWaits(note);
                 const contentToSync = shouldDelete ? '' : await encryptForSync(note.content || '');
                 const transcriptionToSync = !shouldDelete && note.transcription
                     ? await encryptForSync(note.transcription)
@@ -880,8 +976,8 @@ class SyncService {
                     last_variant_id: null,
                     enc_epoch: outgoingEncEpoch,
                     transcription_ciphertext: transcriptionToSync,
-                    audio_duration: note.audio_duration ?? null,
-                    has_audio: !shouldDelete && !!note.has_audio,
+                    audio_duration: audioDeleteWaits ? null : note.audio_duration ?? null,
+                    has_audio: !shouldDelete && (!!note.has_audio || audioDeleteWaits),
                     // Decided here, not by the server: with end-to-end encryption
                     // it cannot compare the text.
                     content_updated_at: note.content_updated_at || null,
@@ -894,6 +990,8 @@ class SyncService {
 
             let processedImprovements = 0;
             for (const improvement of dirtyImprovements) {
+                // The versions of a deleted note go after it (deleteVersionsWithNotes).
+                if (deletedNoteIds.has(improvement.note_id)) continue;
                 improvementMap.set(improvement.id, improvement);
                 const isActive = activeImprovementByNote.get(improvement.note_id) === improvement.id;
 
@@ -953,6 +1051,16 @@ class SyncService {
                 await AsyncStorage.setItem(sentVersionsKey, JSON.stringify(sentVersions)).catch((error) => {
                     console.warn('[SyncService] Could not note the versions being sent', error);
                 });
+            }
+
+            // Encryption went on or off while the texts were being prepared: a
+            // protected note chosen for an encrypted account would go up as plain
+            // text. Nothing is sent; the next pass chooses again.
+            if (isE2ee() !== e2ee) {
+                console.log('[SyncService] The encryption mode changed while the changes were prepared; nothing is sent.');
+                if (throwOnError) throw syncError('encryption_changed', 'EncryptionChangedError');
+                this.scheduleAutoSync();
+                return;
             }
 
             const response = await notesApi.sync({
@@ -1044,15 +1152,29 @@ class SyncService {
             ];
             const uniqueIncoming = new Map<string, ServerNote>();
             serverNotes.forEach(n => uniqueIncoming.set(n.id, n));
+            uniqueIncoming.forEach((note) => this.noteServerAudioScheme(note.id, note.audio_available ? note.audio_enc_scheme : null));
+
+            // Only the notes whose deletion the server took: a refused one (another
+            // device edited the note) still lives there, and its versions with it.
+            const versionDeletions = await this.deleteVersionsWithNotes(
+                allImprovementMeta.filter((version) => (
+                    deletedNoteIds.has(version.note_id)
+                    && !conflictedNoteIds.has(version.note_id)
+                    && !!uniqueIncoming.get(version.note_id)?.deleted
+                )),
+                outgoingEncEpoch,
+                response.next_cursor ?? sinceSeq,
+            );
+            const versionsStillThere = versionDeletions.notesWithVersionsLeft;
 
             if (uniqueIncoming.size > 0) {
                 // A dirty local edit that lost optimistic concurrency must not
                 // be overwritten by the server echo. Keep its semantic content,
                 // rebase it onto the observed server version below, and retry.
                 const safeIncoming = Array.from(uniqueIncoming.values()).filter(
-                    (note) => !retryableNoteConflictIds.has(note.id),
+                    (note) => !retryableNoteConflictIds.has(note.id) && !versionsStillThere.has(note.id),
                 );
-                const res = await this.applyServerChanges(safeIncoming, !uploadLocalChanges, noteStamps, noteMap);
+                const res = await this.applyServerChanges(safeIncoming, !uploadLocalChanges, noteStamps, noteMap, sentTexts);
                 deferredSeqs.push(...res.deferredSeqs);
             }
 
@@ -1078,12 +1200,15 @@ class SyncService {
 
             if (incomingImprovements.length > 0) {
                 const safeIncomingImprovements = incomingImprovements.filter(
-                    (improvement) => !retryableImprovementConflictIds.has(improvement.id),
+                    (improvement) => !retryableImprovementConflictIds.has(improvement.id)
+                        // As it was before it was deleted with its note a moment ago.
+                        && !versionDeletions.deleted.has(improvement.id),
                 );
                 const res = await this.applyServerImprovements(
                     safeIncomingImprovements,
                     !uploadLocalChanges,
                     improvementStamps,
+                    sentVersions,
                 );
                 deferredSeqs.push(...res.deferredSeqs);
             }
@@ -1097,7 +1222,8 @@ class SyncService {
                 if (!retryableNoteConflictIds.has(conflict.id) || !this.currentUserId) continue;
                 const local = noteMap.get(conflict.id);
                 if (!local) continue;
-                const serverNote = uniqueIncoming.get(conflict.id);
+                const incoming = uniqueIncoming.get(conflict.id);
+                const serverNote = incoming && withoutDeletedAudio(incoming, await getNoteSyncMetaByIdLocal(this.currentUserId, conflict.id));
                 // A stale_timestamp conflict carries no version (only the
                 // server's stamp, from a device whose clock runs ahead) and the
                 // server copy is usually pulled already: the base is unchanged,
@@ -1106,34 +1232,8 @@ class SyncService {
                 const serverVersion = conflict.server_version ?? serverNote?.version
                     ?? (conflict.error === 'stale_timestamp' ? local.version ?? 0 : undefined);
                 if (serverVersion == null) continue;
-                // The retry replaces the other device's text. Preserve that
-                // revision first, locally only, without sharing audio paths.
-                // Not this device's own earlier text (a push whose reply was
-                // lost): the retry only continues it.
-                if (serverNote && !serverNote.deleted && serverNote.content_ciphertext &&
-                    serverVersion > (local.version ?? 0) && !local.deleted && !local.pending_delete &&
-                    !isOwnSentText(sentTexts, serverNote)) {
-                    const revision = await this.readServerRevision(serverNote);
-                    const { content, title } = revision ?? { content: '', title: '' };
-                    if (revision && (content !== (local.content ?? '') || title !== (local.title ?? ''))) {
-                        const id = await generateUUID();
-                        const now = new Date().toISOString();
-                        const saved = await saveNoteLocal(this.currentUserId, {
-                            id,
-                            title: conflictCopyTitle({
-                                title, localTitle: local.title, savedAt: serverNote.updated_at,
-                                language: i18n.language,
-                                translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
-                            }),
-                            content, encrypted_content: await encrypt(content),
-                            created_at: now, updated_at: now, is_active: true,
-                            is_protected: !!local.is_protected || !!serverNote.is_protected,
-                            privacy: local.privacy, storage_scope: 'local_only',
-                            dirty: false, synced: 0, version: 0,
-                        }, { throwOnError: true });
-                        if (!saved) throw new Error('Could not preserve conflicting note');
-                    }
-                }
+                // The retry replaces the other device's text: keep that first.
+                if (serverNote) await this.keepServerNote(serverNote, local, sentTexts, serverVersion);
                 const retryTimestamp = rebasedClientTimestamp(
                     Date.now(),
                     conflict.server_updated_at ?? serverNote?.updated_at,
@@ -1148,6 +1248,10 @@ class SyncService {
                     // merged into the note, and the audio pass runs before the retry.
                     const current = await getNoteSyncMetaByIdLocal(this.currentUserId, conflict.id);
                     if (current) await this.recordServerAudio(this.currentUserId, current, serverNote);
+                } else if (serverNote?.deleted) {
+                    // Deleted there: the retry brings the note back, its recording has to go up anew.
+                    const current = await getNoteSyncMetaByIdLocal(this.currentUserId, conflict.id);
+                    if (current) await this.recordServerAudio(this.currentUserId, current, serverNote);
                 }
                 // Bookkeeping only: the stored text may be newer than the copy
                 // this pass sent, and it is what the retry must carry.
@@ -1156,6 +1260,9 @@ class SyncService {
                     updated_at: retryTimestamp,
                     dirty: true,
                     synced: 0,
+                    // Protected on another device meanwhile: this edit does not undo that.
+                    ...(serverNote?.is_protected && !serverNote.deleted && serverVersion > (local.version ?? 0)
+                        ? { is_protected: true } : {}),
                 });
             }
 
@@ -1167,16 +1274,9 @@ class SyncService {
                 const serverVersion = conflict.server_version ?? serverImprovement?.version
                     ?? (conflict.error === 'stale_timestamp' ? local.version ?? 0 : undefined);
                 if (serverVersion == null) continue;
-                // As for notes: the retry replaces the other device's version,
-                // so keep it first as a note on this phone only. Not this
-                // device's own earlier text, not an unreadable one.
-                if (serverImprovement && !serverImprovement.deleted && serverImprovement.content_ciphertext &&
-                    serverVersion > (local.version ?? 0) && !local.deleted &&
-                    !isOwnSentText(sentVersions, {
-                        id: serverImprovement.id,
-                        content_updated_at: parseServerTime(serverImprovement.updated_at)?.toISOString() ?? null,
-                    })) {
-                    await this.keepServerImprovement(serverImprovement, local, noteMetaById.get(local.note_id));
+                // As for notes: the retry replaces the other device's version.
+                if (serverImprovement) {
+                    await this.keepServerImprovement(serverImprovement, local, noteMetaById.get(local.note_id), sentVersions, serverVersion);
                 }
                 const retryTimestamp = rebasedClientTimestamp(
                     Date.now(),
@@ -1203,8 +1303,25 @@ class SyncService {
                 const serverNote = uniqueIncoming.get(change.id);
                 const serverConfirmedDelete = !!serverNote?.deleted;
 
+                if (deletedNoteIds.has(change.id) && versionsStillThere.has(change.id)) {
+                    // Not finished: the deletion goes again, on the version it got now.
+                    // After a failed request with the next regular pass, not at once.
+                    await updateSyncStateLocal(this.currentUserId, 'notes', local.id, {
+                        version: serverNote?.version ?? (local.version ?? 0) + 1,
+                    });
+                    if (versionDeletions.answered) changedDuringSync = true;
+                    continue;
+                }
+
                 if (local.pending_server_delete) {
                     if (serverNote && !serverConfirmedDelete) continue;
+                    // Its recording went with it: the file here is the only copy,
+                    // and goes up anew if the note is synced again. Left marked as
+                    // synced it never did, and signing out erased it unasked.
+                    await setNoteAudioSyncState(this.currentUserId, local.id, {
+                        audio_synced: 0, audio_remote: 0, audio_local_size: null, audio_server_size: null,
+                        audio_object_id: null, audio_delete_object_id: null,
+                    });
                     await updateSyncStateLocal(this.currentUserId, 'notes', local.id, {
                         pending_server_delete: false,
                         dirty: false,
@@ -1217,6 +1334,11 @@ class SyncService {
                 if (change.deleted || serverConfirmedDelete) {
                     await hardDeleteNoteLocal(this.currentUserId, local.id);
                 } else {
+                    // The server knows now that the note has no audio (and one without
+                    // the deletion by id dropped it with this push): nothing is left to delete.
+                    if (!change.has_audio && local.audio_delete_object_id) {
+                        await finishNoteAudioDelete(this.currentUserId, local.id, local.audio_delete_object_id);
+                    }
                     // Clear dirty regardless of whether server echoed the note back.
                     // If the server didn't return a conflict, the change was accepted.
                     // Only if the note was not edited since this pass read it:
@@ -1263,7 +1385,7 @@ class SyncService {
             // 6. Advance the cursor — but NEVER past an item we failed to apply
             //    (e.g. a ciphertext we could not decrypt yet). Those stay behind
             //    the watermark so they're retried once a key becomes available.
-            const serverNext = response.next_cursor;
+            const serverNext = versionDeletions.cursor ?? response.next_cursor;
             let finalSeq: number | null = this.lastSyncSeq;
             if (serverNext != null) {
                 finalSeq = serverNext;
@@ -1336,17 +1458,92 @@ class SyncService {
     }
 
     /**
+     * Deletes the versions of notes the server has just deleted. They are rows of
+     * their own there: left behind, they stay encrypted for good and the account
+     * can never leave end-to-end encryption. Never in the request that deletes the
+     * notes: the server judges every row by itself and would delete the versions
+     * of a note whose deletion it refused.
+     * notesWithVersionsLeft: notes whose deletion must be sent again, because some
+     * version is still there (another device changed it, or no answer came).
+     */
+    private async deleteVersionsWithNotes(
+        versions: ImprovementSyncMeta[],
+        encEpoch: number,
+        sinceSeq: number,
+    ): Promise<{ deleted: Set<string>; notesWithVersionsLeft: Set<string>; answered: boolean; cursor: number | null }> {
+        const notesWithVersionsLeft = new Set<string>();
+        const userId = this.currentUserId;
+        const onServer = new Map(versions
+            // Never sent, or its own deletion was taken before: nothing to delete there.
+            .filter((version) => (version.version ?? 0) > 0 && !(version.deleted && version.synced))
+            .map((version) => [version.id, version]));
+        if (!userId || onServer.size === 0) return { deleted: new Set(), notesWithVersionsLeft, answered: true, cursor: null };
+        let answer: Awaited<ReturnType<typeof notesApi.sync>>;
+        try {
+            answer = await notesApi.sync({
+                changes: [],
+                improvement_changes: [...onServer.values()].map((version) => versionDeletion(version, encEpoch)),
+                since_seq: sinceSeq,
+                vault_generation: this.currentVaultGeneration,
+                transition_token: this.currentTransitionToken ?? undefined,
+            });
+        } catch (error) {
+            console.warn('[SyncService] The versions of deleted notes are not deleted yet:', getErrorMessage(error));
+            onServer.forEach((version) => notesWithVersionsLeft.add(version.note_id));
+            return { deleted: new Set(), notesWithVersionsLeft, answered: false, cursor: null };
+        }
+        let answered = true;
+        for (const conflict of answer.improvement_conflicts || []) {
+            const version = onServer.get(conflict.id);
+            if (!version) continue;
+            onServer.delete(conflict.id);
+            // Not there any more: nothing is left to delete.
+            if (conflict.error === 'note_not_found' || conflict.error === 'improvement_id_in_use_by_another_user') continue;
+            notesWithVersionsLeft.add(version.note_id);
+            if (!isRetryableSyncConflict(conflict.error)) {
+                // The account's encryption is changing: the next pass deals with it.
+                answered = false;
+                continue;
+            }
+            await updateSyncStateLocal(userId, 'note_improvements', version.id, {
+                version: conflict.server_version ?? version.version,
+                updated_at: rebasedClientTimestamp(Date.now(), conflict.server_updated_at),
+            });
+        }
+        const echoed = new Map((answer.improvement_updates || []).map((version) => [version.id, version]));
+        for (const version of onServer.values()) {
+            // The note may stay here (kept on this phone only): its versions wait
+            // to go up again, should it sync again one day. Gone with it otherwise.
+            await updateSyncStateLocal(userId, 'note_improvements', version.id, {
+                ...(version.deleted ? { dirty: false, synced: 1 } : { dirty: true, synced: 0 }),
+                version: echoed.get(version.id)?.version ?? (version.version ?? 0) + 1,
+            });
+        }
+        // The cursor moves past these deletions only if nothing else came with them.
+        const others = [...(answer.server_changes || []), ...(answer.improvement_changes || [])]
+            .some((row) => !onServer.has(row.id));
+        return { deleted: new Set(onServer.keys()), notesWithVersionsLeft, answered, cursor: others ? null : answer.next_cursor ?? null };
+    }
+
+    /**
      * Keeps another device's version of an AI version, which a retry is about
      * to replace, as a separate note on this phone only: a version cannot be
      * kept on the phone alone, and a new one would go up with its note.
-     * Nothing to keep when it says the same, or cannot be read.
+     * Nothing to keep when it says the same, or cannot be read. The rules and
+     * the result are those of keepServerNote.
      */
     private async keepServerImprovement(
         server: ServerImprovement,
         local: NoteImprovement,
         parent: NoteSyncMeta | undefined,
-    ): Promise<void> {
-        if (!this.currentUserId) return;
+        sentVersions: SentTexts,
+        serverVersion = server.version ?? 0,
+    ): Promise<string | null> {
+        if (server.deleted || !server.content_ciphertext || serverVersion <= (local.version ?? 0) || local.deleted
+            || isOwnSentText(sentVersions, {
+                id: server.id,
+                content_updated_at: parseServerTime(server.updated_at)?.toISOString() ?? null,
+            })) return null;
         let content: string;
         let title: string;
         try {
@@ -1354,24 +1551,38 @@ class SyncService {
             title = server.encrypted_title ? await decryptFromSync(server.encrypted_title) : '';
         } catch (error) {
             console.warn(`[SyncService] Could not read the server revision of version ${server.id}; no copy kept`, getErrorMessage(error));
-            return;
+            return null;
         }
-        if (content === (local.content ?? '') && title === (local.title ?? '')) return;
+        if (content === (local.content ?? '') && title === (local.title ?? '')) return null;
+        return this.saveConflictCopy({ content, title }, local.title || local.label, server.updated_at, {
+            is_protected: !!parent?.is_protected,
+            privacy: parent?.privacy,
+        });
+    }
+
+    /** Throws when the copy is not stored: the text it keeps must not be replaced then. */
+    private async saveConflictCopy(
+        { content, title }: { content: string; title: string },
+        localTitle: string | null | undefined,
+        savedAt: string | null | undefined,
+        marks: Pick<Note, 'is_protected' | 'privacy'>,
+    ): Promise<string> {
+        const id = await generateUUID();
         const now = new Date().toISOString();
-        const saved = await saveNoteLocal(this.currentUserId, {
-            id: await generateUUID(),
+        const saved = await saveNoteLocal(this.currentUserId!, {
+            id,
             title: conflictCopyTitle({
-                title, localTitle: local.title || local.label, savedAt: server.updated_at,
+                title, localTitle, savedAt,
                 language: i18n.language,
                 translate: (key, fallback, options) => i18n.t(key, fallback, options) as string,
             }),
             content, encrypted_content: await encrypt(content),
             created_at: now, updated_at: now, is_active: true,
-            is_protected: !!parent?.is_protected,
-            privacy: parent?.privacy, storage_scope: 'local_only',
+            ...marks, storage_scope: 'local_only',
             dirty: false, synced: 0, version: 0,
         }, { throwOnError: true });
-        if (!saved) throw new Error('Could not preserve conflicting version');
+        if (!saved) throw new Error('Could not preserve the conflicting text');
+        return id;
     }
 
     // -----------------------------------------------------------------------
@@ -1382,7 +1593,14 @@ class SyncService {
     // at-rest encryption is the bucket's responsibility.
     // -----------------------------------------------------------------------
 
+    /** The last pass got versions whose note is not on this phone: they hold the cursor back. */
+    private versionsWithoutNote = false;
+
     private audioSyncInProgress = false;
+    /** When the running audio pass last got to another recording. */
+    private audioSyncProgressAt = 0;
+    /** Notes whose recording lies unencrypted on the server, as it last said (enc_scheme). */
+    private plainServerAudio = new Set<string>();
     /** The server's per-recording limit: its default until /audio/upload-url reports one. */
     private audioSyncLimitBytes = AUDIO_SYNC_MAX_BYTES;
     /**
@@ -1404,6 +1622,11 @@ class SyncService {
     private audioRetryTimer: ReturnType<typeof setTimeout> | null = null;
     /** Note id -> its recording already in storage, waiting only for the commit. */
     private sentAudio = new Map<string, SentAudio>();
+
+    private noteServerAudioScheme(noteId: string, scheme: string | null | undefined): void {
+        if (scheme === 'none') this.plainServerAudio.add(noteId);
+        else this.plainServerAudio.delete(noteId);
+    }
 
     private resetAudioRetries(): void {
         this.audioRetries.reset();
@@ -1436,14 +1659,164 @@ class SyncService {
     }
 
     public async syncAudioNowAndWait(allowUploads = true): Promise<void> {
-        const startedAt = Date.now();
-        while (this.audioSyncInProgress && Date.now() - startedAt < 60000) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 100));
-        }
+        // The running pass may have a hundred recordings to send, minutes of work: it
+        // is waited for while it moves. A transfer that stands still ends by itself.
+        await waitWhile(() => this.audioSyncInProgress, AUDIO_PASS_STALL_MS, () => this.audioSyncProgressAt);
         if (this.audioSyncInProgress) {
             throw syncError('sync_timeout', 'SyncTimeoutError');
         }
         await this.syncAudioBlobs(allowUploads, true);
+    }
+
+    /**
+     * This server does not delete a recording by its id (or refuses to): asked
+     * once per run, deletions go as before ids existed, and the queue is kept.
+     */
+    private audioObjectDeleteUnsupported = false;
+
+    /**
+     * Note id -> the recording the server confirmed deleted in this pass. The
+     * push may say "no audio" only then: another phone can put a new recording
+     * there at any time, and that push drops whatever the server has.
+     */
+    private audioDeletedThisPass = new Map<string, string>();
+
+    /**
+     * Whether the push must leave the note's server audio to its queued
+     * deletion. Not while this device changes the account's encryption: the
+     * server ends that only once no recording is left in the old mode.
+     */
+    private audioDeleteWaits(note: { id: string; audio_delete_object_id?: string | null }): boolean {
+        return !!note.audio_delete_object_id && !this.audioObjectDeleteUnsupported && !this.currentTransitionToken
+            && this.audioDeletedThisPass.get(note.id) !== note.audio_delete_object_id;
+    }
+
+    /**
+     * Deletes from the server, by their ids, the recordings deleted here. The
+     * queue is a column of the note: it outlives the app, and the same id is
+     * sent until the server gives a clear answer. Resolves to whether any note
+     * changed. Failures wait as the audio transfers do (audioRetries).
+     */
+    private async deleteQueuedAudioObjects(userId: string, notes: NoteSyncMeta[]): Promise<boolean> {
+        this.audioDeletedThisPass.clear();
+        if (Platform.OS === 'web' || this.audioObjectDeleteUnsupported) return false;
+        const e2ee = isE2ee();
+        const queued = notes.filter((note) => audioDeletePending(note, e2ee));
+        if (queued.length === 0 || this.audioRetries.paused(Date.now())) return false;
+        let changed = false;
+        for (const note of queued) {
+            const objectId = note.audio_delete_object_id!;
+            const retryId = `delete:${note.id}`;
+            if (this.audioRetries.waits(retryId, objectId, Date.now())) continue;
+            try {
+                const { outcome, transport } = await audioApi.deleteAudioObject(
+                    note.id, objectId, this.currentVaultGeneration, this.currentTransitionToken,
+                );
+                if (userId !== this.currentUserId) return changed;
+                if (outcome === 'unsupported') {
+                    this.audioObjectDeleteUnsupported = true;
+                    // Notes whose text already went while the deletion waited say
+                    // "no audio" now, as before ids existed; that push ends their queue.
+                    for (const left of queued) {
+                        if (left.has_audio || left.dirty) continue;
+                        changed = await updateSyncStateLocal(userId, 'notes', left.id, { dirty: true, synced: 0 }, left.updated_at ?? null) || changed;
+                    }
+                    return changed;
+                }
+                if (outcome === 'later') {
+                    // The others would wait out the same dead network, one at each
+                    // pass, with the text behind them: they wait with this one.
+                    if (transport) {
+                        for (const other of queued) {
+                            if (other.id !== note.id) this.audioRetries.failed(`delete:${other.id}`, other.audio_delete_object_id!, false, Date.now());
+                        }
+                    }
+                    this.audioRetries.failed(retryId, objectId, transport, Date.now());
+                    if (transport) return changed;
+                    continue;
+                }
+                if (outcome === 'replaced') await this.keepReplacingAudio(userId, note.id, objectId);
+                else if (outcome === 'deleted') await this.settleDeletedAudio(userId, note.id, objectId);
+                else await finishNoteAudioDelete(userId, note.id, objectId);
+                changed = true;
+                this.audioRetries.succeeded(retryId);
+            } catch (error) {
+                console.warn(`[SyncService] Could not finish the audio deletion of note ${note.id}:`, getErrorMessage(error));
+                this.audioRetries.failed(retryId, objectId, isTransportFailure(error), Date.now());
+            }
+        }
+        return changed;
+    }
+
+    /**
+     * The server has dropped the recording deleted here. A note left without
+     * audio is sent once more, now saying so (while the deletion waited, the
+     * push kept has_audio). Its queue ends with that push (syncNow): should the
+     * push fail, the next pass asks again whose recording is there first.
+     */
+    private async settleDeletedAudio(userId: string, noteId: string, objectId: string): Promise<void> {
+        const cutShort = await getNoteSyncMetaByIdLocal(userId, noteId);
+        if (cutShort?.audio_file_path && cutShort.audio_synced && !cutShort.audio_remote) {
+            const path = cutShort.audio_file_path;
+            const fileLeft = await AudioService.getFileSize(path).then((size) => size > 0, () => true);
+            await settleCutShortAudioDelete(userId, noteId, path, fileLeft);
+        }
+        const note = await getNoteSyncMetaByIdLocal(userId, noteId);
+        if (!note || note.has_audio) {
+            await finishNoteAudioDelete(userId, noteId, objectId);
+            return;
+        }
+        this.audioDeletedThisPass.set(noteId, objectId);
+        if (!note.dirty) await updateSyncStateLocal(userId, 'notes', noteId, { dirty: true, synced: 0 });
+    }
+
+    /**
+     * The recording deleted here was replaced on the server by another device's
+     * meanwhile. The note takes that recording, so neither the push of
+     * has_audio=false nor the upload of the recording that moved into its place
+     * here removes it. Throws when the server does not describe it now: the
+     * deletion stays queued and the answer will be the same.
+     */
+    private async keepReplacingAudio(userId: string, noteId: string, objectId: string): Promise<void> {
+        const note = await getNoteSyncMetaByIdLocal(userId, noteId);
+        if (!note) return;
+        const path = note.audio_file_path ?? '';
+        // The note already took another recording from the server.
+        if (!path && note.has_audio) {
+            await finishNoteAudioDelete(userId, noteId, objectId);
+            return;
+        }
+        const target = await audioApi.getDownloadUrl(noteId, this.currentTransitionToken);
+        const size = serverAudioPlainSize(target.size_bytes, target.enc_scheme);
+        // This phone's own upload, its answer lost: the file here is that recording.
+        const ownUpload = !!path && size != null && await AudioService.storedAudioPlainSize(path).catch(() => null) === size;
+        if (!ownUpload && await takeReplacedNoteAudio(userId, noteId, objectId, path, { size, duration: target.duration ?? null })) return;
+        // A file no recording of the note plays stays the note's audio: it may be
+        // the only copy. What the server holds is recorded, so an old copy whose
+        // deletion was cut short is seen as stale and downloaded anew.
+        await setNoteAudioSyncState(userId, noteId, { audio_remote: 1, audio_server_size: size }, path);
+        await finishNoteAudioDelete(userId, noteId, objectId);
+    }
+
+    /**
+     * A recording about to go up in the place of a deleted one whose deletion
+     * has no answer yet. Its commit replaces whatever the server has: fine for
+     * the deleted one, but another phone's new recording is taken into the note
+     * instead, as when the deletion itself finds it.
+     */
+    private async tookReplacingAudio(userId: string, note: NoteSyncMeta): Promise<boolean> {
+        const deletedId = note.audio_delete_object_id!;
+        let current: string | null;
+        try {
+            current = audioObjectIdFrom((await audioApi.getDownloadUrl(note.id, this.currentTransitionToken)).audio_object_id);
+        } catch (error: any) {
+            if (error?.response?.status === 404) return false; // nothing there
+            throw error;
+        }
+        if (!current || current === deletedId) return false;
+        await this.keepReplacingAudio(userId, note.id, deletedId);
+        this.scheduleAutoSync(); // downloads it
+        return true;
     }
 
     /** Ensure no server audio would be stranded by a key/mode transition. */
@@ -1453,12 +1826,9 @@ class SyncService {
         const notes = await getNoteSyncMetaLocal(userId);
         // A stale copy counts as missing: the transition re-uploads the local
         // files, and this one would replace the newer server recording.
+        // So does the recording a trashed note still waits for.
         const missing = notes.find((note) => (
-            shouldSyncNote(note)
-            && !note.deleted
-            && !!note.has_audio
-            && !!note.audio_remote
-            && (!note.audio_file_path || localAudioStale(note))
+            (shouldSyncNote(note) && !note.deleted && serverAudioMissingHere(note)) || deletionAwaitsAudio(note, isE2ee())
         ));
         if (missing) {
             console.warn(`[SyncService] Audio for note ${missing.id} is not available locally.`);
@@ -1467,12 +1837,261 @@ class SyncService {
     }
 
     /**
+     * Protected notes the server holds: turning encryption off needs a decision
+     * about them. Throws when the database cannot be read.
+     */
+    public async protectedNotesOnServer(userId: string): Promise<string[]> {
+        return (await getNoteSyncMetaLocal(userId, true)).filter(isProtectedOnServer).map((note) => note.id);
+    }
+
+    /**
+     * For turning encryption off, right after a full pull and never otherwise:
+     * deletes from the server the versions whose note is deleted there. Older apps
+     * left them behind with the note; no device can show them, they hold the
+     * cursor back, stay encrypted, and the server never lets the account out.
+     *
+     * Only on proof: one full answer of the unchanged account names both the
+     * version and its note as deleted, and nothing on this phone, trash included,
+     * knows that note. A note that is merely missing, an answer that does not show
+     * all this phone has synced, a version another device changes meanwhile: left
+     * as they are. A failed request or read throws, with nothing more deleted.
+     * `inTrash`: versions left because their note is in the trash of this phone.
+     */
+    public async deleteOrphanedVersions(userId: string): Promise<{ deleted: number; inTrash: number }> {
+        const result = { deleted: 0, inTrash: 0 };
+        if (!this.versionsWithoutNote || !userId || userId !== this.currentUserId) return result;
+        if (!isE2ee() || !hasMasterKey()) return result;
+        const request = (changes: SyncImprovementChangeRequest[], sinceSeq: number) => notesApi.sync({
+            changes: [],
+            improvement_changes: changes,
+            since_seq: sinceSeq,
+            vault_generation: this.currentVaultGeneration,
+            transition_token: this.currentTransitionToken ?? undefined,
+        });
+        const sameAccountState = (answer: Awaited<ReturnType<typeof request>>) => (
+            answer.enc_mode === 'e2ee'
+            && !answer.transition_state
+            && answer.key_epoch === this.currentKeyEpoch
+            && (answer.vault_generation ?? 0) === this.currentVaultGeneration
+            && Array.isArray(answer.server_changes)
+            && Array.isArray(answer.improvement_changes)
+        );
+
+        const full = await request([], 0);
+        const cursor = full.next_cursor;
+        if (!sameAccountState(full) || cursor == null) {
+            console.warn('[SyncService] The account changed or was not listed whole; no version is deleted.');
+            return result;
+        }
+        const serverNotes = new Map(full.server_changes.map((note) => [note.id, note]));
+        const missing = (await getNoteSyncMetaLocal(userId, true)).find((note) => (
+            isSyncableNote(note, true) && note.synced === 1 && !note.dirty && !note.deleted
+            && (note.version ?? 0) > 0 && !serverNotes.has(note.id)
+        ));
+        if (missing) {
+            console.warn(`[SyncService] The server did not list note ${missing.id}, which is synced; no version is deleted.`);
+            return result;
+        }
+        const orphans = full.improvement_changes.filter((version) => (
+            !version.deleted && (version.version ?? 0) > 0 && serverNotes.get(version.note_id)?.deleted === true
+        ));
+        if (orphans.length === 0) return result;
+
+        for (const version of orphans) {
+            // An answer to an earlier deletion may have brought the note back.
+            if (serverNotes.get(version.note_id)?.deleted !== true) continue;
+            // Asked for each one, right before it goes.
+            const { kept, trashed } = await findIdsKeptHere([version.note_id, version.id]);
+            if (trashed.has(version.note_id)) {
+                result.inTrash++;
+                continue;
+            }
+            if (kept.size > 0) continue;
+            if (userId !== this.currentUserId) return result;
+            const answer = await request([versionDeletion({
+                ...version,
+                updated_at: rebasedClientTimestamp(Date.now(), version.updated_at),
+            }, this.currentKeyEpoch)], cursor);
+            const taken = (answer.improvement_updates || []).find((row) => row.id === version.id && row.deleted);
+            if (!taken) {
+                console.warn(`[SyncService] Version ${version.id} was not deleted; left as it is:`, answer.improvement_conflicts?.[0]?.error);
+            } else {
+                result.deleted++;
+            }
+            (answer.server_changes || []).forEach((note) => serverNotes.set(note.id, note));
+            // Another phone brought the note back (it held an unsent edit) between the
+            // answer above and this deletion: its version goes back too.
+            if (taken && serverNotes.get(version.note_id)?.deleted !== true) await this.putVersionBack(version, taken, request, cursor);
+            if (!sameAccountState(answer)) break;
+        }
+        console.log(`[SyncService] Deleted ${result.deleted} versions of deleted notes from the server; ${result.inTrash} have their note in the trash.`);
+        return result;
+    }
+
+    /** Undoes the deletion of a version with the text the server had; throws when it could not be put back. */
+    private async putVersionBack(
+        version: ServerImprovement,
+        deleted: ServerImprovement,
+        request: (changes: SyncImprovementChangeRequest[], sinceSeq: number) => ReturnType<typeof notesApi.sync>,
+        sinceSeq: number,
+    ): Promise<void> {
+        let failure: unknown = null;
+        for (const waitMs of [0, 1000, 3000]) {
+            if (waitMs) await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+            try {
+                const answer = await request([{
+                    id: version.id,
+                    note_id: version.note_id,
+                    content_ciphertext: version.content_ciphertext,
+                    content_nonce: version.content_nonce ?? null,
+                    encrypted_title: version.encrypted_title ?? null,
+                    label: version.label ?? null,
+                    option_id: version.option_id ?? null,
+                    deleted: false,
+                    base_version: deleted.version,
+                    client_updated_at: rebasedClientTimestamp(Date.now(), deleted.updated_at),
+                    is_active: !!version.is_active,
+                    enc_epoch: this.currentKeyEpoch,
+                }], sinceSeq);
+                // Whoever changed it since has it: only a version still deleted is not back.
+                const now = [...(answer.improvement_updates || []), ...(answer.improvement_changes || [])]
+                    .filter((row) => row.id === version.id).pop();
+                if (now && !now.deleted) return;
+                failure = answer.improvement_conflicts?.[0]?.error ?? 'no answer about the version';
+            } catch (error) {
+                failure = error;
+            }
+        }
+        console.error(`[SyncService] Version ${version.id} of a note that came back could not be put back:`, getErrorMessage(failure));
+        throw syncError('encryption_changed', 'EncryptionChangedError');
+    }
+
+    /**
+     * Before the server copy of these notes is deleted: this phone must hold all
+     * of it. The texts and versions must be readable, the recording whole; one
+     * that is missing here or cannot be opened is downloaded again. Works in
+     * either crypto mode (an encryption change resumed after a restart). Throws
+     * a message for the person when the copy here is not complete.
+     */
+    public async ensureNotesCompleteHere(userId: string, ids: string[]): Promise<void> {
+        const incomplete = (id: string, what: string) => {
+            console.warn(`[SyncService] The copy of note ${id} on this phone is not complete: ${what}`);
+            return syncError('protected_copy_incomplete', 'ProtectedCopyIncompleteError');
+        };
+        const placeholder = (text?: string | null) => text === '[Encrypted]';
+        const notes = new Map((await getNotesByIdsLocal(userId, ids)).map((note) => [note.id, note]));
+        const versionIds = (await getImprovementSyncMetaLocal(userId, true))
+            .filter((version) => ids.includes(version.note_id) && !version.deleted).map((version) => version.id);
+        const readable = new Set((await getImprovementsByIdsLocal(userId, versionIds))
+            .filter((version) => !placeholder(version.content)).map((version) => version.id));
+        if (versionIds.some((id) => !readable.has(id))) throw incomplete('?', 'a version cannot be read');
+        for (const id of ids) {
+            const note = notes.get(id);
+            if (!note || note.locked || placeholder(note.content) || placeholder(note.title) || placeholder(note.transcription)) {
+                throw incomplete(id, 'its text cannot be read');
+            }
+            const meta = await getNoteSyncMetaByIdLocal(userId, id);
+            if (!meta) throw incomplete(id, 'its flags cannot be read');
+            if (!meta.audio_remote) continue; // nothing of it on the server to lose
+            try {
+                if (await this.hasWholeAudio(meta)) continue;
+            } catch (error) {
+                // Not known to be whole is not whole; nor is it damaged, so nothing replaces it.
+                console.warn(`[SyncService] Audio of note ${id} could not be checked:`, getErrorMessage(error));
+                throw incomplete(id, 'its recording could not be checked');
+            }
+            try {
+                await this.downloadNoteAudio(userId, meta);
+            } catch (error) {
+                console.warn(`[SyncService] Audio of note ${id} could not be downloaded:`, getErrorMessage(error));
+                throw incomplete(id, 'its recording did not download');
+            }
+            const now = await getNoteSyncMetaByIdLocal(userId, id);
+            // A download is checked while it is stored, in a new file. audio_remote 0:
+            // the server had no recording to give.
+            if (!now || (now.audio_remote && (!now.audio_file_path || now.audio_file_path === meta.audio_file_path))) {
+                throw incomplete(id, 'its recording is missing');
+            }
+        }
+    }
+
+    /**
+     * The recording of the note lies here whole: its own newer one, or all of the
+     * server's. The file is opened to the end, whatever its format; a copy of a
+     * server recording whose size is not known is not taken for whole (it is
+     * downloaded again). Throws when the file could not be checked.
+     */
+    private async hasWholeAudio(note: NoteSyncMeta): Promise<boolean> {
+        if (!note.audio_file_path || localAudioStale(note)) return false;
+        const ownRecording = !isServerAudioCopy(note);
+        if (!ownRecording && note.audio_server_size == null) return false;
+        const size = await AudioService.openedAudioSize(note.audio_file_path);
+        return size > 0 && (ownRecording || size === note.audio_server_size);
+    }
+
+    /**
+     * Synced recordings whose file here is gone or cannot be opened (`unreadable`:
+     * found damaged by the caller) are downloaded again by the next audio pass, as
+     * on a new phone. The damaged file itself stays on disk. Returns how many.
+     */
+    public async dropUnusableAudioCopies(userId: string, unreadable: string[]): Promise<number> {
+        const damaged = new Set(unreadable);
+        let dropped = 0;
+        for (const note of await getNoteSyncMetaLocal(userId)) {
+            const path = note.audio_file_path;
+            if (!shouldSyncNote(note) || note.deleted || !note.has_audio || !note.audio_remote || !path) continue;
+            // A recording never uploaded is this phone's own: the server has another one.
+            if (!isServerAudioCopy(note)) continue;
+            if (!damaged.has(path) && await AudioService.getFileSize(path) > 0) continue;
+            if (await setNoteAudioSyncState(userId, note.id, {
+                audio_file_path: null, audio_synced: 0, audio_local_size: null,
+            }, path)) dropped++;
+        }
+        return dropped;
+    }
+
+    /**
+     * The file of a synced recording that this phone can never open (damaged, or
+     * left under a key that is gone; the caller found that out by opening it) is
+     * downloaded again. The new file is opened and checked while it is stored, and
+     * only then replaces the old one; a recording not yet uploaded, or one the
+     * server has no readable copy of, is left alone. Returns the new file or null.
+     */
+    public async replaceUnreadableAudio(path: string): Promise<string | null> {
+        const userId = this.currentUserId;
+        if (Platform.OS === 'web' || !userId || !this.syncEnabled || !this.isAuthenticated) return null;
+        const e2ee = isE2ee();
+        if (e2ee && !hasMasterKey()) return null; // locked: the key may open it yet
+        const noteId = await findNoteIdByAudioPath(userId, path);
+        const note = noteId ? await getNoteSyncMetaByIdLocal(userId, noteId) : null;
+        if (!note || note.deleted || note.audio_file_path !== path) return null;
+        if (!audioTransferable(note, e2ee) || !note.has_audio || !note.audio_remote || !isServerAudioCopy(note)) return null;
+        // Another device replaced the recording: the note gets the new one, but a
+        // recording made here (same file) is not the same thing any more.
+        const sameRecording = !localAudioStale(note);
+        await this.downloadNoteAudio(userId, note);
+        const fresh = (await getNoteSyncMetaByIdLocal(userId, note.id))?.audio_file_path;
+        if (!fresh || fresh === path) return null;
+        if (sameRecording && await repointRecordingFile(userId, path, fresh) > 0
+            && !await isAudioFileReferenced(userId, path).catch(() => true)) {
+            await AudioService.deleteAudioFile(path).catch(() => undefined);
+        }
+        console.log(`[SyncService] The unreadable recording of note ${note.id} was downloaded again`);
+        this.notifyListeners();
+        return fresh;
+    }
+
+    /**
      * Force local audio to be committed again under the new account mode. A
      * copy another device has since replaced is left alone: uploading it would
      * bring the replaced recording back on every device. It is downloaded
      * again instead (ensureAllRemoteAudioAvailable runs first).
+     *
+     * `keepPlain`, for turning encryption off, right after a full pull: a recording
+     * the server already has unencrypted is done. Marked again at every resume, a
+     * hundred of them went up from the first one each time and it never finished.
      */
-    public async markAllLocalAudioForResync(userId: string): Promise<void> {
+    public async markAllLocalAudioForResync(userId: string, { keepPlain = false } = {}): Promise<void> {
         const notes = await getNoteSyncMetaLocal(userId);
         for (const note of notes) {
             if (
@@ -1485,6 +2104,7 @@ class SyncService {
                     console.warn(`[SyncService] Local audio of note ${note.id} was replaced on the server; not uploaded.`);
                     continue;
                 }
+                if (keepPlain && this.plainServerAudio.has(note.id)) continue;
                 await setNoteAudioSyncState(userId, note.id, {
                     audio_synced: 0,
                     ...(audioCopyUnmeasured(note) ? { audio_local_size: AUDIO_COPY_UNMEASURED } : {}),
@@ -1532,22 +2152,50 @@ class SyncService {
      */
     private async recordServerAudio(userId: string, existing: Note | NoteSyncMeta, serverNote: ServerNote): Promise<void> {
         if (Platform.OS === 'web') return;
-        if (serverNote.deleted || !serverNote.audio_available) return;
-        if (!shouldSyncNote(existing) || existing.deleted || existing.pending_server_delete) return;
+        const awaited = deletionAwaitsAudio(existing, isE2ee());
+        if (awaited && !serverNote.deleted && serverNote.audio_available === false) {
+            // Another device deleted the recording the trash was waiting for.
+            await releaseTrashedNote(userId, existing.id);
+            existing.has_audio = false;
+            this.scheduleAutoSync(); // sends the deletion
+            return;
+        }
+        if (serverNote.deleted) {
+            // The recording went with the note there. A note that stays here all
+            // the same (kept on this phone only, or edited here: then it goes up
+            // again) has the only copy, and must not count as uploaded.
+            if (!existing.audio_remote && !existing.audio_synced && !existing.audio_delete_object_id) return;
+            const gone = {
+                audio_synced: 0, audio_remote: 0, audio_local_size: null, audio_server_size: null,
+                audio_object_id: null, audio_delete_object_id: null,
+            };
+            if (await setNoteAudioSyncState(userId, existing.id, gone, existing.audio_file_path ?? '')) Object.assign(existing, gone);
+            return;
+        }
+        if (!serverNote.audio_available) return;
+        if (!shouldSyncNote(existing) || (existing.deleted && !awaited) || existing.pending_server_delete) return;
         const state: {
             audio_remote?: number;
             has_audio?: boolean;
+            audio_duration?: number;
             audio_local_size?: number | null;
             audio_server_size?: number | null;
+            audio_object_id?: string | null;
         } = {};
         const serverSize = serverAudioPlainSize(serverNote.audio_size_bytes, serverNote.audio_enc_scheme);
         // A server that does not say keeps what is known.
         if (serverSize != null && serverSize !== (existing.audio_server_size ?? null)) state.audio_server_size = serverSize;
         if (!existing.audio_remote) state.audio_remote = 1;
         // Not over an audio removal not yet sent (dirty, the blob known here):
-        // the push would then keep the removed recording on the server.
-        if (!existing.audio_file_path && !existing.has_audio && !(existing.dirty && existing.audio_remote)) {
+        // the push would then keep the removed recording on the server. But a
+        // recording of another size is not the removed one: another phone has
+        // put it there since, and "no audio" would delete it.
+        const replacedSinceRemoval = serverSize != null && existing.audio_server_size != null && serverSize !== existing.audio_server_size;
+        if (!existing.audio_file_path && !existing.has_audio
+            && (!(existing.dirty && existing.audio_remote) || replacedSinceRemoval)) {
             state.has_audio = true;
+            // Its length: the next push must not write that of the removed one over it.
+            if (serverNote.audio_duration != null) state.audio_duration = serverNote.audio_duration;
         }
         // A copy from before the sizes were kept: measure it now (a few bytes of
         // the file, once), so the size comparison sees a replacement. The hashes
@@ -1560,6 +2208,18 @@ class SyncService {
             } catch (error) {
                 console.warn(`[SyncService] Could not measure local audio of note ${existing.id}:`, getErrorMessage(error));
             }
+        }
+        // The server's id of the recording this phone holds a copy of, for its
+        // deletion later. Of a different recording it is not taken: deleting the
+        // local one must not delete that.
+        const objectId = audioObjectIdFrom(serverNote.audio_object_id);
+        const localSize = state.audio_local_size ?? existing.audio_local_size;
+        if (
+            objectId && objectId !== existing.audio_object_id
+            && isServerAudioCopy(existing) && serverSize != null && localSize === serverSize
+            && !(serverNote.audio_sha256 && existing.audio_sha256 && serverNote.audio_sha256 !== existing.audio_sha256)
+        ) {
+            state.audio_object_id = objectId;
         }
         if (Object.keys(state).length === 0) return;
         const applied = await setNoteAudioSyncState(userId, existing.id, state, existing.audio_file_path ?? '');
@@ -1574,6 +2234,7 @@ class SyncService {
      * without keeping any trace of it.
      */
     private async replacedOnServer(userId: string, note: NoteSyncMeta): Promise<boolean> {
+        if (this.audioDeleteWaits(note) && await this.tookReplacingAudio(userId, note)) return true;
         if (!isServerAudioCopy(note) || !note.audio_remote) return false;
         const state: { audio_local_size?: number; audio_server_size?: number } = {};
         if (audioCopyUnmeasured(note)) {
@@ -1617,6 +2278,7 @@ class SyncService {
         this.audioSyncInProgress = true;
         const userId = this.currentUserId;
         let audioStateChanged = false;
+        let deletionsReleased = false;
         this.audioRetries.passStarted();
         // Another recording of the note, here or on the server, is a new try.
         const versionOf = (note: NoteSyncMeta) => `${note.audio_file_path ?? ''}|${note.audio_server_size ?? ''}`;
@@ -1636,11 +2298,13 @@ class SyncService {
                 && this.audioRefusedThisRun.get(note.id) !== note.audio_file_path
             );
             const wantsDownload = (note: NoteSyncMeta) => (
-                audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_remote
-                && (!note.audio_file_path || localAudioStale(note))
+                (audioTransferable(note, e2ee) && serverAudioMissingHere(note)) || deletionAwaitsAudio(note, e2ee)
             );
-            for (const listed of notes) {
+            // First those a deletion waits for: until then the note is still on the other devices.
+            const awaited = notes.filter((note) => deletionAwaitsAudio(note, e2ee));
+            for (const listed of awaited.length ? [...awaited, ...notes.filter((note) => !awaited.includes(note))] : notes) {
                 if (!wantsUpload(listed) && !wantsDownload(listed)) continue;
+                this.audioSyncProgressAt = Date.now();
                 if (userId !== this.currentUserId) return; // user switched mid-pass
                 if (!everything && this.audioRetries.waits(listed.id, versionOf(listed), Date.now())) continue;
                 try {
@@ -1654,6 +2318,8 @@ class SyncService {
                         if (await this.uploadNoteAudio(userId, note) === 'too_large') audioStateChanged = true;
                     } else if (wantsDownload(note)) {
                         if (await this.downloadNoteAudio(userId, note)) audioStateChanged = true;
+                        const after = await getNoteSyncMetaByIdLocal(userId, note.id);
+                        if (after?.deleted && !deletionAwaitsAudio(after, e2ee)) deletionsReleased = true;
                     } else {
                         continue;
                     }
@@ -1672,7 +2338,8 @@ class SyncService {
         } finally {
             this.audioSyncInProgress = false;
             if (userId === this.currentUserId) this.scheduleAudioRetry();
-            if (audioStateChanged) {
+            if (deletionsReleased && userId === this.currentUserId) this.scheduleAutoSync(); // notifies too
+            else if (audioStateChanged) {
                 this.notifyListeners();
             }
         }
@@ -1688,6 +2355,9 @@ class SyncService {
      */
     private async uploadNoteAudio(userId: string, note: NoteSyncMeta): Promise<'uploaded' | 'too_large' | 'skipped'> {
         const scheme: 'none' | 'e2ee' = getCryptoMode() === 'e2ee' ? 'e2ee' : 'none';
+        // The pass may have begun while the account was still encrypted: a protected
+        // recording it chose then must not go up in the clear (the server takes it).
+        if (!audioTransferable(note, scheme === 'e2ee')) return 'skipped';
         const refuse = async (sizeBytes: number, limitBytes?: number | null): Promise<'too_large'> => {
             // The limit the refusal names holds for every recording. A 413 that
             // names none (or one this size is under) holds for this file only, in
@@ -1751,15 +2421,24 @@ class SyncService {
                 throw error; // no answer, or not now: the object stays, only the commit is repeated
             }
             this.sentAudio.delete(note.id);
+            this.noteServerAudioScheme(note.id, scheme);
             const committedSize = serverAudioPlainSize(committed?.audio_size_bytes, committed?.audio_enc_scheme ?? scheme);
-            await setNoteAudioSyncState(userId, note.id, {
+            const objectId = audioObjectIdFrom(committed?.audio_object_id);
+            const recorded = await setNoteAudioSyncState(userId, note.id, {
                 audio_synced: 1,
                 audio_remote: 1,
                 audio_sha256: sent.sha256,
                 audio_too_large: 0,
                 audio_local_size: sent.plainSize,
                 audio_server_size: committedSize ?? sent.plainSize,
+                audio_object_id: objectId,
+                // The commit replaced whatever recording the server had.
+                audio_delete_object_id: null,
             }, note.audio_file_path);
+            // Deleted here while it was going up: the server drops it again.
+            if (!recorded && objectId && await queueUploadedAudioDelete(userId, note.id, sent.path, objectId)) {
+                this.scheduleAutoSync();
+            }
             console.log(`[SyncService] Uploaded audio for note ${note.id} (${scheme})`);
             return 'uploaded';
         };
@@ -1899,13 +2578,21 @@ class SyncService {
         return await commit(sent, false) === 'too_large' ? 'too_large' : 'uploaded';
     }
 
-    /** True when the note's audio changed here (false: this phone cannot take the file in). */
+    /**
+     * True when the note's audio changed here (false: this phone cannot take the
+     * file in). That of a note deleted here goes into its trash entry.
+     */
     private async downloadNoteAudio(userId: string, note: NoteSyncMeta): Promise<boolean> {
+        if (note.deleted && !await isNoteInTrash(userId, note.id)) {
+            await releaseTrashedNote(userId, note.id);
+            return false;
+        }
         // Without the native module only a small file fits in memory: a larger one
         // was downloaded whole and refused, at every pass.
         const tooLarge = async (sizeBytes: number | null | undefined): Promise<boolean> => {
             if (!sizeBytes || await AudioService.canStoreAudio(sizeBytes)) return false;
             console.warn(`[SyncService] Audio of note ${note.id} is too large for this phone (${sizeBytes} bytes); not downloaded`);
+            if (note.deleted) await releaseTrashedNote(userId, note.id); // it can never be restored here
             return true;
         };
         if (await tooLarge(note.audio_server_size)) return false;
@@ -1918,6 +2605,7 @@ class SyncService {
                 // A local copy is then the only one: no longer stale.
                 await setNoteAudioSyncState(userId, note.id, {
                     audio_remote: 0,
+                    audio_object_id: null,
                     ...(note.audio_file_path ? { audio_server_size: null } : {}),
                 });
                 return true;
@@ -1958,6 +2646,7 @@ class SyncService {
                 console.warn(`[SyncService] Audio for note ${note.id} is not end-to-end encrypted; not stored.`);
                 await setNoteAudioSyncState(userId, note.id, {
                     audio_remote: 0,
+                    audio_object_id: null,
                     ...(note.audio_file_path ? { audio_server_size: null } : {}),
                 });
                 return true;
@@ -1989,11 +2678,19 @@ class SyncService {
             audio_duration: target.duration ?? note.audio_duration ?? null,
             audio_local_size: plainSize,
             audio_server_size: plainSize,
+            audio_object_id: audioObjectIdFrom(target.audio_object_id),
         }, previousPath);
-        let unused = applied ? previousPath : filePath;
+        // Deleted (or already in the trash when the download began): the recording goes there.
+        const trashed = applied ? null : await storeTrashedNoteAudio(userId, note.id, { path: filePath, duration: target.duration ?? null })
+            .catch(async (error) => {
+                await AudioService.deleteAudioFile(filePath).catch(() => undefined);
+                throw error;
+            });
+        if (trashed?.stored) console.log(`[SyncService] Downloaded audio of note ${note.id} into the trash`);
+        let unused = applied ? previousPath : trashed?.stored ? trashed.replaced ?? '' : filePath;
         // The replaced copy may be one of this device's own recordings of the
         // note (its file is the note's audio here): the recording keeps it.
-        if (applied && unused && await isAudioFileReferenced(userId, unused).catch(() => true)) unused = '';
+        if (unused && unused !== filePath && await isAudioFileReferenced(userId, unused).catch(() => true)) unused = '';
         if (unused) {
             await AudioService.deleteAudioFile(unused).catch((error) => {
                 console.warn(`[SyncService] Failed to remove replaced audio for note ${note.id}:`, getErrorMessage(error));
@@ -2008,6 +2705,7 @@ class SyncService {
         improvements: ServerImprovement[],
         preserveAllDirty = false,
         stamps: Map<string, string | null> = new Map(),
+        sentVersions: SentTexts = {},
     ): Promise<{ deferredSeqs: number[] }> {
         const deferredSeqs: number[] = [];
         if (!this.currentUserId) return { deferredSeqs };
@@ -2029,17 +2727,18 @@ class SyncService {
         // echo of the older text this pass sent, is written only over the row
         // the pass started from. The edit stays queued, and the server copy is
         // pulled again after it went up. The same rule as for notes below.
-        const store = async (incoming: ServerImprovement, row: any): Promise<void> => {
+        const store = async (incoming: ServerImprovement, row: any): Promise<boolean> => {
             const existing = localImprovementsById.get(incoming.id);
             const expected = stamps.has(incoming.id)
                 ? { expectedUpdatedAt: stamps.get(incoming.id) ?? null }
                 : existing ? { expectedUpdatedAt: existing.updated_at ?? null } : {};
             if (await saveImprovementLocal(this.currentUserId!, row, expected)) {
                 stamps.set(incoming.id, row.updated_at ?? null);
-                return;
+                return true;
             }
             console.log(`[SyncService] Version ${incoming.id} was edited during sync or could not be stored; applying the server copy later.`);
             if (incoming.server_seq != null) deferredSeqs.push(incoming.server_seq);
+            return false;
         };
         let processed = 0;
         let skippedExpectedDecryptFailures = 0;
@@ -2047,7 +2746,11 @@ class SyncService {
         for (const improvement of improvements) {
             const existingLocalImprovement = localImprovementsById.get(improvement.id);
             if (preserveAllDirty && existingLocalImprovement?.dirty) {
-                await store(improvement, {
+                // As for notes below: the other device's text first.
+                const copyId = await this.keepServerImprovement(
+                    improvement, existingLocalImprovement, notesById.get(improvement.note_id), sentVersions,
+                );
+                const rebased = await store(improvement, {
                     ...existingLocalImprovement,
                     version: Math.max(
                         existingLocalImprovement.version ?? 0,
@@ -2056,18 +2759,22 @@ class SyncService {
                     server_updated_at: improvement.updated_at,
                     dirty: true,
                 });
+                if (!rebased && copyId) await hardDeleteNoteLocal(this.currentUserId, copyId);
                 continue;
             }
             const parent = notesById.get(improvement.note_id);
             if (parent && (!shouldSyncNote(parent) || parent.pending_server_delete)) {
                 continue;
             }
+            // Deleted together with its note, which is gone here: nothing to wait for.
+            if (!parent && improvement.deleted) continue;
             if (!parent) {
                 // Parent note not materialized locally yet (e.g. its own sync was
                 // deferred while locked, or it arrives in a later page). Saving now
                 // would violate the note_improvements -> notes foreign key and crash
                 // the sync loop. Defer this improvement's seq so it is retried once
                 // the parent note exists.
+                this.versionsWithoutNote = true;
                 if (improvement.server_seq != null) deferredSeqs.push(improvement.server_seq);
                 continue;
             }
@@ -2148,6 +2855,7 @@ class SyncService {
         preserveAllDirty = false,
         stamps: Map<string, string | null> = new Map(),
         readThisPass: Map<string, Note> = new Map(),
+        sentTexts: SentTexts = {},
     ): Promise<{ deferredSeqs: number[] }> {
         const deferredSeqs: number[] = [];
         if (!this.currentUserId) return { deferredSeqs };
@@ -2213,13 +2921,30 @@ class SyncService {
         // local file, and the server may hold another recording now); upload and
         // download compute it. It used to be taken from the server without E2EE.
 
-        for (const serverNote of serverNotes) {
-            const existing = localMap.get(serverNote.id);
+        for (const incoming of serverNotes) {
+            const existing = localMap.get(incoming.id);
+            const serverNote = withoutDeletedAudio(incoming, existing);
             // Before recordServerAudio learns of the server blob.
             const knewServerAudio = !!existing?.audio_remote;
+            const deletionHeld = !!existing && deletionAwaitsAudio(existing, e2ee);
             if (existing) await this.recordServerAudio(userId, existing, serverNote);
 
+            if (existing && deletionHeld && !preserveAllDirty && !serverNote.deleted) {
+                // Deleted here, only its recording is still on the way to the
+                // trash: another device's edit must not bring the note back. It
+                // is pulled again, for the push of the deletion (or of the note,
+                // if it is restored) to meet it. The same when that device took
+                // the recording away, which ends the wait (recordServerAudio).
+                if ((existing.version ?? 0) < (serverNote.version ?? 0) && serverNote.server_seq != null) deferredSeqs.push(serverNote.server_seq);
+                continue;
+            }
+
             if (existing?.dirty && preserveAllDirty) {
+                // On the newer version below the edit goes up without a conflict,
+                // so another device's text is kept now or never. An edit that
+                // lands before the rebase puts it all off, the copy too: the next
+                // pull makes it, once.
+                const copyId = await this.keepServerNote(serverNote, existing, sentTexts);
                 // Pull-only migration preflights preserve the local semantic
                 // edit, but still rebase its server metadata. In particular,
                 // learn about a remote audio blob so it can be downloaded
@@ -2229,8 +2954,13 @@ class SyncService {
                 // The person removed the audio here and the removal is not
                 // sent yet: the server blob it knew about is not brought back.
                 const removedHere = !existing.has_audio && !keepLocalAudio && knewServerAudio;
+                // Protected on another device since this phone's edit began: the edit
+                // must not take the text out of protection when the mode changes.
+                const protectedElsewhere = !serverNote.deleted && !!serverNote.is_protected
+                    && (serverNote.version ?? 0) > (existing.version ?? 0);
                 const rebased = await saveNoteLocal(this.currentUserId, {
                     ...existing,
+                    is_protected: !!existing.is_protected || protectedElsewhere,
                     version: Math.max(existing.version ?? 0, serverNote.version ?? 0),
                     server_updated_at: serverNote.updated_at,
                     audio_remote: serverHasAudio ? 1 : 0,
@@ -2238,13 +2968,16 @@ class SyncService {
                     // server's: the server may hold another recording now.
                     audio_sha256: keepLocalAudio ? existing.audio_sha256 ?? null : null,
                     audio_duration: serverNote.audio_duration ?? existing.audio_duration,
-                    has_audio: keepLocalAudio || (serverHasAudio && !removedHere) || !!existing.has_audio,
+                    has_audio: keepLocalAudio || (serverHasAudio && !removedHere && !existing.deleted) || !!existing.has_audio,
                     audio_synced: !serverHasAudio && keepLocalAudio
                         ? 0
                         : existing.audio_synced,
                     dirty: true,
-                }, casOptions(serverNote.id, existing));
-                if (!rebased) deferEdited(serverNote);
+                }, { ...casOptions(serverNote.id, existing), keepUploadState: serverHasAudio || !keepLocalAudio });
+                if (!rebased) {
+                    if (copyId) await hardDeleteNoteLocal(userId, copyId);
+                    deferEdited(serverNote);
+                }
                 continue;
             }
 
@@ -2268,13 +3001,23 @@ class SyncService {
             if (unchanged) {
                 continue;
             }
-            if (existing && (!shouldSyncNote(existing) || existing.pending_server_delete)) {
+            if (existing && (
+                (!shouldSyncNote(existing) && !unprotectedElsewhere(existing, serverNote))
+                || existing.pending_server_delete
+            )) {
                 continue;
             }
 
             if (serverNote.deleted) {
                 if (await editedMeanwhile(serverNote.id, existing)) {
                     deferEdited(serverNote);
+                    continue;
+                }
+                if (existing && keptWithoutServerCopy(existing)) {
+                    await updateSyncStateLocal(userId, 'notes', serverNote.id, {
+                        version: serverNote.version ?? existing.version,
+                        dirty: true,
+                    });
                     continue;
                 }
                 await hardDeleteNoteLocal(this.currentUserId, serverNote.id);
@@ -2458,6 +3201,7 @@ class SyncService {
                 const stored = await saveNoteLocal(this.currentUserId, merged, {
                     throwOnError: true,
                     ...casOptions(serverNote.id, existing),
+                    keepUploadState: !!existing && !serverRemovedAudio,
                 });
                 if (!stored) {
                     deferEdited(serverNote);

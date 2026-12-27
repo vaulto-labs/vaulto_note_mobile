@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.0.130] - 2026-12-27
+
+### Added
+- Tap ink written during a recording to see what was being said and hear it from there.
+- Drawing: "Handwriting language" in the page settings, for notes written in another language than the app's.
+
+### Fixed
+- Turning end-to-end encryption on or off always reads the whole account from the server first, also when another sync was just running: it could read only the newest changes, and after a restart recordings already sent were sent again.
+- A note that starts with a version number ("v2.0 plan") is no longer taken for an encrypted one: without end-to-end encryption it stopped the sync of the whole account, and another phone could not open it (with the same server support).
+- The trash opens quickly also with hundreds of deleted notes.
+- A new note begun with its title: letters typed right after Enter are not lost while the keyboard moves on to the text.
+- Text typed right after Enter in the title keeps the order of its first letters on a slow phone ("body" could become "obdy"), no longer stays in the title, and the end of the title is no longer copied into the text.
+- Numbered lists keep their numbers on note cards, in the Markdown view and copy, in Markdown exports, and in the text sent to "Ask your notes" and voice commands; they used to turn into bullets.
+- A recording deleted on this phone is deleted from the server by its own id (once the server supports it): a newer recording another device put in its place stays, and this phone gets it. The deletion is sent after a restart or without a connection too.
+- A recording deleted while it was still being uploaded no longer comes back on other devices (with the same server support).
+- A note restored from the trash gets back the sound that came from another phone, not only the recordings made here.
+- A note deleted before its recording was downloaded to this phone, or with an older copy of it, no longer comes back from the trash without its sound: the server copy is erased only once the recording is in the trash, or when the note is deleted for good.
+- When a restore from the trash was interrupted, emptying the trash no longer erases the recordings of the note already restored.
+- A voice note edited on one phone while another phone deleted it now comes back everywhere with its recording, not only with its text.
+- Turning sync off for a voice note and on again uploads its recording again, instead of leaving the only copy on this phone.
+- If the app is closed while a recording is being deleted, the deletion is finished later, and a recording still shown in the note is not left as the only copy.
+- Turning end-to-end encryption off, or moving to a new encryption key, no longer leaves recordings and the trash unreadable: everything on the phone is re-encrypted before the old key is deleted. If the phone runs out of space or the app is closed, the key stays and the next try goes on from there.
+- Turning end-to-end encryption on or off no longer gets stuck with many recordings: it waits for them however long they take, and after an interruption sends only those not sent yet. If it stops while the app is open, it goes on by itself.
+- A recording sent while the notes are syncing is no longer marked as unsent and sent again.
+- Turning end-to-end encryption off no longer brings back deleted versions, and notes kept only on this phone stay only there.
+- Turning end-to-end encryption off no longer gets stuck on protected notes: it asks first whether to remove their protection or keep them only on this phone. Deleting a note also deletes its versions from the server.
+- Turning end-to-end encryption off no longer fails for good because of AI versions that older versions of the app left on the server when their note was deleted. They are removed first, only when the note is certainly deleted; if it is still in this phone's trash, the app asks to restore it or empty the trash.
+- If another device edits a note while it is being deleted here, the note keeps its AI versions. A protected note is kept "only on this phone" only after its recording was opened to the end here, and a note protected at the last moment is asked about too.
+- While turning end-to-end encryption off is not finished, Settings says so and lets you continue it, instead of offering "Turn on". Turning it on at that moment no longer replaces the key the remaining notes still need. Without a connection the app no longer goes back to encrypting in the meantime.
+- When the phone has no room to finish turning end-to-end encryption off, the app says to free up space and goes on by itself afterwards, instead of showing the notes as locked and asking for the old passphrase.
+- A synced recording that can no longer be opened on this phone is downloaded again when you play it, if the server has a copy that opens.
+- Signing out with "Delete from device" makes sure the encryption key is gone: if the phone's key store refuses, it is tried again, and the app tells you only if that fails too.
+- Resetting encryption without the old key keeps notes written on this phone that had not been synced yet.
+- If turning encryption off is interrupted, notes and recordings open at once at the next start and the rest is re-encrypted in the background; a synced recording damaged on the phone is downloaded again first.
+- After encryption is turned off on another device, a phone with nothing locked on it no longer asks for the old passphrase.
+- A note protected while encryption is off, and so kept only on this phone, is no longer deleted when encryption is turned on from another device: it syncs again, encrypted.
+- A sync that began just before encryption was turned off no longer sends a protected note or its recording unencrypted.
+- While end-to-end encryption is still being set up, a note or AI version changed both here and on another device no longer loses the other device's text: it is kept as a local copy marked ↔.
+- A paragraph with extra spaces inside it is no longer shown twice when it is edited here and on another device at the same time.
+
 ## [1.0.129] - 2026-12-26
 
 ### Added

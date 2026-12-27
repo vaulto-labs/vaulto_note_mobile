@@ -126,9 +126,13 @@ interface SearchableLanguageSelectorProps {
     onChange: (value: TranscriptionLanguage) => void;
     /** Draws a custom control in place of the default pill, e.g. a whole settings row. */
     renderTrigger?: (open: () => void, selectedLabel: string) => React.ReactNode;
+    /** Languages to choose from; the transcription ones by default. */
+    options?: LanguageOption[];
+    /** Heading of the list. */
+    title?: string;
 }
 
-export const SearchableLanguageSelector: React.FC<SearchableLanguageSelectorProps> = ({ value, onChange, renderTrigger }) => {
+export const SearchableLanguageSelector: React.FC<SearchableLanguageSelectorProps> = ({ value, onChange, renderTrigger, options = WHISPER_LANGUAGES, title }) => {
     const { t } = useTranslation();
 
     const [modalVisible, setModalVisible] = useState(false);
@@ -139,20 +143,20 @@ export const SearchableLanguageSelector: React.FC<SearchableLanguageSelectorProp
         lang.key === 'auto' ? t('aux.autoDetect', 'Auto-Detect') : (lang.native ?? lang.label);
 
     const selectedLanguageLabel = useMemo(() => {
-        const selected = WHISPER_LANGUAGES.find(l => l.key === value);
+        const selected = options.find(l => l.key === value);
         return selected ? getLanguageLabel(selected) : t('aux.autoDetect', 'Auto-Detect');
-    }, [value, t]);
+    }, [value, t, options]);
 
     const filteredLanguages = useMemo(() => {
-        if (!searchQuery) return WHISPER_LANGUAGES;
+        if (!searchQuery) return options;
         const lowerQuery = searchQuery.toLowerCase();
-        return WHISPER_LANGUAGES.filter(
+        return options.filter(
             lang => lang.label.toLowerCase().includes(lowerQuery)
                 || (lang.native ?? '').toLowerCase().includes(lowerQuery)
                 || getLanguageLabel(lang).toLowerCase().includes(lowerQuery)
                 || lang.key.toLowerCase().includes(lowerQuery)
         );
-    }, [searchQuery, t]);
+    }, [searchQuery, t, options]);
 
     const handleSelect = (key: string) => {
         onChange(key as TranscriptionLanguage);
@@ -186,7 +190,7 @@ export const SearchableLanguageSelector: React.FC<SearchableLanguageSelectorProp
                 <SafeAreaView style={styles.modalContainer}>
                     {/* Same header as the app's sheets: title on the start side, round close button. */}
                     <View style={styles.modalHeader}>
-                        <Text style={styles.modalTitle} accessibilityRole="header">{t("aux.selectLanguage", "Select Language")}</Text>
+                        <Text style={styles.modalTitle} accessibilityRole="header">{title ?? t("aux.selectLanguage", "Select Language")}</Text>
                         <TouchableOpacity
                             style={styles.closeButton}
                             onPress={() => setModalVisible(false)}

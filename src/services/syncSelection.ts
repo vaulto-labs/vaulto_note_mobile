@@ -23,6 +23,8 @@ export type NoteSyncMeta = {
     audio_too_large?: number;
     audio_local_size?: number | null;
     audio_server_size?: number | null;
+    audio_object_id?: string | null;
+    audio_delete_object_id?: string | null;
     synced?: number;
     dirty?: boolean;
     deleted?: boolean;
@@ -66,24 +68,78 @@ type NoteFlags = SyncScope & {
     deleted?: boolean;
     pending_delete?: boolean;
     pending_server_delete?: boolean;
+    version?: number;
+    synced?: number;
 };
+
+/**
+ * A deleted protected note the server still has. A deletion carries no text, so
+ * it goes up without end-to-end encryption too: kept back, its ciphertext would
+ * stay on the server for good and turning encryption off could never finish.
+ */
+const isProtectedDeletion = (note: NoteFlags): boolean => (
+    !!note.is_protected && (note.storage_scope ?? 'sync') === 'sync'
+    && !!(note.deleted || note.pending_delete) && (note.version ?? 0) > 0
+);
+
+/**
+ * A protected note the server holds (end-to-end encrypted). When encryption is
+ * turned off it can neither stay there nor go up as plain text: the person
+ * decides (EncryptionContext.resetEncryption).
+ */
+export const isProtectedOnServer = (note: NoteFlags): boolean => (
+    !!note.is_protected && (note.storage_scope ?? 'sync') === 'sync'
+    && !note.deleted && !note.pending_delete && !note.pending_server_delete
+    && ((note.version ?? 0) > 0 || note.synced === 1)
+);
+
+/**
+ * Another device took the protection off a note this phone holds unchanged since
+ * its last sync: without end-to-end encryption too, the note follows. One changed
+ * here, or never in sync, keeps its protection. (A deletion is not followed: the
+ * protected copy on this phone is not removed without a word.)
+ */
+export const unprotectedElsewhere = (
+    note: NoteFlags,
+    serverNote: { version?: number; deleted?: boolean; is_protected?: boolean | null },
+): boolean => (
+    isProtectedOnServer(note) && !note.dirty && note.synced === 1
+    && !serverNote.deleted && serverNote.is_protected === false
+    && (serverNote.version ?? 0) > (note.version ?? 0)
+);
+
+/**
+ * A protected note that stayed on this phone while the account was not end-to-end
+ * encrypted: its server copy was deleted, or it was edited here since. Once
+ * encryption is on (another device turned it on) the note syncs again, and the old
+ * deletion the server still lists is not about it: it may be the only copy.
+ */
+export const keptWithoutServerCopy = (note: NoteFlags): boolean => (
+    !!note.is_protected && !note.dirty && note.synced !== 1
+    && !note.deleted && !note.pending_delete && !note.pending_server_delete
+);
 
 /** A note change (edit or deletion) waiting to go up. */
 export const noteNeedsPush = (note: NoteFlags, e2ee: boolean): boolean => (
-    (isSyncableNote(note, e2ee) || !!note.pending_server_delete)
+    (isSyncableNote(note, e2ee) || !!note.pending_server_delete || isProtectedDeletion(note))
     && !!(note.dirty || note.deleted || note.pending_delete || note.pending_server_delete)
 );
 
-/** A version change waiting to go up; a version without its note never goes. */
+/**
+ * A version change waiting to go up; a version without its note never goes. A
+ * deleted version stays in the database once the server took the deletion
+ * (synced): counted as unsent, "nothing left to send" would never come and an
+ * encryption change waiting for it would never finish.
+ */
 export const improvementNeedsPush = (
-    improvement: { dirty?: boolean; deleted?: boolean },
+    improvement: { dirty?: boolean; deleted?: boolean; synced?: number },
     parent: NoteFlags | undefined,
     e2ee: boolean,
 ): boolean => (
     !!parent
     && isSyncableNote(parent, e2ee)
     && !parent.pending_server_delete
-    && !!(improvement.dirty || improvement.deleted)
+    && !!(improvement.dirty || (improvement.deleted && !improvement.synced))
 );
 
 type AudioFlags = NoteFlags & AudioCopyFlags & {
@@ -106,6 +162,12 @@ export const audioSyncRefused = (note: { audio_too_large?: number | null }, limi
 export const audioTransferable = (note: AudioFlags, e2ee: boolean): boolean => (
     isSyncableNote(note, e2ee) && !note.deleted && !note.pending_delete && !note.pending_server_delete
 );
+
+/** A recording deleted here whose copy on the server is still to be deleted, by its id. */
+export const audioDeletePending = (
+    note: NoteFlags & { audio_delete_object_id?: string | null },
+    e2ee: boolean,
+): boolean => audioTransferable(note, e2ee) && !!note.audio_delete_object_id;
 
 /** A local recording not yet in server storage (and not one the server refused for its size). */
 export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean, syncLimitBytes = 0): boolean => (
@@ -195,6 +257,23 @@ export const localAudioStale = (note: AudioCopyFlags): boolean => (
     && note.audio_local_size !== note.audio_server_size
 );
 
+/**
+ * A deleted note whose recording the trash does not have yet: this phone never
+ * downloaded it, or holds an older one than the server. The server erases a
+ * note's recording together with the note, so the deletion goes up only once
+ * the audio pass has brought the recording into the trash. A note deleted for
+ * good, or whose recording cannot come, has no has_audio left and waits for
+ * nothing. The same in SQL: DatabaseService.TRASH_AWAITS_AUDIO_SQL.
+ */
+export const deletionAwaitsAudio = (note: AudioFlags, e2ee: boolean): boolean => (
+    !!note.deleted && isSyncableNote(note, e2ee) && !note.pending_server_delete && serverAudioMissingHere(note)
+);
+
+/** The server has a recording of the note that this phone does not (or not the current one). */
+export const serverAudioMissingHere = (note: Pick<AudioFlags, 'has_audio'> & AudioCopyFlags): boolean => (
+    !!note.has_audio && !!note.audio_remote && (!note.audio_file_path || localAudioStale(note))
+);
+
 /** Changes not yet on the server: notes, versions and recordings. */
 export const countUnsynced = (
     notes: NoteSyncMeta[],
@@ -221,8 +300,8 @@ export const countUnsynced = (
  * not have yet is never read in full.
  */
 export const incomingNeedsLocalCopy = (
-    existing: NoteFlags & { version?: number } | undefined,
-    serverNote: { version?: number; deleted?: boolean },
+    existing: NoteFlags | undefined,
+    serverNote: { version?: number; deleted?: boolean; is_protected?: boolean | null },
     preserveAllDirty: boolean,
     e2ee: boolean,
 ): boolean => {
@@ -233,7 +312,8 @@ export const incomingNeedsLocalCopy = (
         && existing.version === serverNote.version
         && existing.deleted === serverNote.deleted;
     if (unchanged) return false;
-    if (!isSyncableNote(existing, e2ee) || existing.pending_server_delete) return false;
+    if (!isSyncableNote(existing, e2ee) && !unprotectedElsewhere(existing, serverNote)) return false;
+    if (existing.pending_server_delete) return false;
     if (serverNote.deleted) return false;
     return true;
 };

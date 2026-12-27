@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Sound, type PlaybackStatus } from '../services/audioPlayback';
 import { AudioService } from '../services/AudioService';
+import { openRecording } from '../services/openRecording';
 import { playbackStartFor } from '../utils/phraseTiming';
 import { nextPlaybackRate, normalizePlaybackRate, skipTarget } from '../utils/audioSeek';
 import { getListenPlaybackRate, setListenPlaybackRate } from '../utils/storage';
@@ -126,7 +127,7 @@ export const usePhrasePlayer = (sources: PhraseAudio[], active: boolean) => {
         stopAtRef.current = stopAt;
         setState({ ...IDLE, recordingId, position: from, duration: source.duration || 0, isLoading: true });
         try {
-            const uri = await AudioService.readAudioFile(source.path, 'phrase');
+            const uri = await openRecording(source.path, 'phrase');
             if (token !== tokenRef.current) {
                 if (uri !== source.path) await AudioService.deleteAudioFile(uri).catch(() => undefined);
                 return;

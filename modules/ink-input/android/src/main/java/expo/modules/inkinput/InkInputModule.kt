@@ -1,5 +1,6 @@
 package expo.modules.inkinput
 
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -34,7 +35,7 @@ class InkInputModule : Module() {
 
     /** Handwriting recognition on the device (see InkRecognizer). */
     AsyncFunction("inkModelStatus") { tag: String -> InkRecognizer.status(tag) }
-    AsyncFunction("downloadInkModel") { tag: String -> InkRecognizer.download(tag) }
+    AsyncFunction("downloadInkModel") { tag: String, promise: Promise -> InkRecognizer.download(tag, promise) }
     AsyncFunction("recognizeInk") { tag: String, lines: List<Map<String, Any?>> -> InkRecognizer.recognize(tag, lines) }
 
     /** PDF pages as JPEG files in the cache (see PdfPages). */

@@ -109,6 +109,15 @@ test('a space that was just typed stays', () => {
     assert.equal(merged(p('a  b'), p('a  b', HEARD), p('a  b ')), p('a  b ', HEARD));
 });
 
+test('a paragraph with spaces the page dropped inside it, changed on both sides, is there once', () => {
+    const was = p('Hi.  We meet at noon in the big hall');
+    const theirs = p('Hi.  We meet at noon in the small hall');
+    const want = 'Hi. We meet at noon in the small hall ok';
+    assert.equal(loadedHtml(merged(was, theirs, p('Hi. We meet at noon in the big hall ok'))), p(want));
+    const many = (line) => p('first', line, 'last');
+    assert.equal(loadedHtml(merged(many('a  b  c  d  e  f big'), many('a  b  c  d  e  f small'), many('a b c d e f big ok'))), many('a b c d e f small ok'));
+});
+
 test('a very long note is there once and at once, changed at both ends on both sides', () => {
     const lines = (count, change, line = (i) => `line ${i} lorem ipsum`) => Array.from({ length: count }, (_, i) => `${line(i)}${change[i] ?? ''}`);
     const count = 2000;

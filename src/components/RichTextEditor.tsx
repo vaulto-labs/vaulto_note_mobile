@@ -885,6 +885,12 @@ const getReportReadyJs = () => `
  * block as a node, and the first key typed replaced the recording. The caret
  * goes to the first text position after leading audio/drawing blocks instead,
  * with an empty line added after them when there is none.
+ *
+ * `text` with 'keep' was typed into the title after Enter and sent on by the
+ * screen. The keys pressed after it may already be in the page: the keyboard
+ * reached the page while the title's last keys were on their way. So it goes
+ * where the caret was put at Enter, before those keys, not at the caret
+ * ("body" arrived as "obdy").
  */
 export const buildTextCaretJs = (command: { place: 'start' | 'end' | 'keep'; text?: string }): string => `
 (() => {
@@ -947,7 +953,28 @@ export const buildTextCaretJs = (command: { place: 'start' | 'end' | 'keep'; tex
       }
     }
     view.dispatch(tr.scrollIntoView());
+    if (command.place !== 'keep') window.__vaultoTitleKeysAt = view.state.selection.from;
     const lines = typeof command.text === 'string' ? command.text.split(/\\r\\n|\\r|\\n/) : [];
+    const keysAt = window.__vaultoTitleKeysAt;
+    const caret = view.state.selection.from;
+    if (lines.length && keysAt < caret && view.state.doc.resolve(keysAt).parent.isTextblock) {
+      const before = view.state.tr;
+      let at = keysAt;
+      lines.forEach((line, index) => {
+        if (index > 0) {
+          before.split(at);
+          at += 2;
+        }
+        if (line) {
+          before.insertText(line, at);
+          at += line.length;
+        }
+      });
+      view.dispatch(before.scrollIntoView());
+      window.__vaultoTitleKeysAt = at;
+      if (!view.hasFocus()) view.focus();
+      return;
+    }
     lines.forEach((line, index) => {
       if (index > 0) {
         if (typeof editor.commands.enter === 'function') editor.commands.enter();
@@ -955,6 +982,7 @@ export const buildTextCaretJs = (command: { place: 'start' | 'end' | 'keep'; tex
       }
       if (line) view.dispatch(view.state.tr.insertText(line).scrollIntoView());
     });
+    if (lines.length && keysAt === caret) window.__vaultoTitleKeysAt = view.state.selection.from;
     if (!view.hasFocus()) view.focus();
   } catch (error) {
     console.warn('Placing the caret failed', error);
@@ -1856,6 +1884,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     primerLatestRef.current = { editor, editorApi, onChange, onPlainTextChange, onFocus, onBlur };
     /** The primer owns the note: its text has not gone to the page. */
     const primerActive = () => autoFocusPendingRef.current && primerForwardedRef.current === null;
+    /**
+     * The title of a note without text is being written: the field stays for
+     * the Enter after it. From the title to the page the keyboard changes its
+     * connection slowly, and a key pressed meanwhile was lost ("bdy" for
+     * "body"); from field to field it is not.
+     */
+    const primerWaitsForTitle = () => primerTextRef.current === '' && !!TextInput.State.currentlyFocusedInput();
     /** A new note's first page has not started: it hears no command and answers nothing. */
     const newNotePageLoading = () => startsWithPrimerRef.current && readyGenerationRef.current < 0;
 
@@ -2144,8 +2179,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
     }, [mirrorPrimerText, scheduleFocusMove, tellPrimerFocus]);
 
-    /** The field is there and the page is not: what is typed has to go to the field. */
-    const typingGoesToPrimer = () => primerActive() && primerReadyAtRef.current === null && !!keyboardPrimerRef.current;
+    /**
+     * The typing goes to the field: the page is not there yet, or the note has
+     * no text and the title was written first (primerWaitsForTitle).
+     */
+    const typingGoesToPrimer = () => primerActive() && !!keyboardPrimerRef.current
+        && (primerReadyAtRef.current === null || primerTextRef.current === '');
 
     const handlePrimerSelection = useCallback((event: { nativeEvent: { selection: { start: number; end: number } } }) => {
         primerSelectionRef.current = event.nativeEvent.selection;
@@ -2199,7 +2238,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             if (otherInput) {
                 // The title (or another field) took it: the text goes into the
                 // note once the page is ready, and focus stays there.
-                if (primerReadyAtRef.current !== null) {
+                if (primerReadyAtRef.current !== null && !primerWaitsForTitle()) {
                     handOverPrimer('blur');
                 }
                 return;
@@ -2237,7 +2276,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             return;
         }
         // Focused, the primer keeps the typing; without the focus nobody types.
-        if (primerHandoffWait({
+        if (!primerWaitsForTitle() && primerHandoffWait({
             text: primerTextRef.current,
             primerFocused: !!keyboardPrimerRef.current?.isFocused(),
         }) === 0) {
@@ -2798,12 +2837,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             if (!text) {
                 return;
             }
-            if (typingGoesToPrimer()) {
+            if (primerActive() && keyboardPrimerRef.current) {
                 const typed = primerTextRef.current.slice(primerPrefixRef.current.length);
                 primerPrefixRef.current += text;
                 handlePrimerText(typed);
                 // The field cannot show it: the page takes the note once it is up.
-                primerCommandsRef.current.push(() => undefined);
+                onHandedOverPage(() => undefined);
                 return;
             }
             if (primerActive()) handOverPrimer('command');

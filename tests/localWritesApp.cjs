@@ -25,15 +25,16 @@ const compiled = (file) => {
 
 /**
  * `hook.before(sql, params)` runs ahead of every statement: it can wait (another
- * writer gets in) or throw (a full disk). `extra` replaces modules, by path under src.
+ * writer gets in) or throw (a full disk). `extra` replaces modules, by path under src
+ * (null: the production module). `disk`: another phone()'s, for a relaunch.
  * `mountsHooks`: the caller runs the hooks itself, on a React of its own.
  * `native(name)` stands in for the React Native and Expo packages not listed here.
  */
-function phone({ extra = {}, mountsHooks = false, native = null } = {}) {
+function phone({ extra = {}, disk, mountsHooks = false, native = null } = {}) {
     const cache = new Map();
-    const secrets = new Map();
-    const values = new Map();
-    const database = new DatabaseSync(':memory:');
+    const secrets = disk?.secrets ?? new Map();
+    const values = disk?.values ?? new Map();
+    const database = disk?.database ?? new DatabaseSync(':memory:');
     const hook = { before: null };
     const statements = [];
     const run = async (kind, sql, params = []) => {
@@ -105,7 +106,7 @@ function phone({ extra = {}, mountsHooks = false, native = null } = {}) {
             hasPendingDecryptSync: async () => false,
             clearPendingDecryptSync: async () => {},
         },
-        [src('services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {} } },
+        [src('services/AudioService.ts')]: { AudioService: { deleteAudioFile: async () => {}, getFileSize: async () => 1 } },
         [src('api/notes.ts')]: { notesApi: { sync: async () => { throw new Error('Network request failed'); } } },
         [src('api/audio.ts')]: { audioApi: {} },
         [src('hooks/useAuth.ts')]: { useAuth: () => ({ userId: USER, isAuthenticated: false }) },
@@ -113,7 +114,11 @@ function phone({ extra = {}, mountsHooks = false, native = null } = {}) {
         [src('services/notifications.ts')]: { reconcileReminders: async () => {} },
         [src('services/noteActivity.ts')]: { noteWritten: () => {} },
     };
-    for (const [name, exports] of Object.entries(extra)) overrides[fs.existsSync(src(name)) ? src(name) : name] = exports;
+    for (const [name, exports] of Object.entries(extra)) {
+        const key = fs.existsSync(src(name)) ? src(name) : name;
+        if (exports === null) delete overrides[key];
+        else overrides[key] = exports;
+    }
     function load(file) {
         const resolved = path.resolve(root, file);
         if (overrides[resolved]) return overrides[resolved];
@@ -148,7 +153,7 @@ function phone({ extra = {}, mountsHooks = false, native = null } = {}) {
     const row = (sql, ...params) => database.prepare(sql).get(...params);
     const change = (sql, ...params) => database.prepare(sql).run(...params);
     const text = async (id) => (await db.getNoteById(USER, id))?.content;
-    return { db, notes, load, hook, statements, row, change, text, turnOnE2EE, close: () => database.close() };
+    return { db, notes, syncService, disk: { database, secrets, values }, load, hook, statements, row, change, text, turnOnE2EE, close: () => database.close() };
 }
 
 module.exports = { phone, USER };

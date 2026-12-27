@@ -133,6 +133,9 @@
       "e2eeOffDesc": "Solo tú podrás leer tus notas",
       "e2eeTurningOn": "Activando…",
       "e2eeWaiting": "La sincronización espera al cifrado. Se reintentará…",
+      "e2eeTurningOff": "Aún se está desactivando. Mantén la app abierta y con conexión",
+      "e2eeTurnOffAsks": "La desactivación espera tu respuesta sobre las notas protegidas",
+      "continueTurnOff": "Continuar",
       "turnOn": "Activar",
       "keyDesc": "Abre tus notas en un dispositivo nuevo",
       "turnOffE2ee": "Desactivar el cifrado de extremo a extremo",
@@ -278,7 +281,9 @@
       "unlockTimeUnknown": "En algunos teléfonos puede tardar un minuto.",
       "unlockTimeAlmost": "Casi listo…",
       "unlockTimeSeconds": "Quedan unos {{count}} s. Mantén Vaulto abierta.",
-      "unlockTimeMinutes": "Quedan unos {{count}} min. Mantén Vaulto abierta."
+      "unlockTimeMinutes": "Quedan unos {{count}} min. Mantén Vaulto abierta.",
+      "signOutKeyLeftTitle": "La clave de cifrado sigue en este teléfono",
+      "signOutKeyLeft": "Has cerrado sesión y tus notas se han eliminado de este dispositivo, pero el almacenamiento seguro del teléfono no permitió eliminar la clave de cifrado. Vaulto lo intentará de nuevo la próxima vez que se abra. Para quitarla ahora, borra los datos de la aplicación en los ajustes del teléfono."
     },
     "recovery": {
       "title": "Código de recuperación",
@@ -474,6 +479,21 @@
       "shortCloud": "Nube",
       "shortMixed": "Nube + dispositivo",
       "shortSync": "Dispositivo + sincr."
+    },
+    "protectedOff": {
+      "title": "Notas protegidas: {{count}}",
+      "intro": "Sin cifrado de extremo a extremo, las notas protegidas no pueden quedarse en el servidor. ¿Qué hacemos con ellas?",
+      "unprotectDesc": "Quitar protección: las notas se guardarán en el servidor sin cifrado de extremo a extremo y se sincronizarán como cualquier otra.",
+      "unprotect": "Quitar protección y sincronizar",
+      "keepDesc": "Conservar solo en este teléfono: las notas se eliminan del servidor y pueden desaparecer de tus otros dispositivos. Si pierdes el teléfono o borras la app, no habrá otra copia.",
+      "keep": "Conservar solo en este teléfono",
+      "waiting": "La desactivación del cifrado espera tu respuesta. Hasta entonces no se elimina nada y estas notas no se sincronizan.",
+      "cancelNote": "Si cancelas, el cifrado sigue activado y nada cambia."
+    },
+    "keyRescue": {
+      "title": "Libera espacio en el teléfono",
+      "body": "El cifrado de extremo a extremo está desactivado en tu cuenta, pero este teléfono no tiene espacio suficiente para terminar de volver a cifrar sus notas y grabaciones. Todas se siguen abriendo y no se ha perdido nada; la sincronización puede esperar hasta que termine. Libera espacio e inténtalo de nuevo.",
+      "retry": "Reintentar"
     }
   },
   "languages": {
@@ -1385,6 +1405,8 @@
     "encryptionSignIn": "Inicia sesión en tu cuenta para usar la sincronización cifrada.",
     "encryptionAlreadyOn": "El cifrado ya está activado en tu cuenta. Desbloquéalo en este teléfono.",
     "encryptionBusy": "El cifrado ya se está cambiando en este teléfono. Espera a que termine e inténtalo de nuevo.",
+    "encryptionTurningOff": "El cifrado de extremo a extremo aún se está desactivando. Continúa solo mientras la app esté abierta y con conexión.",
+    "encryptionRescueIncomplete": "No se pudieron volver a cifrar todas las notas y grabaciones de este teléfono, así que tu clave de cifrado se ha conservado y no se ha perdido nada. Libera espacio e inténtalo de nuevo: continuará donde se detuvo.",
     "encryptionBusyElsewhere": "El cifrado se está cambiando en otro dispositivo. Espera a que termine allí e inténtalo de nuevo.",
     "encryptionEnabledElsewhere": "Al mismo tiempo se activó el cifrado de tu cuenta desde otro dispositivo. Desbloquéalo con la frase de contraseña o la clave de recuperación creadas allí.",
     "encryptionServer": "No se pudo completar el cambio de cifrado con el servidor. Revisa tu conexión e inténtalo de nuevo.",
@@ -1395,7 +1417,9 @@
     "previousKeyNeeded": "Algunas notas de este teléfono siguen bloqueadas con tu frase de contraseña anterior. Desbloquéalas primero y luego activa la sincronización.",
     "audioTooLongForCloud": "Esta grabación es demasiado larga para la transcripción en la nube (más de 30 minutos o 25 MB). Descarga el modelo de voz para transcribirla en tu teléfono.",
     "audioUnreadable": "Este archivo no se puede leer como audio, así que no se puede transcribir. La grabación se conserva; toca Reintentar para volver a intentarlo.",
-    "customProviderRefused": "Tu proveedor de IA rechazó la solicitud. Revisa la clave de API, el modelo y la dirección del servidor en Ajustes y luego toca Reintentar."
+    "customProviderRefused": "Tu proveedor de IA rechazó la solicitud. Revisa la clave de API, el modelo y la dirección del servidor en Ajustes y luego toca Reintentar.",
+    "protectedCopyIncomplete": "Este teléfono aún no tiene una copia completa de una nota protegida, así que no se eliminó nada del servidor. Comprueba la conexión y el espacio libre e inténtalo de nuevo.",
+    "versionsInTrash": "Algunas notas eliminadas de la papelera aún tienen versiones de IA en el servidor. Restaura esas notas o vacía la papelera y vuelve a desactivar el cifrado. Todavía no ha cambiado nada."
   },
   "alerts": {
     "shareUnavailable": "No se puede compartir en este dispositivo.",
@@ -1642,12 +1666,23 @@
     "listenDone": "Dejar de escuchar",
     "listenTip": "Toca la escritura para oír ese momento",
     "listenMiss": "Toca algo escrito durante una grabación",
+    "speechQuote": "«{{quote}}»",
+    "speechNone": "No hay texto para este momento",
+    "speechTip": "Toca la escritura para ver lo que se decía",
+    "listenFromHere": "Escuchar desde aquí",
     "recordingTip": "Grabando. Después, toca cualquier trazo para oír lo que se decía mientras lo escribías.",
     "recordFailedTitle": "No se puede grabar",
     "recordFailed": "Permite el acceso al micrófono para Vaulto Note e inténtalo de nuevo.",
     "recognizeUnavailableTitle": "No se puede leer la escritura",
     "recognizeUnavailable": "No se pudo descargar el modelo de escritura para tu idioma. Comprueba la conexión e inténtalo de nuevo.",
     "recognizeNothing": "No se encontró texto en la selección",
+    "handwriting": {
+      "language": "Idioma de la escritura",
+      "sameAsApp": "Igual que la app",
+      "downloading": "Descargando {{language}} (unos 20 MB)…",
+      "offline": "Sin conexión: no se pudo descargar {{language}}. Se sigue usando el idioma anterior.",
+      "failed": "No se pudo descargar {{language}}. Inténtalo más tarde. Se sigue usando el idioma anterior."
+    },
     "colorAndSize": "Color y grosor",
     "size": "Grosor",
     "fingerDrawing": "Dibujar con el dedo",

@@ -109,6 +109,103 @@ test('Enter in the title before the page is up: typing goes on in the text', asy
     assert.equal(plain(app.saved()), 'first and body');
 });
 
+test('Enter in the title of a note with text: keys the title passed on late stay before the ones typed in the page', async (t) => {
+    const app = await openNewNote(t);
+    await app.type(' end');
+    await app.ready();
+    app.focus(app.title);
+    await app.run(3000);
+    app.ref.current.focusBlockAt(0, 0);
+    await app.run(500);
+    assert.equal(app.focused(), 'page');
+    // "b" went to the title, "o" already to the page: it was "obdy".
+    await app.type('o');
+    app.ref.current.insertTextAtCaret('b');
+    await app.run(100);
+    assert.equal(app.page.text(), 'bo end');
+    await app.type('dy');
+    assert.equal(app.page.text(), 'body end');
+    // Several late keys in a row keep their own order too.
+    app.ref.current.focusBlockAt(0, 0);
+    await app.run(500);
+    app.ref.current.insertTextAtCaret('o');
+    await app.run(100);
+    await app.type(' two ');
+    app.ref.current.insertTextAtCaret('n');
+    app.ref.current.insertTextAtCaret('e');
+    app.ref.current.insertTextAtCaret('\n');
+    await app.run(100);
+    await app.type('and ');
+    assert.equal(app.page.text(), 'one\n two and body end');
+});
+
+for (const early of [true, false]) {
+    test(`title first, then Enter: the text is typed into the field, not the page (title tapped ${early ? 'before' : 'after'} the page is up)`, async (t) => {
+        const app = await openNewNote(t);
+        if (!early) await app.ready();
+        app.focus(app.title);
+        await app.run(500);
+        if (early) await app.ready();
+        await app.run(3000);
+        // Back to the title once more, still without text.
+        app.ref.current.focusBlockAt(0, 0);
+        assert.equal(app.focused(), app.primer);
+        app.focus(app.title);
+        await app.run(3000);
+        assert.equal(app.focused(), app.title);
+        app.ref.current.focusBlockAt(0, 0);
+        assert.equal(app.focused(), app.primer);
+        await app.type('body ');
+        await app.run(3000);
+        assert.equal(app.focused(), app.primer);
+        assert.equal(plain(app.saved()), 'body ');
+        app.ref.current.handleFormat('bold');
+        await app.type('one');
+        await app.run(3000);
+        assert.equal(app.focused(), 'page');
+        await app.type(' two');
+        await app.run(2000);
+        assert.equal(app.page.text(), 'body one two');
+        assert.equal(plain(app.saved()), 'body one two');
+    });
+}
+
+test('title first, then Enter: a key the title passed on late comes first', async (t) => {
+    const app = await openNewNote(t);
+    await app.ready();
+    app.focus(app.title);
+    await app.run(3000);
+    app.ref.current.focusBlockAt(0, 0);
+    await app.type('o');
+    app.ref.current.insertTextAtCaret('b');
+    await app.type('dy one');
+    await app.run(3000);
+    await app.type(' two');
+    await app.run(2000);
+    assert.equal(app.page.text(), 'body one two');
+    assert.equal(plain(app.saved()), 'body one two');
+});
+
+test('only the title written: a loaded text and leaving work as before', async (t) => {
+    const app = await openNewNote(t);
+    await app.ready();
+    app.focus(app.title);
+    await app.run(3000);
+    const flushed = app.ref.current.flushPendingChanges();
+    await app.run(2000);
+    assert.equal(plain(await flushed), '');
+    await app.load('<p>heard</p>');
+    await app.run(3000);
+    assert.equal(app.page.text(), 'heard');
+    assert.equal(app.focused(), app.title);
+    app.ref.current.focusBlockAt(0, 0);
+    await app.run(500);
+    await app.type('I ');
+    await app.run(2000);
+    assert.equal(app.page.text(), 'I heard');
+    assert.equal(plain(app.saved()), 'I heard');
+});
+
 test('the primer reports its last keys when the screen is about to build on the text', async (t) => {
     const app = await openNewNote(t);
     await app.type('call Ann', 10);
