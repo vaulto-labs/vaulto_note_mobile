@@ -1,8 +1,7 @@
 {
   "cloudAI": {
     "toggle": "IA dans le cloud",
-    "onDesc": "Les enregistrements et le texte des notes sont traités sur les serveurs Vaulto",
-    "onDescOpenAI": "Les enregistrements et le texte des notes sont envoyés à OpenAI via les serveurs Vaulto ; les dessins sur lesquels vous interrogez l’IA, à Anthropic",
+    "onDesc": "Les enregistrements et le texte des notes sont envoyés à OpenAI via les serveurs Vaulto ; les dessins sur lesquels vous interrogez l’IA, à Anthropic",
     "consentTitle": "Envoyer à OpenAI et Anthropic ?",
     "consentMessage": "Pour transformer les enregistrements en texte et pour les fonctions d’IA, Vaulto envoie l’enregistrement, ou le texte de la note et votre demande, via ses serveurs à OpenAI. L’assistant de dessin envoie le dessin, votre demande et le texte associé de la note à Anthropic (Claude), ou à OpenAI si Anthropic est indisponible. Ce sont deux services d’IA tiers. Si vous choisissez « Pas maintenant », rien n’est envoyé et les enregistrements restent sur ce téléphone en audio. Vous pouvez changer cela à tout moment dans Paramètres → IA dans le cloud.",
     "consentDecline": "Pas maintenant",

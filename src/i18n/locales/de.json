@@ -1,8 +1,7 @@
 {
   "cloudAI": {
     "toggle": "Cloud-KI",
-    "onDesc": "Aufnahmen und Notiztext werden auf Vaulto-Servern verarbeitet",
-    "onDescOpenAI": "Aufnahmen und Notiztext werden über Vaulto-Server an OpenAI gesendet, Zeichnungen, zu denen du die KI fragst, an Anthropic",
+    "onDesc": "Aufnahmen und Notiztext werden über Vaulto-Server an OpenAI gesendet, Zeichnungen, zu denen du die KI fragst, an Anthropic",
     "consentTitle": "An OpenAI und Anthropic senden?",
     "consentMessage": "Um Aufnahmen in Text umzuwandeln und für KI-Funktionen sendet Vaulto die Aufnahme oder den Notiztext und deine Anfrage über seine Server an OpenAI. Der Zeichenassistent sendet die Zeichnung, deine Anfrage und zugehörigen Notiztext an Anthropic (Claude) oder an OpenAI, falls Anthropic nicht verfügbar ist. Beide sind KI-Dienste von Drittanbietern. Wenn du „Nicht jetzt“ wählst, wird nichts gesendet und Aufnahmen bleiben als Audio auf diesem Telefon. Du kannst das jederzeit unter Einstellungen → Cloud-KI ändern.",
     "consentDecline": "Nicht jetzt",

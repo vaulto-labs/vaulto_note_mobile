@@ -930,7 +930,7 @@ test('iOS asks once, naming OpenAI and Anthropic, before the first request; wait
   assert.match(dialog.shown[0].message, /to OpenAI\. .*to Anthropic \(Claude\).*third-party AI services/);
   for (const locale of ['ar', 'de', 'en', 'es', 'fr', 'hi', 'ja', 'pt', 'ru', 'zh']) {
     const { cloudAI } = require(`../src/i18n/locales/${locale}.json`);
-    for (const key of ['consentTitle', 'consentMessage', 'onDescOpenAI']) {
+    for (const key of ['consentTitle', 'consentMessage', 'onDesc']) {
       assert.match(cloudAI[key], /OpenAI/, `${locale} ${key}`);
       assert.match(cloudAI[key], /Anthropic/, `${locale} ${key}`);
     }

@@ -1,8 +1,7 @@
 {
   "cloudAI": {
     "toggle": "Cloud AI",
-    "onDesc": "Recordings and note text are processed on Vaulto servers",
-    "onDescOpenAI": "Recordings and note text are sent through Vaulto servers to OpenAI; drawings you ask AI about go to Anthropic",
+    "onDesc": "Recordings and note text are sent through Vaulto servers to OpenAI; drawings you ask AI about go to Anthropic",
     "consentTitle": "Send to OpenAI and Anthropic?",
     "consentMessage": "To turn recordings into text and for AI features, Vaulto sends the recording, or the note text and your request, through its servers to OpenAI. The drawing assistant sends the drawing, your request and related note text to Anthropic (Claude), or to OpenAI if Anthropic is unavailable. Both are third-party AI services. If you choose “Not now”, nothing is sent and recordings stay on this phone as audio. You can change this any time in Settings → Cloud AI.",
     "consentDecline": "Not now",

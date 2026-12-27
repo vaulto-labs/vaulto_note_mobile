@@ -1902,9 +1902,7 @@ export const SettingsScreen = () => {
                             // Your own OpenAI-compatible server: nothing goes to Vaulto for AI.
                             ? usingOpenAI
                                 ? t('cloudAI.onDescCustom', 'Recordings and note text are processed on your own server')
-                                : Platform.OS === 'ios'
-                                    ? t('cloudAI.onDescOpenAI', 'Recordings and note text are sent through Vaulto servers to OpenAI; drawings you ask AI about go to Anthropic')
-                                    : t('cloudAI.onDesc', 'Recordings and note text are processed on Vaulto servers')
+                                : t('cloudAI.onDesc', 'Recordings and note text are sent through Vaulto servers to OpenAI; drawings you ask AI about go to Anthropic')
                             : t('cloudAI.offDesc', 'Off · nothing is sent to the cloud for transcription or AI')}
                         detailLines={4}
                         onPress={() => { void toggleCloudAI(!cloudAIEnabled); }}
