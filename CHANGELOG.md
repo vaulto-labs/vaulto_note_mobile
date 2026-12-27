@@ -7,6 +7,7 @@
 
 ### Fixed
 - The trash opens quickly also with hundreds of deleted notes.
+- A new note begun with its title: letters typed right after Enter are not lost while the keyboard moves on to the text.
 - Text typed right after Enter in the title keeps the order of its first letters on a slow phone ("body" could become "obdy"), no longer stays in the title, and the end of the title is no longer copied into the text.
 - Numbered lists keep their numbers on note cards, in the Markdown view, in exports and in the text sent to the AI; they used to turn into bullets.
 - A recording deleted on this phone is deleted from the server by its own id (once the server supports it): a newer recording another device put in its place stays, and this phone gets it. The deletion is sent after a restart or without a connection too.

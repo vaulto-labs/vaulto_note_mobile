@@ -1884,6 +1884,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     primerLatestRef.current = { editor, editorApi, onChange, onPlainTextChange, onFocus, onBlur };
     /** The primer owns the note: its text has not gone to the page. */
     const primerActive = () => autoFocusPendingRef.current && primerForwardedRef.current === null;
+    /**
+     * The title of a note without text is being written: the field stays for
+     * the Enter after it. From the title to the page the keyboard changes its
+     * connection slowly, and a key pressed meanwhile was lost ("bdy" for
+     * "body"); from field to field it is not.
+     */
+    const primerWaitsForTitle = () => primerTextRef.current === '' && !!TextInput.State.currentlyFocusedInput();
     /** A new note's first page has not started: it hears no command and answers nothing. */
     const newNotePageLoading = () => startsWithPrimerRef.current && readyGenerationRef.current < 0;
 
@@ -2172,8 +2179,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
     }, [mirrorPrimerText, scheduleFocusMove, tellPrimerFocus]);
 
-    /** The field is there and the page is not: what is typed has to go to the field. */
-    const typingGoesToPrimer = () => primerActive() && primerReadyAtRef.current === null && !!keyboardPrimerRef.current;
+    /**
+     * The typing goes to the field: the page is not there yet, or the note has
+     * no text and the title was written first (primerWaitsForTitle).
+     */
+    const typingGoesToPrimer = () => primerActive() && !!keyboardPrimerRef.current
+        && (primerReadyAtRef.current === null || primerTextRef.current === '');
 
     const handlePrimerSelection = useCallback((event: { nativeEvent: { selection: { start: number; end: number } } }) => {
         primerSelectionRef.current = event.nativeEvent.selection;
@@ -2227,7 +2238,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             if (otherInput) {
                 // The title (or another field) took it: the text goes into the
                 // note once the page is ready, and focus stays there.
-                if (primerReadyAtRef.current !== null) {
+                if (primerReadyAtRef.current !== null && !primerWaitsForTitle()) {
                     handOverPrimer('blur');
                 }
                 return;
@@ -2265,7 +2276,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             return;
         }
         // Focused, the primer keeps the typing; without the focus nobody types.
-        if (primerHandoffWait({
+        if (!primerWaitsForTitle() && primerHandoffWait({
             text: primerTextRef.current,
             primerFocused: !!keyboardPrimerRef.current?.isFocused(),
         }) === 0) {
@@ -2826,12 +2837,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             if (!text) {
                 return;
             }
-            if (typingGoesToPrimer()) {
+            if (primerActive() && keyboardPrimerRef.current) {
                 const typed = primerTextRef.current.slice(primerPrefixRef.current.length);
                 primerPrefixRef.current += text;
                 handlePrimerText(typed);
                 // The field cannot show it: the page takes the note once it is up.
-                primerCommandsRef.current.push(() => undefined);
+                onHandedOverPage(() => undefined);
                 return;
             }
             if (primerActive()) handOverPrimer('command');
