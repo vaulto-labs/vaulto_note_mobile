@@ -2,9 +2,9 @@
   "cloudAI": {
     "toggle": "云端 AI",
     "onDesc": "录音和笔记文本在 Vaulto 服务器上处理",
-    "onDescOpenAI": "录音和笔记文本会经由 Vaulto 服务器发送给 OpenAI",
-    "consentTitle": "发送给 OpenAI 进行处理？",
-    "consentMessage": "为了将录音转成文字并提供 AI 功能，Vaulto 会将录音，或笔记文本和你的请求，经由自己的服务器发送给第三方 AI 服务 OpenAI。如果选择“暂不”，则不会发送任何内容，录音会以音频形式保留在这部手机上。你可以随时在“设置 → 云端 AI”中更改。",
+    "onDescOpenAI": "录音和笔记文本会经由 Vaulto 服务器发送给 OpenAI；你向 AI 询问的绘图会发送给 Anthropic",
+    "consentTitle": "发送给 OpenAI 和 Anthropic？",
+    "consentMessage": "为了将录音转成文字并提供 AI 功能，Vaulto 会将录音，或笔记文本和你的请求，经由自己的服务器发送给 OpenAI。绘图助手会将绘图、你的请求和相关笔记文本发送给 Anthropic（Claude）；如果 Anthropic 不可用，则发送给 OpenAI。两者均为第三方 AI 服务。如果选择“暂不”，则不会发送任何内容，录音会以音频形式保留在这部手机上。你可以随时在“设置 → 云端 AI”中更改。",
     "consentDecline": "暂不",
     "consentAllow": "允许",
     "onDescCustom": "录音和笔记文本在你自己的服务器上处理",

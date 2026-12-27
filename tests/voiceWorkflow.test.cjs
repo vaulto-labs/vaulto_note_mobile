@@ -915,7 +915,7 @@ test('cloud AI is on by default for everyone and Android never shows a dialog', 
   assert.equal(dialog.shown.length, 0);
 });
 
-test('iOS asks once, naming OpenAI, before the first request; waiting recordings go after "Allow"', async () => {
+test('iOS asks once, naming OpenAI and Anthropic, before the first request; waiting recordings go after "Allow"', async () => {
   const { cloud, dialog, store } = cloudAIHarness('ios', 'openai');
   const heard = [];
   cloud.subscribeCloudAIEnabled(() => heard.push(1));
@@ -927,7 +927,14 @@ test('iOS asks once, naming OpenAI, before the first request; waiting recordings
   assert.equal(one()['X-Vaulto-AI-Provider'], 'openai');
   assert.doesNotThrow(two);
   assert.equal(dialog.shown.length, 1, 'one question for two requests');
-  assert.match(dialog.shown[0].message, /OpenAI, a third-party AI service/);
+  assert.match(dialog.shown[0].message, /to OpenAI\. .*to Anthropic \(Claude\).*third-party AI services/);
+  for (const locale of ['ar', 'de', 'en', 'es', 'fr', 'hi', 'ja', 'pt', 'ru', 'zh']) {
+    const { cloudAI } = require(`../src/i18n/locales/${locale}.json`);
+    for (const key of ['consentTitle', 'consentMessage', 'onDescOpenAI']) {
+      assert.match(cloudAI[key], /OpenAI/, `${locale} ${key}`);
+      assert.match(cloudAI[key], /Anthropic/, `${locale} ${key}`);
+    }
+  }
   assert.ok(heard.length > 0);
   assert.equal(await cloud.isCloudAIAllowed(), true);
   const restarted = cloudAIHarness('ios', 'openai', Object.fromEntries(store));

@@ -14,7 +14,7 @@ import { createCachedLookup } from '../utils/cachedLookup';
  * Android never asks anything. On iOS the App Store requires that the person
  * is told which third-party AI gets their data and agrees before anything is
  * sent (guideline 5.1.2(i)): asked once, at the first request the person makes
- * themselves, naming OpenAI. A "no" switches Cloud AI off, so the recording is
+ * themselves, naming OpenAI and Anthropic (the drawing assistant). A "no" switches Cloud AI off, so the recording is
  * kept as audio and "Turn on cloud AI" (in the note or in Settings) asks again;
  * nothing else does. Background work never asks: it waits for the answer.
  *
@@ -22,8 +22,8 @@ import { createCachedLookup } from '../utils/cachedLookup';
  * (they never reach a request here).
  */
 const DISABLED_KEY = 'vaulto_cloud_ai_disabled_v1';
-// iOS: the person agreed to the text naming OpenAI.
-const IOS_CONSENT_KEY = 'vaulto_cloud_ai_ios_openai_consent_v1';
+// iOS: the person agreed to the text naming OpenAI and Anthropic.
+const IOS_CONSENT_KEY = 'vaulto_cloud_ai_ios_providers_consent_v1';
 // The old "Allow cloud AI?" answers, no longer read (their text did not name
 // OpenAI): dropped when the setting is changed.
 const LEGACY_CONSENT_KEY = 'vaulto_cloud_ai_consent_v2';
@@ -90,7 +90,7 @@ const announceEnabled = () => {
     });
 };
 
-/** iOS only: nobody has agreed yet to what is sent to OpenAI. */
+/** iOS only: nobody has agreed yet to what is sent to OpenAI and Anthropic. */
 async function consentMissing(): Promise<boolean> {
     if (Platform.OS !== 'ios') return false;
     if (consentCache === null) {
@@ -108,8 +108,8 @@ function askConsent(): Promise<boolean> {
     if (!consentQuestion) {
         consentQuestion = new Promise<boolean>((resolve) => {
             Alert.alert(
-                i18n.t('cloudAI.consentTitle', 'Send to OpenAI for processing?'),
-                i18n.t('cloudAI.consentMessage', 'To turn recordings into text and for AI features, Vaulto sends the recording, or the note text and your request, through its servers to OpenAI, a third-party AI service. If you choose “Not now”, nothing is sent and recordings stay on this phone as audio. You can change this any time in Settings → Cloud AI.'),
+                i18n.t('cloudAI.consentTitle', 'Send to OpenAI and Anthropic?'),
+                i18n.t('cloudAI.consentMessage', 'To turn recordings into text and for AI features, Vaulto sends the recording, or the note text and your request, through its servers to OpenAI. The drawing assistant sends the drawing, your request and related note text to Anthropic (Claude), or to OpenAI if Anthropic is unavailable. Both are third-party AI services. If you choose “Not now”, nothing is sent and recordings stay on this phone as audio. You can change this any time in Settings → Cloud AI.'),
                 [
                     { text: i18n.t('cloudAI.consentDecline', 'Not now'), style: 'cancel', onPress: () => resolve(false) },
                     { text: i18n.t('cloudAI.consentAllow', 'Allow'), onPress: () => resolve(true) },
