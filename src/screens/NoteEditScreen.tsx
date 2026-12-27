@@ -2744,11 +2744,6 @@ export const NoteEditScreen = () => {
     // On a busy phone effects run late: another version may be on screen by
     // then. The refs that say which one, and its text, are set together with
     // the state and never from an effect, which would put the older ones back.
-    // Sync currentTitleRef
-    useEffect(() => {
-        if (activeVariantIdRef.current === activeVariantId) currentTitleRef.current = title;
-    }, [title]);
-
     useEffect(() => {
         if ((existingNote?.title || '').trim()) {
             titleLockRef.current = true;
@@ -6124,6 +6119,7 @@ export const NoteEditScreen = () => {
                                         activeVariantIdRef.current = improvement.id;
                                         optimisticActiveVariant.current = improvement.id;
                                         setTitle(improvementTitle);
+                                        currentTitleRef.current = improvementTitle;
                                         setContent(newText);
                                         currentContentRef.current = newText;
                                         await setActiveVariant(targetNoteId, improvement.id);
@@ -8093,6 +8089,7 @@ export const NoteEditScreen = () => {
             activeVariantIdRef.current = improvement.id;
             optimisticActiveVariant.current = improvement.id;
             setTitle(improvementTitle);
+            currentTitleRef.current = improvementTitle;
             setContent(finalText);
             currentContentRef.current = finalText;
             setReparseTrigger(prev => prev + 1);

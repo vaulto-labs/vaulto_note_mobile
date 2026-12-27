@@ -55,3 +55,19 @@ test('once focus moved, the title is a title again', async (t) => {
     assert.deepEqual(moved, []);
     assert.equal(title().title, 'Shops');
 });
+
+test('a render that is late does not put an older title back: its end is not copied into the text', async (t) => {
+    const { app, moved, title, type } = await openTitle(t);
+    title().onFocus();
+    app.reactLag.effects = 300;
+    // The effects of the render with "Sh" run after "Shop" was typed.
+    await type('Sh');
+    await app.run(250);
+    await type('Shop');
+    title().onSubmit();
+    title().onBlur();
+    await type('Shopb');
+    await app.run(3000);
+    assert.equal(moved.join(''), 'b');
+    assert.equal(title().title, 'Shop');
+});
