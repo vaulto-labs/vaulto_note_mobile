@@ -195,7 +195,7 @@ import { createVariantWriteQueue } from '../utils/variantWriteQueue';
 import {
     splitTitleHandoffText,
     TITLE_HANDOFF_DUPLICATE_SUBMIT_MS,
-    TITLE_HANDOFF_WINDOW_MS,
+    titleHandoffEndsAt,
 } from '../utils/titleHandoff';
 import {
     isHistoryEchoExpected,
@@ -9131,7 +9131,7 @@ export const NoteEditScreen = () => {
     // text and is moved there (it used to be lost). The title input keeps showing
     // those characters until the handoff ends: resetting it at once restarted the
     // keyboard's input mid-typing and lost the next key.
-    const titleHandoffRef = useRef<{ title: string; moved: string; startedAt: number } | null>(null);
+    const titleHandoffRef = useRef<{ title: string; moved: string; startedAt: number; blurredAt: number | null } | null>(null);
     const [titleHandoffShown, setTitleHandoffShown] = useState<string | null>(null);
     const titleHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const endTitleHandoff = useCallback(() => {
@@ -9144,12 +9144,21 @@ export const NoteEditScreen = () => {
     }, []);
     const activeTitleHandoff = () => {
         const handoff = titleHandoffRef.current;
-        if (handoff && Date.now() - handoff.startedAt > TITLE_HANDOFF_WINDOW_MS) {
+        if (handoff && Date.now() > titleHandoffEndsAt(handoff.startedAt, handoff.blurredAt)) {
             endTitleHandoff();
             return null;
         }
         return handoff;
     };
+    const scheduleTitleHandoffEnd = useCallback(() => {
+        const handoff = titleHandoffRef.current;
+        if (!handoff) return;
+        if (titleHandoffTimerRef.current) clearTimeout(titleHandoffTimerRef.current);
+        titleHandoffTimerRef.current = setTimeout(
+            endTitleHandoff,
+            Math.max(0, titleHandoffEndsAt(handoff.startedAt, handoff.blurredAt) - Date.now())
+        );
+    }, [endTitleHandoff]);
     useEffect(() => () => {
         if (titleHandoffTimerRef.current) clearTimeout(titleHandoffTimerRef.current);
     }, []);
@@ -9171,11 +9180,11 @@ export const NoteEditScreen = () => {
             title: activeVariantIdRef.current === 'original' ? currentTitleRef.current : noteTitleRef.current,
             moved: '',
             startedAt: Date.now(),
+            blurredAt: null,
         };
-        if (titleHandoffTimerRef.current) clearTimeout(titleHandoffTimerRef.current);
-        titleHandoffTimerRef.current = setTimeout(endTitleHandoff, TITLE_HANDOFF_WINDOW_MS);
+        scheduleTitleHandoffEnd();
         editorRef.current?.focusBlockAt(0, 0);
-    }, [endTitleHandoff]);
+    }, [endTitleHandoff, scheduleTitleHandoffEnd]);
     const handleHeaderTitleChange = useCallback((text: string) => {
         const handoff = activeTitleHandoff();
         const split = handoff ? splitTitleHandoffText(handoff.title, handoff.moved, text) : null;
@@ -9206,7 +9215,12 @@ export const NoteEditScreen = () => {
     // Formatting does not apply to the plain-text title: the toolbar greys out.
     const handleHeaderTitleBlur = useCallback(() => {
         setTitleFocused(false);
-    }, []);
+        const handoff = titleHandoffRef.current;
+        if (handoff && handoff.blurredAt === null) {
+            handoff.blurredAt = Date.now();
+            scheduleTitleHandoffEnd();
+        }
+    }, [scheduleTitleHandoffEnd]);
 
     /** True when the note's text already holds these words (spacing and case aside). */
     const noteContainsText = useCallback((text: string): boolean => {

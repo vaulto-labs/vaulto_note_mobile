@@ -24,7 +24,7 @@ const {
     pushHistoryStep,
     recordHistoryChange,
 } = require('../.test-build/editor/utils/editHistory');
-const { splitTitleHandoffText } = require('../.test-build/editor/utils/titleHandoff');
+const { splitTitleHandoffText, titleHandoffEndsAt } = require('../.test-build/editor/utils/titleHandoff');
 const {
     isEditorEchoOf,
     hasMeaningfulRichContent,
@@ -125,6 +125,10 @@ test('characters typed into the title after Enter move to the text', () => {
     // The reset itself, or nothing new.
     assert.deepEqual(splitTitleHandoffText('Shopping', 'm', 'Shopping'), { moved: '' });
     assert.deepEqual(splitTitleHandoffText('Shopping', 'm', 'Shoppingm'), { moved: '' });
+    // Keys still belong to the text while focus has not moved, and shortly after.
+    assert.equal(titleHandoffEndsAt(1000, null), 9000);
+    assert.equal(titleHandoffEndsAt(1000, 1050), 3050);
+    assert.equal(titleHandoffEndsAt(1000, 6000), 8000);
     // Real title edits end the handoff.
     assert.equal(splitTitleHandoffText('Shopping', '', 'Shoppin'), null);
     assert.equal(splitTitleHandoffText('Shopping', '', 'XShopping'), null);
