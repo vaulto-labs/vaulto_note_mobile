@@ -6802,7 +6802,8 @@ export const NoteEditScreen = () => {
             { transcribe, protectedNote: isProtectedRef.current },
             {
                 onDevice: async () => await getOnDeviceTranscription() || await isOnDeviceTranscriptionActive(),
-                cloudAllowed: () => isCloudTranscriptionAllowed(),
+                // iOS: the consent, if still missing, is asked once the audio is saved.
+                cloudAllowed: () => isCloudTranscriptionAllowed({ mayAsk: true }),
                 localSpeechReady: () => isLocalSpeechReady(),
             },
         );
@@ -8563,7 +8564,8 @@ export const NoteEditScreen = () => {
             { transcribe: true, protectedNote: false },
             {
                 onDevice: () => isOnDeviceTranscriptionActive(),
-                cloudAllowed: () => isCloudTranscriptionAllowed(),
+                // Only a retry the person asked for may bring up the iOS consent.
+                cloudAllowed: () => isCloudTranscriptionAllowed({ mayAsk: !options.silent }),
                 localSpeechReady: () => isLocalSpeechReady(),
             },
         )) {
@@ -9409,7 +9411,7 @@ export const NoteEditScreen = () => {
             // "not ready · Retry" for the moment until its retry starts.
             const release = bannerRecording ? holdRecordingInNote(bannerRecording.id) : () => undefined;
             void setCloudAIEnabled(true)
-                .then(() => retryBannerRecording())
+                .then((on) => (on ? retryBannerRecording() : false))
                 .catch(() => false)
                 .finally(release);
         },

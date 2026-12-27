@@ -1,7 +1,11 @@
 {
   "cloudAI": {
     "toggle": "IA na nuvem",
-    "onDesc": "Gravações e texto das notas são processados nos servidores da Vaulto",
+    "onDesc": "Gravações e texto das notas são enviados à OpenAI pelos servidores da Vaulto; os desenhos sobre os quais você pergunta à IA, à Anthropic",
+    "consentTitle": "Enviar à OpenAI e à Anthropic?",
+    "consentMessage": "Para transformar gravações em texto e para os recursos de IA, a Vaulto envia a gravação, ou o texto da nota e o seu pedido, pelos seus servidores à OpenAI. O assistente de desenho envia o desenho, o seu pedido e o texto relacionado da nota à Anthropic (Claude), ou à OpenAI se a Anthropic estiver indisponível. Ambas são serviços de IA de terceiros. Se você escolher “Agora não”, nada é enviado e as gravações ficam neste telefone como áudio. Você pode mudar isso a qualquer momento em Configurações → IA na nuvem.",
+    "consentDecline": "Agora não",
+    "consentAllow": "Permitir",
     "onDescCustom": "As gravações e o texto das notas são processados no seu próprio servidor",
     "offDesc": "Desativada · nada é enviado para a nuvem para transcrição ou IA",
     "offError": "A IA na nuvem está desativada nas Configurações.",

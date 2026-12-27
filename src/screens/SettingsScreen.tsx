@@ -1019,7 +1019,8 @@ export const SettingsScreen = () => {
     const toggleCloudAI = useCallback(async (enabled: boolean) => {
         setCloudAIEnabledState(enabled);
         try {
-            await setCloudAIEnabled(enabled);
+            // iOS asks for the consent first; "Not now" leaves the switch off.
+            setCloudAIEnabledState(await setCloudAIEnabled(enabled));
         } catch {
             setCloudAIEnabledState(!enabled);
         }
@@ -1894,16 +1895,16 @@ export const SettingsScreen = () => {
                             )}
 
                     <Divider />
-                    {/* On by default for everyone; nothing is ever asked before sending. */}
+                    {/* On by default for everyone; iOS asks for consent before the first request. */}
                     <Row
                         title={t('cloudAI.toggle', 'Cloud AI')}
                         detail={cloudAIEnabled
                             // Your own OpenAI-compatible server: nothing goes to Vaulto for AI.
                             ? usingOpenAI
                                 ? t('cloudAI.onDescCustom', 'Recordings and note text are processed on your own server')
-                                : t('cloudAI.onDesc', 'Recordings and note text are processed on Vaulto servers')
+                                : t('cloudAI.onDesc', 'Recordings and note text are sent through Vaulto servers to OpenAI; drawings you ask AI about go to Anthropic')
                             : t('cloudAI.offDesc', 'Off · nothing is sent to the cloud for transcription or AI')}
-                        detailLines={2}
+                        detailLines={4}
                         onPress={() => { void toggleCloudAI(!cloudAIEnabled); }}
                         accessory={(
                             <Toggle

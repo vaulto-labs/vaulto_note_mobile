@@ -1,7 +1,11 @@
 {
   "cloudAI": {
     "toggle": "クラウドAI",
-    "onDesc": "録音とメモのテキストはVaultoのサーバーで処理されます",
+    "onDesc": "録音とメモのテキストはVaultoのサーバーを経由してOpenAIに、AIに質問した手描きの内容はAnthropicに送信されます",
+    "consentTitle": "OpenAIとAnthropicに送信しますか？",
+    "consentMessage": "録音の文字起こしとAI機能のために、Vaultoは録音、またはメモのテキストとリクエストを、自社サーバーを経由してOpenAIに送信します。描画アシスタントは、手描きの内容、リクエスト、関連するメモのテキストをAnthropic（Claude）に送信し、利用できない場合はOpenAIに送信します。どちらも第三者のAIサービスです。「今はしない」を選ぶと何も送信されず、録音は音声のままこの端末に残ります。設定 → クラウドAI でいつでも変更できます。",
+    "consentDecline": "今はしない",
+    "consentAllow": "許可",
     "onDescCustom": "録音とメモのテキストはご自身のサーバーで処理されます",
     "offDesc": "オフ · 文字起こしやAIのためにクラウドへ送信されるものはありません",
     "offError": "クラウドAIは設定でオフになっています。",

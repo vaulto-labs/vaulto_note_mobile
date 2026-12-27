@@ -6,6 +6,15 @@ import { getErrorMessage } from '../utils/errorMessage';
 let googleConfigured = false;
 
 /**
+ * The "Vaulto Note iOS" OAuth client (bundle com.vaultonotemobile), in the same
+ * Google Cloud project as the web client below. Not a secret. Without it the
+ * iOS SDK refuses to start ("failed to determine clientID"), and Google returns
+ * to the app through its reversed form, which must be a URL scheme in
+ * ios/VaultoNote/Info.plist (tests/googleSignInIos.test.cjs keeps them equal).
+ */
+const IOS_CLIENT_ID = '410966204325-cktbgo3sfl8lspugo51qsvjeb12l2b3b.apps.googleusercontent.com';
+
+/**
  * Configures the native Google SDK once. Returns false when it cannot be set up.
  *
  * GoogleSignin.configure() throws synchronously when offlineAccess is requested
@@ -28,6 +37,7 @@ const configureGoogleSignIn = (): boolean => {
             // (GOOGLE_CLIENT_ID there); a code issued for any other client of the
             // project is refused by Google with "unauthorized_client".
             webClientId,
+            iosClientId: IOS_CLIENT_ID, // iOS only, ignored on Android
             offlineAccess: true,      // Required to get a Refresh Token (serverAuthCode)
             scopes: ['profile', 'email'],
         });
@@ -65,6 +75,8 @@ export const useGoogleOAuth = () => {
 
             // Native Sign In
             const userInfo = await GoogleSignin.signIn();
+            // Closing Google's window is a result here, not a thrown error.
+            if (userInfo.type === 'cancelled') return null;
 
             // For backend verification we need the Server Auth Code
             const code = (userInfo as any).data?.serverAuthCode || (userInfo as any).serverAuthCode;
