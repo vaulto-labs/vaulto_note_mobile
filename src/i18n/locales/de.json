@@ -2,6 +2,11 @@
   "cloudAI": {
     "toggle": "Cloud-KI",
     "onDesc": "Aufnahmen und Notiztext werden auf Vaulto-Servern verarbeitet",
+    "onDescOpenAI": "Aufnahmen und Notiztext werden über Vaulto-Server an OpenAI gesendet",
+    "consentTitle": "Zur Verarbeitung an OpenAI senden?",
+    "consentMessage": "Um Aufnahmen in Text umzuwandeln und für KI-Funktionen sendet Vaulto die Aufnahme oder den Notiztext und deine Anfrage über seine Server an OpenAI, einen KI-Dienst eines Drittanbieters. Wenn du „Nicht jetzt“ wählst, wird nichts gesendet und Aufnahmen bleiben als Audio auf diesem Telefon. Du kannst das jederzeit unter Einstellungen → Cloud-KI ändern.",
+    "consentDecline": "Nicht jetzt",
+    "consentAllow": "Erlauben",
     "onDescCustom": "Aufnahmen und Notiztext werden auf deinem eigenen Server verarbeitet",
     "offDesc": "Aus · nichts wird für Transkription oder KI in die Cloud gesendet",
     "offError": "Cloud-KI ist in den Einstellungen ausgeschaltet.",

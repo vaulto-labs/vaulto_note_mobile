@@ -789,6 +789,8 @@ test('inline player dispatches distinct waveform, track, speed and transport act
 
 function cloudAIHarness(platform = 'ios', currentProvider = 'vaulto_local', initial = null) {
   const lookups = { count: 0 };
+  // iOS consent questions shown; `answer` is what the person presses ('Allow' by default).
+  const dialog = { shown: [], answer: 'cloudAI.consentAllow' };
   const store = new Map(initial ? Object.entries(initial) : []);
   const cloud = load('src/services/cloudAIConsent.ts', {
     '@react-native-async-storage/async-storage': {
@@ -796,8 +798,16 @@ function cloudAIHarness(platform = 'ios', currentProvider = 'vaulto_local', init
       setItem: async (key, value) => { store.set(key, value); },
       removeItem: async (key) => { store.delete(key); },
     },
-    i18next: { t: (key, fallback) => (typeof fallback === 'string' ? fallback : key) },
-    'react-native': { Platform: { OS: platform } },
+    i18next: { t: (key, fallback) => (key.startsWith('cloudAI.consent') && key !== 'cloudAI.consentMessage' ? key : typeof fallback === 'string' ? fallback : key) },
+    'react-native': {
+      Platform: { OS: platform },
+      Alert: {
+        alert: (title, message, buttons) => {
+          dialog.shown.push({ title, message });
+          setImmediate(() => buttons.find((button) => button.text === dialog.answer).onPress());
+        },
+      },
+    },
     '../utils/env': { API_URL: 'https://qa.invalid' },
     '../utils/cachedLookup': load('src/utils/cachedLookup.ts'),
   }, {
@@ -809,21 +819,64 @@ function cloudAIHarness(platform = 'ios', currentProvider = 'vaulto_local', init
       return { ok: true, json: async () => ({ provider: currentProvider }) };
     },
   });
-  return { cloud, lookups, store };
+  return { cloud, lookups, store, dialog };
 }
 
-test('cloud AI is on by default for everyone and never shows a dialog', async () => {
-  const { cloud } = cloudAIHarness('android');
+test('cloud AI is on by default for everyone and Android never shows a dialog', async () => {
+  const { cloud, dialog } = cloudAIHarness('android');
   assert.equal(await cloud.getCloudAIEnabled(), true);
   assert.equal(await cloud.isCloudAIAllowed(), true);
   const check = await cloud.requireCloudAI();
   assert.doesNotThrow(check);
   const headers = await cloud.authorizeVaultoAIRequest();
   assert.equal(headers()['X-Vaulto-AI-Provider'], 'vaulto_local');
-  // The module does not even import the dialog any more.
-  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src/services/cloudAIConsent.ts'), 'utf8');
-  assert.equal(source.includes('appAlert'), false);
-  assert.equal(source.includes('window.confirm'), false);
+  await cloud.setCloudAIEnabled(false);
+  assert.equal(await cloud.setCloudAIEnabled(true), true);
+  assert.equal(dialog.shown.length, 0);
+});
+
+test('iOS asks once, naming OpenAI, before the first request; waiting recordings go after "Allow"', async () => {
+  const { cloud, dialog, store } = cloudAIHarness('ios', 'openai');
+  const heard = [];
+  cloud.subscribeCloudAIEnabled(() => heard.push(1));
+  // Background work and the upload before saving see "not yet"; what the person started may ask.
+  assert.equal(await cloud.isCloudAIAllowed(), false);
+  assert.equal(await cloud.isCloudAIAllowed(undefined, true), true);
+  assert.equal(dialog.shown.length, 0, 'reading the state asks nothing');
+  const [one, two] = await Promise.all([cloud.authorizeVaultoAIRequest(), cloud.requireCloudAI()]);
+  assert.equal(one()['X-Vaulto-AI-Provider'], 'openai');
+  assert.doesNotThrow(two);
+  assert.equal(dialog.shown.length, 1, 'one question for two requests');
+  assert.match(dialog.shown[0].message, /OpenAI, a third-party AI service/);
+  assert.ok(heard.length > 0);
+  assert.equal(await cloud.isCloudAIAllowed(), true);
+  const restarted = cloudAIHarness('ios', 'openai', Object.fromEntries(store));
+  await restarted.cloud.requireCloudAI();
+  assert.equal(restarted.dialog.shown.length, 0);
+});
+
+test('iOS "Not now" sends nothing, switches cloud AI off and does not ask again by itself', async () => {
+  const { cloud, dialog, lookups } = cloudAIHarness('ios', 'openai');
+  dialog.answer = 'cloudAI.consentDecline';
+  await assert.rejects(cloud.authorizeVaultoAIRequest(), { name: 'CloudAIDisabled' });
+  assert.equal(lookups.count, 0);
+  assert.equal(await cloud.getCloudAIEnabled(), false);
+  await assert.rejects(cloud.requireCloudAI(), { name: 'CloudAIDisabled' });
+  assert.equal(dialog.shown.length, 1);
+  // "Turn on cloud AI" asks again: refused it stays off, allowed it is on.
+  assert.equal(await cloud.setCloudAIEnabled(true), false);
+  assert.equal(await cloud.getCloudAIEnabled(), false);
+  dialog.answer = 'cloudAI.consentAllow';
+  assert.equal(await cloud.setCloudAIEnabled(true), true);
+  assert.equal(dialog.shown.length, 3);
+  await cloud.requireCloudAI();
+  assert.equal(dialog.shown.length, 3);
+});
+
+test('an "Allow" from the old iOS dialog, which did not name OpenAI, does not count', async () => {
+  const { cloud, dialog } = cloudAIHarness('ios', 'openai', { vaulto_cloud_ai_consent_v2: '["openai"]' });
+  await cloud.requireCloudAI();
+  assert.equal(dialog.shown.length, 1);
 });
 
 test('an old "Allow cloud AI?" answer or reset changes nothing: still on', async () => {
@@ -861,7 +914,7 @@ test('switching it back on announces it, so waiting recordings go at once', asyn
   unsubscribe();
 });
 
-test('custom servers: any usable address on Android, never on iOS, no dialog either way', async () => {
+test('custom servers: any usable address on Android, never on iOS', async () => {
   const android = cloudAIHarness('android').cloud;
   assert.equal(await android.isCloudAIAllowed('https://example.test/api'), true);
   await android.requireCloudAI('https://example.test/api');
@@ -870,7 +923,7 @@ test('custom servers: any usable address on Android, never on iOS, no dialog eit
   await assert.rejects(android.requireCloudAI('not a url'), { name: 'CloudAIDisabled' });
   const ios = cloudAIHarness('ios', 'openai').cloud;
   await assert.rejects(ios.requireCloudAI('https://other.test'), { name: 'CloudAIDisabled' });
-  // Vaulto's own server names its provider on iOS too, without asking.
+  // Vaulto's own server names its provider on iOS too.
   assert.equal((await ios.authorizeVaultoAIRequest())()['X-Vaulto-AI-Provider'], 'openai');
 });
 

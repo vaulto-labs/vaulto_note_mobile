@@ -2,6 +2,11 @@
   "cloudAI": {
     "toggle": "Cloud AI",
     "onDesc": "Recordings and note text are processed on Vaulto servers",
+    "onDescOpenAI": "Recordings and note text are sent through Vaulto servers to OpenAI",
+    "consentTitle": "Send to OpenAI for processing?",
+    "consentMessage": "To turn recordings into text and for AI features, Vaulto sends the recording, or the note text and your request, through its servers to OpenAI, a third-party AI service. If you choose “Not now”, nothing is sent and recordings stay on this phone as audio. You can change this any time in Settings → Cloud AI.",
+    "consentDecline": "Not now",
+    "consentAllow": "Allow",
     "onDescCustom": "Recordings and note text are processed on your own server",
     "offDesc": "Off · nothing is sent to the cloud for transcription or AI",
     "offError": "Cloud AI is off in Settings.",

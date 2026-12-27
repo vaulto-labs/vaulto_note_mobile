@@ -628,12 +628,13 @@ export async function isLocalSpeechReady(): Promise<boolean> {
 /**
  * Cloud transcription may go now ("Cloud AI" on in Settings and, for a custom
  * server, a usable address), read on the phone only: no dialog, no request.
+ * `mayAsk`: the person started this, so on iOS the consent may still be asked.
  * False means a cloud transcription would surely be refused (services/cloudAIConsent).
  */
-export async function isCloudTranscriptionAllowed(): Promise<boolean> {
+export async function isCloudTranscriptionAllowed(options: { mayAsk?: boolean } = {}): Promise<boolean> {
     const provider = await getAIProvider();
-    if (provider === 'vaulto_ai') return isCloudAIAllowed();
-    return isCloudAIAllowed((await getOpenAIBaseUrl()) || DEFAULT_OPENAI_BASE_URL);
+    if (provider === 'vaulto_ai') return isCloudAIAllowed(undefined, options.mayAsk);
+    return isCloudAIAllowed((await getOpenAIBaseUrl()) || DEFAULT_OPENAI_BASE_URL, options.mayAsk);
 }
 
 /**

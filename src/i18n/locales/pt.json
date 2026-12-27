@@ -2,6 +2,11 @@
   "cloudAI": {
     "toggle": "IA na nuvem",
     "onDesc": "Gravações e texto das notas são processados nos servidores da Vaulto",
+    "onDescOpenAI": "Gravações e texto das notas são enviados à OpenAI pelos servidores da Vaulto",
+    "consentTitle": "Enviar à OpenAI para processamento?",
+    "consentMessage": "Para transformar gravações em texto e para os recursos de IA, a Vaulto envia a gravação, ou o texto da nota e o seu pedido, pelos seus servidores à OpenAI, um serviço de IA de terceiros. Se você escolher “Agora não”, nada é enviado e as gravações ficam neste telefone como áudio. Você pode mudar isso a qualquer momento em Configurações → IA na nuvem.",
+    "consentDecline": "Agora não",
+    "consentAllow": "Permitir",
     "onDescCustom": "As gravações e o texto das notas são processados no seu próprio servidor",
     "offDesc": "Desativada · nada é enviado para a nuvem para transcrição ou IA",
     "offError": "A IA na nuvem está desativada nas Configurações.",

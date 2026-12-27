@@ -18,6 +18,13 @@
         "NSPhotoLibraryUsageDescription": "Vaulto Note lets you choose photos to add to drawings or import an image of your recovery key QR code to unlock encrypted notes.",
         "NSMicrophoneUsageDescription": "This app needs access to the microphone to record voice notes.",
         "NSSpeechRecognitionUsageDescription": "Vaulto Note shows your words as you speak. Speech is recognized on this device only.",
+        "CFBundleURLTypes": [
+          {
+            "CFBundleURLSchemes": [
+              "com.googleusercontent.apps.410966204325-cktbgo3sfl8lspugo51qsvjeb12l2b3b"
+            ]
+          }
+        ],
         "UISupportedInterfaceOrientations": [
           "UIInterfaceOrientationPortrait",
           "UIInterfaceOrientationPortraitUpsideDown"
