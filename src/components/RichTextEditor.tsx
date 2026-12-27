@@ -885,6 +885,12 @@ const getReportReadyJs = () => `
  * block as a node, and the first key typed replaced the recording. The caret
  * goes to the first text position after leading audio/drawing blocks instead,
  * with an empty line added after them when there is none.
+ *
+ * `text` with 'keep' was typed into the title after Enter and sent on by the
+ * screen. The keys pressed after it may already be in the page: the keyboard
+ * reached the page while the title's last keys were on their way. So it goes
+ * where the caret was put at Enter, before those keys, not at the caret
+ * ("body" arrived as "obdy").
  */
 export const buildTextCaretJs = (command: { place: 'start' | 'end' | 'keep'; text?: string }): string => `
 (() => {
@@ -947,7 +953,28 @@ export const buildTextCaretJs = (command: { place: 'start' | 'end' | 'keep'; tex
       }
     }
     view.dispatch(tr.scrollIntoView());
+    if (command.place !== 'keep') window.__vaultoTitleKeysAt = view.state.selection.from;
     const lines = typeof command.text === 'string' ? command.text.split(/\\r\\n|\\r|\\n/) : [];
+    const keysAt = window.__vaultoTitleKeysAt;
+    const caret = view.state.selection.from;
+    if (lines.length && keysAt < caret && view.state.doc.resolve(keysAt).parent.isTextblock) {
+      const before = view.state.tr;
+      let at = keysAt;
+      lines.forEach((line, index) => {
+        if (index > 0) {
+          before.split(at);
+          at += 2;
+        }
+        if (line) {
+          before.insertText(line, at);
+          at += line.length;
+        }
+      });
+      view.dispatch(before.scrollIntoView());
+      window.__vaultoTitleKeysAt = at;
+      if (!view.hasFocus()) view.focus();
+      return;
+    }
     lines.forEach((line, index) => {
       if (index > 0) {
         if (typeof editor.commands.enter === 'function') editor.commands.enter();
@@ -955,6 +982,7 @@ export const buildTextCaretJs = (command: { place: 'start' | 'end' | 'keep'; tex
       }
       if (line) view.dispatch(view.state.tr.insertText(line).scrollIntoView());
     });
+    if (lines.length && keysAt === caret) window.__vaultoTitleKeysAt = view.state.selection.from;
     if (!view.hasFocus()) view.focus();
   } catch (error) {
     console.warn('Placing the caret failed', error);
