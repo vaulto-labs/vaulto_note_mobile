@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.131] - 2026-12-27
+
+### Added
+- iOS: before the first cloud AI request the app asks for permission, naming OpenAI and Anthropic and what each receives. "Not now" sends nothing and keeps the recording as audio.
+
+### Fixed
+- iOS: signing in with Google works again; it stopped with "failed to determine clientID".
+- The Cloud AI setting says where recordings, note text and drawings are sent; it used to say they are processed on Vaulto servers.
+
 ## [1.0.130] - 2026-12-27
 
 ### Added

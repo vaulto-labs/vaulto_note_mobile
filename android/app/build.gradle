@@ -147,8 +147,8 @@ android {
         applicationId "com.vaultonotemobile"
         minSdkVersion = rootProject.ext.minSdkVersion
         targetSdkVersion = rootProject.ext.targetSdkVersion
-        versionCode = 130
-        versionName = "1.0.130"
+        versionCode = 131
+        versionName = "1.0.131"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
