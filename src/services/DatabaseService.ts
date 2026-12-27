@@ -513,9 +513,10 @@ export const initDatabase = async (): Promise<void> => {
     }
 };
 
-/** SQL: this column holds a text under the account's master key. */
+/** SQL: this column holds a text under the account's master key (as isMasterCiphertext: "v2.0 plan" is not one). */
+const NONCE_GLOB = '[0-9a-fA-F]'.repeat(24);
 const underMasterKeySql = (column: string): string =>
-    `(${['v3m.', 'v3.', 'v2m.', 'v2.'].map((prefix) => `${column} LIKE '${prefix}%'`).join(' OR ')})`;
+    `(${['v3m.', 'v2m.', `v3.${NONCE_GLOB}`, `v2.${NONCE_GLOB}`].map((prefix) => `${column} GLOB '${prefix}*'`).join(' OR ')})`;
 /** SQL: one of the note's texts is under the master key (`table`: 'n.' in a join). */
 const noteUnderMasterKeySql = (table = ''): string =>
     `(${['encrypted_title', 'encrypted_content', 'encrypted_transcription'].map((column) => underMasterKeySql(`${table}${column}`)).join(' OR ')})`;

@@ -248,3 +248,44 @@ test('chunks are sent one at a time, not all held together', async () => {
     assert.equal(map.size, texts.length);
     assert.equal(maxInFlight, 1);
 });
+
+test('a text that starts with a version number is text; the oldest ciphertext formats still open', async () => {
+    const masterKey = new Uint8Array(crypto.randomBytes(32));
+    const locked = encryption().mod;
+    const open = encryption({ masterKey }).mod;
+    for (const text of ['v2.0 plan', 'v3.1: release', 'v2.', 'v3. shopping', 'v2.0.1 notes']) {
+        for (const mod of [locked, open]) {
+            assert.equal(mod.isMasterCiphertext(text), false, text);
+            assert.equal(await mod.decrypt(text), text);
+            assert.equal(await mod.decryptFromSync(text), text);
+        }
+    }
+
+    open.setCryptoMode('e2ee');
+    const v3 = (await open.encryptForSync('Привет')).replace(/^v3m\./, 'v3.');
+    const { xchacha20poly1305 } = require('@noble/ciphers/chacha');
+    const nonce = new Uint8Array(crypto.randomBytes(24));
+    const hex = (bytes) => Buffer.from(bytes).toString('hex');
+    const v2 = `v2.${hex(nonce)}.${hex(xchacha20poly1305(masterKey, nonce).encrypt(new Uint8Array(Buffer.from('Привет'))))}`;
+    for (const text of [v3, v2]) {
+        assert.equal(open.isMasterCiphertext(text), true);
+        assert.equal(await open.decrypt(text), 'Привет');
+        await assert.rejects(locked.decryptFromSync(text), /E2EE locked/);
+        // The head of a stored recording ends before its nonce does.
+        assert.equal(open.isMasterStoredHead(text.slice(0, 8)), true);
+    }
+    assert.equal(open.isV3StoredHead(v3.slice(0, 8)), true);
+    assert.equal(open.isV3StoredHead(v2.slice(0, 8)), false);
+    assert.equal(open.isMasterStoredHead('v3d.abcd'), false);
+
+    // The same rule in SQL (DatabaseService: what is still under the master key).
+    const source = fs.readFileSync(path.join(root, 'src/services/DatabaseService.ts'), 'utf8');
+    const start = source.indexOf('const NONCE_GLOB');
+    const code = source.slice(start, source.indexOf('/** SQL: one of the note', start));
+    const underMasterKeySql = new Function(`${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText}; return underMasterKeySql;`)();
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(':memory:');
+    const found = (value) => !!db.prepare(`SELECT ${underMasterKeySql('c')} AS yes FROM (SELECT ? AS c)`).get(value).yes;
+    for (const text of [v3, v2, 'v3m.aa.bb', 'v2m.aa.bb']) assert.equal(found(text), true, text);
+    for (const text of ['v2.0 plan', 'v3.1: release', 'v3d.aa.bb', '']) assert.equal(found(text), false, text);
+});
