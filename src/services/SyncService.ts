@@ -454,7 +454,7 @@ class SyncService {
         // A migration preflight must never upload local dirty rows. In
         // particular, a retained E2EE reset archive must not briefly reach a
         // standard-mode server as plaintext before E2EE is established.
-        await this.syncNowAndWait(reason, true, false);
+        await this.syncNowAndWait(reason, true, false, true);
     }
 
     /** A deleted local database must never reuse its old incremental cursor. */
@@ -468,6 +468,7 @@ class SyncService {
         reason: SyncReason = 'manual',
         throwOnError = false,
         uploadLocalChanges = true,
+        fromStart = false,
     ): Promise<void> {
         // An encryption change stops at a timeout and has to be started again:
         // on a slow phone the notes of a large account take longer than that.
@@ -485,6 +486,9 @@ class SyncService {
             return;
         }
 
+        // The pass waited for has written its cursor over the one cleared before it:
+        // the full pull would bring only what is newer. Nothing runs in between here.
+        if (fromStart) this.lastSyncSeq = null;
         await this.syncNow(reason, throwOnError, uploadLocalChanges);
         // Wait for the sync we just started to complete
         await waitWhile(() => this.isSyncing, limitMs);

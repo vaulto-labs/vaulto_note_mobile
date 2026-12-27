@@ -6,6 +6,7 @@
 - Tap ink written during a recording to see what was being said and hear it from there.
 
 ### Fixed
+- Turning end-to-end encryption on or off always reads the whole account from the server first, also when another sync was just running: it could read only the newest changes, and after a restart recordings already sent were sent again.
 - The trash opens quickly also with hundreds of deleted notes.
 - A new note begun with its title: letters typed right after Enter are not lost while the keyboard moves on to the text.
 - Text typed right after Enter in the title keeps the order of its first letters on a slow phone ("body" could become "obdy"), no longer stays in the title, and the end of the title is no longer copied into the text.

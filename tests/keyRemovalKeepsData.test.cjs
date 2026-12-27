@@ -609,6 +609,44 @@ test('turning encryption on, interrupted while the recordings go up, sends only 
     } finally { p.close(); }
 });
 
+test('a full pull is full also when another sync was running, and recordings already sent are not sent again', async () => {
+    const p = phone();
+    try {
+        const a = await encrypted(p);
+        const ids = ['m1', 'm2', 'm3'];
+        for (const id of ids) {
+            await a.db.saveNoteLocal(USER, { id, title: id, content: `text ${id}`, has_audio: true, audio_file_path: await record(p, a, `sound of ${id}`), synced: 0, dirty: true });
+        }
+        await a.syncService.syncNowAndWait('manual', true);
+        await a.syncService.syncAudioNowAndWait();
+        await a.syncService.syncNowAndWait('manual', true); // the cursor is past all of them
+        // As after a restart: what the server has is known only from its answers.
+        for (const id of ids) p.server.audio.set(id, Buffer.from(`sound of ${id}`));
+        a.syncService.plainServerAudio.clear();
+
+        const from = p.server.requests.length;
+        // The other sync has read its cursor and waits for the answer.
+        const { sync } = p.server;
+        let pull;
+        p.server.sync = (request) => {
+            p.server.sync = sync;
+            pull = a.syncService.pullAllFromServer(USER);
+            return new Promise((resolve) => setTimeout(() => resolve(sync(request)), 300));
+        };
+        await a.syncService.syncNow('auto');
+        await pull;
+        const asked = p.server.requests.slice(from).map((request) => request.since_seq);
+        assert.equal(asked.length, 2);
+        assert.ok(asked[0] > 0, 'the running one goes on from its cursor');
+        assert.equal(asked[1], 0, 'the pull starts from the beginning');
+
+        await a.syncService.markAllLocalAudioForResync(USER, { keepPlain: true });
+        const notes = await a.db.getNotesLocal(USER);
+        for (const id of ids) assert.equal(notes.find((note) => note.id === id).audio_synced, 1, `${id} would be sent again`);
+        a.kill();
+    } finally { p.close(); }
+});
+
 test('an audio pass of many minutes is waited for while it moves, and not when it stands still', async () => {
     const p = phone();
     const realNow = Date.now;
