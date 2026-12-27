@@ -1,5 +1,9 @@
 import { noteShortcuts, shortcutLabel } from '../services/noteShortcuts';
-import { noteTranscribed } from '../services/returnPrompts';
+import { dailyNudgeAnswered, noteTranscribed } from '../services/returnPrompts';
+import { isDailyNudgeOn, offerDailyNudge } from '../services/dailyNudges';
+import { claimFirstAiCard } from '../services/firstAiCard';
+import { FirstAiCard, type FirstAiCardModel } from '../components/FirstAiCard';
+import { runFirstAiCardPass } from '../utils/firstAiCard';
 import { useTranslation } from 'react-i18next';
 import React, { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect, memo } from 'react';
 import {
@@ -38,6 +42,9 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
 import { RootStackParamList } from '../navigation/types';
 import { useNotesContext } from '../contexts/NotesContext';
+import { syncService } from '../services/SyncService';
+import { audioSyncRefused } from '../services/syncSelection';
+import { megabytes } from '../utils/audioSizeLimit';
 import { useAuth } from '../hooks/useAuth';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { colors, isDarkScheme } from '../theme/colors';
@@ -52,7 +59,7 @@ import { AudioPlayer } from '../components/AudioPlayer';
 import { DeleteConfirmationDialog } from '../components/DeleteConfirmationDialog';
 import { VersionsSheet, VersionListItem } from '../components/VersionsSheet';
 import { TasksSheet, TaskSheetItem } from '../components/TasksSheet';
-import { FirstTextActions } from '../components/FirstTextActions';
+import { endFirstTextActions, FirstTextActions } from '../components/FirstTextActions';
 import { ListenSheet } from '../components/ListenSheet';
 import type { PhraseAudio } from '../hooks/usePhrasePlayer';
 import {
@@ -90,20 +97,21 @@ import { currentLocalOwner } from '../utils/localOwner';
 import { isUnreadableNote } from '../utils/unreadableNote';
 import { beginTranscription, enqueuePendingTranscription, getPendingTranscriptions, getRestoredTranscripts, handOffTranscript, hasHandedOffTranscript, isRecordingLocked, markNoteOpen, markPendingTranscriptionFailed, markTranscriptRestored, removePendingTranscription, subscribeHandedOffTranscripts, tryLockRecording } from '../services/pendingTranscriptions';
 import { deliverTranscriptAfterLeaving, takeTranscriptForNote } from '../services/handedOffTranscripts';
-import { bodyHasTranscript, isBackgroundRetryable, isLimitOrAuthFailure, mayPostponeNoteRetry, pendingEntryAction, queuePollDelay, transcriptsToRestore } from '../utils/pendingRetryPlan';
+import { bodyHasTranscript, isBackgroundRetryable, isLimitOrAuthFailure, mayPostponeNoteRetry, pendingEntryAction, queuePollDelay, retriedOnNoteOpen, transcriptsToRestore } from '../utils/pendingRetryPlan';
+import { isAudioRejected } from '../utils/audioRejected';
 import { usePendingTranscriptions } from '../hooks/useRecordingStatus';
 import { initialRecordingFailure, noteRecordingStatuses, recordingFailureFor } from '../utils/recordingStatus';
 import { useSettledVisibility } from '../components/statusPill';
 import { persistMeetingParts, transcribeMeetingParts, type MeetingTranscriptionResult } from '../services/meetingTranscription';
 import { getMeetingPartial, removeMeetingPartial, saveMeetingPart } from '../services/meetingPartialStore';
 import { applyMeetingPartial, completeMeetingPartial, type MeetingPartialNote } from '../services/meetingPartialFlow';
-import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLocalSpeechReady, isCloudTranscriptionAllowed, ON_DEVICE_MODEL_REQUIRED, type TranscriptionResult } from '../services/TranscriptionService';
+import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLocalSpeechReady, isLocalSpeechModelDownloaded, isCloudTranscriptionAllowed, ON_DEVICE_MODEL_REQUIRED, AUDIO_TOO_LONG_FOR_CLOUD, type TranscriptionResult } from '../services/TranscriptionService';
 import { hasSharedAudioKeepAlive, holdTranscriptionKeepAlive, releaseSharedAudioKeepAlive, shouldKeepAliveForRecording } from '../services/transcriptionForeground';
 import { watchTranscriptionForResume } from '../services/transcriptionResume';
 import { getCryptoMode } from '../crypto/encryption';
-import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, getNoteById, noteHasVoiceRecordings } from '../services/DatabaseService';
+import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
 import { shareNoteAudio } from '../services/notesTransfer';
-import { pickNoteAudioFiles } from '../utils/noteTransferFormat';
+import { pickNoteAudioFiles, shareAudioProblem } from '../utils/noteTransferFormat';
 import { pickPlayableRecording } from '../utils/playableRecording';
 import { getLocalLLMModelStatus, isLocalLLMRuntimeAvailable } from '../services/LocalLLMService';
 import { Note, NotePrivacy, StorageScope, VoiceRecording } from '../api/notes';
@@ -118,6 +126,7 @@ import {
     DEFAULT_IMPROVEMENT_OPTIONS,
     ensureTemplateHasPlaceholder,
     extractTasks,
+    extractGistAndTasks,
 } from '../services/AIService';
 import { isDeviceAgentCandidate, resolveVoiceAgentRoute, VoiceAgentRoute } from '../services/voiceAgent';
 import { DEFAULT_VOICE_INPUT_MODE, VoiceInputMode } from '../utils/micRoute';
@@ -155,7 +164,7 @@ import { ErrorModal } from '../components/ErrorModal';
 import { SignInRequiredModal } from '../components/SignInRequiredModal';
 import { getErrorMessage } from '../utils/errorMessage';
 import { isGuestSessionUnavailable } from '../utils/guestSession';
-import { DRAWING_ENABLED, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
+import { DRAWING_ENABLED, FIRST_AI_CARD, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
 import { DrawingEditor } from '../drawing/DrawingEditor';
 import { DRAWING_MARKER, DrawingDocument, buildDrawingSrc } from '../drawing/drawingEmbeds';
 import { drawingHasContent, upsertDrawingInHtml } from '../drawing/drawingFormat';
@@ -196,6 +205,7 @@ import {
     type VariantHistory,
 } from '../utils/editHistory';
 import { getLocalizedPresetDescription, getLocalizedPresetLabel } from '../i18n/presetLabels';
+import { deleteSharedFileLater } from '../services/temporaryFiles';
 import { getMicHintSeen, getVersionSwipeHintSeen, setListenTipSeen, setMicHintSeen, setVersionSwipeHintSeen } from '../utils/storage';
 import {
     agentOptionIdForMode,
@@ -222,6 +232,10 @@ import { instantVoicePass } from '../utils/instantVoice';
 import { cleanDictation, type DictatedList } from '../utils/dictationCleanup';
 import { shouldAutoCleanEmptyNote } from '../utils/emptyNote';
 import { saveThenProceed } from '../utils/saveThenProceed';
+import { createAutosaveRetry } from '../utils/autosaveRetry';
+import { isLocalSaveError } from '../utils/localSaveError';
+import { createUnsavedWrites } from '../utils/unsavedWrites';
+import { isOpenText, isSameText, isSameTitle, mergeNoteText, openTextOf, type OpenText } from '../utils/openNoteText';
 import { createThenCatchUp, waitWhile } from '../utils/createThenCatchUp';
 import { editorFlushTimeoutMs } from '../utils/keyboardPrimer';
 import { sanitizeDisplayLabel, stripStoredTitleMarkdown } from '../utils/markdownUtils';
@@ -233,19 +247,21 @@ import { getEffectiveAIProvider } from '../services/effectiveProvider';
 import { getAIProvider, getDictationCleanupEnabledCached, storage } from '../utils/storage';
 import { getOfflineStatus } from '../services/offlineMode';
 import { cloudOffBeforeTranscribing, cloudWaitRetryRoute, isCloudOff } from '../utils/cloudRefusal';
-import { getCloudAIEnabled, setCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIConsent';
+import { getCloudAIEnabled, isCloudAIAllowed, setCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIConsent';
 import { isDeviceOffline } from '../utils/connectivity';
 import { decideUploadBeforeEncrypt, showsTextAtAnswer, startUploadThenSave, whenAnswered } from '../utils/uploadBeforeEncrypt';
 import { isTranscriptionTransportFailure } from '../utils/transportFailure';
 import { contentDateOf } from '../utils/contentDate';
 import { takeSlowTranscriptionHint } from '../services/localSpeechSpeed';
 import NetInfo, { useNetInfo } from '@react-native-community/netinfo';
-import { cancelTaskReminder, getNoteReminderTitles, scheduleTaskReminder } from '../services/notifications';
+import { cancelTaskReminder, getNoteReminderTitles, notificationsBlocked, scheduleTaskReminder } from '../services/notifications';
 import { appAlert } from '../components/AppAlert';
 import { showMicPermissionDenied } from '../utils/micPermission';
 import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionErrors';
+import { needsSignInForAI, type SignInPromptSource } from '../utils/aiSignInPrompt';
+import { recordSignInPrompt } from '../services/aiSignInPromptCounts';
 import { isUsageLimitError } from '../utils/usageLimitError';
-import { linkRecordingAsNoteAudio } from '../utils/noteAudioLink';
+import { linkRecordingAsNoteAudio, noteAudioAfterRecordingDeleted } from '../utils/noteAudioLink';
 
 // Chips stay 40dp tall to keep the row compact; the slop makes the target 48dp.
 
@@ -274,23 +290,6 @@ const normalizeTextForComparison = (value: string): string =>
 
 const areTextsEquivalent = (a: string, b: string): boolean =>
     normalizeTextForComparison(a) === normalizeTextForComparison(b);
-
-const countNormalizedOccurrences = (haystack: string, needle: string): number => {
-    if (!needle) return 0;
-
-    let count = 0;
-    let offset = 0;
-
-    while (true) {
-        const index = haystack.indexOf(needle, offset);
-        if (index === -1) break;
-        count += 1;
-        offset = index + needle.length;
-    }
-
-    return count;
-};
-
 
 const insertBlockAtSelection = (
     base: string,
@@ -850,6 +849,7 @@ export const NoteEditScreen = () => {
         createNote,
         updateNote,
         updateNoteWith,
+        withStoredNote,
         deleteNote,
         batchDeleteNotes,
         getAllNotes,
@@ -860,7 +860,7 @@ export const NoteEditScreen = () => {
         setActiveVariant,
         updateNoteProtection,
     } = useNotesContext();
-    const { isAuthenticated, isGuest, userId, refreshProfile, user } = useAuth();
+    const { isAuthenticated, isGuest, isLoading: authLoading, userId, refreshProfile, user } = useAuth();
     // Read from timers that outlive the render they were set in.
     const userRef = useRef(user);
     userRef.current = user;
@@ -1013,6 +1013,10 @@ export const NoteEditScreen = () => {
     /** Writes of the "opens next time" version flag, kept in tap order. */
     const activeFlagWriteRef = useRef<Promise<unknown>>(Promise.resolve());
     const [showCompareVersions, setShowCompareVersions] = useState(false);
+    // "Vaulto noticed" (FIRST_AI_CARD): the card under the text of a first note.
+    const [firstAiCard, setFirstAiCard] = useState<FirstAiCardModel | null>(null);
+    const firstAiRequestRef = useRef(0);
+    const startFirstAiCardRef = useRef<((input: { noteId: string; text: string; durationSeconds: number | null | undefined; cloudTranscription: boolean }) => void) | null>(null);
     const [tasksSheet, setTasksSheet] = useState<{ visible: boolean; loading: boolean; error: string | null; tasks: TaskSheetItem[] }>({
         visible: false, loading: false, error: null, tasks: [],
     });
@@ -1059,6 +1063,8 @@ export const NoteEditScreen = () => {
     // One transient bottom slot is shared with Undo, the slow-device hint and
     // agent notices. A newer toast replaces the older one and restarts its timer.
     const [toastMessage, setToastMessage] = useState<string | null>(null);
+    // "Send recording…" is decrypting a long recording (handleShareAudio).
+    const [preparingAudioShare, setPreparingAudioShare] = useState(false);
     const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const dismissToast = useCallback(() => {
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -1221,6 +1227,7 @@ export const NoteEditScreen = () => {
     const handleExportMarkdownFile = async () => {
         setShowMenu(false);
         if (!ensurePrivateShareAllowed()) return;
+        let sharedUri: string | null = null;
         try {
             const dateStr = existingNote?.created_at
                 ? new Date(existingNote.created_at).toISOString().split('T')[0]
@@ -1238,6 +1245,7 @@ export const NoteEditScreen = () => {
                 .trim();
             const fullText = `${exportTitle ? '# ' + exportTitle + '\n\n' : ''}${exportBody}\n`;
 
+            sharedUri = fileUri;
             await FileSystem.writeAsStringAsync(fileUri, fullText, {
                 encoding: 'utf8',
             });
@@ -1254,6 +1262,9 @@ export const NoteEditScreen = () => {
         } catch (error) {
             console.error('Error exporting markdown:', error);
             appAlert(t("common.errorTitle"), t("edit.exportMarkdownFailed", "Failed to export markdown file"));
+        } finally {
+            // The note's plain text never stays around.
+            if (sharedUri) deleteSharedFileLater(sharedUri);
         }
     };
 
@@ -1267,14 +1278,42 @@ export const NoteEditScreen = () => {
     const handleShareAudio = async () => {
         setShowMenu(false);
         if (!ensurePrivateShareAllowed()) return;
+        const title = t('edit.share.audio', 'Send recording…');
+        const missing = () => t('edit.share.audioMissing', 'The recording is not on this device yet. Open it once to download it, then try again.');
+        // A short recording is ready at once: no progress flashing by.
+        const progressTimer = setTimeout(() => setPreparingAudioShare(true), 300);
+        const endProgress = () => {
+            clearTimeout(progressTimer);
+            setPreparingAudioShare(false);
+        };
         try {
-            const result = await shareNoteAudio({ title: exportTitle, createdAt: existingNote?.created_at, paths: noteAudioFiles() });
-            if (result === 'missing') {
-                appAlert(t('edit.share.audio', 'Send recording…'), t('edit.share.audioMissing', 'The recording is not on this device yet. Open it once to download it, then try again.'));
+            const result = await shareNoteAudio({
+                title: exportTitle,
+                createdAt: existingNote?.created_at,
+                paths: noteAudioFiles(),
+                onPrepared: endProgress,
+            });
+            if (result.status === 'missing') {
+                appAlert(title, missing());
+            } else if (result.status === 'busy') {
+                // Started from here before the note was reopened, or from another note.
+                showToast(t('edit.share.audioPreparing', 'Preparing the recording…'));
+            } else if (result.skipped > 0) {
+                appAlert(title, t('edit.share.audioSkippedCount', 'Recordings not sent: {{count}}. They could not be read or are too large to send from this device.', { count: result.skipped }));
             }
         } catch (error) {
             console.error('Error sharing audio:', error);
-            appAlert(t('common.errorTitle', 'Error'), t('edit.share.audioFailed', 'Could not prepare the recording.'));
+            const messages = {
+                noSpace: () => t('edit.share.audioNoSpace', 'Not enough free space on this device to prepare the recording. Free up some space and try again.'),
+                locked: () => t('edit.share.audioLocked', 'The key for this recording is not available right now. If encryption is locked, unlock it in Settings, then try again.'),
+                missing,
+                tooLarge: () => t('edit.share.audioTooLarge', 'This recording is too large to send from this device.'),
+                unreadable: () => t('edit.share.audioUnreadable', 'The recording could not be read: its file is damaged or encrypted with another key.'),
+                failed: () => t('edit.share.audioFailed', 'Could not prepare the recording.'),
+            };
+            appAlert(t('common.errorTitle', 'Error'), messages[shareAudioProblem(error)]());
+        } finally {
+            endProgress();
         }
     };
 
@@ -1288,6 +1327,7 @@ export const NoteEditScreen = () => {
                     quality: 0.9,
                     result: 'tmpfile',
                 });
+                deleteSharedFileLater(uri);
 
                 if (await Sharing.isAvailableAsync()) {
                     await Sharing.shareAsync(uri, {
@@ -1343,8 +1383,16 @@ export const NoteEditScreen = () => {
     const [, setTranscribingOnDevice] = useState(false);
     const [, setIsRecordingFlowActive] = useState(false);
 
-    const lastSavedTitle = useRef(stripStoredTitleMarkdown(existingNote?.title || ''));
-    const lastSavedContent = useRef(stripAudioEmbedsFromRichContent(existingNote?.content || ''));
+    // Worked out once: a ref's argument is evaluated on every render (every key).
+    const [openedWith] = useState(() => openTextOf(existingNote));
+    const lastSavedTitle = useRef(openedWith.title);
+    const lastSavedContent = useRef(openedWith.text);
+    // The stored text each text of the note comes from (the original, versions by
+    // id): a save compares with it and keeps what the editor has not seen, and
+    // takeStoredText below shows it (utils/openNoteText).
+    const openTextsRef = useRef<Record<string, OpenText>>({ original: openedWith });
+    /** Saves of texts under way: the open texts stay as those saves were composed. */
+    const textWritesRef = useRef(0);
     const skipAutoSaveRef = useRef(false);
     const isMounted = useRef(true);
     /** The person no longer looks at this note (went back, or another screen is on top). */
@@ -1602,6 +1650,8 @@ export const NoteEditScreen = () => {
     const [currentAIProvider, setCurrentAIProvider] = useState<AIProvider>('vaulto_ai');
     const [showTranscriptionAuthModal, setShowTranscriptionAuthModal] = useState(false);
     const [showAiAuthModal, setShowAiAuthModal] = useState(false);
+    // What asked for the sign-in: the meeting summary says what it waits for.
+    const [aiAuthSource, setAiAuthSource] = useState<SignInPromptSource>('improve');
     const [activeImprovementTask, setActiveImprovementTask] = useState<AIActiveTask | null>(null);
     // Manual AI results wait here for Accept / Try again / Discard. Nothing is
     // persisted and no variant is created until the user accepts.
@@ -1767,16 +1817,11 @@ export const NoteEditScreen = () => {
         [t]
     );
 
-    const handleAiAccess = async (callback: () => void) => {
+    const handleAiAccess = async (callback: () => void, source: SignInPromptSource = 'improve') => {
         // Decided now, not from the last focus: a model downloaded or a sign-in
         // finished meanwhile changes who answers.
         const provider = await getEffectiveAIProvider().catch(() => currentAIProvider);
         if (provider !== currentAIProvider) setCurrentAIProvider(provider);
-        const isLocalAiProvider =
-            provider === 'local_llm' ||
-            provider === 'local_whisper' ||
-            provider === 'local';
-
         const needsLocalLLMRuntime =
             provider === 'local_llm' ||
             provider === 'local';
@@ -1814,7 +1859,9 @@ export const NoteEditScreen = () => {
             }
         }
 
-        if (isGuest && !isLocalAiProvider) {
+        // No session at all counts too (the first seconds after install, before
+        // the guest session exists): a request then fails with no way to sign in.
+        if (needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading })) {
             // A guest's downloaded model answers by itself (effectiveProvider). Only
             // when the downloaded models were switched off is one tap left: turn
             // them back on, and the tapped action goes on.
@@ -1830,7 +1877,7 @@ export const NoteEditScreen = () => {
                             onPress: () => {
                                 void (async () => {
                                     await setLocalModelsEnabled(true);
-                                    void handleAiAccessRef.current(callback);
+                                    void handleAiAccessRef.current(callback, source);
                                 })();
                             },
                         },
@@ -1840,7 +1887,9 @@ export const NoteEditScreen = () => {
             }
             // After the sign-in the editor comes back and the tapped action goes on.
             pendingAiActionRef.current = callback;
+            setAiAuthSource(source);
             setShowAiAuthModal(true);
+            recordSignInPrompt(source);
             return;
         }
         // The allowance is known to be used up: the limit sheet (with its reset
@@ -1860,6 +1909,8 @@ export const NoteEditScreen = () => {
     const pendingAiActionRef = useRef<(() => void) | null>(null);
     const handleAiAccessRef = useRef(handleAiAccess);
     handleAiAccessRef.current = handleAiAccess;
+    const aiAuthSourceRef = useRef(aiAuthSource);
+    aiAuthSourceRef.current = aiAuthSource;
     useFocusEffect(
         useCallback(() => {
             const pending = pendingAiActionRef.current;
@@ -1873,7 +1924,7 @@ export const NoteEditScreen = () => {
                     : provider === 'vaulto_ai' && isAuthenticated && !isGuest;
                 if (!active || pendingAiActionRef.current !== pending) return;
                 pendingAiActionRef.current = null;
-                if (ready) void handleAiAccessRef.current(pending);
+                if (ready) void handleAiAccessRef.current(pending, aiAuthSourceRef.current);
                 else clearAuthReturn();
             })();
             return () => { active = false; };
@@ -1884,14 +1935,26 @@ export const NoteEditScreen = () => {
 
     // After the protection change the local note is re-read; mirror it now so the
     // menu and the AI gates do not wait for that round trip.
-    const applyProtection = useCallback(async (next: { isProtected: boolean; sync: boolean }) => {
+    // Not stored: the menu goes back to what the note really is, and says so.
+    const applyProtection = useCallback(async (next: { isProtected: boolean; sync: boolean }): Promise<boolean> => {
+        const before = { isProtected: isProtectedRef.current, scope: storageScope };
         setIsProtected(next.isProtected);
         isProtectedRef.current = next.isProtected;
         setStorageScope(next.sync ? 'sync' : 'local_only');
         if (localNoteId) {
-            await updateNoteProtection(localNoteId, next);
+            try {
+                await updateNoteProtection(localNoteId, next);
+            } catch (error) {
+                console.error('Failed to change the protection of a note', error);
+                setIsProtected(before.isProtected);
+                isProtectedRef.current = before.isProtected;
+                setStorageScope(before.scope);
+                appAlert(t('edit.saveFailed.title', 'Not saved'), getErrorMessage(error, ''));
+                return false;
+            }
         }
-    }, [localNoteId, updateNoteProtection]);
+        return true;
+    }, [localNoteId, storageScope, t, updateNoteProtection]);
 
     const confirm = useCallback((title: string, message: string, action: string, destructive = false) =>
         new Promise<boolean>((resolve) => {
@@ -1934,7 +1997,7 @@ export const NoteEditScreen = () => {
             if (ok) await applyProtection({ isProtected: true, sync: false });
             return;
         }
-        await applyProtection({ isProtected: true, sync: true });
+        if (!(await applyProtection({ isProtected: true, sync: true }))) return;
         if (!accountEncrypted) {
             appAlert(
                 t('edit.protected.syncWaitsTitle', 'Sync waits for encryption'),
@@ -2019,6 +2082,26 @@ export const NoteEditScreen = () => {
         );
     }, [t]);
 
+    // A shared file over the cloud's 25 MB / 30 minutes and no speech model on
+    // the phone: said why, with the model offered (it has no such limit).
+    const promptTooLongForCloud = useCallback(() => {
+        appAlert(
+            t('voice.tooLongForCloudTitle', 'Too long for cloud transcription'),
+            t('voice.tooLongForCloudDesc', 'The recording is saved. Cloud transcription takes up to 30 minutes or 25 MB at once. Download the speech model to transcribe this recording on your phone.'),
+            [
+                { text: t('common.cancel'), style: 'cancel' },
+                {
+                    text: t('edit.protected.modelDownload', 'Download model'),
+                    onPress: () => {
+                        // After the download the saved recordings are transcribed.
+                        setWhisperModalPurpose('protected');
+                        setShowLocalWhisperModal(true);
+                    },
+                },
+            ],
+        );
+    }, [t]);
+
     // Text Appearance State
     const [fontSize, setFontSizeState] = useState(16);
     const [autoScalingEnabled, setAutoScalingEnabledState] = useState(true);
@@ -2048,6 +2131,8 @@ export const NoteEditScreen = () => {
     const handleContentChangeRef = useRef<(text: string) => void>(() => undefined);
     const keyboardVisibleRef = useRef(false);
     const visualEditorFocusedRef = useRef(false);
+    /** Words were typed since the keyboard opened: the text is not replaced under them. */
+    const typedSinceFocusRef = useRef(false);
     const visualKeyboardHideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [visualPlainText, setVisualPlainText] = useState(() => richContentToPlainText(content));
     const embeddedAudioPaths = useMemo(() => extractEmbeddedAudioPaths(content), [content]);
@@ -2218,17 +2303,48 @@ export const NoteEditScreen = () => {
         setPendingCreationAutoScaleNoteId(newNoteId);
     }, [autoScalingEnabled, draftOriginalChecklistScaleFactor, pendingCreationAutoScaleNoteId, persistChecklistScaleLock]);
 
-    const syncVisibleContent = useCallback((nextContent: string, options?: { syncEditor?: boolean }) => {
+    /** `adopt`: the text came to the note from elsewhere, added to `base`; keys typed before the page shows it stay. */
+    const syncVisibleContent = useCallback((nextContent: string, options?: { syncEditor?: boolean; adopt?: { base: string } }) => {
         stageOriginalCreationAutoScale(activeVariantIdRef.current, nextContent);
         setContent(nextContent);
         currentContentRef.current = nextContent;
         // In the same render as the text: the character count briefly showed the
         // previous version's until the editor reported back.
         setVisualPlainText(richContentToPlainText(nextContent));
-        if (options?.syncEditor !== false && editMode === 'visual') {
-            editorRef.current?.setContent(nextContent);
+        if (options?.syncEditor === false) {
+            editorRef.current?.loadNextContent();
+        } else if (editMode === 'visual') {
+            if (options?.adopt) editorRef.current?.adoptContent(nextContent, activeVariantIdRef.current, options.adopt.base);
+            else editorRef.current?.setContent(nextContent, activeVariantIdRef.current);
         }
     }, [editMode, stageOriginalCreationAutoScale]);
+
+    /** What this text of the note was last in step with the database at. */
+    const openTextFor = useCallback((variantId: string): OpenText => (
+        openTextsRef.current[variantId] ??= { text: improvementSavedRef.current[variantId] ?? '' }
+    ), []);
+    /** Another note is on screen, or the same one read anew. */
+    const startOpenTexts = useCallback((note?: Note | null) => {
+        const original = openTextOf(note);
+        openTextsRef.current = { original };
+        lastSavedTitle.current = original.title;
+        lastSavedContent.current = original.text;
+    }, []);
+    const countTextWrite = useCallback(async <T,>(write: Promise<T>): Promise<T> => {
+        textWritesRef.current += 1;
+        try {
+            return await write;
+        } finally {
+            textWritesRef.current -= 1;
+        }
+    }, []);
+    /** An empty note is only deleted when its stored original is the one this screen knows. */
+    const holdsOnlyWhatIsOpen = useCallback((stored: Note): boolean => {
+        const open = openTextFor('original');
+        // A stored text this phone has no key for reads as empty.
+        return !stored.locked && isSameText(open.text, stripAudioEmbedsFromRichContent(stored.content || ''))
+            && isSameTitle(open.title || '', stored.title || '');
+    }, [openTextFor]);
 
     const syncVisibleTitle = useCallback((nextTitle: string) => {
         // Only programmatic loads go through here; user typing uses
@@ -2237,6 +2353,13 @@ export const NoteEditScreen = () => {
         setTitle(visibleTitle);
         currentTitleRef.current = visibleTitle;
     }, []);
+
+    /** What the editor holds is of the version on screen: a new version's text gets there a render later. */
+    const editorHoldsShown = () => !editorRef.current || editorRef.current.textKey() === activeVariantIdRef.current;
+    /** The text the editor last had from its page, of the version on screen. */
+    const reportedContent = (): string | undefined => (
+        editorHoldsShown() ? editorRef.current?.latestReportedContent?.() : undefined
+    );
 
     const flushVisualEditorContent = useCallback(async (): Promise<string> => {
         if (editMode !== 'visual') {
@@ -2265,12 +2388,15 @@ export const NoteEditScreen = () => {
             return currentContentRef.current;
         }
 
+        if (!editorHoldsShown()) {
+            return currentContentRef.current;
+        }
         if (typeof latestContent !== 'string') {
             // The page did not answer in time (a busy phone): the text it last
             // pushed (after every change) is newer than what the screen last
             // got from the debounced report, which could still be the text
             // from before the last words (redroid check of 6a974b4).
-            latestContent = editorRef.current?.latestReportedContent?.();
+            latestContent = reportedContent();
             if (typeof latestContent !== 'string') {
                 return currentContentRef.current;
             }
@@ -2413,6 +2539,7 @@ export const NoteEditScreen = () => {
         // note's banner and buttons must not wait on it.
         setTranscribingRecordingId(null);
 
+        startOpenTexts(targetNote);
         if (!routeNoteId) {
             setActiveVariantId('original');
             activeVariantIdRef.current = 'original';
@@ -2441,7 +2568,7 @@ export const NoteEditScreen = () => {
         }
 
         pendingRouteNoteSyncRef.current = routeNoteId;
-    }, [notes, resolveNoteViewState, routeNoteId, syncVisibleContent, syncVisibleTitle]);
+    }, [notes, resolveNoteViewState, routeNoteId, startOpenTexts, syncVisibleContent, syncVisibleTitle]);
 
     useLayoutEffect(() => {
         const pendingRouteNoteId = pendingRouteNoteSyncRef.current;
@@ -2463,6 +2590,7 @@ export const NoteEditScreen = () => {
         }
 
         const nextState = resolveNoteViewState(targetNote);
+        startOpenTexts(targetNote);
         setActiveVariantId(nextState.variantId);
         activeVariantIdRef.current = nextState.variantId;
         syncVisibleTitle(nextState.title);
@@ -2472,7 +2600,7 @@ export const NoteEditScreen = () => {
         setDraftOriginalChecklistScaleFactor(null);
         setNoteViewReady(true);
         setReparseTrigger((prev) => prev + 1);
-    }, [localNoteId, notes, resolveNoteViewState, syncVisibleContent, syncVisibleTitle]);
+    }, [localNoteId, notes, resolveNoteViewState, startOpenTexts, syncVisibleContent, syncVisibleTitle]);
 
     const applyTrackedProcessingState = useCallback((patch: Partial<NoteProcessingState>, noteIdOverride?: string) => {
         const noteId = noteIdOverride ?? localNoteIdRef.current;
@@ -2604,11 +2732,6 @@ export const NoteEditScreen = () => {
         queueLengthRef.current = queueLength;
     }, [queueLength]);
 
-    // Sync contentRef whenever content state changes
-    useEffect(() => {
-        currentContentRef.current = content;
-    }, [content]);
-
     useEffect(() => {
         if (editMode === 'visual' && visualEditorFocusedRef.current) {
             return;
@@ -2617,14 +2740,12 @@ export const NoteEditScreen = () => {
         setVisualPlainText(richContentToPlainText(content));
     }, [content, editMode]);
 
-    // Sync activeVariantIdRef
-    useEffect(() => {
-        activeVariantIdRef.current = activeVariantId;
-    }, [activeVariantId]);
-
+    // On a busy phone effects run late: another version may be on screen by
+    // then. The refs that say which one, and its text, are set together with
+    // the state and never from an effect, which would put the older ones back.
     // Sync currentTitleRef
     useEffect(() => {
-        currentTitleRef.current = title;
+        if (activeVariantIdRef.current === activeVariantId) currentTitleRef.current = title;
     }, [title]);
 
     useEffect(() => {
@@ -2721,7 +2842,9 @@ export const NoteEditScreen = () => {
     }, [activeVariantId, checklistScaleLocks, draftOriginalChecklistScaleFactor, localNoteId, shouldUseCreationAutoScalePreview]);
 
     useEffect(() => {
-        if (!existingNote) {
+        // Late, for a version left since: its text would go over the one on
+        // screen now, and be saved there. The next render brings this effect again.
+        if (!existingNote || activeVariantIdRef.current !== activeVariantId) {
             return;
         }
 
@@ -2770,12 +2893,11 @@ export const NoteEditScreen = () => {
                 const contentValue = stripAudioEmbedsFromRichContent(imp.content ?? '');
                 const titleValue = stripStoredTitleMarkdown(imp.title || '');
 
+                // A text stored since then comes in through takeStoredText.
                 if (saved[imp.id] === undefined) {
                     drafts[imp.id] = contentValue;
                     saved[imp.id] = contentValue;
-                } else if (saved[imp.id] === drafts[imp.id]) {
-                    drafts[imp.id] = contentValue;
-                    saved[imp.id] = contentValue;
+                    openTextsRef.current[imp.id] = { text: contentValue };
                 }
 
                 if (titleSaved[imp.id] === undefined) {
@@ -2799,7 +2921,8 @@ export const NoteEditScreen = () => {
                 }
 
                 if (!shouldDeferExternalContentSync && activeVariantId === imp.id && drafts[imp.id] !== undefined) {
-                    syncVisibleContent(drafts[imp.id]);
+                    // Not the text the editor gave: it may have gone on since.
+                    if (drafts[imp.id] !== currentContentRef.current) syncVisibleContent(drafts[imp.id]);
                     syncVisibleTitle(titleDrafts[imp.id] ?? titleValue);
                 }
             });
@@ -2814,36 +2937,26 @@ export const NoteEditScreen = () => {
             improvementTitleSavedRef.current = {};
         }
 
-        if (!shouldDeferExternalContentSync && activeVariantId === 'original') {
-            if (lastSavedTitle.current === title) {
-                const nextTitle = existingNote.title || '';
-                // Avoid regressing non-empty in-memory title to transient empty value from stale refresh.
-                const storeIsCaughtUp = nextTitle === lastSavedTitle.current;
-                if (storeIsCaughtUp && (nextTitle.trim().length > 0 || !title.trim()) && nextTitle !== title) {
-                    syncVisibleTitle(nextTitle);
-                }
-            }
-            if (lastSavedContent.current === content) {
-                const nextContent = stripAudioEmbedsFromRichContent(existingNote.content || '');
-                const storeIsCaughtUp = nextContent === lastSavedContent.current;
-                if (storeIsCaughtUp && nextContent !== content) {
-                    syncVisibleContent(nextContent);
-                }
-            }
-        } else if (!shouldDeferExternalContentSync) {
+        if (!shouldDeferExternalContentSync && activeVariantId !== 'original') {
             const nextTitle = resolveImprovementVariantTitle(activeVariantId);
             if (nextTitle !== title) {
                 syncVisibleTitle(nextTitle);
             }
         }
 
-        lastSavedTitle.current = stripStoredTitleMarkdown(existingNote.title || '');
-        lastSavedContent.current = stripAudioEmbedsFromRichContent(existingNote.content || '');
+        // With the original on screen these are what its editor last loaded or
+        // saved: moved to a stored text it never showed, they made the next
+        // save put the editor's text over it (a transcript that arrived while
+        // the note was open empty). takeStoredText shows such a text.
+        if (activeVariantId !== 'original') {
+            lastSavedTitle.current = stripStoredTitleMarkdown(existingNote.title || '');
+            lastSavedContent.current = stripAudioEmbedsFromRichContent(existingNote.content || '');
+        }
     }, [existingNote, noteImprovements, activeVariantId, title, content, editMode, resolveImprovementVariantTitle, syncVisibleContent, syncVisibleTitle]);
 
     // Restore active variant from is_active flags when note loads
     useEffect(() => {
-        if (!existingNote) return;
+        if (!existingNote || activeVariantIdRef.current !== activeVariantId) return;
         if (editMode === 'visual' && visualEditorFocusedRef.current) return;
 
         const correctActiveVariantId = getInitialActiveVariantId();
@@ -2882,7 +2995,10 @@ export const NoteEditScreen = () => {
                 if (nextTitle.trim().length > 0 || !currentTitleRef.current.trim()) {
                     syncVisibleTitle(nextTitle);
                 }
-                syncVisibleContent(stripAudioEmbedsFromRichContent(existingNote.content || ''));
+                const originalContent = stripAudioEmbedsFromRichContent(existingNote.content || '');
+                openTextFor('original').text = originalContent;
+                lastSavedContent.current = originalContent;
+                syncVisibleContent(originalContent);
             } else {
                 const improvement = existingNote.improvements?.find(i => i.id === correctActiveVariantId);
                 if (improvement) {
@@ -2894,6 +3010,7 @@ export const NoteEditScreen = () => {
                     syncVisibleTitle(improvementTitle);
                     improvementDraftsRef.current[correctActiveVariantId] = improvementContent;
                     improvementSavedRef.current[correctActiveVariantId] = improvementContent;
+                    openTextFor(correctActiveVariantId).text = improvementContent;
                     improvementTitleDraftsRef.current[correctActiveVariantId] = improvementTitle;
                     improvementTitleSavedRef.current[correctActiveVariantId] = improvementTitle;
                 }
@@ -2934,7 +3051,7 @@ export const NoteEditScreen = () => {
 
     useEffect(() => {
         if (editMode === 'visual' && visualEditorFocusedRef.current) return;
-        if (activeVariantId !== 'original') {
+        if (activeVariantId !== 'original' && activeVariantIdRef.current === activeVariantId) {
             const exists = noteImprovements.some(imp => imp.id === activeVariantId);
             const isPendingOptimistic = optimisticActiveVariant.current === activeVariantId;
             const hasLocalVariantState =
@@ -2945,8 +3062,11 @@ export const NoteEditScreen = () => {
             if (!exists && !isPendingOptimistic && !hasLocalVariantState) {
                 setActiveVariantId('original');
                 activeVariantIdRef.current = 'original';
+                const originalContent = stripAudioEmbedsFromRichContent(existingNote?.content || '');
+                openTextFor('original').text = originalContent;
+                lastSavedContent.current = originalContent;
                 syncVisibleTitle(existingNote?.title || '');
-                syncVisibleContent(stripAudioEmbedsFromRichContent(existingNote?.content || ''));
+                syncVisibleContent(originalContent);
             }
         }
     }, [activeVariantId, editMode, noteImprovements, existingNote?.content, existingNote?.title, syncVisibleContent, syncVisibleTitle]);
@@ -3066,7 +3186,9 @@ export const NoteEditScreen = () => {
         if (activeVariantIdRef.current === 'original') {
             return stripAudioEmbedsFromRichContent(currentContentRef.current);
         }
-        return stripAudioEmbedsFromRichContent(lastSavedContent.current || existingNote?.content || '');
+        return stripAudioEmbedsFromRichContent(
+            lastWrittenContentRef.current.original ?? (lastSavedContent.current || existingNote?.content || '')
+        );
     }, [existingNote?.content]);
 
     const isTodoImprovementVariant = useCallback((variantId: string, baseContent: string): boolean => {
@@ -3107,6 +3229,10 @@ export const NoteEditScreen = () => {
              * and what waits for "the text is in" must not wait for it.
              */
             onShown?: () => void;
+            /** The text is in the stored note with this id. */
+            onSaved?: (noteId: string) => void;
+            /** Throw when the text did not reach the database: the caller is about to delete its other copy. */
+            mustSave?: boolean;
         }
     ): Promise<boolean> => {
         const persist = options?.persist ?? true;
@@ -3124,7 +3250,24 @@ export const NoteEditScreen = () => {
                 // business. Nothing is persisted and no editor state is touched.
                 return false;
             }
-            const currentVariantContent = resolveVariantContent(variantId);
+            if (variantId === activeVariantIdRef.current) {
+                // A transcript added to a new note while it is being typed.
+                editorRef.current?.reportPrimerText?.();
+            }
+            let currentVariantContent = resolveVariantContent(variantId);
+            // A text added while the person types: the keys the editor has not
+            // reported yet are part of what it is added to.
+            const isAddition = typeof newText === 'function';
+            const pushed = isAddition && editMode === 'visual' && variantId === activeVariantIdRef.current && editorHoldsShown()
+                ? editorRef.current?.pushedContent?.()
+                : undefined;
+            if (typeof pushed === 'string' && !isUneditedRenderingOf(currentVariantContent, pushed)) {
+                currentVariantContent = stripAudioEmbedsFromRichContent(pushed);
+            }
+            const showInEditor = (text: string) => {
+                if (isAddition) editorRef.current?.adoptContent(text, variantId, currentVariantContent);
+                else editorRef.current?.setContent(text, variantId);
+            };
             const sanitizedText = stripAudioEmbedsFromRichContent(
                 typeof newText === 'function' ? newText(currentVariantContent) : newText
             );
@@ -3147,7 +3290,7 @@ export const NoteEditScreen = () => {
                     // an effect's extra render (seconds on a busy phone).
                     setVisualPlainText(richContentToPlainText(sanitizedText));
                     if (editMode === 'visual') {
-                        editorRef.current?.setContent(sanitizedText);
+                        showInEditor(sanitizedText);
                     }
                 }
                 if (updateHistoryState) {
@@ -3160,13 +3303,24 @@ export const NoteEditScreen = () => {
                     // effect must not act on the previous value.
                     const previousSavedContent = lastSavedContent.current;
                     lastSavedContent.current = sanitizedText;
+                    const noteId = localNoteIdRef.current;
+                    const unsavedKey = `${noteId}:original`;
+                    const open = openTextFor('original');
                     try {
-                        await updateNote(localNoteIdRef.current, { content: sanitizedText });
+                        await countTextWrite(updateNote(noteId, { content: sanitizedText }, open));
+                        unsavedWritesRef.current.delete(unsavedKey);
+                        options?.onSaved?.(noteId);
                     } catch (error) {
                         // Not saved: claiming otherwise would let the
                         // duplicate-save check drop the retry.
                         lastSavedContent.current = previousSavedContent;
-                        throw error;
+                        if (!isLocalSaveError(error) || options?.mustSave) throw error;
+                        // The text stays in the editor, unsaved: the editor
+                        // says so and saves it again (autosaveRetry).
+                        if (activeVariantIdRef.current !== 'original') {
+                            unsavedWritesRef.current.set(unsavedKey, () => updateNoteRef.current(noteId, { content: sanitizedText }, open));
+                        }
+                        autosaveRetryRef.current?.failed(error);
                     }
                 }
                 return true;
@@ -3177,7 +3331,7 @@ export const NoteEditScreen = () => {
                 currentContentRef.current = sanitizedText;
                 setVisualPlainText(richContentToPlainText(sanitizedText));
                 if (editMode === 'visual') {
-                    editorRef.current?.setContent(sanitizedText);
+                    showInEditor(sanitizedText);
                 }
             }
             improvementDraftsRef.current[variantId] = sanitizedText;
@@ -3186,11 +3340,22 @@ export const NoteEditScreen = () => {
             }
             options?.onShown?.();
             if (persist && localNoteIdRef.current) {
-                try {
-                    await updateImprovement(localNoteIdRef.current, variantId, { content: sanitizedText });
+                const noteId = localNoteIdRef.current;
+                const unsavedKey = `${noteId}:${variantId}`;
+                const open = openTextFor(variantId);
+                const write = async () => {
+                    await countTextWrite(updateImprovement(noteId, variantId, { content: sanitizedText }, open));
                     improvementSavedRef.current[variantId] = sanitizedText;
+                };
+                try {
+                    await write();
+                    unsavedWritesRef.current.delete(unsavedKey);
                 } catch (error) {
                     console.error('Failed to save variant content update:', error);
+                    if (isLocalSaveError(error)) {
+                        if (activeVariantIdRef.current !== variantId) unsavedWritesRef.current.set(unsavedKey, write);
+                        autosaveRetryRef.current?.failed(error);
+                    }
                 }
             }
             return true;
@@ -3258,6 +3423,7 @@ export const NoteEditScreen = () => {
         dictatedText: string,
         /** The text is in the editor (the save may still be running). */
         onShown?: () => void,
+        onSaved?: (noteId: string) => void,
     ): Promise<boolean> => {
         const normalizedText = dictatedText.trim();
         if (!normalizedText) return false;
@@ -3271,6 +3437,7 @@ export const NoteEditScreen = () => {
                 persist: true,
                 updateHistory: true,
                 onShown,
+                onSaved,
             },
         );
     }, [buildInsertedTextForVariant, setVariantContentWithOptions]);
@@ -3340,6 +3507,30 @@ export const NoteEditScreen = () => {
 
     // Debounced save
     const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    // updateNote is not memoized in useNotes; a ref keeps the callbacks below stable
+    // so their unmount-only cleanup does not fire on every provider render.
+    const updateNoteRef = useRef(updateNote);
+    updateNoteRef.current = updateNote;
+    /** Says that a save failed and tries again (utils/autosaveRetry); set while the editor is mounted. */
+    const autosaveRetryRef = useRef<ReturnType<typeof createAutosaveRetry> | null>(null);
+    /** Failed writes of what is not on screen: saveNote writes only what is shown, so it runs these first. */
+    const unsavedWritesRef = useRef(createUnsavedWrites());
+    /**
+     * A write beside the text (a recording's mark or transcript on its note)
+     * that must not end the flow around it: the words just paid for still have
+     * to reach the note. Not stored, it is tried again with the next saves.
+     */
+    const writeBesideText = async (key: string, write: () => Promise<unknown>): Promise<void> => {
+        try {
+            await write();
+            unsavedWritesRef.current.delete(key);
+        } catch (error) {
+            if (!isLocalSaveError(error)) throw error;
+            console.error('Failed to store a recording\'s details in its note:', error);
+            unsavedWritesRef.current.set(key, write);
+            autosaveRetryRef.current?.failed(error);
+        }
+    };
     const saveNoteRef = useRef<((options?: { skipEditorFlush?: boolean }) => Promise<void>) | null>(null);
 
 
@@ -3625,7 +3816,7 @@ export const NoteEditScreen = () => {
     // the canvas opens, so it no longer counts as focused when the drawing lands.
     const drawingAtCaretRef = useRef(false);
     const handleNewDrawing = useCallback(async () => {
-        drawingAtCaretRef.current = visualEditorFocusedRef.current;
+        drawingAtCaretRef.current = visualEditorFocusedRef.current || !!editorRef.current?.holdsPrimerText?.();
         // With the keyboard up the canvas opened black behind it for seconds.
         const keyboardWasUp = Keyboard.isVisible();
         editorRef.current?.blur();
@@ -3990,7 +4181,7 @@ export const NoteEditScreen = () => {
                 // Only the title changes: `label` names the step and syncs unencrypted.
                 updates.title = draftTitle;
             }
-            await updateImprovement(localNoteId, activeVariantId, updates);
+            await countTextWrite(updateImprovement(localNoteId, activeVariantId, updates, openTextFor(activeVariantId)));
             if (hasContentChanges) {
                 improvementSavedRef.current[activeVariantId] = draft;
             }
@@ -4025,6 +4216,7 @@ export const NoteEditScreen = () => {
         if (!options?.skipEditorFlush) {
             await flushVisualEditorContent();
         }
+        await unsavedWritesRef.current.run();
 
         const activeVariant = activeVariantIdRef.current;
         if (activeVariant !== 'original') {
@@ -4032,8 +4224,8 @@ export const NoteEditScreen = () => {
             return;
         }
 
-        const currentTitle = currentTitleRef.current;
-        const currentContent = stripAudioEmbedsFromRichContent(currentContentRef.current);
+        let currentTitle = currentTitleRef.current;
+        let currentContent = stripAudioEmbedsFromRichContent(currentContentRef.current);
         currentContentRef.current = currentContent;
         if (activeVariantIdRef.current === 'original') {
             setContent(currentContent);
@@ -4062,9 +4254,23 @@ export const NoteEditScreen = () => {
         // and the database while that list is still loading (a note just opened, or
         // reopened after the app was killed): a voice note without text yet must
         // never be saved as "no audio", nor deleted as an empty note.
-        let hasAudio = voiceRecordingsRef.current.length > 0;
-        if (!hasAudio && noteId && userId) hasAudio = await noteHasVoiceRecordings(userId, noteId);
+        let hasRecordings = voiceRecordingsRef.current.length > 0;
+        if (!hasRecordings && noteId && userId) hasRecordings = await noteHasVoiceRecordings(userId, noteId);
+        // Audio synced from another phone has no recording row here, only the
+        // stored note's own mark (set even before the audio itself arrives).
+        // The save never says "no audio": has_audio=false makes the server delete
+        // the audio on every device, and only deleting a recording may ask for
+        // that. Without rows the mark is left out and updateNote keeps the stored one.
+        const savedAudioMark = hasRecordings ? { has_audio: true } : {};
+        const hasAudio = hasRecordings || (!!noteId && !!userId && (
+            await getNoteAudioMark(userId, noteId) ?? !!getAllNotes().find((n) => n.id === noteId)?.has_audio
+        ));
         const hasImprovements = noteImprovements.length > 0;
+        if (activeVariantIdRef.current === 'original') {
+            // A transcript, or a text stored elsewhere, may have come in meanwhile.
+            currentTitle = currentTitleRef.current;
+            currentContent = stripAudioEmbedsFromRichContent(currentContentRef.current);
+        }
         const isContentEmpty = !currentTitle.trim() && !hasMeaningfulRichContent(currentContent);
 
         if (isContentEmpty && !hasAudio && !hasImprovements) {
@@ -4076,8 +4282,9 @@ export const NoteEditScreen = () => {
                 pendingSaveAfterCreate.current = false;
                 let deleted = false;
                 try {
-                    await deleteNote(noteId);
-                    deleted = true;
+                    // Not when the stored note got a text this screen has not shown.
+                    deleted = await deleteNote(noteId, holdsOnlyWhatIsOpen);
+                    if (!deleted) return;
                     localNoteIdRef.current = undefined;
                     if (createdDraftNoteIdRef.current === noteId) {
                         createdDraftNoteIdRef.current = null;
@@ -4089,8 +4296,7 @@ export const NoteEditScreen = () => {
                         // a spinner for good. The screen goes on as a new note.
                         updateRouteParamsIfCurrent({ noteId: undefined });
                     }
-                    lastSavedTitle.current = '';
-                    lastSavedContent.current = '';
+                    startOpenTexts(null);
                 } catch (error) {
                     console.error('Failed to delete empty note:', error);
                 } finally {
@@ -4108,6 +4314,10 @@ export const NoteEditScreen = () => {
             return;
         }
 
+        // The original as it is left when a version is opened next: words typed
+        // after a transcript went in were missing on the way back.
+        lastWrittenContentRef.current.original = currentContent;
+
         // Avoid duplicate save if nothing changed
         // NOTE: We check refs vs refs to avoid stale closures if this runs delayed
         if (noteId && currentTitle === lastSavedTitle.current && currentContent === lastSavedContent.current) {
@@ -4119,14 +4329,14 @@ export const NoteEditScreen = () => {
         }
         try {
             if (noteId) {
-                await updateNote(noteId, {
+                await countTextWrite(updateNote(noteId, {
                     title: currentTitle,
                     content: currentContent,
-                    has_audio: hasAudio, // Explicitly sync has_audio state
+                    ...savedAudioMark,
                     storage_scope: storageScope,
                     is_protected: isProtectedRef.current,
                     privacy,
-                });
+                }, openTextFor('original')));
             } else {
                 // LOCK CREATION: saves that arrive meanwhile only mark a pending
                 // update (no second note); createThenCatchUp writes the latest
@@ -4154,6 +4364,7 @@ export const NoteEditScreen = () => {
                             return newNote.id;
                         },
                         afterCreate: async (newNoteId, snapshot) => {
+                            openTextsRef.current.original = openTextOf(snapshot);
                             // Update ID immediately
                             if (isMounted.current) {
                                 setLocalNoteId(newNoteId);
@@ -4164,14 +4375,14 @@ export const NoteEditScreen = () => {
                             await handleCreatedNoteAutoScale(newNoteId, snapshot.content);
                         },
                         update: async (newNoteId, snapshot) => {
-                            await updateNote(newNoteId, {
+                            await countTextWrite(updateNote(newNoteId, {
                                 title: snapshot.title,
                                 content: snapshot.content,
-                                has_audio: hasAudio,
+                                ...savedAudioMark,
                                 storage_scope: storageScope,
                                 is_protected: isProtectedRef.current,
                                 privacy,
-                            });
+                            }, openTextFor('original')));
                         },
                         takePending: () => {
                             const pending = pendingSaveAfterCreate.current;
@@ -4199,7 +4410,7 @@ export const NoteEditScreen = () => {
                 setIsSaving(false);
             }
         }
-    }, [bindCreatedDraftToRoute, createNote, deleteNote, flushVisualEditorContent, handleCreatedNoteAutoScale, noteImprovements.length, privacy, saveImprovementDraft, storageScope, syncTrackedProcessingToNote, updateNote, updateRouteParamsIfCurrent, userId]);
+    }, [bindCreatedDraftToRoute, createNote, deleteNote, flushVisualEditorContent, getAllNotes, handleCreatedNoteAutoScale, noteImprovements.length, privacy, saveImprovementDraft, storageScope, syncTrackedProcessingToNote, updateNote, updateRouteParamsIfCurrent, userId]);
 
     // App going to the background with the drawing canvas open: Android may end
     // the app, so the drawing goes into the note and is saved right away. The
@@ -4224,10 +4435,163 @@ export const NoteEditScreen = () => {
     const debouncedSave = useCallback((_newContent: string, _newTitle: string) => {
         if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
         saveTimeoutRef.current = setTimeout(() => {
-            saveNoteRef.current?.().catch(error => {
-                console.error('Failed during debounced auto-save:', error);
-            });
+            saveNoteRef.current?.()
+                .then(() => autosaveRetryRef.current?.saved())
+                .catch(error => {
+                    console.error('Failed during debounced auto-save:', error);
+                    autosaveRetryRef.current?.failed(error);
+                });
         }, 500); // Reduced from 2000ms to 500ms for faster auto-save
+    }, []);
+
+    const existingNoteRef = useRef(existingNote);
+    existingNoteRef.current = existingNote;
+    const withStoredNoteRef = useRef(withStoredNote);
+    withStoredNoteRef.current = withStoredNote;
+    const storedTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const storedTextReadRef = useRef(false);
+    const storedTextWaitRef = useRef(400);
+    const takeStoredTextRef = useRef<() => void>(() => undefined);
+    /**
+     * Shows what the note's stored texts got without this screen: the
+     * transcript of a recording whose screen was left, another phone's edit, an
+     * AI result, the background's words. The list says that a text changed (it
+     * may lag behind this screen's own saves), the database what it is. Words
+     * typed here and not saved yet stay beside it. While the person types, the
+     * text waits for the keyboard to close; a save meanwhile keeps both.
+     */
+    takeStoredTextRef.current = () => {
+        const listed = existingNoteRef.current;
+        const noteId = localNoteIdRef.current;
+        if (!isMounted.current || !listed || listed.id !== noteId || editMode !== 'visual') return;
+        const typing = () => visualEditorFocusedRef.current && typedSinceFocusRef.current;
+        // Runs after every keystroke: nothing is compared until the typing is over.
+        if (typing()) return;
+        const open = openTextsRef.current;
+        const isNews = !isSameTitle(listed.title || '', openTextFor('original').title || '')
+            || !isOpenText(openTextFor('original'), listed.content)
+            || (listed.improvements ?? []).some((imp) => open[imp.id] && !isOpenText(open[imp.id], imp.content));
+        if (!isNews || storedTextReadRef.current || storedTextTimerRef.current) return;
+
+        const later = () => {
+            storedTextTimerRef.current = setTimeout(() => {
+                storedTextTimerRef.current = null;
+                takeStoredTextRef.current();
+            }, storedTextWaitRef.current);
+            storedTextWaitRef.current = Math.min(storedTextWaitRef.current * 2, 5000);
+        };
+        /** A save under way, or words the page has not reported yet: they come first. */
+        const isUnsettled = () => {
+            const reported = reportedContent();
+            return isCreatingNote.current || textWritesRef.current > 0 || !!editorRef.current?.holdsPrimerText?.()
+                || (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported));
+        };
+        if (isUnsettled()) return later();
+
+        storedTextReadRef.current = true;
+        let settled = true;
+        withStoredNoteRef.current(noteId, (stored) => {
+            if (!isMounted.current || localNoteIdRef.current !== noteId || typing()) return;
+            if (isUnsettled()) {
+                settled = false;
+                return;
+            }
+            storedTextWaitRef.current = 400;
+            if (!stored || stored.deleted || stored.locked || isUnreadableNote(stored)) return;
+            takeTitle(stripStoredTitleMarkdown(stored.title || ''));
+            takeText('original', stripAudioEmbedsFromRichContent(stored.content || ''));
+            (stored.improvements ?? []).forEach((imp) => {
+                if (openTextsRef.current[imp.id]) takeText(imp.id, stripAudioEmbedsFromRichContent(imp.content || ''));
+            });
+        }).catch((error) => {
+            console.warn('[NoteEditScreen] Could not read the stored note', error);
+        }).finally(() => {
+            storedTextReadRef.current = false;
+            if (!settled && isMounted.current) later();
+        });
+    };
+    const takeTitle = (storedTitle: string) => {
+        const open = openTextFor('original');
+        if (isSameTitle(storedTitle, open.title || '')) return;
+        if (activeVariantIdRef.current === 'original') {
+            const isTyped = !isSameTitle(currentTitleRef.current, open.title || '');
+            if (!isSameTitle(currentTitleRef.current, storedTitle)) {
+                // Changed on both sides: the one typed here is saved.
+                if (isTyped) return;
+                syncVisibleTitle(storedTitle);
+            }
+            lastSavedTitle.current = currentTitleRef.current;
+        }
+        open.title = storedTitle;
+    };
+    const takeText = (variantId: string, storedText: string) => {
+        const open = openTextFor(variantId);
+        if (storedText === open.text) return;
+        const isShown = variantId === activeVariantIdRef.current;
+        const isOriginal = variantId === 'original';
+        const hiddenText = isOriginal ? lastWrittenContentRef.current.original : improvementDraftsRef.current[variantId];
+        const mine = stripAudioEmbedsFromRichContent(isShown ? currentContentRef.current : hiddenText ?? open.text);
+        const isKnown = isSameText(storedText, mine);
+        const next = isKnown ? mine : mergeNoteText({ base: open.text, mine, theirs: storedText });
+        const isSaved = isKnown || next === storedText;
+        // Not on screen and not saved: the save that is tried again keeps both.
+        if (!isShown && !isSaved) return;
+
+        openTextsRef.current[variantId] = { ...open, text: storedText };
+        if (isOriginal) {
+            lastWrittenContentRef.current.original = next;
+            if (isShown) lastSavedContent.current = isSaved ? next : storedText;
+        } else {
+            improvementDraftsRef.current[variantId] = next;
+            improvementSavedRef.current[variantId] = isSaved ? next : storedText;
+        }
+        if (!isShown || next === mine) return;
+        console.log('[NoteEditScreen] The note got a text from elsewhere; showing it', { withTyped: !isSaved });
+        if (hasMeaningfulRichContent(next)) loadedWithTextRef.current.add(variantId);
+        if ((variantHistories.current[variantId]?.history.length ?? 0) > 1) {
+            updateHistoryImmediate(currentTitleRef.current, next, variantId);
+        } else {
+            replaceCurrentHistoryState(variantId, currentTitleRef.current, next);
+        }
+        syncVisibleContent(next, { adopt: { base: mine } });
+        if (!isSaved) debouncedSave(next, currentTitleRef.current);
+    };
+    useEffect(() => {
+        takeStoredTextRef.current();
+    }, [activeVariantId, content, editMode, existingNote, title]);
+    useEffect(() => () => {
+        if (storedTextTimerRef.current) clearTimeout(storedTextTimerRef.current);
+        storedTextTimerRef.current = null;
+    }, []);
+
+    /** Why a save failed, when that is something the person can act on (no space), and that the text is still here. */
+    const saveFailedText = useCallback((error: unknown): string => (isLocalSaveError(error)
+        ? `${getErrorMessage(error)} ${t('edit.saveFailed.kept', 'Your text is still here.')}`
+        : t('edit.saveFailed.message', 'Your latest changes could not be saved. They are still here: try again, or stay and copy the text.')
+    ), [t]);
+
+    const notifyAutosaveFailedRef = useRef<(error: unknown) => void>(() => undefined);
+    notifyAutosaveFailedRef.current = (error) => {
+        haptics.warning();
+        showToast(saveFailedText(error), 6000);
+    };
+    useEffect(() => {
+        const retry = createAutosaveRetry({
+            notify: (error) => notifyAutosaveFailedRef.current(error),
+            retry: () => {
+                saveNoteRef.current?.()
+                    .then(() => retry.saved())
+                    .catch((error) => {
+                        console.error('Failed to save again:', error);
+                        retry.failed(error, true);
+                    });
+            },
+        });
+        autosaveRetryRef.current = retry;
+        return () => {
+            retry.stop();
+            autosaveRetryRef.current = null;
+        };
     }, []);
 
     // A save that failed when the user leaves the note or switches the version:
@@ -4245,10 +4609,10 @@ export const NoteEditScreen = () => {
         buttons.push({ text: t('common.cancel', 'Cancel'), style: 'cancel' });
         appAlert(
             t('edit.saveFailed.title', 'Not saved'),
-            t('edit.saveFailed.message', 'Your latest changes could not be saved. They are still here: try again, or stay and copy the text.'),
+            saveFailedText(error),
             buttons,
         );
-    }, [t]);
+    }, [saveFailedText, t]);
 
     const handleTitleChange = useCallback((text: string) => {
         const variantId = activeVariantIdRef.current;
@@ -4270,10 +4634,6 @@ export const NoteEditScreen = () => {
 
     const noteTitleRef = useRef(noteTitle);
     noteTitleRef.current = noteTitle;
-    // updateNote is not memoized in useNotes; a ref keeps the callbacks below stable
-    // so their unmount-only cleanup does not fire on every provider render.
-    const updateNoteRef = useRef(updateNote);
-    updateNoteRef.current = updateNote;
     /** Trimmed title this screen last wrote, to tell our own echo from a foreign rename. */
     const noteTitleSavedByScreenRef = useRef<string | null>(null);
 
@@ -4286,8 +4646,14 @@ export const NoteEditScreen = () => {
         const text = noteTitleRef.current;
         lastSavedTitle.current = text;
         noteTitleSavedByScreenRef.current = text.trim();
-        void updateNoteRef.current(noteId, { title: text }).catch((error: unknown) => {
+        const unsavedKey = `${noteId}:title`;
+        void updateNoteRef.current(noteId, { title: text }).then(() => {
+            unsavedWritesRef.current.delete(unsavedKey);
+        }).catch((error: unknown) => {
             console.error('Failed to save note title', error);
+            if (!isLocalSaveError(error)) return;
+            unsavedWritesRef.current.set(unsavedKey, () => updateNoteRef.current(noteId, { title: text }));
+            autosaveRetryRef.current?.failed(error);
         });
     }, []);
 
@@ -4317,14 +4683,26 @@ export const NoteEditScreen = () => {
 
     useEffect(() => () => flushNoteTitleSave(), [flushNoteTitleSave]);
 
-    const handleContentChange = useCallback((text: string) => {
+    /** `textKey`: the version the edit was made in, as the editor says; `base`: its text before the edit. */
+    const handleContentChange = useCallback((text: string, textKey = activeVariantIdRef.current, base?: string) => {
         const sanitizedText = stripAudioEmbedsFromRichContent(text);
         const variantId = activeVariantIdRef.current;
+        if (textKey !== variantId) {
+            // Keys typed before the version was left, reported after: they are saved there,
+            // beside a text (a transcript, a sync) stored there meanwhile.
+            void setVariantContentWithOptions(textKey, (committed) => (base === undefined ? sanitizedText : mergeNoteText({
+                base: stripAudioEmbedsFromRichContent(base), mine: sanitizedText, theirs: committed,
+            }))).catch((error) => {
+                console.error('Failed to save the last words of a version that was left:', error);
+            });
+            return;
+        }
         const currentTitle = currentTitleRef.current;
 
         stageOriginalCreationAutoScale(variantId, sanitizedText);
         setContent(sanitizedText);
         currentContentRef.current = sanitizedText;
+        typedSinceFocusRef.current = true;
 
         if (variantId !== 'original') {
             improvementDraftsRef.current[variantId] = sanitizedText;
@@ -4333,7 +4711,7 @@ export const NoteEditScreen = () => {
         debouncedSave(sanitizedText, currentTitle);
 
         updateHistory(currentTitle, sanitizedText, variantId);
-    }, [debouncedSave, stageOriginalCreationAutoScale]);
+    }, [debouncedSave, setVariantContentWithOptions, stageOriginalCreationAutoScale]);
     handleContentChangeRef.current = handleContentChange;
 
     const currentNoteMarkdown = useCallback(async (): Promise<string> => {
@@ -4418,7 +4796,7 @@ export const NoteEditScreen = () => {
 
     const handleFindTasks = () => {
         setShowMenu(false);
-        void handleAiAccess(() => { void runFindTasks(); });
+        void handleAiAccess(() => { void runFindTasks(); }, 'tasks');
     };
 
     const formatTaskDue = useCallback((task: ExtractedTask): string => {
@@ -4509,6 +4887,69 @@ export const NoteEditScreen = () => {
         );
     }, [closeTasksSheet, editMode, flushVisualEditorContent, formatTaskDue, resolveVariantContent, setVariantContentWithOptions, showVoiceEditSummary, t]);
 
+    // "Vaulto noticed" (utils/firstAiCard.ts): one gist + tasks pass after the
+    // cloud transcription of a first note; no answer in time, the usual chips.
+    startFirstAiCardRef.current = FIRST_AI_CARD ? ({ noteId, text, durationSeconds, cloudTranscription }) => {
+        void (async () => {
+            const provider = await getEffectiveAIProvider().catch(() => null);
+            let request = 0;
+            const card = await runFirstAiCardPass<ExtractedTask>({
+                enabled: FIRST_AI_CARD,
+                claim: async () => claimFirstAiCard({
+                    noteId,
+                    text,
+                    durationSeconds,
+                    cloudTranscription,
+                    protectedNote: isProtectedRef.current,
+                    onDeviceAI: provider !== 'vaulto_ai',
+                    cloudAIAllowed: await isCloudAIAllowed().catch(() => false),
+                    signedIn: isAuthenticated && !isGuest,
+                    aiLimitKnown: isAiLimitKnown(),
+                }),
+                isCurrent: () => isMounted.current && localNoteIdRef.current === noteId && !isProtectedRef.current
+                    && (request === 0 || request === firstAiRequestRef.current),
+                onLoading: () => {
+                    request = ++firstAiRequestRef.current;
+                    setFirstAiCard({ noteId, loading: true, variant: 'chips', gist: null, tasks: [] });
+                },
+                ask: () => extractGistAndTasks(text).catch((error) => {
+                    console.warn('[FirstAiCard] pass failed', getErrorMessage(error, ''));
+                    throw error;
+                }),
+                cloudAIAllowed: () => isCloudAIAllowed(),
+                canOfferReminder: async () => !(await isDailyNudgeOn()) && !(await notificationsBlocked()),
+            }).catch(() => null);
+            // Nothing was put up, or a later card (or "Hide") took its place.
+            if (request === 0 || request !== firstAiRequestRef.current) return;
+            if (!card) {
+                setFirstAiCard(null);
+                return;
+            }
+            // The AI showed what it does here: the strip has nothing more to point at.
+            void endFirstTextActions();
+            setFirstAiCard({ noteId, loading: false, ...card });
+        })();
+    } : null;
+
+    const hideFirstAiCard = useCallback(() => {
+        firstAiRequestRef.current += 1;
+        setFirstAiCard(null);
+    }, []);
+    // Cloud AI switched off in Settings while the card was up: it goes.
+    useFocusEffect(
+        useCallback(() => {
+            if (!FIRST_AI_CARD) return undefined;
+            let active = true;
+            void isCloudAIAllowed().then((allowed) => { if (active && !allowed) hideFirstAiCard(); }).catch(() => undefined);
+            return () => { active = false; };
+        }, [hideFirstAiCard]),
+    );
+    const addFirstAiTask = useCallback((task: ExtractedTask) => { void handleAddTasksToNote([task]); }, [handleAddTasksToNote]);
+    const continueTomorrowFromFirstAiCard = useCallback(() => {
+        hideFirstAiCard();
+        offerDailyNudge(() => { void dailyNudgeAnswered(); });
+    }, [hideFirstAiCard]);
+
     const handleAddTaskToCalendar = useCallback(async (task: ExtractedTask): Promise<boolean> => {
         const event = taskToCalendarEvent(task);
         const details = (noteTitle || title || '').trim();
@@ -4555,10 +4996,23 @@ export const NoteEditScreen = () => {
         if (variantId === activeVariantId) {
             return false;
         }
+        // Letters typed while that save ran are in the page's last copy, or in
+        // the editor's text: the other version's text would replace them.
+        const hasNewWords = () => {
+            const reported = editMode === 'visual' ? reportedContent() : undefined;
+            if (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported)) return true;
+            const shownId = activeVariantIdRef.current;
+            return shownId === 'original'
+                ? stripAudioEmbedsFromRichContent(currentContentRef.current) !== lastSavedContent.current
+                : (improvementDraftsRef.current[shownId] ?? '') !== (improvementSavedRef.current[shownId] ?? '');
+        };
         // Save current content before switching; a failed save keeps the
         // version (and its unsaved text) on screen.
         const saved = await saveThenProceed(
-            () => saveNote(),
+            async () => {
+                await saveNote();
+                for (let round = 0; round < 3 && hasNewWords(); round += 1) await saveNote();
+            },
             () => undefined,
             (error) => showSaveFailedAlert(error, () => { void handleVariantSelectRef.current(variantId); }),
         );
@@ -4616,7 +5070,7 @@ export const NoteEditScreen = () => {
                 .catch((error) => console.error('Failed to mark the selected version active:', error));
         }
         return true;
-    }, [activeVariantId, existingNote?.content, existingNote?.title, flushNoteTitleSave, noteImprovements, resolveImprovementVariantTitle, resolveVariantContent, saveNote, localNoteId, setActiveVariant, showSaveFailedAlert, syncVisibleContent, syncVisibleTitle]);
+    }, [activeVariantId, editMode, existingNote?.content, existingNote?.title, flushNoteTitleSave, noteImprovements, resolveImprovementVariantTitle, resolveVariantContent, saveNote, localNoteId, setActiveVariant, showSaveFailedAlert, syncVisibleContent, syncVisibleTitle]);
     const handleVariantSelectRef = useRef(handleVariantSelect);
     handleVariantSelectRef.current = handleVariantSelect;
 
@@ -4681,6 +5135,8 @@ export const NoteEditScreen = () => {
         finalizePendingVariantDelete();
         if (activeVariantIdRef.current === improvementId) {
             await handleVariantSelect('original');
+            // Its unsaved text could not be stored and the alert is up: still open, so not deleted.
+            if (activeVariantIdRef.current === improvementId) return;
         }
         setHiddenVariantIds(prev => (prev.includes(improvementId) ? prev : [...prev, improvementId]));
         const timer = setTimeout(finalizePendingVariantDelete, readableTimeout(UNDO_WINDOW_MS));
@@ -4735,9 +5191,8 @@ export const NoteEditScreen = () => {
                             if (!noteId) return;
                             try {
                                 const versionContent = resolveVariantContent(improvementId);
-                                if (activeVariantIdRef.current !== 'original') {
-                                    await handleVariantSelect('original');
-                                }
+                                // Not switched: the open version could not be saved, and its alert is up.
+                                if (activeVariantIdRef.current !== 'original' && !(await handleVariantSelect('original'))) return;
                                 const previousContent = resolveVariantContent('original');
                                 if (areTextsEquivalent(previousContent, versionContent)) {
                                     showToast(t('edit.versions.madeMain', 'This version is now the main text'));
@@ -4757,6 +5212,8 @@ export const NoteEditScreen = () => {
                                 await setVariantContentWithOptions('original', versionContent, {
                                     persist: true,
                                     updateHistory: true,
+                                    // The version is deleted below.
+                                    mustSave: true,
                                 });
                                 // The promoted text now is the original; keeping it as a
                                 // version too would just duplicate it. Hide it now and delete
@@ -4957,7 +5414,7 @@ export const NoteEditScreen = () => {
                     ? !(nothingToSave || unchanged)
                     : improvementDraft !== improvementSaved || improvementTitleDraft !== improvementTitleSaved;
 
-                if (!hasChanges) {
+                if (!hasChanges && unsavedWritesRef.current.size() === 0) {
                     finishNavigation();
                     return;
                 }
@@ -5007,7 +5464,7 @@ export const NoteEditScreen = () => {
                 // came back, and a note the system closed meanwhile lost its last
                 // edits.
                 if (editMode === 'visual') {
-                    const reported = editorRef.current?.latestReportedContent?.();
+                    const reported = reportedContent();
                     // Only the editor's form of the text on screen is not an
                     // edit: going Home must not save an untouched note.
                     if (typeof reported === 'string' && !isUneditedRenderingOf(currentContentRef.current, reported)) {
@@ -5027,6 +5484,7 @@ export const NoteEditScreen = () => {
                     .then(() => (editMode === 'visual' ? saveNote() : undefined))
                     .catch(error => {
                         console.error('Error during background auto-save:', error);
+                        autosaveRetryRef.current?.failed(error);
                     });
             }
         });
@@ -5093,7 +5551,7 @@ export const NoteEditScreen = () => {
             navigateBackToList();
             // Auto-delete empty notes to keep list clean
             console.log('[AutoClean] Deleting empty note on exit');
-            deleteNote(localNoteId).catch(error => {
+            deleteNote(localNoteId, holdsOnlyWhatIsOpen).catch(error => {
                 console.error('[AutoClean] Error deleting empty note:', error);
             });
         } else {
@@ -5710,14 +6168,19 @@ export const NoteEditScreen = () => {
                                         : resolveImprovementVariantTitle(taskVariantId);
                                     const nextVariantTitle = variantTitleAfterAction(currentVariantTitle, suggestedTitle);
                                     if (localNoteIdRef.current && nextVariantTitle && nextVariantTitle !== currentVariantTitle) {
-                                        await updateImprovement(localNoteIdRef.current, taskVariantId, {
-                                            title: nextVariantTitle,
-                                        });
-                                        improvementTitleDraftsRef.current[taskVariantId] = nextVariantTitle;
-                                        improvementTitleSavedRef.current[taskVariantId] = nextVariantTitle;
-                                        if (activeVariantIdRef.current === taskVariantId) {
-                                            setTitle(nextVariantTitle);
-                                            currentTitleRef.current = nextVariantTitle;
+                                        try {
+                                            await updateImprovement(localNoteIdRef.current, taskVariantId, {
+                                                title: nextVariantTitle,
+                                            });
+                                            improvementTitleDraftsRef.current[taskVariantId] = nextVariantTitle;
+                                            improvementTitleSavedRef.current[taskVariantId] = nextVariantTitle;
+                                            if (activeVariantIdRef.current === taskVariantId) {
+                                                setTitle(nextVariantTitle);
+                                                currentTitleRef.current = nextVariantTitle;
+                                            }
+                                        } catch (titleError) {
+                                            // The old name stays; the AI's text below still goes in.
+                                            console.error('[NoteEditScreen] Failed to rename the edited version', titleError);
                                         }
                                     }
                                     await setVariantContentWithOptions(taskVariantId, newText, {
@@ -6191,6 +6654,16 @@ export const NoteEditScreen = () => {
         const option = aiOptions.find((item) => item.id === 'meeting')
             || DEFAULT_IMPROVEMENT_OPTIONS.find((item) => item.id === 'meeting');
         if (!option || !transcript.trim()) return;
+        // A guest without AI on this device: the server can only refuse, so no
+        // request. The transcript is already in the note; the sign-in prompt says
+        // the notes come with a free account, and after the sign-in they are
+        // written (handleAiAccess resumes the action when the editor is back).
+        const provider = await getEffectiveAIProvider().catch(() => currentAIProvider);
+        if (provider === 'vaulto_ai' && needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading })) {
+            if (!allowPrompt) return;
+            await handleAiAccess(() => { void runMeetingSummaryRef.current(transcript, true); }, 'meeting');
+            return;
+        }
         if (!(await noteAllowsCloudAI())) return;
         setTrackedIsAIProcessing(true);
         setActiveImprovementTask({
@@ -6202,8 +6675,7 @@ export const NoteEditScreen = () => {
         try {
             const summary = await generateImprovement(option, transcript);
             if (summary) {
-                await commitImprovement(option, summary, 'original');
-                haptics.success();
+                if (await commitImprovement(option, summary, 'original')) haptics.success();
             }
         } catch (error: any) {
             // A quiet retry (the rest of a meeting came later) does not pop errors.
@@ -6402,6 +6874,8 @@ export const NoteEditScreen = () => {
                 // person starts next (a recording); the queue finishes it later.
                 yieldWhen: personLeftNote,
                 onSent,
+                // A long shared file is not uploaded only to be refused.
+                durationSeconds: recording.duration || undefined,
             });
             // Cloud text: the plain recording is uploaded
             // first and the encrypted copy is written while it goes (encrypting in JS
@@ -6437,6 +6911,12 @@ export const NoteEditScreen = () => {
             // takes them from the editor when it is. The queue still hears of the
             // answer only after its entry exists (below).
             let textShownAtAnswer = false;
+            // This editor put the words into the note (stored, or created with them).
+            // From then on they are the person's: typed in or deleted, they are not
+            // looked for in the text again, nor put in a second time.
+            let wordsAreIn: string | null = null;
+            const NOTE_TO_CREATE = 'new';
+            const wordsSaved = (noteId: string) => { wordsAreIn = noteId; };
             const textAtAnswer = early && showsTextAtAnswer({
                 uploadedFirst: true,
                 newNote: wasNewNoteCreation,
@@ -6454,7 +6934,9 @@ export const NoteEditScreen = () => {
                 const noteText = instant.list && isTodoImprovementVariant(targetVariantId, contentBefore)
                     ? instant.list.items.join('\n')
                     : instant.noteText;
-                const inserted = await applyPlainTextToVariant(targetVariantId, noteText);
+                const inserted = await applyPlainTextToVariant(targetVariantId, noteText, () => {
+                    if (!localNoteIdRef.current && isMounted.current) wordsSaved(NOTE_TO_CREATE);
+                }, wordsSaved);
                 if (inserted) {
                     registerTranscribedInsertion(noteText);
                     textShownAtAnswer = true;
@@ -6477,11 +6959,14 @@ export const NoteEditScreen = () => {
             // Stored: a kill from here on must not offer its parts back as an unfinished recording.
             // Every source file, whatever the recording turned out to be (a recovered
             // group saved as a plain note has no segments): otherwise it comes back.
-            await AudioService.markRecordingHandled([
+            // One without an intake entry (a meeting) has no other way back until its
+            // note exists: marked after that.
+            const markHandled = () => AudioService.markRecordingHandled([
                 recording.uri,
                 ...(recording.segments ?? []),
                 ...(recording.recoveredFrom ?? []),
             ]);
+            if (intakeKey) await markHandled();
             // A second recording may have finished encrypting while the first
             // one was creating this draft. Re-read its id after that write.
             while (isCreatingNote.current) await new Promise(r => setTimeout(r, 100));
@@ -6515,12 +7000,15 @@ export const NoteEditScreen = () => {
                     // What was written, not what the editor holds now: words that came
                     // meanwhile are saved by the note's update below.
                     lastSavedContent.current = stripAudioEmbedsFromRichContent(contentForCreate);
+                    openTextsRef.current.original = openTextOf({ title: titleToUse, content: contentForCreate });
                     await handleCreatedNoteAutoScale(newNote.id, currentContentRef.current);
                 } catch (e) {
                     console.error('Failed to create note for voice:', e);
-                    // Critical: avoid orphan ciphertext files when note creation fails.
-                    await AudioService.deleteAudioFile(savedPath).catch(() => undefined);
-                    setErrorMessage('Failed to save note');
+                    // The intake entry names the encrypted copy: the next start makes the
+                    // note from it. Without an entry it would stay an orphan; the
+                    // recording itself is offered again (recordingRecovery).
+                    if (!intakeKey) await AudioService.deleteAudioFile(savedPath).catch(() => undefined);
+                    setErrorMessage(getErrorMessage(e, t('voice.finishError')));
                     setErrorShowSettingsAction(false);
                     setErrorModalVisible(true);
                     return;
@@ -6528,6 +7016,8 @@ export const NoteEditScreen = () => {
                     isCreatingNote.current = false;
                 }
             }
+
+            if (!intakeKey) await markHandled();
 
             // Kept although only silence was heard: the note says so.
             if (recording.noSpeech) {
@@ -6573,14 +7063,22 @@ export const NoteEditScreen = () => {
             // it, as createNote would have made it, so the sync uploads it
             // (utils/noteAudioLink). A note with its own audio keeps it.
             const noteContent = resolveOriginalNoteContentForPersistence();
-            const savedWithAudio = await updateNoteWith(currentNoteId, (latest) => ({
-                content: noteContent,
+            const openOriginal = openTextFor('original');
+            const noteWithRecording = currentNoteId;
+            const markWithAudio = (text: { content?: string }) => updateNoteWith(noteWithRecording, (latest) => ({
+                ...text,
                 has_audio: true,
                 ...(linkRecordingAsNoteAudio(latest, { filePath: savedPath, duration: recording.duration }) ?? {}),
-            }));
-            if (!savedWithAudio) {
-                await updateNote(currentNoteId, { content: noteContent, has_audio: true });
-            }
+            }), openOriginal);
+            let markTried = false;
+            await writeBesideText(`${noteWithRecording}:audio:${voiceId}`, async () => {
+                // Tried again later without the text: a newer one may be stored by then.
+                if (markTried) return void await markWithAudio({});
+                markTried = true;
+                if (!(await countTextWrite(markWithAudio({ content: noteContent })))) {
+                    await countTextWrite(updateNote(noteWithRecording, { content: noteContent, has_audio: true }, openOriginal));
+                }
+            });
             setPlayingRecordingId(null);
 
             // No player is put into the note by itself: the recording stays one tap
@@ -6676,6 +7174,9 @@ export const NoteEditScreen = () => {
                         // Nothing runs while the person decides: no "Transcribing" service meanwhile.
                         endKeepAlive();
                         promptOnDeviceModelRequired();
+                    } else if (transcription.error === AUDIO_TOO_LONG_FOR_CLOUD) {
+                        endKeepAlive();
+                        promptTooLongForCloud();
                     }
                     yieldedToUser = transcription.error === LOCAL_WHISPER_YIELDED;
                 }
@@ -6747,6 +7248,15 @@ export const NoteEditScreen = () => {
             if (isTranscriptionSuccess) {
                 refreshProfile?.().catch(() => {});
                 noteTranscribed(transcription.text);
+                if (FIRST_AI_CARD && !recording.meeting) {
+                    startFirstAiCardRef.current?.({
+                        noteId: currentNoteId,
+                        text: transcription.text,
+                        durationSeconds: transcription.durationSeconds ?? recording.duration,
+                        // The phone's speech model gives its own timings ('device').
+                        cloudTranscription: !onDeviceTranscription && !protectedNote && transcription.segmentsSource !== 'device',
+                    });
+                }
                 if (onDeviceTranscription) void suggestCloudIfSlow();
                 if (!onDeviceTranscription && !protectedNote) {
                     void incrementRecordingsCount().then((count) => {
@@ -6779,7 +7289,7 @@ export const NoteEditScreen = () => {
                         insertedPlainTextEarly = true;
                     } else {
                         if (instantList) contentBeforeInstantList = resolveVariantContent(targetVariantId);
-                        insertedPlainTextEarly = await applyPlainTextToVariant(targetVariantId, noteText);
+                        insertedPlainTextEarly = await applyPlainTextToVariant(targetVariantId, noteText, undefined, wordsSaved);
                         if (insertedPlainTextEarly) {
                             registerTranscribedInsertion(noteText);
                         }
@@ -6806,8 +7316,10 @@ export const NoteEditScreen = () => {
                     rawErrorLower.includes('trial') ||
                     rawErrorLower === 'transcription disabled' ||
                     errorMsgLower === 'transcription disabled' ||
-                    // Protected note without the on-device model: its own prompt explains.
-                    transcription.error === ON_DEVICE_MODEL_REQUIRED;
+                    // Protected note without the on-device model, or a file too long for
+                    // the cloud: its own prompt explains.
+                    transcription.error === ON_DEVICE_MODEL_REQUIRED ||
+                    transcription.error === AUDIO_TOO_LONG_FOR_CLOUD;
 
                 const cloudOff = isCloudOff(transcription);
                 // By errorKind, not the message: "Could not verify the cloud AI
@@ -6824,7 +7336,10 @@ export const NoteEditScreen = () => {
                         // behind Wi-Fi) is a network failure, so the queue timer retries it.
                         networkError: transportFailure,
                         limitOrAuth: isAuthOrQuotaError,
-                        modelRequired: transcription.error === ON_DEVICE_MODEL_REQUIRED,
+                        // Too long for the cloud: waits for the model, never sent again.
+                        modelRequired: transcription.error === ON_DEVICE_MODEL_REQUIRED || transcription.error === AUDIO_TOO_LONG_FOR_CLOUD,
+                        // Not readable as audio (or empty, a format it does not take): only Retry sends it.
+                        rejected: !transportFailure && isAudioRejected(transcription),
                     })).catch(() => undefined);
                 }
                 if (yieldedToUser) {
@@ -6870,14 +7385,18 @@ export const NoteEditScreen = () => {
                     timings: timingsFromTranscription(rawTranscript, transcription),
                 });
                 setVoiceRecordings(await getVoiceRecordingsLocal(ownerId, currentNoteId));
-                await updateNote(currentNoteId, { encrypted_transcription: rawTranscript, has_audio: true });
+                const noteWithText = currentNoteId;
+                await writeBesideText(`${noteWithText}:transcription`, () => (
+                    updateNote(noteWithText, { encrypted_transcription: rawTranscript, has_audio: true })
+                ));
                 await removeAudioEmbedsForRecording(savedPath);
                 // The person left the note (or the screen shows another one) while it was
                 // being transcribed: the editor below is gone, and what it "inserts" never
                 // reaches the stored note. The words go there directly, or stay queued
                 // with the recording for the note to insert when opened; the queue entry
                 // goes only once they are in the note's text.
-                if (!isMounted.current || localNoteIdRef.current !== currentNoteId) {
+                const hasLeft = !isMounted.current || localNoteIdRef.current !== currentNoteId;
+                if (hasLeft && wordsAreIn !== currentNoteId && wordsAreIn !== NOTE_TO_CREATE) {
                     const forNoteAI = !instantTick && !instantList && !insertedPlainTextEarly
                         && shouldUseAgentModeForThisRecording && !shouldBypassAgentForThisRecording;
                     const delivered = await deliverTranscriptAfterLeaving({
@@ -6892,6 +7411,7 @@ export const NoteEditScreen = () => {
                     leftBeforeInsert = true;
                 } else {
                     await removePendingTranscription(ownerId, currentNoteId, voiceId);
+                    leftBeforeInsert = hasLeft;
                 }
             }
             // Keep meeting parts for a restart until every attempted segment returned.
@@ -7004,26 +7524,6 @@ export const NoteEditScreen = () => {
                     agentRoute,
                 });
                 return;
-            }
-
-            const normalizedTranscript = normalizeTextForComparison(noteText);
-            if (normalizedTranscript && (shouldBypassAgentForThisRecording || !shouldUseAgentModeForThisRecording)) {
-                const initialPlainText = normalizeTextForComparison(
-                    richContentToPlainText(targetVariantContentAtStart)
-                );
-                const currentPlainText = normalizeTextForComparison(
-                    richContentToPlainText(resolveVariantContent(targetVariantId))
-                );
-                const initialOccurrences = countNormalizedOccurrences(initialPlainText, normalizedTranscript);
-                const currentOccurrences = countNormalizedOccurrences(currentPlainText, normalizedTranscript);
-
-                if (currentOccurrences <= initialOccurrences) {
-                    const insertedAfterSave = await applyPlainTextToVariant(targetVariantId, noteText);
-                    if (insertedAfterSave) {
-                        insertedPlainTextEarly = true;
-                        registerTranscribedInsertion(noteText);
-                    }
-                }
             }
 
             if (shouldBypassAgentForThisRecording || !shouldUseAgentModeForThisRecording) {
@@ -7338,12 +7838,14 @@ export const NoteEditScreen = () => {
             editorRef.current?.blur();
             return;
         }
+        if (!visualEditorFocusedRef.current) typedSinceFocusRef.current = false;
         visualEditorFocusedRef.current = true;
         setIsEditing(true);
     }, []);
 
     const handleVisualEditorBlur = useCallback(() => {
         visualEditorFocusedRef.current = false;
+        takeStoredTextRef.current();
     }, []);
 
     // Ticking a checkbox while reading is not a request to start editing.
@@ -7501,7 +8003,7 @@ export const NoteEditScreen = () => {
         option: AIImprovementOption,
         finalText: string,
         variantAtRequestStart: string,
-    ) => {
+    ): Promise<boolean> => {
         finalText = normalizeModelMarkdownForEditor(finalText);
         // Switching to the new version replaces the visible text on purpose;
         // the dictation guard must not read that as lost text.
@@ -7530,6 +8032,7 @@ export const NoteEditScreen = () => {
                 bindCreatedDraftToRoute(newNote.id);
                 lastSavedTitle.current = title;
                 lastSavedContent.current = stripAudioEmbedsFromRichContent(content);
+                openTextsRef.current.original = openTextOf({ title, content });
                 await handleCreatedNoteAutoScale(newNote.id, content);
             } else if (activeVariantIdRef.current === 'original') {
                 await saveNote();
@@ -7598,9 +8101,21 @@ export const NoteEditScreen = () => {
 
             // Refresh profile to update balance in UI after deduction
             refreshProfile?.().catch(() => {});
+            return true;
         } catch (error: any) {
+            if (isLocalSaveError(error)) {
+                // The result exists nowhere else: kept here while the person frees
+                // space, not asked of the AI again.
+                haptics.warning();
+                appAlert(t('edit.saveFailed.title', 'Not saved'), getErrorMessage(error), [
+                    { text: t('edit.saveFailed.retry', 'Try again'), onPress: () => { void commitImprovement(option, finalText, variantAtRequestStart); } },
+                    { text: t('common.cancel', 'Cancel'), style: 'cancel' },
+                ]);
+                return false;
+            }
             const prettyMessage = getErrorMessage(error, 'Failed to improve text. Check AI settings.');
             showPrettyQuotaNotification(error, prettyMessage);
+            return false;
         } finally {
             setTrackedIsAIProcessing(false);
             setActiveImprovementTask(null);
@@ -7912,6 +8427,7 @@ export const NoteEditScreen = () => {
         inlineNoticeMessage: agentNotice?.message ?? null,
         blockingModalVisible,
     });
+    const audioShareNoticeVisible = preparingAudioShare && !blockingModalVisible && transientResultSurface === null;
 
     // Handle initial recording passed from navigation
     useEffect(() => {
@@ -7978,6 +8494,9 @@ export const NoteEditScreen = () => {
             : null;
         const hideSub = Keyboard.addListener(hideEvent, () => {
             keyboardVisibleRef.current = false;
+            // Android's Back closes the keyboard and leaves the page focused.
+            typedSinceFocusRef.current = false;
+            takeStoredTextRef.current();
             setKeyboardVisibleState(false);
             setKeyboardHeight(0);
 
@@ -8083,15 +8602,17 @@ export const NoteEditScreen = () => {
         setRecordingOutcomeStatus(targetRecording.id, 'Transcribing...');
         const endActiveTranscription = beginTranscription(targetRecording.id);
         const failureOwner = userId ? currentLocalOwner(userId) : null;
-        const rememberFailure = async (error?: string, httpStatus?: number, cloudOff = false, errorKind?: string) => {
+        const rememberFailure = async (error?: string, httpStatus?: number, cloudOff = false, errorKind?: string, rejected = false) => {
             if (!failureOwner) return;
-            const networkError = isTranscriptionTransportFailure({ error, errorKind });
+            const networkError = isTranscriptionTransportFailure({ error, errorKind, httpStatus });
             await markPendingTranscriptionFailed(failureOwner, targetRecording.note_id, targetRecording.id, recordingFailureFor({
                 cloudOff,
                 offline: networkError && await isDeviceOffline(),
                 networkError,
                 limitOrAuth: isLimitOrAuthFailure({ error, httpStatus }),
-                modelRequired: error === ON_DEVICE_MODEL_REQUIRED,
+                modelRequired: error === ON_DEVICE_MODEL_REQUIRED || error === AUDIO_TOO_LONG_FOR_CLOUD,
+                // The server refused the audio itself: opening the note does not send it again.
+                rejected: rejected && !networkError,
             })).catch(() => undefined);
         };
         let sourceUri: string | undefined;
@@ -8113,7 +8634,7 @@ export const NoteEditScreen = () => {
             sourceUri = options.segments?.length || handedOff ? undefined : await AudioService.readAudioFile(targetRecording.file_path, `transcription_${targetRecording.id}`);
             const transcription: MeetingTranscriptionResult | TranscriptionResult = handedOff ?? (options.segments?.length
                 ? await transcribeMeetingSegments(options.segments, onDeviceOnly, targetRecording.id, options.segmentsEncrypted)
-                : await transcribeAudio(sourceUri!, undefined, { onDeviceOnly, idempotencyKey: targetRecording.id, onMode: (mode) => setTranscribingOnDevice(mode === 'device'), yieldWhen: personLeftNote }));
+                : await transcribeAudio(sourceUri!, undefined, { onDeviceOnly, idempotencyKey: targetRecording.id, onMode: (mode) => setTranscribingOnDevice(mode === 'device'), yieldWhen: personLeftNote, durationSeconds: targetRecording.duration || undefined }));
 
             if (!transcription.success) {
                 setRecordingOutcomeStatus(targetRecording.id, 'Saved recording');
@@ -8129,7 +8650,9 @@ export const NoteEditScreen = () => {
                         .catch((error) => console.warn('[Meeting] Partial text not added', error));
                 }
                 const cloudOff = isCloudOff(transcription);
-                await rememberFailure(transcription.error, transcription.httpStatus, cloudOff, transcription.errorKind);
+                // A meeting's parts fail one by one (one refused part is no reason to stop
+                // retrying the rest): only a single recording is marked as refused.
+                await rememberFailure(transcription.error, transcription.httpStatus, cloudOff, transcription.errorKind, !options.segments?.length && isAudioRejected(transcription));
                 if (cloudOff) {
                     // Cloud AI is off in Settings: kept as audio only, the note says
                     // what can still be done. Never "Error".
@@ -8139,6 +8662,9 @@ export const NoteEditScreen = () => {
                         // Nothing runs while the person decides: no "Transcribing" service meanwhile.
                         keepAliveHold?.release();
                         promptOnDeviceModelRequired();
+                    } else if (transcription.error === AUDIO_TOO_LONG_FOR_CLOUD) {
+                        keepAliveHold?.release();
+                        promptTooLongForCloud();
                     } else {
                         showPrettyQuotaNotification(
                             transcription.error,
@@ -8234,9 +8760,9 @@ export const NoteEditScreen = () => {
             }
 
             if (localNoteId) {
-                await updateNote(localNoteId, {
-                    encrypted_transcription: text
-                });
+                await writeBesideText(`${localNoteId}:transcription`, () => (
+                    updateNote(localNoteId, { encrypted_transcription: text })
+                ));
             }
 
             await removeAudioEmbedsForRecording(targetRecording.file_path);
@@ -8374,6 +8900,16 @@ export const NoteEditScreen = () => {
                     ? cloudWaitRetryRoute({ cloudAllowed: await isCloudTranscriptionAllowed(), localSpeechReady: await isLocalSpeechReady() })
                     : undefined;
                 if (cloudRoute === null) continue;
+                // Waits for the speech model (a protected note, or a file too long for
+                // the cloud): on the phone once its file is there, else nothing is sent.
+                const modelRoute = job.failure === 'model' && !recording.transcription?.trim() && !job.transcript && !hasHandedOffTranscript(job.recordingId);
+                if (modelRoute && !(await isLocalSpeechModelDownloaded())) continue;
+                // The server refused its audio (the same answer every time): only Retry sends it.
+                if (!retriedOnNoteOpen({
+                    failure: job.failure,
+                    recordingHasText: !!recording.transcription?.trim(),
+                    transcriptKept: !!job.transcript || hasHandedOffTranscript(job.recordingId),
+                })) continue;
                 // A crash after saving the transcript must not insert or bill it twice;
                 // a transcript kept for the note (it was left before the words went in)
                 // still goes in, also when the recording holds the words too.
@@ -8381,7 +8917,7 @@ export const NoteEditScreen = () => {
                     recordingHasText: !!recording.transcription?.trim(),
                     transcriptKept: !!job.transcript || hasHandedOffTranscript(job.recordingId),
                 });
-                if (entryAction === 'drop' || await handleRetryTranscription(recording, { silent: true, variantId: job.variantId, micMode: job.micMode, segments: job.segments, segmentsEncrypted: job.segmentsEncrypted, ...(cloudRoute === 'device' ? { onDevice: true } : {}) })) {
+                if (entryAction === 'drop' || await handleRetryTranscription(recording, { silent: true, variantId: job.variantId, micMode: job.micMode, segments: job.segments, segmentsEncrypted: job.segmentsEncrypted, ...(cloudRoute === 'device' || modelRoute ? { onDevice: true } : {}) })) {
                     networkRetryCountRef.current = 0;
                     await removePendingTranscription(userId, localNoteId, job.recordingId);
                     if (job.segmentsEncrypted) for (const path of job.segments ?? []) await AudioService.deleteAudioFile(path).catch(() => undefined);
@@ -8554,11 +9090,14 @@ export const NoteEditScreen = () => {
 
         // 3. Update DB state if no recordings left
         if (remaining.length === 0 && localNoteId) {
-            await updateNote(localNoteId, {
-                has_audio: false,
-                audio_file_path: '',
-                audio_duration: 0,
-            });
+            // The last row is not always the note's audio: audio synced from
+            // another phone has no row, so deleting a recording made here
+            // must not clear it (has_audio=false drops it on the server too).
+            const note = userId ? await getNoteById(userId, localNoteId).catch(() => null) : null;
+            const nextAudio = note
+                ? noteAudioAfterRecordingDeleted(note, path, [])
+                : { has_audio: false, audio_file_path: '', audio_duration: 0 };
+            if (nextAudio) await updateNote(localNoteId, nextAudio);
 
             // 4. Auto-delete check (Deferred to handleBack)
             const latestContent = currentContentRef.current;
@@ -8567,12 +9106,16 @@ export const NoteEditScreen = () => {
                 console.log('[AutoClean] Note came empty after deleting last audio. Will be auto-deleted on exit if left empty.');
             }
         } else {
-            if (localNoteId) {
-                await updateNote(localNoteId, {
-                    audio_file_path: '',
-                    audio_duration: 0,
-                    has_audio: true,
-                });
+            if (localNoteId && userId) {
+                // Only clearing the path left audio_remote set, so the sync
+                // downloaded the deleted recording back (utils/noteAudioLink).
+                const note = await getNoteById(userId, localNoteId).catch(() => null);
+                const present: VoiceRecording[] = [];
+                for (const recording of remaining) {
+                    if (await AudioService.getFileSize(recording.file_path).catch(() => 0) > 0) present.push(recording);
+                }
+                const nextAudio = noteAudioAfterRecordingDeleted(note, path, present);
+                if (nextAudio) await updateNote(localNoteId, nextAudio);
             }
             const latestContent = currentContentRef.current;
             updateHistory(title, latestContent);
@@ -8781,7 +9324,8 @@ export const NoteEditScreen = () => {
     [pendingForUser, localNoteId, voiceRecordings]);
     const editorNetInfo = useNetInfo();
     const editorOffline = editorNetInfo.isConnected === false;
-    const [speechModel, setSpeechModel] = useState({ ready: false, activeNow: false });
+    // onDeviceOnly: "Transcribe on this phone" is on, so the cloud is never asked.
+    const [speechModel, setSpeechModel] = useState({ ready: false, activeNow: false, onDeviceOnly: false });
     const hasPendingHere = pendingHere.length > 0;
     useEffect(() => {
         if (!hasPendingHere || !LOCAL_WHISPER_ENABLED) return undefined;
@@ -8789,7 +9333,8 @@ export const NoteEditScreen = () => {
         void Promise.all([
             getLocalWhisperModelStatus().then((status) => !!status.isDownloaded).catch(() => false),
             isOnDeviceTranscriptionActive().catch(() => false),
-        ]).then(([ready, activeNow]) => { if (active) setSpeechModel({ ready, activeNow }); });
+            getOnDeviceTranscription().catch(() => false),
+        ]).then(([ready, activeNow, onDeviceOnly]) => { if (active) setSpeechModel({ ready, activeNow, onDeviceOnly }); });
         return () => { active = false; };
     }, [hasPendingHere, editorOffline, showLocalWhisperModal]);
     // "Cloud AI" in Settings, read again whenever the note is shown (it is
@@ -8865,8 +9410,15 @@ export const NoteEditScreen = () => {
         icon: ({ waitingNetwork: 'cloud-off', failed: 'error-outline', needsModel: 'smartphone', awaitingNote: 'notes', audioOnly: 'mic-none', queued: 'schedule' } as const)[pendingBannerStatus],
         text: {
             waitingNetwork: t('recordingStatus.note.waitingNetwork', 'Waiting for network. The recording is saved on this phone; its text will appear once you’re online.'),
-            failed: t('recordingStatus.note.failed', 'Couldn’t transcribe. The recording is saved on this phone; nothing is lost.'),
-            needsModel: t('recordingStatus.note.needsModel', 'The recording is saved. This note is transcribed only on this phone: download the speech model to get its text.'),
+            failed: bannerJob?.failure === 'rejected'
+                // Refused for its audio: not tried again on its own, so said why.
+                ? t('recordingStatus.note.rejected', 'Couldn’t transcribe: this file can’t be read as audio. The recording is kept on this phone; it isn’t sent again unless you tap Retry.')
+                : t('recordingStatus.note.failed', 'Couldn’t transcribe. The recording is saved on this phone; nothing is lost.'),
+            // Protected, or "Transcribe on this phone" on without the model: the phone
+            // only. Otherwise only a file too long for the cloud waits for the model.
+            needsModel: isProtected || speechModel.onDeviceOnly
+                ? t('recordingStatus.note.needsModel', 'The recording is saved. This note is transcribed only on this phone: download the speech model to get its text.')
+                : t('recordingStatus.note.tooLongForCloud', 'The recording is saved. It is too long for cloud transcription (over 30 minutes or 25 MB): download the speech model to transcribe it on this phone.'),
             queued: t('recordingStatus.note.queued', 'The recording is saved. Its text isn’t ready yet.'),
             awaitingNote: t('recordingStatus.note.awaitingNote', 'The text of the recording is ready but hasn’t been added yet. Tap Retry to add it.'),
             audioOnly: t('recordingStatus.note.cloudOff', 'Cloud AI is off in Settings. The recording is saved on this phone without text.'),
@@ -8880,6 +9432,17 @@ export const NoteEditScreen = () => {
         // Kept while cloud AI was off: turns it back on (as in Settings) and sends it.
         allowCloud: pendingBannerStatus === 'audioOnly' && !onDeviceOnlyHere,
     } : null;
+
+    // The server would not store this recording (over its per-recording limit):
+    // said once on the note, instead of a silent upload at every sync pass.
+    const audioSyncLimitBytes = syncService.getAudioSyncLimitBytes();
+    const audioSyncNotice = existingNote?.has_audio && existingNote.audio_file_path
+        && audioSyncRefused(existingNote, audioSyncLimitBytes)
+        ? t('edit.audioTooLargeToSync', 'This recording is too large to sync ({{size}} MB, limit {{limit}} MB). It stays on this phone; the note’s text still syncs.', {
+            size: megabytes(existingNote.audio_too_large ?? 0),
+            limit: megabytes(audioSyncLimitBytes),
+        })
+        : null;
 
     const editorHeader = useMemo(() => (
         <View>
@@ -9012,6 +9575,14 @@ export const NoteEditScreen = () => {
                     )}
                 </View>
             )}
+            {audioSyncNotice && (
+                <View style={styles.noSpeech} accessibilityLiveRegion="polite">
+                    <View style={styles.noSpeechLine}>
+                        <MaterialIcons name="cloud-off" size={18} color={colors.textSecondary} />
+                        <Text style={[styles.noSpeechText, styles.pendingText]}>{audioSyncNotice}</Text>
+                    </View>
+                </View>
+            )}
             {topPlayer && (
                 <View style={styles.topPlayer}>
                     <AudioPlayer
@@ -9055,8 +9626,10 @@ export const NoteEditScreen = () => {
         closeTopPlayer,
         noSpeechPath,
         pendingBannerStatus,
+        audioSyncNotice,
         speechModel.ready,
         speechModel.activeNow,
+        speechModel.onDeviceOnly,
         editorOffline,
     ]);
 
@@ -9778,12 +10351,14 @@ export const NoteEditScreen = () => {
                                         { key: 'share', icon: 'share', label: t('edit.share.sendText', 'Send text…'), run: handleShareText, allowed: canShareOrExport },
                                         { key: 'md', icon: 'file-present', label: t('edit.share.markdownFile', 'Send as Markdown file…'), run: handleExportMarkdownFile, allowed: canShareOrExport },
                                         { key: 'image', icon: 'image', label: t('edit.share.image', 'Send as image…'), run: handleExportImage, allowed: canShareOrExport },
-                                        { key: 'audio', icon: 'audiotrack', label: t('edit.share.audio', 'Send recording…'), run: handleShareAudio, allowed: canShareOrExport && noteAudioFiles().length > 0 },
+                                        { key: 'audio', icon: 'audiotrack', label: preparingAudioShare ? t('edit.share.audioPreparing', 'Preparing the recording…') : t('edit.share.audio', 'Send recording…'), run: handleShareAudio, allowed: canShareOrExport && noteAudioFiles().length > 0, busy: preparingAudioShare },
                                     ].filter((item) => item.allowed).map((item) => (
                                         <TouchableOpacity
                                             key={item.key}
-                                            style={styles.menuItem}
+                                            style={[styles.menuItem, item.busy && { opacity: 0.5 }]}
                                             accessibilityRole="button"
+                                            disabled={!!item.busy}
+                                            accessibilityState={{ disabled: !!item.busy, busy: !!item.busy }}
                                             onPress={() => {
                                                 setShowShareSheet(false);
                                                 void item.run();
@@ -9862,6 +10437,7 @@ export const NoteEditScreen = () => {
                         <RichTextEditor
                             ref={editorRef}
                             initialContent={content}
+                            textKey={activeVariantId}
                             reparseTrigger={reparseTrigger}
                             baseFontSize={fontSize}
                             autoScalingEnabled={shouldUseCreationAutoScalePreview}
@@ -9888,10 +10464,24 @@ export const NoteEditScreen = () => {
 
             {/* The AI actions under the first notes with text, outside the
                 exported image (viewShotRef) and gone while typing. */}
+            {FIRST_AI_CARD && firstAiCard && firstAiCard.noteId === localNoteId && !isProtected && (
+                <FirstAiCard
+                    key={`first-ai-${firstAiCard.noteId}`}
+                    card={firstAiCard}
+                    hidden={keyboardVisibleState || isColorPickerVisible || showVoiceRecorder}
+                    reserveEnd={FLOATING_MIC_BUTTON_SIZE + spacing.xl + spacing.s}
+                    formatDue={formatTaskDue}
+                    onAddTask={addFirstAiTask}
+                    onRemind={handleRemindTask}
+                    onContinueTomorrow={continueTomorrowFromFirstAiCard}
+                    onHide={hideFirstAiCard}
+                />
+            )}
             <FirstTextActions
                 noteId={localNoteId}
                 plainText={plainContent}
                 busy={isTranscribing || !!transcribingHereId || isAIProcessing || isProtected
+                    || (FIRST_AI_CARD && !!firstAiCard && firstAiCard.noteId === localNoteId)
                     || keyboardVisibleState || isColorPickerVisible || showVoiceRecorder
                     || !appearanceReady || !noteViewReady || (routeNoteId !== undefined && routeNoteId !== localNoteId)}
                 reserveEnd={FLOATING_MIC_BUTTON_SIZE + spacing.xl + spacing.s}
@@ -10104,11 +10694,13 @@ export const NoteEditScreen = () => {
                             dismissible={transientResultSurface === 'inlineNotice' && agentNoticeActions.length > 0}
                             onDismiss={transientResultSurface === 'toast' ? dismissToast : dismissAgentNotice}
                         />
+                    ) : audioShareNoticeVisible ? (
+                        <InlineNotice docked busy message={t('edit.share.audioPreparing', 'Preparing the recording…')} />
                     ) : null}
                     {/* Always mounted: a toast over a long transcription hides it
                         for a moment without restarting its clock. */}
                     <AIProcessingIndicator
-                        suppressed={blockingModalVisible || transientResultSurface !== null}
+                        suppressed={blockingModalVisible || transientResultSurface !== null || audioShareNoticeVisible}
                         visible={aiIndicatorVisible}
                         tasks={[...(activeImprovementTask ? [activeImprovementTask] : []), ...activeAITasks]}
                         transcribing={isTranscribing}
@@ -10160,8 +10752,12 @@ export const NoteEditScreen = () => {
 
             <SignInRequiredModal
                 visible={showAiAuthModal}
-                title={t('alerts.aiLockedTitle', 'Sign in to use AI')}
-                message={t('alerts.aiLockedText', 'Cloud AI features are available after signing in. On-device AI works without an account.')}
+                title={aiAuthSource === 'meeting'
+                    ? t('meeting.signInTitle', 'Sign in to get the meeting notes')
+                    : t('alerts.aiLockedTitle', 'Sign in to use AI — it’s free')}
+                message={aiAuthSource === 'meeting'
+                    ? t('meeting.signInText', 'The transcript is already in the note. Meeting notes are written by Vaulto AI with a free account; sign in and they are written right away. AI on this device works without an account.')
+                    : t('alerts.aiLockedText', 'Vaulto AI works with a free account. AI on this device works without one.')}
                 onClose={() => {
                     setShowAiAuthModal(false);
                     pendingAiActionRef.current = null;

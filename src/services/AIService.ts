@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { buildInstructionBody, WIDGET_CLOUD_MODEL } from './aiRequestBody';
 import { buildTaskExtractionPrompt, parseExtractedTasks, type ExtractedTask } from '../utils/taskExtraction';
+import { buildFirstAiCardPrompt, parseFirstAiGist } from '../utils/firstAiCard';
 import { API_URL } from '../utils/env';
 import { getOpenAIApiKey, getOpenAIBaseUrl, getOpenAIModel } from '../utils/storage';
 import { buildOpenAICompatibleUrl, DEFAULT_OPENAI_BASE_URL, modelSupportsTemperature } from '../utils/openaiCompat';
@@ -612,6 +613,33 @@ export async function extractTasks(noteMarkdown: string, now: Date = new Date())
         maxTokens: 1200,
     });
     return parseExtractedTasks(raw, noteMarkdown, now);
+}
+
+const FIRST_AI_CARD_SCHEMA = {
+    type: 'object',
+    properties: {
+        gist: { type: 'string' },
+        tasks: TASKS_RESPONSE_SCHEMA.properties.tasks,
+    },
+    required: ['gist', 'tasks'],
+};
+
+/**
+ * "Vaulto noticed" (utils/firstAiCard.ts): the "Find tasks" request with a
+ * one-sentence gist in the same answer, through the same /ai/improve. It runs
+ * on its own, so a refused limit is not announced: the usual chips stay.
+ */
+export async function extractGistAndTasks(
+    noteMarkdown: string,
+    now: Date = new Date(),
+): Promise<{ gist: string | null; tasks: ExtractedTask[] }> {
+    const raw = await runInstruction(buildFirstAiCardPrompt(buildTaskExtractionPrompt(now)), noteMarkdown, {
+        json: true,
+        jsonSchema: FIRST_AI_CARD_SCHEMA,
+        maxTokens: 1200,
+        announceLimit: false,
+    });
+    return { gist: parseFirstAiGist(raw), tasks: parseExtractedTasks(raw, noteMarkdown, now) };
 }
 
 const BACKEND_INK_URL = `${API_URL}/ai/ink`;

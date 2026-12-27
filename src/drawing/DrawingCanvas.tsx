@@ -49,6 +49,7 @@ import {
 import { Synchronizable, createSynchronizable, runOnUISync } from 'react-native-worklets';
 import * as Haptics from 'expo-haptics';
 import { createNativeLayerSync, NativeLayerSync } from './nativeLayerSync';
+import { penErases, touchAction } from './penTool';
 import { ERASER_PRESSURE, InkLassoEvent, InkLiveHandle, InkLiveView, InkStrokeEvent, NATIVE_INK, takeUnfinishedInk } from '../../modules/ink-input';
 import {
     INK_TOOLS,
@@ -1351,16 +1352,16 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 }
                 strokeCfg.value = { tool: cfg.tool, color: cfg.color, size: cfg.size, eraserRadius: cfg.eraserRadius, snapShapes: cfg.snapShapes };
                 // The pen's eraser end or side button (see InkInputView) erases with any tool.
-                const penErases = isStylus && !!e.stylusData && e.stylusData.pressure <= ERASER_PRESSURE / 2;
-                // Typing a label is fine with a finger; drawing obeys pen-only mode.
-                if (cfg.stylusOnly && !isStylus && cfg.mode !== 'text' && cfg.mode !== 'listen') {
+                const penErasesNow = penErases(isStylus, e.stylusData?.pressure, ERASER_PRESSURE);
+                const action = touchAction({ mode: cfg.mode, stylusOnly: cfg.stylusOnly, isStylus, erasing: penErasesNow, nativeInk: NATIVE_INK });
+                if (action === 'scroll') {
                     gestureMode.value = 'scroll';
                     return;
                 }
                 // On Android the native layer draws a finger's ink. A finger that
                 // reaches this gesture in ink mode is the first of two that the
                 // layer handed over for a scroll or zoom: it must not leave a dot.
-                if (NATIVE_INK && cfg.mode === 'ink' && !isStylus && !penErases) {
+                if (action === 'none') {
                     gestureMode.value = 'none';
                     runOnJS(callJs)('onInkFallthrough');
                     return;
@@ -1369,7 +1370,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 multiTouch.value = false;
                 const pt = toDoc(e.x, e.y);
                 const scale = scaleSV.value * zoom.value;
-                if (cfg.mode === 'text' && !penErases) {
+                if (action === 'text') {
                     gestureMode.value = 'text';
                     textGesture.value = {
                         index: hitTextAt(pt.x, pt.y, 8 / scale),
@@ -1381,12 +1382,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                     };
                     return;
                 }
-                if (cfg.mode === 'listen' && !penErases) {
+                if (action === 'listen') {
                     gestureMode.value = 'listen';
                     textGesture.value = { index: -1, startX: pt.x, startY: pt.y, screenX: e.x, screenY: e.y, moved: false };
                     return;
                 }
-                if (cfg.mode === 'select' && !penErases) {
+                if (action === 'select') {
                     const box = selectionBox.value;
                     const pad = SELECTION_BOX_PAD / scale;
                     const handles = box ? selectionHandles(box, scale) : null;
@@ -1420,7 +1421,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                     }
                     return;
                 }
-                if (cfg.mode === 'erase' || penErases) {
+                if (action === 'erase') {
                     gestureMode.value = 'erase';
                     eraserTarget.value = { x: e.x, y: e.y };
                     eraser.value = { x: e.x, y: e.y, visible: true };

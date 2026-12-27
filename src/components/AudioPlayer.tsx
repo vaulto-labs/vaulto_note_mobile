@@ -21,7 +21,7 @@ import {
     AUDIO_PREVIEW_WAVE_IDLE,
     AUDIO_PREVIEW_WAVE_LOADING,
 } from '../utils/audioEmbeds';
-import { accessibleSeekTarget, formatClock } from '../utils/audioSeek';
+import { accessibleSeekTarget, formatClock, formatPlaybackRate, nextPlaybackRate } from '../utils/audioSeek';
 
 interface AudioPlayerProps {
     audioUri: string;
@@ -103,8 +103,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUri, duration, on
 
     const cyclePlaybackSpeed = async () => {
         if (!sound) return;
-        const speeds = [1, 1.5, 2];
-        const nextSpeed = speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.length];
+        const nextSpeed = nextPlaybackRate(playbackSpeed);
         await sound.setRateAsync(nextSpeed, true);
         setPlaybackSpeed(nextSpeed);
     };
@@ -348,7 +347,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioUri, duration, on
                             onPress={cyclePlaybackSpeed}
                             activeOpacity={0.88}
                         >
-                            <Text style={[styles.speedText, { fontSize: speedFontSize }]}>{playbackSpeed}x</Text>
+                            <Text style={[styles.speedText, { fontSize: speedFontSize }]}>{formatPlaybackRate(playbackSpeed)}</Text>
                         </TouchableOpacity>
                     </View>
                 </View>

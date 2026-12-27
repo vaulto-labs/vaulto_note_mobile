@@ -11,6 +11,9 @@ const {
     TRANSCRIPTION_RESUME_MAX_AGE_MS,
     keepAliveCopy,
     createKeepAliveCopyState,
+    cloudTranscribeTimeoutMs,
+    CLOUD_TRANSCRIBE_BASE_TIMEOUT_MS,
+    CLOUD_TRANSCRIBE_MAX_TIMEOUT_MS,
 } = require('../.test-build/keepAlive/transcriptionKeepAlive.js');
 
 const fakeNative = (options = {}) => {
@@ -268,4 +271,20 @@ test('refresh re-sends the current progress only while the service runs', async 
     await keepAlive.settled();
     await keepAlive.refresh();
     assert.deepEqual(log.at(-1), ['stop']);
+});
+
+test('cloud transcription timeout grows with the file, never below the old 90 s', () => {
+    for (const unknown of [undefined, null, 0, -1, NaN, Infinity]) {
+        assert.equal(cloudTranscribeTimeoutMs(unknown), CLOUD_TRANSCRIBE_BASE_TIMEOUT_MS);
+    }
+    assert.equal(CLOUD_TRANSCRIBE_BASE_TIMEOUT_MS, 90_000);
+    // A short note: hardly more than before.
+    assert.ok(cloudTranscribeTimeoutMs(100_000) < 95_000);
+    // Five minutes of speech (~5 MB m4a): the upload gets minutes, not what the speech model leaves.
+    const fiveMinutes = cloudTranscribeTimeoutMs(5_000_000);
+    assert.ok(fiveMinutes >= 4 * 60_000, `got ${fiveMinutes}`);
+    assert.ok(cloudTranscribeTimeoutMs(2_000_000) < fiveMinutes);
+    // The server's 25 MB limit is capped, so a dead connection still ends.
+    assert.equal(cloudTranscribeTimeoutMs(25 * 1024 * 1024), CLOUD_TRANSCRIBE_MAX_TIMEOUT_MS);
+    assert.equal(cloudTranscribeTimeoutMs(1e12), CLOUD_TRANSCRIBE_MAX_TIMEOUT_MS);
 });

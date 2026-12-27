@@ -119,3 +119,23 @@ export const recapStep = (now: Date, stored: RecapStored): RecapStep => {
     if (Number.isFinite(storedAt) && Math.abs(target - storedAt) <= RECAP_MOVE_MIN_MS) return { action: 'keep' };
     return { action: 'schedule', at: new Date(target) };
 };
+
+/**
+ * Whether the summary of the day can be written for this person tonight. Vaulto
+ * AI writes it only with an account (the server refuses guests); AI on this
+ * device needs its model. Without either, the 20:30 notification would promise
+ * a summary and open a sign-in wall, so it is not set: the reminder to record
+ * still is. The setting stays on, and once the person signs in (or downloads
+ * the model) the summary comes as for anyone else.
+ */
+export const canWriteDaySummary = (input: {
+    provider: string | null | undefined;
+    onDeviceReady: boolean;
+    hasAccount: boolean;
+}): boolean => {
+    const provider = input.provider || 'vaulto_ai';
+    if (provider === 'local' || provider === 'local_llm' || provider === 'local_whisper') return input.onDeviceReady;
+    if (provider === 'vaulto_ai') return input.hasAccount;
+    // An own AI key (OpenAI-compatible) answers without our account.
+    return true;
+};

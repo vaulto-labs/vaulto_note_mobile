@@ -49,7 +49,14 @@ export const createSessionFetch = <R extends { status: number }>(deps: Omit<Sess
     isAccountRequired?: (response: R) => Promise<boolean>;
 }) => async (url: string, buildInit: (accessToken: string) => RequestInit, options: SessionFetchOptions = {}): Promise<R> => {
     const token = await deps.getToken();
-    if (!token) throw new Error('Sign in required to use Vaulto AI.');
+    if (!token) {
+        // No session at all: the first seconds after install, before the guest
+        // session exists. The way forward is the sign-in, not a bare "Sign in to
+        // use Vaulto AI." with no button. A background request just fails.
+        if (options.background) throw new Error('Sign in required to use Vaulto AI.');
+        await deps.onAccountRequired?.();
+        throw new AccountRequiredError();
+    }
 
     const refused = async (response: R): Promise<R> => {
         if (options.background) return response;

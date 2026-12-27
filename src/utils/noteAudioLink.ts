@@ -80,3 +80,106 @@ export const repairsForUnlinkedAudio = (
     }
     return repairs;
 };
+
+export type NoteRecordingPath = {
+    id: string;
+    file_path: string | null;
+    duration?: number | null;
+    created_at?: string | null;
+};
+
+/**
+ * The recording whose file was replaced by the note's own audio downloaded
+ * again (the local file was lost, the sync fetched the blob into a new file):
+ * notes.audio_file_path moved, the recording row still names the old, missing
+ * file, and the phrase player said "Could not play this recording".
+ *
+ * Only a recording whose file is gone can be it, and only while no recording
+ * already plays the note's audio, and only one of the note's length (within
+ * 10%, at least 2 s) when both lengths are known. Of several such recordings
+ * the closest length wins; without a length, the earliest one, which is the
+ * one a new note takes as its audio.
+ */
+export const recordingForNoteAudio = <R extends NoteRecordingPath>(
+    rows: readonly R[],
+    note: { audio_file_path?: string | null; audio_duration?: number | null } | null | undefined,
+    fileExists: (path: string) => boolean,
+): R | null => {
+    const notePath = (note?.audio_file_path || '').trim();
+    if (!notePath || rows.length === 0) return null;
+    if (rows.some((row) => (row.file_path || '').trim() === notePath)) return null;
+    if (!fileExists(notePath)) return null;
+    const missing = rows.filter((row) => {
+        const path = (row.file_path || '').trim();
+        return !path || !fileExists(path);
+    });
+    const noteDuration = Number(note?.audio_duration);
+    const noteLength = Number.isFinite(noteDuration) && noteDuration > 0 ? noteDuration : null;
+    const lengthOf = (row: R) => {
+        const duration = Number(row.duration);
+        return Number.isFinite(duration) && duration > 0 ? duration : null;
+    };
+    // A recording of another length is not the note's audio (a second recording
+    // whose file was lost, the note's own one deleted earlier): it keeps its
+    // missing file rather than playing, and taking the timings of, other audio.
+    const tolerance = noteLength == null ? 0 : Math.max(2, noteLength * 0.1);
+    const candidates = missing.filter((row) => {
+        const length = lengthOf(row);
+        return noteLength == null || length == null || Math.abs(length - noteLength) <= tolerance;
+    });
+    if (candidates.length <= 1) return candidates[0] ?? null;
+    const byAge = [...candidates].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+    if (noteLength == null) return byAge[0];
+    const gap = (row: R) => {
+        const length = lengthOf(row);
+        return length == null ? Infinity : Math.abs(length - noteLength);
+    };
+    return byAge.reduce((best, row) => (gap(row) < gap(best) ? row : best), byAge[0]);
+};
+
+export type NoteAudioAfterDelete = { has_audio: boolean; audio_file_path: string; audio_duration: number };
+
+const samePath = (a: string | null | undefined, b: string | null | undefined): boolean => {
+    const clean = (value: string | null | undefined) => (value || '').trim().replace(/^file:\/\/\/?/, '/').replace(/\/+/g, '/');
+    return !!clean(a) && clean(a) === clean(b);
+};
+
+/**
+ * What the note's own audio becomes once the person deleted one of its
+ * recordings (`remaining`: the recordings left whose files are still on this
+ * phone, any order). Null: the note's audio stays as it is.
+ *
+ * The deleted recording was the note's audio (or the note had none of its own):
+ * the latest recording left becomes it. Its upload replaces the deleted one on
+ * the server (the commit removes the old blob) and other phones download the new
+ * one. Only clearing the path left the server copy in place, and with
+ * audio_remote still set the sync downloaded the deleted recording back.
+ * Nothing left: the note has no audio, and the push of has_audio=false makes the
+ * server drop its copy (sync_service orphaned_audio_keys).
+ *
+ * Deleting another recording leaves the note's audio alone (it used to clear
+ * the path, so the sync downloaded the same audio again as a second file).
+ */
+export const noteAudioAfterRecordingDeleted = (
+    note: NoteAudioSlot | null | undefined,
+    deletedPath: string,
+    remaining: Array<{ file_path: string | null | undefined; duration?: number | null; created_at?: string | null }>,
+): NoteAudioAfterDelete | null => {
+    if (!note || note.deleted || note.pending_server_delete) return null;
+    const ownPath = (note.audio_file_path || '').trim();
+    const deletedOwn = samePath(ownPath, deletedPath);
+    if (!deletedOwn && (ownPath || note.audio_remote)) return null;
+    let latest: (typeof remaining)[number] | null = null;
+    for (const row of remaining) {
+        const path = (row.file_path || '').trim();
+        if (!path || samePath(path, deletedPath)) continue;
+        if (!latest || (row.created_at || '') > (latest.created_at || '')) latest = row;
+    }
+    if (!latest) return { has_audio: false, audio_file_path: '', audio_duration: 0 };
+    const duration = Number(latest.duration);
+    return {
+        has_audio: true,
+        audio_file_path: (latest.file_path || '').trim(),
+        audio_duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    };
+};

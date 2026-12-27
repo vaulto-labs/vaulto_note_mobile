@@ -5,7 +5,8 @@
  *
  * "Share -> Vaulto" with audio: the copy Android hands us (in the cache) is
  * moved into the app's own files and registered before anything slow starts
- * (reading its length, the encrypted copy, the note). A recording is
+ * (reading its length, the encrypted copy, the note). One too large to keep is
+ * refused at once, in words (utils/audioSizeLimit). A recording is
  * registered before its encrypted copy is written. The note screen records each
  * step; once the recording is in the pending-transcription queue (or kept as
  * audio only) the entry goes. At the next start, after the notes are loaded and
@@ -15,7 +16,6 @@
  */
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useAuth } from '../hooks/useAuth';
 import { useEncryption } from '../context/EncryptionContext';
@@ -25,36 +25,28 @@ import type { NoteAudio } from '../hooks/useNotes';
 import { AudioService } from './AudioService';
 import { Sound } from './audioPlayback';
 import { findNoteIdByAudioPath, getNoteById, getVoiceRecordingsLocal, saveVoiceRecordingLocal } from './DatabaseService';
-import { enqueuePendingTranscription, getPendingTranscriptions } from './pendingTranscriptions';
+import { enqueuePendingTranscription, getPendingTranscriptions, markPendingTranscriptionFailed } from './pendingTranscriptions';
+import { isLocalSpeechModelDownloaded } from './TranscriptionService';
+import { exceedsCloudAudioLimit } from '../utils/cloudAudioLimit';
+import { AUDIO_MAX_BYTES, isAudioTooLarge, megabytes } from '../utils/audioSizeLimit';
 import { requestPendingTranscriptionRetry } from './pendingTranscriptionRetry';
 import { currentLocalOwner } from '../utils/localOwner';
 import { linkRecordingAsNoteAudio } from '../utils/noteAudioLink';
 import { storage } from '../utils/storage';
+import i18n from 'i18next';
+import { appAlert } from '../components/AppAlert';
 import {
     intakeRecoverySteps,
     intakesToRecover,
-    parseIntakeJournal,
     staleIncomingFiles,
     withIntake,
     withoutIntake,
     type IntakeEntry,
 } from '../utils/recordingIntake';
+import { readIntakes as read, serialized, writeIntakes as write } from './recordingIntakeStore';
 
-const KEY = 'vaulto_recording_intake_v1';
 /** Raw copies the journal no longer names are kept this long, then swept. */
 const INCOMING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
-let writes: Promise<unknown> = Promise.resolve();
-const serialized = <T>(operation: () => Promise<T>): Promise<T> => {
-    const result = writes.then(operation, operation);
-    writes = result.catch(() => undefined);
-    return result;
-};
-const read = async (): Promise<IntakeEntry[]> => parseIntakeJournal(await AsyncStorage.getItem(KEY));
-const write = async (entries: IntakeEntry[]) => {
-    if (entries.length) await AsyncStorage.setItem(KEY, JSON.stringify(entries));
-    else await AsyncStorage.removeItem(KEY);
-};
 
 /** Sources being handled in this process right now: the start-up recovery leaves them alone. */
 const inFlight = new Set<string>();
@@ -193,6 +185,8 @@ const recoverOne = async (ctx: RecoveryContext, entry: IntakeEntry): Promise<boo
     if (plan.kind === 'wait') return false;
     if (plan.kind === 'drop') {
         if (plan.reason === 'lost') console.warn('[RecordingIntake] An interrupted recording could not be found any more');
+        // Kept where it is: a recording is offered back at start (services/recordingRecovery).
+        if (plan.reason === 'failed') console.warn('[RecordingIntake] Storing an interrupted recording failed at an earlier start; not tried again');
         await finishIntake(entry.sourceUri);
         if (plan.reason === 'done') await FileSystem.deleteAsync(entry.sourceUri, { idempotent: true }).catch(() => undefined);
         return false;
@@ -203,6 +197,8 @@ const recoverOne = async (ctx: RecoveryContext, entry: IntakeEntry): Promise<boo
     let queuedNow = false;
     for (const step of plan.steps) {
         if (step === 'save') {
+            // Counted first: a run that dies while storing it does not start again at every launch.
+            await recordIntake({ sourceUri: entry.sourceUri, saveAttempts: (entry.saveAttempts ?? 0) + 1 });
             if (!duration) duration = await readAudioDuration(entry.sourceUri);
             savedPath = await AudioService.saveAudioFile(entry.sourceUri, false);
             await recordIntake({ sourceUri: entry.sourceUri, savedPath, duration: duration || undefined, owner });
@@ -238,12 +234,49 @@ const recoverOne = async (ctx: RecoveryContext, entry: IntakeEntry): Promise<boo
                 micMode: entry.micMode ?? 'force_text',
             });
             queuedNow = true;
+            await markTooLongForCloud(owner, noteId!, row?.id ?? recordingId, entry.sourceUri, duration);
         }
     }
     await finishIntake(entry.sourceUri);
     // Stored encrypted now; the raw copy is not needed any more.
     await FileSystem.deleteAsync(entry.sourceUri, { idempotent: true }).catch(() => undefined);
     return queuedNow;
+};
+
+/**
+ * Longer than the cloud takes in one request and no speech model on the phone:
+ * the note says so from the start ("too long for cloud transcription", with the
+ * model offered) instead of the generic "its text isn't ready yet" until a retry
+ * found out. Same rule as the transcription (utils/cloudAudioLimit).
+ */
+const markTooLongForCloud = async (owner: string, noteId: string, recordingId: string, sourceUri: string, duration: number) => {
+    try {
+        const info = await FileSystem.getInfoAsync(sourceUri);
+        const sizeBytes = info.exists && 'size' in info ? info.size : undefined;
+        if (!exceedsCloudAudioLimit({ sizeBytes, durationSeconds: duration || undefined })) return;
+        if (await isLocalSpeechModelDownloaded()) return;
+        await markPendingTranscriptionFailed(owner, noteId, recordingId, 'model');
+    } catch (error) {
+        console.warn('[RecordingIntake] Could not check the length of a recovered recording', error);
+    }
+};
+
+/** The words for a file over utils/audioSizeLimit, with its size and the limit. */
+export const tooLargeMessage = (error: { sizeBytes?: number; limitBytes?: number }): string =>
+    i18n.t('shareIntake.tooLarge', {
+        size: megabytes(error.sizeBytes || 0),
+        limit: megabytes(error.limitBytes || AUDIO_MAX_BYTES),
+        defaultValue: 'This audio file ({{size}} MB) is too large for Vaulto to keep on this phone: the limit is {{limit}} MB. Share a shorter file or split it into parts.',
+    });
+
+/** Too large to keep (utils/audioSizeLimit): said once, the entry goes, never tried again. */
+const giveUpTooLarge = async (entry: IntakeEntry, error: { sizeBytes?: number; limitBytes?: number }) => {
+    await finishIntake(entry.sourceUri);
+    // A shared file is still in the app it came from; the copy here is not needed.
+    if (entry.kind === 'shared') {
+        await FileSystem.deleteAsync(entry.sourceUri, { idempotent: true }).catch(() => undefined);
+        appAlert(i18n.t('shareIntake.failedTitle', 'Couldn’t open the shared file'), tooLargeMessage(error));
+    }
 };
 
 const sweepIncoming = async (entries: IntakeEntry[]) => {
@@ -273,8 +306,14 @@ export const recoverInterruptedIntakes = async (ctx: RecoveryContext): Promise<v
         try {
             if (await recoverOne(ctx, entry)) queued = true;
         } catch (error) {
-            // Kept: tried again at the next start.
+            if (isAudioTooLarge(error)) {
+                console.warn('[RecordingIntake] An interrupted recording is too large to keep');
+                await giveUpTooLarge(entry, error).catch(() => undefined);
+                continue;
+            }
+            // Kept: the next start finishes what is stored; storing is not tried again (MAX_RECOVERY_SAVE_ATTEMPTS).
             console.warn('[RecordingIntake] Could not finish an interrupted recording', error);
+            releaseIntake(entry.sourceUri);
         }
     }
     await sweepIncoming(await serialized(read)).catch(() => undefined);

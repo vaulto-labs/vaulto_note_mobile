@@ -13,6 +13,12 @@ export const CUSTOM_AI_ENABLED = false;
 // Handwriting/drawing canvas in notes (pens, text labels, paper).
 export const DRAWING_ENABLED = true;
 
+// "Vaulto noticed": after a cloud transcription of one of the first 3 real notes,
+// one background AI pass (gist + tasks) shown as a card under the text
+// (utils/firstAiCard.ts). Off until the owner approves running cloud AI without
+// a tap; off, the editor behaves exactly as without it (the usual chips).
+export const FIRST_AI_CARD = false;
+
 export const isLocalAIProvider = (value: string | null | undefined): boolean => {
     return value === 'local' || value === 'local_whisper' || value === 'local_llm';
 };

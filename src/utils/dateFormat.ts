@@ -19,3 +19,22 @@ export const formatAppDate = (
         return date.toLocaleDateString(undefined, options);
     }
 };
+
+/** formatAppDate with the time of day: "23 December, 10:14", "23 декабря, 10:14". */
+export const formatAppDateTime = (
+    value: string | number | Date | null | undefined,
+    language: string | undefined,
+    now: Date = new Date(),
+): string => {
+    const day = formatAppDate(value, language, now);
+    if (!day) return '';
+    const date = value instanceof Date ? value : new Date(value as string | number);
+    const options: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+    let time: string;
+    try {
+        time = date.toLocaleTimeString(language || undefined, options);
+    } catch {
+        time = date.toLocaleTimeString(undefined, options);
+    }
+    return `${day}, ${time}`;
+};

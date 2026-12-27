@@ -1,16 +1,8 @@
-// First: starts the launch clock (startupTrace) before the other modules load.
-// Metro inlines requires (metro.config.js): a named import loads its module at
-// first use. The bare imports below stay eager, in this order: the clock, the
-// native gesture/animation setup, and the reads the first screen waits for
-// (texts, theme, home-screen settings), started before the rest is loaded.
-import './src/utils/startupTrace';
-import 'react-native-gesture-handler';
-import 'react-native-reanimated';
-import './src/i18n';
-import './src/theme/ThemeContext';
-import './src/utils/launchPrefs';
-import './src/utils/screenReader';
-import { startupMark } from './src/utils/startupTrace';
+// First: the launch clock, the native setup and the reads the first screen waits
+// for. Nothing else is imported bare here: Metro inlines requires (metro.config.js),
+// and a bare import next to a named one of the same module is not eager.
+import './src/launchSetup';
+import { startupMark, startupStartedAt } from './src/utils/startupTrace';
 import { i18nReady } from './src/i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
@@ -28,15 +20,16 @@ import { AppAlertHost } from './src/components/AppAlert';
 import * as SplashScreen from 'expo-splash-screen';
 import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
 import { launchPrefsLoaded } from './src/utils/launchPrefs';
-import { markFirstScreenReady, onFirstScreenLaidOut } from './src/utils/firstScreen';
+import { afterFirstScreen, markFirstScreenReady, onFirstScreenLaidOut } from './src/utils/firstScreen';
 import { useAuth } from './src/hooks/useAuth';
 import { useEncryption } from './src/context/EncryptionContext';
 import { useNotesContext } from './src/contexts/NotesContext';
 import { hasMasterKey } from './src/crypto/e2ee';
 import NetInfo from '@react-native-community/netinfo';
 import { setNetworkStateSource } from './src/utils/errorMessage';
+import { sweepLeftoverFiles } from './src/services/temporaryFiles';
 import { installSessionExpiredPrompt } from './src/navigation/sessionExpiredPrompt';
-import { BOOT_HARD_TIMEOUT_MS, BOOT_TIMEOUT_MS, isBootReady } from './src/utils/bootGate';
+import { BOOT_HARD_TIMEOUT_MS, BOOT_TIMEOUT_MS, isBootReady, notesHydratedMark } from './src/utils/bootGate';
 
 // The last network state Android reported, so an error message never says "no
 // internet" while there is a network (a request can break on the way anyway).
@@ -48,6 +41,12 @@ setNetworkStateSource(() => networkUp);
 
 // A session that could not be renewed asks for a sign-in in plain words.
 installSessionExpiredPrompt();
+
+// Decrypted files a killed run left in the cache go, well after the first screen.
+const LEFTOVERS_AFTER_SCREEN_MS = 5000;
+afterFirstScreen(() => {
+    void sweepLeftoverFiles(startupStartedAt()).catch((error) => console.warn('[App] Leftover files not swept', error));
+}, LEFTOVERS_AFTER_SCREEN_MS);
 
 // Before the first render: called later, the native splash can already be gone and
 // the app shows a blank screen until it is ready.
@@ -118,8 +117,10 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     useEffect(() => { if (!isLoading) startupMark('auth_loaded'); }, [isLoading]);
     useEffect(() => { startupMark(`encryption_${status}`); }, [status]);
     useEffect(() => {
-        if (isHydrated) startupMark('notes_hydrated', `notes=${notes.length} locked=${lockedCount}`);
-    }, [isHydrated, notes.length, lockedCount]);
+        // Not the empty read made before the session is known (see notesHydratedMark).
+        const detail = notesHydratedMark({ authLoading: isLoading, isHydrated, hasUserId: !!userId, notes: notes.length, locked: lockedCount });
+        if (detail) startupMark('notes_hydrated', detail);
+    }, [isLoading, isHydrated, userId, notes.length, lockedCount]);
     useEffect(() => { if (appReady) startupMark('boot_ready'); }, [appReady]);
 
     useEffect(() => {
@@ -192,6 +193,9 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
         </View>
     );
 };
+
+// The app's code is loaded: before it is work of the bundle and the native setup.
+startupMark('app_loaded');
 
 export default function App() {
     return (

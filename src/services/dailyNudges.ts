@@ -11,10 +11,14 @@ import {
     type NotificationPermission,
 } from './notifications';
 import { onNoteWritten } from './noteActivity';
+import { getEffectiveAIProvider, isLocalLLMReady } from './effectiveProvider';
+import { storage } from '../utils/storage';
+import { afterFirstScreen } from '../utils/firstScreen';
 import { appAlert } from '../components/AppAlert';
 import {
     NUDGE_EVENING,
     NUDGE_MORNING,
+    canWriteDaySummary,
     roundToQuarter,
     dayKey,
     isClockTime,
@@ -161,10 +165,45 @@ const refreshNudgesNow = async (options: { openedFromNudge?: boolean; noteNow?: 
     return next;
 };
 
+/** Signed in with an account (not a guest): accounts always have a refresh token. */
+const hasAccountSession = async (): Promise<boolean> => {
+    try {
+        if (!(await storage.getRefreshToken())) return false;
+        const profile = await storage.getUserProfile();
+        return !!profile && profile.provider !== 'anonymous';
+    } catch {
+        return false;
+    }
+};
+
+/** Vaulto AI with an account, or AI on this device, can write tonight's summary. */
+export const isDaySummaryAvailable = async (): Promise<boolean> => {
+    try {
+        const provider = await getEffectiveAIProvider();
+        const onDevice = provider === 'local' || provider === 'local_llm' || provider === 'local_whisper';
+        return canWriteDaySummary({
+            provider,
+            onDeviceReady: onDevice ? await isLocalLLMReady() : false,
+            hasAccount: onDevice ? false : await hasAccountSession(),
+        });
+    } catch {
+        return false;
+    }
+};
+
 /** A note today: one summary of the day, at its time. Inside `serial`. */
 const scheduleRecapNow = async () => {
     const state = await readRecap();
     if (!state.enabled) return;
+    // A guest without AI on the phone: no promise the tap cannot keep (it would
+    // open a sign-in wall). The setting stays on for after the sign-in.
+    if (!(await isDaySummaryAvailable())) {
+        if (state.scheduled) {
+            await cancel([state.scheduled.id]);
+            await write(RECAP_KEY, { ...state, scheduled: null });
+        }
+        return;
+    }
     const now = new Date();
     const step = recapStep(now, state.scheduled ? { day: state.scheduled.day, at: state.scheduled.at } : null);
     if (step.action !== 'schedule') return;
@@ -213,11 +252,13 @@ export type DailyNudgeSettings = {
     nudgePaused: boolean;
     time: ClockTime | null;
     recapEnabled: boolean;
+    /** It can be written here (an account, or AI on this device): Settings says what it needs otherwise. */
+    recapAvailable: boolean;
 };
 
 export const getDailyNudgeSettings = async (): Promise<DailyNudgeSettings> => {
-    const [nudge, recap] = await Promise.all([readNudge(), readRecap()]);
-    return { nudgeEnabled: nudge.enabled, nudgePaused: nudge.enabled && nudge.paused, time: nudge.time, recapEnabled: recap.enabled };
+    const [nudge, recap, recapAvailable] = await Promise.all([readNudge(), readRecap(), isDaySummaryAvailable()]);
+    return { nudgeEnabled: nudge.enabled, nudgePaused: nudge.enabled && nudge.paused, time: nudge.time, recapEnabled: recap.enabled, recapAvailable };
 };
 
 /** The daily reminder is on and not paused: the card after the first note has nothing to offer. */
@@ -300,9 +341,13 @@ export const offerDailyNudge = (onAnswered: () => void, now: Date = new Date()) 
         }).catch(() => undefined);
     };
     const sameTime = roundToQuarter(now);
-    appAlert(
+    // A guest without AI on the phone gets no evening summary (scheduleRecapNow):
+    // the card does not promise one. It comes after a sign-in, as the setting is on.
+    void isDaySummaryAvailable().then((withSummary) => appAlert(
         i18n.t('dailyNudge.title', 'Want a nudge tomorrow?'),
-        i18n.t('dailyNudge.body', 'A short reminder to say what’s on your mind: 30 seconds of voice is enough. On days with notes, a summary of the day comes in the evening.'),
+        withSummary
+            ? i18n.t('dailyNudge.body', 'A short reminder to say what’s on your mind: 30 seconds of voice is enough. On days with notes, a summary of the day comes in the evening.')
+            : i18n.t('dailyNudge.bodyNoSummary', 'A short reminder to say what’s on your mind: 30 seconds of voice is enough.'),
         [
             { text: i18n.t('dailyNudge.notNow', 'No, thanks'), style: 'cancel', onPress: onAnswered },
             { text: i18n.t('dailyNudge.sameTime', 'At this time · {{time}}', { time: formatClockTime(sameTime) }), onPress: () => choose(sameTime) },
@@ -312,7 +357,7 @@ export const offerDailyNudge = (onAnswered: () => void, now: Date = new Date()) 
         // Back / a tap outside: closed without an answer (AppAlertHost calls
         // onDismiss rather than the "No, thanks" button when it is given).
         { cancelable: true, onDismiss: () => undefined },
-    );
+    ));
 };
 
 /** Settings: the time of the daily reminder, from the same three choices. */
@@ -344,7 +389,13 @@ const openedFromNudge = async (ids: Set<string>): Promise<boolean> => {
  * Each time the app comes to the foreground the next reminders are set again:
  * using the app keeps them going; three ignored in a row pause them.
  */
-export const useDailyNudgeUpkeep = () => {
+export const useDailyNudgeUpkeep = (accountKey: string | null = null) => {
+    // Signed in or out (a guest who signs in, an account that leaves): the
+    // summary of the day is set, or taken back, for a note already made today.
+    // At launch once the list is on screen: it asks the keystore and the AI settings.
+    useEffect(() => afterFirstScreen(() => {
+        void serial(scheduleRecapForToday).catch(() => undefined);
+    }), [accountKey]);
     useEffect(() => {
         const refresh = () => {
             void serial(async () => {

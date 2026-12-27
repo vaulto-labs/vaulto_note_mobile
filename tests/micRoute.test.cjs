@@ -58,9 +58,12 @@ function transcriptionService(state) {
     // The upload asks for a token renewed ahead of expiry; the account check is the real, dependency-free code.
     '../api/tokenRefresh': { freshAccessToken: async () => 'synthetic-token', REQUEST_REFRESH_MARGIN_MS: 60000 },
     '../utils/sessionErrors': sessionErrors,
+    '../utils/cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'),
     '../utils/guestSession': guestSession,
     '../utils/connectivity': { isDeviceOffline: async () => state.offline },
     '../utils/limitEvents': { onLimitReached: { emit: () => {} } },
+    '../utils/audioRejected': load('src/utils/audioRejected.ts'),
+    '../utils/transportFailure': load('src/utils/transportFailure.ts', { './errorMessage': load('src/utils/errorMessage.ts', { './cloudAudioLimit': load('src/utils/cloudAudioLimit.ts'), './audioRejected': load('src/utils/audioRejected.ts') }) }),
     '../utils/aiLimitState': { clearAiLimit: () => {}, isLlmLimitReason: () => false, markAiLimitReached: () => {} },
     './cloudAIConsent': {
       CloudAIDisabled: class extends Error {},
@@ -72,6 +75,8 @@ function transcriptionService(state) {
     './heardLanguages': { noteHeardSpeech: async () => {}, getHeardLanguages: async () => [], phoneLocaleTags: () => [] },
     '../utils/speechLanguage': { knownLanguages: () => [], misheardLanguage: () => '', retryLanguage: () => '' },
     './localSpeechSpeed': { recordLocalTranscription: async () => {} },
+    '../utils/transcriptionKeepAlive': load('src/utils/transcriptionKeepAlive.ts'),
+    '../utils/filesInUse': { holdFile: () => () => {} },
     './transcriptionForeground': { shouldKeepAliveForUpload: () => false, withTranscriptionKeepAlive: (task) => task(() => {}) },
     './LocalWhisperService': {
       getLocalWhisperModelStatus: async () => ({ isDownloaded: state.speechDownloaded }),

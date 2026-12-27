@@ -57,3 +57,75 @@ test('incoming: the local text is read only for notes that are merged', () => {
     assert.equal(sel.incomingNeedsLocalCopy({ ...e, storage_scope: 'local_only' }, { version: 3 }, false, false), false);
     assert.equal(sel.incomingNeedsLocalCopy({ ...e, pending_server_delete: true }, { version: 3 }, false, false), false);
 });
+
+test('audio the server refused for its size is not sent again nor counted, until the limit grows', () => {
+    const MiB = 1024 * 1024;
+    const refused = { id: 'big', has_audio: true, audio_file_path: 'f', audio_synced: 0, audio_too_large: 100 * MiB + 32 };
+    assert.equal(sel.audioSyncRefused(refused, 64 * MiB), true);
+    assert.equal(sel.audioNeedsUpload(refused, true, 64 * MiB), false);
+    // No limit known: the mark alone holds.
+    assert.equal(sel.audioNeedsUpload(refused, true), false);
+    // Not counted: "Found unsynced changes, syncing…" every 30 s came from this note.
+    assert.equal(sel.countUnsynced([refused, { id: 'a', dirty: true }], [], true, 64 * MiB), 1);
+    // A server that now takes 128 MiB gets it on the next pass.
+    assert.equal(sel.audioNeedsUpload(refused, true, 128 * MiB), true);
+    assert.equal(sel.audioNeedsUpload({ ...refused, audio_too_large: 0 }, true, 64 * MiB), true);
+    // The note itself still syncs its text.
+    assert.equal(sel.noteNeedsPush({ ...refused, dirty: true }, true), true);
+});
+
+// Д-2 review: a recording the server refused is not "unsynced", but only this
+// phone has it, so sign-out (delete this device's data) must still warn.
+test('countAudioKeptLocal counts refused recordings that exist only on this phone', () => {
+    const { countAudioKeptLocal } = require('../.test-build/syncSelection/syncSelection.js');
+    const base = { has_audio: 1, audio_file_path: 'a', audio_synced: 0, synced: 1, storage_scope: 'sync' };
+    const notes = [
+        { ...base, id: 'big', audio_too_large: 100 },
+        { ...base, id: 'fits', audio_too_large: 10 },
+        { ...base, id: 'synced', audio_too_large: 100, audio_synced: 1 },
+        { ...base, id: 'none', audio_too_large: 0 },
+    ];
+    assert.equal(countAudioKeptLocal(notes, false, 50), 1);
+    assert.equal(countAudioKeptLocal(notes, false, 200), 0);
+});
+
+test('audio sizes: base64 length, E2EE frame removed, stale only for a copy of server audio', () => {
+    for (const n of [0, 1, 2, 3, 100, 101, 102]) {
+        assert.equal(sel.base64ByteLength(Buffer.alloc(n).toString('base64')), n);
+    }
+    assert.equal(sel.serverAudioPlainSize(232, 'e2ee'), 200);
+    assert.equal(sel.serverAudioPlainSize(200, 'none'), 200);
+    assert.equal(sel.serverAudioPlainSize(10, 'e2ee'), null, 'not a VAE1 frame');
+    assert.equal(sel.serverAudioPlainSize(null, 'none'), null);
+    const copy = { audio_file_path: 'a.m4a', audio_synced: 1, audio_remote: 1, audio_local_size: 100, audio_server_size: 200 };
+    assert.equal(sel.localAudioStale(copy), true);
+    assert.equal(sel.localAudioStale({ ...copy, audio_server_size: 100 }), false);
+    const again = { ...copy, audio_synced: 0, has_audio: true };
+    assert.equal(sel.localAudioStale(again), true, 'a copy marked for upload again');
+    assert.equal(sel.audioNeedsUpload(again, false), false, 'never sent over the newer recording');
+    assert.equal(sel.audioNeedsUpload({ ...again, audio_server_size: 100 }, false), true, 'the same recording goes up again');
+    const madeHere = { ...again, audio_local_size: null };
+    assert.equal(sel.localAudioStale(madeHere), false, 'a recording made here wins');
+    assert.equal(sel.isServerAudioCopy(madeHere), false);
+    assert.equal(sel.audioNeedsUpload(madeHere, false), true);
+    for (const size of [null, sel.AUDIO_COPY_UNMEASURED]) {
+        const unmeasured = { ...copy, audio_local_size: size };
+        assert.equal(sel.localAudioStale(unmeasured), false, 'unknown: not dropped');
+        assert.equal(sel.audioCopyUnmeasured(unmeasured), true);
+    }
+    assert.equal(sel.audioCopyUnmeasured(copy), false);
+    assert.equal(sel.localAudioStale({ ...copy, audio_remote: 0 }), false, 'nothing on the server to replace it');
+    assert.equal(sel.localAudioStale({ ...copy, audio_file_path: '' }), false);
+});
+
+// A recording the server refused for its size never reached it (audio_synced=0):
+// it is this phone's change, never a "stale" copy to replace, whatever size the
+// server reports for the object it still holds.
+test('a too-large local recording is never stale; a synced copy is stale only against a different server object', () => {
+    const refused = { audio_file_path: 'big.m4a', audio_synced: 0, audio_too_large: 100, audio_local_size: null, audio_server_size: 40 };
+    assert.equal(sel.localAudioStale(refused), false);
+    assert.equal(sel.audioNeedsUpload({ ...refused, has_audio: 1, synced: 1, storage_scope: 'sync' }, false, 50), false);
+    const copy = { audio_file_path: 'a.m4a', audio_synced: 1, audio_remote: 1, audio_too_large: 0, audio_local_size: 40, audio_server_size: 40 };
+    assert.equal(sel.localAudioStale(copy), false, 'the same object');
+    assert.equal(sel.localAudioStale({ ...copy, audio_server_size: 41 }), true, 'another object');
+});

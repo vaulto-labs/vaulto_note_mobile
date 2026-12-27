@@ -10,12 +10,20 @@ import {
 } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
 import { NativeModules, Platform } from 'react-native';
-import { encrypt, decrypt } from '../crypto/encryption';
+import { encrypt, decrypt, currentEncryptionKey, v3StoredAudioBytes, encryptAudioBase64ForSync, decryptAudioBase64FromSync, v3DecryptionKey } from '../crypto/encryption';
+import { getMasterKey } from '../crypto/e2ee';
+import { isUnsupportedAudioFile, keyHex, nativeAudioFiles, readPlainHead, readStoredHead, type AudioFileResult } from '../crypto/nativeAudioFile';
 import { audioExtension } from '../utils/audioFormat';
+import { base64ByteLength } from './syncSelection';
+import { AudioTooLargeError, audioSizeLimit, checkAudioSize, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
+import * as Crypto from 'expo-crypto';
 import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
 import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
 import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordingMode, noteRecordingPart } from './recordingJournal';
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
+import { clearExportTemp } from './exportTemp';
+import { sweepSharedAudio } from './audioShareFiles';
+import { eraseTemporaryFiles } from './temporaryFiles';
 
 export const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000; // 5 minutes in milliseconds
 
@@ -499,8 +507,54 @@ class AudioServiceClass {
         }
     }
 
+    private async ensureAudioDir(): Promise<string> {
+        const audioDir = await this.getAudioDir();
+        const dirInfo = await FileSystem.getInfoAsync(audioDir);
+        if (!dirInfo.exists) {
+            await FileSystem.makeDirectoryAsync(audioDir, { intermediates: true });
+        }
+        return audioDir;
+    }
+
+    private static fileUri(uri: string): string {
+        // Robust path handling for Android absolute paths
+        return Platform.OS === 'android' && uri.startsWith('/') && !uri.startsWith('file://') ? `file://${uri}` : uri;
+    }
+
     /**
-     * Save audio file permanently with encryption
+     * A stored file read natively (crypto/nativeAudioFile), or null for the JS
+     * code: no native module, or a format it leaves to JS. In JS the whole file
+     * is in memory several times over; with `guard` (sync, where a failure comes
+     * back at every pass) a stored file too large for that is refused in words
+     * (AudioTooLargeError) instead of running out of memory.
+     */
+    private async withStoredFile<T>(
+        uri: string,
+        run: (native: NonNullable<Awaited<ReturnType<typeof nativeAudioFiles>>>, key: Uint8Array) => Promise<T>,
+        guard = false,
+    ): Promise<T | null> {
+        const native = await nativeAudioFiles();
+        // A missing file: the JS read below fails as it always did.
+        const info = native ? await FileSystem.getInfoAsync(uri).catch(() => null) : null;
+        if (native && info?.exists) {
+            const key = await v3DecryptionKey(await readStoredHead(uri));
+            if (key) {
+                try {
+                    return await run(native, key);
+                } catch (error) {
+                    if (!isUnsupportedAudioFile(error)) throw error;
+                }
+            }
+        }
+        if (guard) checkAudioSize(storedAudioBytes(await this.getFileSize(uri)), false);
+        return null;
+    }
+
+    /**
+     * Save audio file permanently with encryption.
+     *
+     * Natively, from file to file: the stored text is the same `encrypt()` of the
+     * file's base64 the JS code writes (and still writes without the module).
      */
     async saveAudioFile(
         tempUri: string,
@@ -508,27 +562,33 @@ class AudioServiceClass {
     ): Promise<string> {
         if (Platform.OS === 'web') return tempUri;
         try {
-            const audioDir = await this.getAudioDir();
+            const audioDir = await this.ensureAudioDir();
+            const size = await this.getFileSize(tempUri);
+            const native = size > 0 ? await nativeAudioFiles() : null;
+            // Over the limit: said in words now, nothing written.
+            checkAudioSize(size, !!native);
 
-            // Ensure directory exists
-            const dirInfo = await FileSystem.getInfoAsync(audioDir);
-            if (!dirInfo.exists) {
-                await FileSystem.makeDirectoryAsync(audioDir, { intermediates: true });
+            let targetUri: string;
+            if (native) {
+                const head = await readPlainHead(tempUri);
+                targetUri = `${audioDir}audio_${Date.now()}.${audioExtension(head, tempUri)}`;
+                const { key, prefix } = await currentEncryptionKey();
+                await native.encryptFile(tempUri, targetUri, keyHex(key), prefix);
+            } else {
+                // Read the audio file
+                const audioData = await FileSystem.readAsStringAsync(tempUri, {
+                    encoding: 'base64',
+                });
+                targetUri = `${audioDir}audio_${Date.now()}.${audioExtension(audioData, tempUri)}`;
+
+                // Encrypt the audio data
+                const encryptedData = await this.encryptAudioPayload(audioData);
+
+                // Save encrypted data
+                await FileSystem.writeAsStringAsync(targetUri, encryptedData, {
+                    encoding: 'utf8',
+                });
             }
-
-            // Read the audio file
-            const audioData = await FileSystem.readAsStringAsync(tempUri, {
-                encoding: 'base64',
-            });
-            const targetUri = `${audioDir}audio_${Date.now()}.${audioExtension(audioData, tempUri)}`;
-
-            // Encrypt the audio data
-            const encryptedData = await this.encryptAudioPayload(audioData);
-
-            // Save encrypted data
-            await FileSystem.writeAsStringAsync(targetUri, encryptedData, {
-                encoding: 'utf8',
-            });
 
             // Stored in a note: not an interrupted recording to offer back.
             await noteRecordingHandled([tempUri]);
@@ -541,6 +601,10 @@ class AudioServiceClass {
             return targetUri;
         } catch (error) {
             console.error('Error saving audio file:', error);
+            if (isOutOfMemory(error)) {
+                // Never the raw Java message: the size check above missed it (an unknown size).
+                throw new AudioTooLargeError(await this.getFileSize(tempUri), JS_AUDIO_MAX_BYTES);
+            }
             throw error;
         }
     }
@@ -551,11 +615,25 @@ class AudioServiceClass {
     async readAudioFile(uri: string, tempPrefix: string = 'temp'): Promise<string> {
         if (Platform.OS === 'web') return uri;
         try {
-            // Robust path handling for Android absolute paths
-            let sourceUri = uri;
-            if (Platform.OS === 'android' && sourceUri.startsWith('/') && !sourceUri.startsWith('file://')) {
-                sourceUri = `file://${sourceUri}`;
+            const sourceUri = AudioServiceClass.fileUri(uri);
+
+            // Create temp file for playback
+            // @ts-ignore
+            const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+            if (!cacheDir) {
+                throw new Error('No cache directory available for audio playback');
             }
+            const sanitizedPrefix = (tempPrefix || 'temp').replace(/[^a-z0-9_-]/gi, '') || 'temp';
+            const tempBase = `${cacheDir}${sanitizedPrefix}_${Date.now()}_${++this.playbackCopySequence}`;
+
+            const natively = await this.withStoredFile(sourceUri, async (native, key) => {
+                const partUri = `${tempBase}.decrypting`;
+                const result = await native.decryptFile(sourceUri, partUri, keyHex(key));
+                const tempUri = `${tempBase}.${audioExtension(result.head, sourceUri)}`;
+                await FileSystem.moveAsync({ from: partUri, to: tempUri });
+                return tempUri;
+            });
+            if (natively) return natively;
 
             // Read encrypted data
             const encryptedData = await FileSystem.readAsStringAsync(sourceUri, {
@@ -565,14 +643,7 @@ class AudioServiceClass {
             // Decrypt
             const decryptedData = await this.decryptAudioPayload(encryptedData);
 
-            // Create temp file for playback
-            // @ts-ignore
-            const cacheDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
-            if (!cacheDir) {
-                throw new Error('No cache directory available for audio playback');
-            }
-            const sanitizedPrefix = (tempPrefix || 'temp').replace(/[^a-z0-9_-]/gi, '') || 'temp';
-            const tempUri = `${cacheDir}${sanitizedPrefix}_${Date.now()}_${++this.playbackCopySequence}.${audioExtension(decryptedData, sourceUri)}`;
+            const tempUri = `${tempBase}.${audioExtension(decryptedData, sourceUri)}`;
             await FileSystem.writeAsStringAsync(tempUri, decryptedData, {
                 encoding: 'base64',
             });
@@ -592,38 +663,200 @@ class AudioServiceClass {
 
     /**
      * Read a locally stored (encrypted) audio file and return the plaintext
-     * audio as base64. Used by the sync engine to prepare uploads.
+     * audio as base64. Used to export notes (services/notesTransfer); the whole
+     * recording is in JS memory, so one too large for that is refused in words.
      */
     async readAudioBase64(uri: string): Promise<string> {
         if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
-        let sourceUri = uri;
-        if (Platform.OS === 'android' && sourceUri.startsWith('/') && !sourceUri.startsWith('file://')) {
-            sourceUri = `file://${sourceUri}`;
-        }
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        checkAudioSize(storedAudioBytes(await this.getFileSize(sourceUri)), false);
         const encryptedData = await FileSystem.readAsStringAsync(sourceUri, { encoding: 'utf8' });
         return await this.decryptAudioPayload(encryptedData);
     }
 
     /**
+     * A stored recording as a plain audio file at `targetUri` (sharing it).
+     * Natively from file to file, whatever its size; a format only the JS code
+     * reads, or without the native module (iOS), through JS memory within its
+     * limit (AudioTooLargeError over it). Returns base64 of the first bytes, for
+     * utils/audioFormat. Nothing is left at `targetUri` on failure.
+     */
+    async decryptAudioTo(uri: string, targetUri: string): Promise<string> {
+        if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        const natively = await this.withStoredFile(sourceUri, (native, key) => native.decryptFile(sourceUri, targetUri, keyHex(key)));
+        if (natively) return natively.head;
+        // A locked key is said as such, before the size JS could take.
+        await v3DecryptionKey(await readStoredHead(sourceUri));
+        const plainBase64 = await this.readAudioBase64(sourceUri);
+        try {
+            await FileSystem.writeAsStringAsync(targetUri, plainBase64, { encoding: 'base64' });
+        } catch (error) {
+            await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => undefined);
+            throw error;
+        }
+        return plainBase64.slice(0, 64);
+    }
+
+    /**
+     * Runs `run` with a stored recording's file URI and its key (hex) when the
+     * native code reads it (the module is there and matched the JS code, the
+     * file is in the phone's v3 format): the notes export decrypts it straight
+     * into its ZIP (ZipWriterModule), with no decrypted copy on disk. Null when
+     * it does not, or when `run` rejects UNSUPPORTED: the caller then uses
+     * readAudioBase64 within its limit.
+     */
+    async withNativeAudioKey<T>(uri: string, run: (fileUri: string, keyHex: string) => Promise<T>): Promise<T | null> {
+        if (Platform.OS === 'web') return null;
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        return this.withStoredFile(sourceUri, async (_native, key) => run(sourceUri, keyHex(key)));
+    }
+
+    /**
      * Persist plaintext audio (base64) as a new encrypted local audio file and
-     * return its path. Used by the sync engine after downloading a blob.
+     * return its path. Used when notes are imported (and by sync without the native module).
      */
     async writeAudioBase64(plainBase64: string): Promise<string> {
         if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
         const filename = `audio_${Date.now()}.${audioExtension(plainBase64)}`;
-        const audioDir = await this.getAudioDir();
-        const dirInfo = await FileSystem.getInfoAsync(audioDir);
-        if (!dirInfo.exists) {
-            await FileSystem.makeDirectoryAsync(audioDir, { intermediates: true });
-        }
+        const audioDir = await this.ensureAudioDir();
         const targetUri = `${audioDir}${filename}`;
         const encryptedData = await this.encryptAudioPayload(plainBase64);
         await FileSystem.writeAsStringAsync(targetUri, encryptedData, { encoding: 'utf8' });
         return targetUri;
     }
 
+    /**
+     * The bytes sync uploads for a stored recording, written to `uploadUri`:
+     * VAE1 under the master key for E2EE, else the plain audio. Natively from
+     * file to file; the hash and the format head are what the JS code computed
+     * from the whole base64 (the same `audio_sha256` as before and on other devices).
+     * `size`: the audio's own bytes, counted on the way (sync's audio_local_size;
+     * an E2EE upload is 32 bytes more, the VAE1 frame).
+     */
+    async prepareAudioUpload(uri: string, uploadUri: string, scheme: 'none' | 'e2ee'): Promise<{ sha256: string; head: string; size: number }> {
+        if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        const masterHex = (): string => {
+            if (scheme !== 'e2ee') return '';
+            const masterKey = getMasterKey();
+            if (!masterKey) throw new Error('E2EE locked');
+            return keyHex(masterKey);
+        };
+        const natively = await this.withStoredFile(sourceUri, async (native, key): Promise<AudioFileResult> =>
+            native.toUpload(sourceUri, uploadUri, keyHex(key), masterHex()), true);
+        if (natively) return { sha256: natively.sha256, head: natively.head, size: natively.size };
+
+        const plainBase64 = await this.readAudioBase64(sourceUri);
+        const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
+        const uploadBase64 = scheme === 'e2ee' ? await encryptAudioBase64ForSync(plainBase64) : plainBase64;
+        await FileSystem.writeAsStringAsync(uploadUri, uploadBase64, { encoding: 'base64' });
+        return { sha256, head: plainBase64.slice(0, 64), size: base64ByteLength(plainBase64) };
+    }
+
+    /**
+     * The bytes prepareAudioUpload would write for a stored recording, from the
+     * file's length and prefix alone (no decryption): the least it can be, exact
+     * up to base64 padding (utils/audioSizeLimit.storedAudioUploadBytes). Sync
+     * checks it against the server's limit before any of that work. null when
+     * the file is missing or in another format.
+     */
+    async syncUploadBytes(uri: string, scheme: 'none' | 'e2ee'): Promise<number | null> {
+        if (Platform.OS === 'web') return null;
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        const size = await this.getFileSize(sourceUri);
+        if (!size) return null;
+        const head = await readStoredHead(sourceUri, 4).catch(() => '');
+        return storedAudioUploadBytes(size, head, scheme === 'e2ee');
+    }
+
+    /**
+     * The audio's own bytes in a stored recording, exactly, without reading or
+     * decrypting the file (encryption.v3StoredAudioBytes: its length and a few
+     * bytes at each end). null for a missing file or another format. Sync
+     * compares it with the server's size to tell a replaced recording.
+     */
+    async storedAudioPlainSize(uri: string): Promise<number | null> {
+        if (Platform.OS === 'web') return null;
+        const sourceUri = AudioServiceClass.fileUri(uri);
+        const size = await this.getFileSize(sourceUri);
+        if (!size) return null;
+        return v3StoredAudioBytes(size, async (position, length) => atob(
+            await FileSystem.readAsStringAsync(sourceUri, { encoding: 'base64', position, length }),
+        ));
+    }
+
+    /** Whether storeDownloadedAudio can take in audio of this size (the JS fallback holds it whole in memory). */
+    async canStoreAudio(sizeBytes: number): Promise<boolean> {
+        return sizeBytes <= audioSizeLimit(!!await nativeAudioFiles());
+    }
+
+    /**
+     * Upload and download copies (cache/audioup_*.bin, audiodl_*.bin) left by
+     * a sync the app was killed in: a 100 MB recording leaves 100 MB. Sync runs
+     * this before its first audio pass, when no transfer of its own is running.
+     */
+    async sweepAudioTransferLeftovers(): Promise<number> {
+        if (Platform.OS === 'web') return 0;
+        const cacheDir = FileSystem.cacheDirectory;
+        if (!cacheDir) return 0;
+        const names = await FileSystem.readDirectoryAsync(cacheDir).catch(() => [] as string[]);
+        let removed = 0;
+        for (const name of names) {
+            if (!/^audio(up|dl)_.+\.bin$/.test(name)) continue;
+            await FileSystem.deleteAsync(`${cacheDir}${name}`, { idempotent: true }).catch(() => undefined);
+            removed += 1;
+        }
+        return removed;
+    }
+
+    /**
+     * A downloaded blob (VAE1 for E2EE, else the plain audio) stored as a new
+     * encrypted local file. Returns its path, the SHA-256 of the audio's base64
+     * and the audio's bytes (counted while it was stored). An E2EE blob must be
+     * VAE1 (natively NOT_E2EE, in JS AUDIO_NOT_E2EE_ERROR): its AES-GCM tag
+     * proves it is ours, and a plaintext substitute is refused.
+     */
+    async storeDownloadedAudio(
+        downloadUri: string,
+        scheme: 'none' | 'e2ee',
+    ): Promise<{ filePath: string; sha256: string; size: number }> {
+        if (Platform.OS === 'web') throw new Error('Audio sync not supported on web');
+        const size = await this.getFileSize(downloadUri);
+        const native = size > 0 ? await nativeAudioFiles() : null;
+        if (native) {
+            let masterHex = '';
+            if (scheme === 'e2ee') {
+                const masterKey = getMasterKey();
+                if (!masterKey) throw new Error('E2EE locked');
+                masterHex = keyHex(masterKey);
+            }
+            const audioDir = await this.ensureAudioDir();
+            const partUri = `${audioDir}audio_${Date.now()}.downloading`;
+            const { key, prefix } = await currentEncryptionKey();
+            try {
+                const result = await native.fromDownload(downloadUri, partUri, masterHex, keyHex(key), prefix);
+                const filePath = `${audioDir}audio_${Date.now()}.${audioExtension(result.head)}`;
+                await FileSystem.moveAsync({ from: partUri, to: filePath });
+                return { filePath, sha256: result.sha256, size: result.size };
+            } finally {
+                await FileSystem.deleteAsync(partUri, { idempotent: true }).catch(() => undefined);
+            }
+        }
+        checkAudioSize(size, false);
+        const payloadBase64 = await FileSystem.readAsStringAsync(downloadUri, { encoding: 'base64' });
+        const plainBase64 = scheme === 'e2ee' ? await decryptAudioBase64FromSync(payloadBase64) : payloadBase64;
+        const sha256 = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, plainBase64);
+        return { filePath: await this.writeAudioBase64(plainBase64), sha256, size: base64ByteLength(plainBase64) };
+    }
+
     async reencryptAudioFile(uri: string): Promise<void> {
         if (Platform.OS === 'web') return;
+        const natively = await this.withStoredFile(uri, async (native, oldKey) => {
+            const { key, prefix } = await currentEncryptionKey();
+            return native.reencryptFile(uri, uri, keyHex(oldKey), keyHex(key), prefix);
+        });
+        if (natively) return;
         const encryptedData = await FileSystem.readAsStringAsync(uri, {
             encoding: 'utf8',
         });
@@ -680,7 +913,7 @@ class AudioServiceClass {
         const now = Date.now();
         let removed = 0;
         const recovery = await loadRecoveryState();
-        const sweep = async (dir: string, match: (name: string) => boolean, recorderOutput = false) => {
+        const sweep = async (dir: string, match: (name: string) => boolean, recorderOutput = false, maxAge = maxAgeMs) => {
             const info = await FileSystem.getInfoAsync(dir).catch(() => null);
             if (!info?.exists) return;
             const names = await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[]);
@@ -691,7 +924,7 @@ class AudioServiceClass {
                 const modified = stat && stat.exists && 'modificationTime' in stat ? (stat.modificationTime || 0) * 1000 : 0;
                 const stale = recorderOutput
                     ? shouldSweepRecorderOutput({ name, modifiedMs: modified }, recovery.handled[name] !== undefined, now)
-                    : !!modified && now - modified > maxAgeMs;
+                    : !!modified && now - modified > maxAge;
                 if (stale) {
                     await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
                     removed += 1;
@@ -701,10 +934,31 @@ class AudioServiceClass {
         const cache = FileSystem.cacheDirectory;
         await sweep(`${cache}Audio/`, isRecorderOutputName, true);
         await sweep(`${cache}shared/`, () => true);
-        // Decrypted copies handed to the share sheet (notesTransfer.shareNoteAudio).
-        await sweep(`${cache}audio-share/`, () => true);
+        // Decrypted recordings and export ZIPs handed to the share sheet.
+        removed += await sweepSharedAudio(now);
+        // A notes export or a share killed half-way: what it decrypted goes at once.
+        await clearExportTemp();
+        // Export ZIPs of earlier versions sat in the cache root and stayed if the app was killed before their timer.
+        await sweep(cache, (name) => /^Vaulto(-|%20| )notes.*\.zip$/i.test(name), false, Math.min(maxAgeMs, 60 * 60 * 1000));
         await sweep(cache, (name) => /^(meeting_|diag_|preview_|embed_).*\.(m4a|wav|mp3|aac|ogg|flac|webm|amr)$/i.test(name));
+        // Copies of imported files (a Vaulto export holds plain notes and recordings); earlier versions never deleted them.
+        await sweep(`${cache}DocumentPicker/`, () => true);
         return removed;
+    }
+
+    /**
+     * "Delete from device": every decrypted temporary file (services/temporaryFiles)
+     * and, with `storedRecordings` (no account has data left here), whatever
+     * stored recordings remain without a note.
+     */
+    async eraseLeftovers(options: { storedRecordings: boolean; keepIncoming?: ReadonlySet<string> }): Promise<void> {
+        if (Platform.OS === 'web') return;
+        await eraseTemporaryFiles({ recording: !!this.recording, keepIncoming: options.keepIncoming });
+        if (!options.storedRecordings) return;
+        const dir = await this.getAudioDir();
+        for (const name of await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[])) {
+            await FileSystem.deleteAsync(`${dir}${encodeURIComponent(name)}`, { idempotent: true }).catch(() => undefined);
+        }
     }
 
     async cleanupTempFiles(prefixes: string[] = ['temp']): Promise<void> {

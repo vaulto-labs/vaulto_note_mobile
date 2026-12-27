@@ -289,7 +289,8 @@ const shapeSvg = (stroke: InkStroke): string => {
     return `<path d='${d}${shapeIsClosed(pts) ? 'z' : ''}' fill='none' stroke='${stroke.color}' stroke-width='${Math.round(shapeWidth(stroke) * S * 10) / 10}' stroke-linejoin='round' stroke-linecap='round'${opacity < 1 ? ` stroke-opacity='${opacity}'` : ''}${stroke.tool === 'marker' ? " style='mix-blend-mode:multiply'" : ''}/>`;
 };
 
-export const buildDrawingSvg = (doc: DrawingDocument): string => {
+/** `whole`: for a file of its own, not the note's light preview: never cut off, pictures in full size. */
+export const buildDrawingSvg = (doc: DrawingDocument, whole = false): string => {
     const texts = doc.texts || [];
     const paper = doc.paper || DEFAULT_PAPER;
     const hasSheet = !!paper.color || paper.pattern !== 'blank';
@@ -319,7 +320,7 @@ export const buildDrawingSvg = (doc: DrawingDocument): string => {
     // and fades out; the whole drawing opens on tap.
     const maxHeight = Math.round(width * PREVIEW_MAX_ASPECT);
     // Only drawings with pictures (PDF pages, photos): plain ink keeps its whole preview, as before.
-    const cut = images.length > 0 && height > maxHeight + PADDING;
+    const cut = !whole && images.length > 0 && height > maxHeight + PADDING;
     if (cut) {
         height = maxHeight;
     }
@@ -381,7 +382,7 @@ export const buildDrawingSvg = (doc: DrawingDocument): string => {
         : '';
     const defs = grain || sheetDefs || fadeDef ? `<defs>${sheetDefs}${grain}${fadeDef}</defs>` : '';
     // Pictures as their small copy: the preview stays light; the canvas uses the full one.
-    const imageNodes = images.filter((item) => item.y < top + height && item.y + item.height > top).map((item) => `<image x='${Math.round(item.x * S)}' y='${Math.round(item.y * S)}' width='${Math.round(item.width * S)}' height='${Math.round(item.height * S)}' preserveAspectRatio='none' href='data:image/jpeg;base64,${item.thumb || item.data}'/>`).join('');
+    const imageNodes = images.filter((item) => item.y < top + height && item.y + item.height > top).map((item) => `<image x='${Math.round(item.x * S)}' y='${Math.round(item.y * S)}' width='${Math.round(item.width * S)}' height='${Math.round(item.height * S)}' preserveAspectRatio='none' href='data:image/jpeg;base64,${(whole ? item.data : item.thumb) || item.data}'/>`).join('');
     // class='vp': a sheet with its own colour must not be inverted in dark mode (see drawingEmbeds).
     return `<svg xmlns='http://www.w3.org/2000/svg'${paper.color ? " class='vp'" : ''} width='${width}' height='${height}' viewBox='${left * S} ${top * S} ${width * S} ${height * S}'>${defs}${sheet}${imageNodes}${paths}${textNodes}${fade}</svg>`;
 };

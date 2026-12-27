@@ -2,8 +2,8 @@
  * The journal of audio on its way into a note (services/recordingIntake.ts).
  *
  * A shared file or a finished recording becomes safe in steps: the encrypted
- * copy (slow: the whole file is read, encrypted and written by JS, tens of
- * seconds for a long file on a slow phone), the note, the recording's row,
+ * copy (natively from file to file; by JS, the whole file in memory, without
+ * the native module), the note, the recording's row,
  * then its place in the pending-transcription queue. The process can die
  * between any two of them (the person swipes the app away, Android kills it).
  * Each step is written down as it completes, starting before the first, so the
@@ -38,7 +38,21 @@ export type IntakeEntry = {
     /** For a note still to be created: how the screen would have created it. */
     storageScope?: 'sync' | 'local_only';
     isProtected?: boolean;
+    /**
+     * Times the start-up recovery began to store the file. Counted before it
+     * starts, so a run that dies in the middle (out of memory) counts too.
+     */
+    saveAttempts?: number;
 };
+
+/**
+ * The start-up recovery stores a file once. A file that failed (or killed the
+ * app) then is not tried at every start: a 29 MB WAV ran out of memory for
+ * minutes at each launch. The entry goes; a recording's file is then offered
+ * back at start (services/recordingRecovery), a shared file stays in the app
+ * it came from.
+ */
+export const MAX_RECOVERY_SAVE_ATTEMPTS = 1;
 
 const KINDS: ReadonlySet<unknown> = new Set<IntakeKind>(['shared', 'recording']);
 
@@ -78,6 +92,7 @@ export const parseIntakeJournal = (raw: string | null | undefined): IntakeEntry[
             transcribe: typeof value.transcribe === 'boolean' ? value.transcribe : undefined,
             storageScope: value.storageScope === 'sync' || value.storageScope === 'local_only' ? value.storageScope : undefined,
             isProtected: typeof value.isProtected === 'boolean' ? value.isProtected : undefined,
+            saveAttempts: typeof value.saveAttempts === 'number' && Number.isInteger(value.saveAttempts) && value.saveAttempts > 0 ? value.saveAttempts : undefined,
         });
     }
     return entries;
@@ -123,8 +138,11 @@ export type IntakeFacts = {
 export type IntakeStep = 'save' | 'createNote' | 'saveRecording' | 'enqueue';
 
 export type IntakeRecovery =
-    /** Nothing to finish (or nothing left to finish it from): the entry goes. */
-    | { kind: 'drop'; reason: 'done' | 'lost' }
+    /**
+     * Nothing to finish (or nothing left to finish it from, or storing it
+     * already failed at a start: MAX_RECOVERY_SAVE_ATTEMPTS): the entry goes.
+     */
+    | { kind: 'drop'; reason: 'done' | 'lost' | 'failed' }
     /** Another account's, or no account yet: left for later. */
     | { kind: 'wait' }
     | { kind: 'finish'; steps: IntakeStep[] };
@@ -141,6 +159,7 @@ export const intakeRecoverySteps = (entry: IntakeEntry, facts: IntakeFacts): Int
     if (!saved) {
         // Not stored yet: only the source can still be stored.
         if (!facts.sourceExists) return { kind: 'drop', reason: 'lost' };
+        if ((entry.saveAttempts ?? 0) >= MAX_RECOVERY_SAVE_ATTEMPTS) return { kind: 'drop', reason: 'failed' };
         // A recording into an existing note goes into that note, if it is still there.
         steps.push('save', ...(facts.noteId ? [] : ['createNote' as const]), 'saveRecording');
     } else if (!facts.noteId) {

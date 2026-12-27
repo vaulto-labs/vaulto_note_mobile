@@ -39,5 +39,90 @@ export const isTransportFailure = (error: unknown): boolean => {
  * verify the cloud AI provider" and a guest session still on its way), else the
  * error itself says so. Such a recording is kept and tried again.
  */
-export const isTranscriptionTransportFailure = (result: { error?: unknown; errorKind?: string }): boolean =>
-    result.errorKind === 'network' || (result.errorKind !== 'cloudOff' && isTransportFailure(result.error));
+export const isTranscriptionTransportFailure = (result: { error?: unknown; errorKind?: string; httpStatus?: number }): boolean =>
+    result.errorKind === 'network' || (result.errorKind !== 'cloudOff' && (isTransportFailure(result.error) || isServerUnavailable(result)));
+
+/** Answers of a proxy in front of a server that is down or restarting (a deploy). */
+const UNAVAILABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+/**
+ * The proxy's own HTML page instead of the service's JSON (nginx "502 Bad
+ * Gateway", "503 Service Temporarily Unavailable", "504 Gateway Time-out"),
+ * or that page failing to parse as JSON.
+ */
+const UNAVAILABLE_TEXT = /<html|<!doctype html|\bbad gateway\b|\bservice (?:temporarily )?unavailable\b|\bgateway time-?out\b|JSON Parse error: Unexpected (?:character|token): <|Unexpected token '?<'?/i;
+
+/**
+ * The server answered, but only to say it is not there right now: 502, 503,
+ * 504 (in `httpStatus` or a custom provider's "API error: 503 - …") or a
+ * proxy's HTML error page. The same request is expected to work in a minute,
+ * so, like a dropped connection, the recording goes again with the usual
+ * pauses instead of waiting for Retry. A 500 (the service failed on this
+ * request) is not here.
+ */
+export const isServerUnavailable = (result: { error?: unknown; errorKind?: string; httpStatus?: number }): boolean => {
+    if (result.errorKind === 'cloudOff') return false;
+    const text = typeof result.error === 'string' ? result.error
+        : result.error && typeof (result.error as { message?: unknown }).message === 'string' ? (result.error as { message: string }).message
+            : '';
+    const custom = /^API error: (\d{3})\b/.exec(text);
+    const status = typeof result.httpStatus === 'number' ? result.httpStatus : custom ? Number(custom[1]) : undefined;
+    // Another status is the server's own answer, whatever page came with it.
+    if (status !== undefined) return UNAVAILABLE_STATUSES.has(status);
+    return UNAVAILABLE_TEXT.test(text);
+};
+
+/**
+ * One quick second try of a Vaulto cloud transcription, before a ready model on
+ * the phone takes over or the recording waits for the background queue. A
+ * gateway restart answers 502/503/504 (or drops the connection) for 1–3 s; the
+ * phone's tiny/base model would spend minutes and battery on a long recording
+ * and write it worse.
+ */
+export const CLOUD_RETRY_PAUSE_MS = 2500;
+/** The longest pause, whatever Retry-After asks for: the person is waiting. */
+export const CLOUD_RETRY_MAX_PAUSE_MS = 5000;
+/**
+ * A failure that came back this fast is retried whatever the size: nothing (or
+ * little) was uploaded, e.g. a refused connection or a provider check that failed.
+ */
+export const CLOUD_RETRY_FAST_FAILURE_MS = 5000;
+/**
+ * Up to this size the file goes again even after a slow failure. nginx buffers
+ * the whole body before it asks the gateway, so its 502 comes after the full
+ * upload and a second try costs another one. 10 MB is ~20 min at the 64 kbit/s
+ * we record: on mobile data 10–60 s, still far less than the phone's model on
+ * such a recording; anything larger is a meeting-sized upload that is not
+ * repeated on a guess.
+ */
+export const CLOUD_RETRY_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Retry-After in milliseconds (delay-seconds or an HTTP date), if readable. */
+export const retryAfterMs = (header: string | null | undefined, now = Date.now()): number | undefined => {
+    const value = header?.trim();
+    if (!value) return undefined;
+    if (/^\d+$/.test(value)) return Number(value) * 1000;
+    const at = Date.parse(value);
+    return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
+};
+
+/**
+ * The pause before the one second try, or null for none. `transient`: the
+ * gateway was unavailable for a moment (502/503/504, its proxy's error page, a
+ * dropped connection, the provider check unreachable), never a timeout, a 500,
+ * refused audio, a limit or a 413.
+ */
+export const cloudRetryPause = (attempt: {
+    transient: boolean;
+    sizeBytes: number;
+    elapsedMs: number;
+    retryAfter?: string | null;
+    now?: number;
+}): number | null => {
+    if (!attempt.transient) return null;
+    if (attempt.sizeBytes > CLOUD_RETRY_MAX_BYTES && attempt.elapsedMs >= CLOUD_RETRY_FAST_FAILURE_MS) return null;
+    const asked = retryAfterMs(attempt.retryAfter, attempt.now);
+    return Math.min(CLOUD_RETRY_MAX_PAUSE_MS, asked ?? CLOUD_RETRY_PAUSE_MS);
+};
+
+/** The pause itself (a seam for tests). */
+export const pauseBeforeCloudRetry = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

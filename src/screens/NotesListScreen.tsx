@@ -43,6 +43,7 @@ import { noteRecordingStatuses } from '../utils/recordingStatus';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSubscription } from '../context/SubscriptionContext';
 import { appAlert } from '../components/AppAlert';
+import { getErrorMessage } from '../utils/errorMessage';
 import { addRecordTile, askForReview, dailyNudgeAnswered, dueReturnPrompt, notesListLeft, pinRecordWidget, returnPromptShown } from '../services/returnPrompts';
 import { offerDailyNudge } from '../services/dailyNudges';
 import { isTabletWindow } from '../utils/tabletWindow';
@@ -554,10 +555,16 @@ export const NotesListScreen = () => {
             .filter(n => ids.includes(n.id))
             .every(n => n.is_pinned);
 
-        if (allPinned) {
-            await batchUnpinNotes(ids);
-        } else {
-            await batchPinNotes(ids);
+        try {
+            if (allPinned) {
+                await batchUnpinNotes(ids);
+            } else {
+                await batchPinNotes(ids);
+            }
+        } catch (error) {
+            // The selection stays for another try.
+            appAlert(t('edit.saveFailed.title', 'Not saved'), getErrorMessage(error, ''));
+            return;
         }
         handleExitSelectionMode();
     };

@@ -8,6 +8,12 @@
 /** Why the last attempt left a recording without text (stored with its queue entry). */
 export type RecordingFailure = 'offline' | 'network' | 'limit' | 'model' | 'error'
     /**
+     * The server refused the audio itself (not readable as audio, empty, a
+     * format it does not take: utils/audioRejected). The same answer every
+     * time: never sent again on its own, only by Retry in the note.
+     */
+    | 'rejected'
+    /**
      * Legacy: answered "no" to the old "Allow cloud AI?" question, which is
      * gone. Read like 'consent' (it goes on its own once cloud AI is on); never
      * written any more.
@@ -27,7 +33,7 @@ export type RecordingStatus =
     | 'transcribing'
     /** No internet and no speech model on the phone: it waits for the network. */
     | 'waitingNetwork'
-    /** Tried and failed (server error, minutes used up): needs a retry. */
+    /** Tried and failed (server error, minutes used up, audio the server refused): needs a retry. */
     | 'failed'
     /** Only the phone may transcribe it (protected note, "on this device") and there is no model. */
     | 'needsModel'
@@ -66,7 +72,7 @@ export type RecordingStatusInput = {
 };
 
 export const isRecordingFailure = (value: unknown): value is RecordingFailure =>
-    value === 'offline' || value === 'network' || value === 'limit' || value === 'model' || value === 'error' || value === 'awaitingNote' || value === 'declined' || value === 'consent';
+    value === 'offline' || value === 'network' || value === 'limit' || value === 'model' || value === 'error' || value === 'rejected' || value === 'awaitingNote' || value === 'declined' || value === 'consent';
 
 /** The state of one recording still waiting for text. */
 export const recordingStatusOf = (
@@ -85,6 +91,8 @@ const settledStatusOf = (
     if (item.failure === 'model') return 'needsModel';
     // Nothing is sent any more, so the network does not matter.
     if (item.failure === 'awaitingNote') return 'awaitingNote';
+    // Refused for its audio: it does not wait for the network, only for Retry.
+    if (item.failure === 'rejected') return 'failed';
     // Cloud AI is off in Settings: not something that waits for the network.
     // Switched back on (or never off, for an old 'declined'), it goes on its own:
     // read like any recording waiting for its turn.
@@ -113,19 +121,22 @@ export const noteRecordingStatuses = (input: RecordingStatusInput): Map<string, 
 };
 
 /** The failure to remember after an attempt that left the recording without text. */
-export const recordingFailureFor = ({ offline, networkError, limitOrAuth, modelRequired, cloudOff }: {
+export const recordingFailureFor = ({ offline, networkError, limitOrAuth, modelRequired, cloudOff, rejected }: {
     /** "Cloud AI" is off in Settings (and no model on the phone): kept as audio only. */
     cloudOff?: boolean;
     offline: boolean;
     networkError: boolean;
     limitOrAuth: boolean;
     modelRequired: boolean;
+    /** The server refused the audio itself (utils/audioRejected): not sent again on its own. */
+    rejected?: boolean;
 }): RecordingFailure => {
     if (cloudOff) return 'consent';
     if (modelRequired) return 'model';
     if (offline) return 'offline';
     if (networkError) return 'network';
     if (limitOrAuth) return 'limit';
+    if (rejected) return 'rejected';
     return 'error';
 };
 

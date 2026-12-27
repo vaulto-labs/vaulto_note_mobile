@@ -5,7 +5,7 @@ const axios = require('axios');
 
 const build = path.join(__dirname, '..', '.test-build', 'launchDeadline');
 const { withRequestDeadline, installRequestDeadline } = require(path.join(build, 'requestDeadline.js'));
-const { isBootReady, BOOT_TIMEOUT_MS, BOOT_HARD_TIMEOUT_MS } = require(path.join(build, 'bootGate.js'));
+const { isBootReady, notesHydratedMark, BOOT_TIMEOUT_MS, BOOT_HARD_TIMEOUT_MS } = require(path.join(build, 'bootGate.js'));
 
 // A dead network: Wi-Fi is up, the request goes out and nothing ever comes back
 // (the native call sits in OkHttp's queue or in a DNS lookup, so the native
@@ -174,4 +174,14 @@ test('the launch encryption checks overlap: a dead network costs one timeout, no
     assert.ok('error' in answer);
     const took = Date.now() - started;
     assert.ok(took < LAUNCH * 2, `took ${took} ms`);
+});
+
+test('notes_hydrated marks the read of the account, not the empty one before the session is known', () => {
+    // At launch the notes hydrate at once with no user (empty), while the session is read.
+    assert.equal(notesHydratedMark({ authLoading: true, isHydrated: true, hasUserId: false, notes: 0, locked: 0 }), null);
+    // The session is there, its notes are still being read.
+    assert.equal(notesHydratedMark({ authLoading: false, isHydrated: false, hasUserId: true, notes: 0, locked: 0 }), null);
+    assert.equal(notesHydratedMark({ authLoading: false, isHydrated: true, hasUserId: true, notes: 41, locked: 2 }), 'notes=41 locked=2');
+    // Signed out: still marked once, and says why there are none.
+    assert.equal(notesHydratedMark({ authLoading: false, isHydrated: true, hasUserId: false, notes: 0, locked: 0 }), 'notes=0 locked=0 signed_out');
 });

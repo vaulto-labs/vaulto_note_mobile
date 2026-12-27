@@ -60,6 +60,9 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
     const guestFailuresRef = useRef(0);
     const guestRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const retryGuestSessionRef = useRef<() => void>(() => undefined);
+    // Accounts signed in so far: a guest session asked for before a sign-in and
+    // answered after it must not replace the account.
+    const accountSignInsRef = useRef(0);
 
     const createGuestSession = useCallback((options?: { preserveLocalUserId?: boolean }): Promise<boolean> => {
         if (guestSessionAttemptRef.current) {
@@ -78,6 +81,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
 
     const runGuestSession = async (options?: { preserveLocalUserId?: boolean }): Promise<boolean> => {
         isRecreatingSessionRef.current = true;
+        const signInsBefore = accountSignInsRef.current;
         if (guestRetryTimerRef.current) {
             clearTimeout(guestRetryTimerRef.current);
             guestRetryTimerRef.current = null;
@@ -92,6 +96,10 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
 
             const guestData = await authApi.anonymousAuth(deviceId, platform);
             console.log('[AuthContext] Guest session created:', guestData.user_id);
+            if (accountSignInsRef.current !== signInsBefore) {
+                console.log('[AuthContext] An account signed in meanwhile, guest session dropped');
+                return true;
+            }
 
             await storage.setToken(guestData.access_token);
             // Notes written before the server answered (first launch offline, or
@@ -269,6 +277,11 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         const cancelPrefetch = afterFirstScreen(prefetchCloudAIProvider, 1000);
         const loadSession = async () => {
             console.log('[AuthContext] Loading session...');
+            // A move into the account that failed or was cut off at sign-in.
+            const pendingMove = await storage.getPendingNotesMove();
+            if (pendingMove && await migrateGuestData(pendingMove.from, pendingMove.to)) {
+                await storage.setPendingNotesMove(null);
+            }
             // Read at once (two of them from the keystore): the first screen waits for these.
             const [storedToken, storedRefreshToken, storedUserId, storedProfile, keepLocalNotes] = await Promise.all([
                 storage.getToken(),
@@ -395,11 +408,27 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
             // this device" the stored id still belongs to the signed-out account
             // (the guest profile has another id): those notes must not move into
             // whichever account signs in next.
-            const migrateFrom = previousUserId
-                && previousProfile?.provider === 'anonymous'
+            // Notes written before any guest session existed (offline, a slow or
+            // refused guest sign-up) are under the provisional id: nobody else's,
+            // and nothing would ever look there again.
+            const provisionalUserId = await storage.getProvisionalUserId();
+            const isProvisional = !!previousUserId && previousUserId === provisionalUserId;
+            const migrateFrom = previousUserId && previousUserId !== profile.id && (isProvisional || (
+                previousProfile?.provider === 'anonymous'
                 && previousProfile.id === previousUserId
-                ? previousUserId
-                : null;
+            )) ? previousUserId : null;
+            accountSignInsRef.current += 1;
+            // Again: a guest session that arrived while the profile was loading
+            // has put its own token here.
+            await storage.setToken(newAccessToken);
+            await storage.setRefreshToken(newRefreshToken);
+            // Written down before the ids change: a failed or interrupted move
+            // is finished at the next launch (loadSession).
+            if (migrateFrom) {
+                await storage.setPendingNotesMove({ from: migrateFrom, to: profile.id });
+                // A save still holding the provisional id lands in the account.
+                if (isProvisional) noteLocalOwnerAdopted(migrateFrom, profile.id);
+            }
             await storage.setUserId(profile.id);
             await storage.setUserProfile(profile);
             // All at once: nothing may see "signed in" with the guest's id.
@@ -413,12 +442,20 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 syncService.holdForEncryptionSetup();
             }
             await syncService.setCurrentUser(profile.id, migrateFrom);
+            // Once more: a save that landed during the move, or a move that failed.
+            if (migrateFrom && await migrateGuestData(migrateFrom, profile.id)) {
+                await storage.setPendingNotesMove(null);
+                if (isProvisional) await storage.setProvisionalUserId(null);
+            }
             if (previousUserId && previousUserId !== profile.id) {
                 console.log('[AuthContext] Switched user from guest to verified');
             }
         } catch (err) {
             console.error('[AuthContext] Failed to fetch profile after sign-in', err);
-            await signOut({ wipeLocal: false });
+            // Nothing was signed out by the person: the notes on this phone stay
+            // listed under their id, with the key that reads them (a signed-out
+            // account's key must not go because the network did).
+            await signOut({ keepLocalNotes: true, wipeLocal: false });
             throw err;
         }
     };
@@ -472,6 +509,8 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         setUser(null);
         setIsGuest(false);
         await storage.setKeepLocalNotes(keepLocalNotes);
+        // A guest id comes back on this phone: later notes under it are the guest's.
+        await storage.setPendingNotesMove(null);
         await syncService.setCurrentUser(null);
 
         // Re-create guest session

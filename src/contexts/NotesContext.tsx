@@ -2,6 +2,7 @@ import React, { createContext, useContext, ReactNode } from 'react';
 import { Note, NoteImprovement, NotePrivacy, StorageScope } from '../api/notes';
 import { useNotes, NoteAudio, type NoteUpdateBuilder } from '../hooks/useNotes';
 import type { TrashEntry } from '../services/DatabaseService';
+import type { OpenText } from '../utils/openNoteText';
 
 interface NotesContextType {
     notes: Note[];
@@ -19,10 +20,14 @@ interface NotesContextType {
         privacy?: NotePrivacy;
         is_protected?: boolean;
     }) => Promise<Note>;
-    updateNote: (id: string, updates: Partial<Note> & { audio?: NoteAudio | null }) => Promise<Note>;
+    /** `open`: from an editor, what its text comes from; a stored text it has not seen is kept (utils/openNoteText). */
+    updateNote: (id: string, updates: Partial<Note> & { audio?: NoteAudio | null }, open?: OpenText) => Promise<Note>;
     /** An update built from the note's latest saved copy, in its write queue (hooks/useNotes). */
-    updateNoteWith: (id: string, build: NoteUpdateBuilder) => Promise<Note | null>;
-    deleteNote: (id: string) => Promise<void>;
+    updateNoteWith: (id: string, build: NoteUpdateBuilder, open?: OpenText) => Promise<Note | null>;
+    /** Reads the stored note after the writes before it, inside its write queue. */
+    withStoredNote: (id: string, use: (stored: Note | null) => void) => Promise<void>;
+    /** `onlyIf` is asked about the note as stored; resolves to whether it is deleted. */
+    deleteNote: (id: string, onlyIf?: (stored: Note) => boolean) => Promise<boolean>;
     /** Deleted notes kept for 30 days, newest first. */
     listTrash: () => Promise<TrashEntry[]>;
     /** Recreates a trashed note; returns its new id. */
@@ -38,7 +43,8 @@ interface NotesContextType {
     updateImprovement: (
         noteId: string,
         improvementId: string,
-        updates: { content?: string; title?: string; label?: string; optionId?: string; deleted?: boolean }
+        updates: { content?: string; title?: string; label?: string; optionId?: string; deleted?: boolean },
+        open?: OpenText,
     ) => Promise<NoteImprovement>;
     deleteImprovement: (noteId: string, improvementId: string) => Promise<void>;
     setActiveVariant: (noteId: string, variantId: string | null) => Promise<void>;

@@ -19,6 +19,10 @@ export type NoteSyncMeta = {
     audio_synced?: number;
     audio_remote?: number;
     audio_sha256?: string | null;
+    /** Bytes the server refused to store for this recording (0: none); see audioSyncRefused. */
+    audio_too_large?: number;
+    audio_local_size?: number | null;
+    audio_server_size?: number | null;
     synced?: number;
     dirty?: boolean;
     deleted?: boolean;
@@ -82,11 +86,20 @@ export const improvementNeedsPush = (
     && !!(improvement.dirty || improvement.deleted)
 );
 
-type AudioFlags = NoteFlags & {
+type AudioFlags = NoteFlags & AudioCopyFlags & {
     has_audio?: boolean;
-    audio_file_path?: string | null;
-    audio_synced?: number | boolean;
-    audio_remote?: number | boolean;
+    audio_too_large?: number | null;
+};
+
+/**
+ * A recording the server will not store (larger than its per-recording limit):
+ * it stays on this phone and is not sent again, every pass, only to be refused.
+ * `limitBytes` is the largest limit known now (0: none learned): a server that
+ * raised its limit takes the recording on the next pass.
+ */
+export const audioSyncRefused = (note: { audio_too_large?: number | null }, limitBytes = 0): boolean => {
+    const refused = note.audio_too_large ?? 0;
+    return refused > 0 && refused > limitBytes;
 };
 
 /** A note whose audio may be transferred (not deleted, not on its way out). */
@@ -94,9 +107,92 @@ export const audioTransferable = (note: AudioFlags, e2ee: boolean): boolean => (
     isSyncableNote(note, e2ee) && !note.deleted && !note.pending_delete && !note.pending_server_delete
 );
 
-/** A local recording not yet in server storage. */
-export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean): boolean => (
+/** A local recording not yet in server storage (and not one the server refused for its size). */
+export const audioNeedsUpload = (note: AudioFlags, e2ee: boolean, syncLimitBytes = 0): boolean => (
     audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_file_path && !note.audio_synced
+    && !audioSyncRefused(note, syncLimitBytes) && !localAudioStale(note)
+);
+
+/**
+ * Recordings that exist only on this phone because the server refused their
+ * size: not "unsynced" (sync will not send them), but deleting this device's
+ * data loses them, so signing out must still warn about them.
+ */
+export const countAudioKeptLocal = (notes: NoteSyncMeta[], e2ee: boolean, syncLimitBytes = 0): number => (
+    notes.filter((note) => (
+        audioTransferable(note, e2ee) && !!note.has_audio && !!note.audio_file_path && !note.audio_synced
+        && audioSyncRefused(note, syncLimitBytes)
+    )).length
+);
+
+/** 'VAE1' (4) + nonce (12) + GCM tag (16) around E2EE audio (crypto/encryption). */
+export const AUDIO_E2EE_FRAME_BYTES = 32;
+
+/** Bytes a base64 string decodes to (no whitespace, as the file APIs return it). */
+export const base64ByteLength = (base64: string): number => {
+    const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+    return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+};
+
+/**
+ * Plaintext bytes of the audio a sync payload or download target describes:
+ * the stored object less the E2EE frame. E2EE notes carry no hash, so this is
+ * how a device tells that another device replaced the recording.
+ */
+export const serverAudioPlainSize = (
+    sizeBytes: number | null | undefined,
+    encScheme: string | null | undefined,
+): number | null => {
+    if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes < 0) return null;
+    if (encScheme === 'e2ee') return sizeBytes >= AUDIO_E2EE_FRAME_BYTES ? sizeBytes - AUDIO_E2EE_FRAME_BYTES : null;
+    return sizeBytes;
+};
+
+type AudioCopyFlags = {
+    audio_file_path?: string | null;
+    audio_synced?: number | boolean;
+    audio_remote?: number | boolean;
+    audio_local_size?: number | null;
+    audio_server_size?: number | null;
+};
+
+/**
+ * audio_local_size of a file that was in sync with the server before the sizes
+ * were kept (1.0.128 and older) and is marked for upload again: a copy, its
+ * size still to be measured. DatabaseService.markAllDirty writes it in SQL.
+ */
+export const AUDIO_COPY_UNMEASURED = -1;
+
+/**
+ * The local file is a copy of audio the server had (uploaded or downloaded by
+ * this phone), whether or not an encryption change marked it for upload again.
+ * Another file in the note clears audio_local_size (DatabaseService.saveNoteLocal),
+ * so a recording made here and never uploaded is not a copy.
+ */
+export const isServerAudioCopy = (note: AudioCopyFlags): boolean => (
+    !!note.audio_file_path && (!!note.audio_synced || note.audio_local_size != null)
+);
+
+/** A copy whose size is not known yet: it cannot be compared with the server's. */
+export const audioCopyUnmeasured = (note: AudioCopyFlags): boolean => (
+    isServerAudioCopy(note) && (note.audio_local_size ?? AUDIO_COPY_UNMEASURED) < 0
+);
+
+/**
+ * A local file that is a copy of server audio another device has since
+ * replaced (a re-recording, or a deleted recording whose next one took its
+ * place). It must be downloaded again and never uploaded back: that would
+ * restore the replaced recording on every device. That holds for a copy marked
+ * for upload again too (audio_synced=0 after a key or mode change): this phone
+ * may learn of the replacement only afterwards. A recording never uploaded has
+ * no audio_local_size and is never stale: it is this device's change.
+ */
+export const localAudioStale = (note: AudioCopyFlags): boolean => (
+    isServerAudioCopy(note)
+    && !!note.audio_remote
+    && !audioCopyUnmeasured(note)
+    && note.audio_server_size != null
+    && note.audio_local_size !== note.audio_server_size
 );
 
 /** Changes not yet on the server: notes, versions and recordings. */
@@ -104,12 +200,13 @@ export const countUnsynced = (
     notes: NoteSyncMeta[],
     improvements: ImprovementSyncMeta[],
     e2ee: boolean,
+    syncLimitBytes = 0,
 ): number => {
     const notesById = new Map(notes.map((n) => [n.id, n]));
     let count = 0;
     for (const note of notes) {
         if (noteNeedsPush(note, e2ee)) count++;
-        if (audioNeedsUpload(note, e2ee)) count++;
+        if (audioNeedsUpload(note, e2ee, syncLimitBytes)) count++;
     }
     for (const improvement of improvements) {
         if (improvementNeedsPush(improvement, notesById.get(improvement.note_id), e2ee)) count++;
