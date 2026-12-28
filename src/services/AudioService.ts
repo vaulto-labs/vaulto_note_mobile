@@ -17,6 +17,7 @@ import {
 import { getMasterKey } from '../crypto/e2ee';
 import { isUnsupportedAudioFile, keyHex, nativeAudioFiles, readPlainHead, readStoredHead, type AudioFileResult } from '../crypto/nativeAudioFile';
 import { audioExtension } from '../utils/audioFormat';
+import { inCurrentContainer } from '../utils/containerPath';
 import { base64ByteLength } from './syncSelection';
 import { AudioTooLargeError, audioSizeLimit, checkAudioSize, isAudioTooLarge, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
 import * as Crypto from 'expo-crypto';
@@ -522,8 +523,15 @@ class AudioServiceClass {
     }
 
     private static fileUri(uri: string): string {
+        // Saved before an update of the app: iOS has moved the file since.
+        if (Platform.OS === 'ios') return inCurrentContainer(uri, FileSystem.documentDirectory);
         // Robust path handling for Android absolute paths
         return Platform.OS === 'android' && uri.startsWith('/') && !uri.startsWith('file://') ? `file://${uri}` : uri;
+    }
+
+    /** Where a file saved under `path` is now (iOS moves the app's folder on an update). */
+    currentPath(path: string): string {
+        return Platform.OS === 'ios' ? inCurrentContainer(path, FileSystem.documentDirectory) : path;
     }
 
     /**
@@ -1016,9 +1024,10 @@ class AudioServiceClass {
     async deleteAudioFile(uri: string): Promise<void> {
         if (Platform.OS === 'web') return;
         try {
-            const fileInfo = await FileSystem.getInfoAsync(uri);
+            const fileUri = AudioServiceClass.fileUri(uri);
+            const fileInfo = await FileSystem.getInfoAsync(fileUri);
             if (fileInfo.exists) {
-                await FileSystem.deleteAsync(uri);
+                await FileSystem.deleteAsync(fileUri);
             }
         } catch (error) {
             console.error('Error deleting audio file:', error);
@@ -1032,7 +1041,7 @@ class AudioServiceClass {
     async getFileSize(uri: string): Promise<number> {
         if (Platform.OS === 'web') return 0;
         try {
-            const fileInfo = await FileSystem.getInfoAsync(uri);
+            const fileInfo = await FileSystem.getInfoAsync(AudioServiceClass.fileUri(uri));
             return fileInfo.exists && 'size' in fileInfo ? fileInfo.size : 0;
         } catch (error) {
             console.error('Error getting file size:', error);

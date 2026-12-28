@@ -43,10 +43,21 @@ import {
     withoutIntake,
     type IntakeEntry,
 } from '../utils/recordingIntake';
-import { readIntakes as read, serialized, writeIntakes as write } from './recordingIntakeStore';
+import { readIntakes, serialized, writeIntakes as write } from './recordingIntakeStore';
 
 /** Raw copies the journal no longer names are kept this long, then swept. */
 const INCOMING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** The journal, each file named where it is now: iOS moves the app's folder on an update. */
+const read = async (): Promise<IntakeEntry[]> => {
+    const entries = await readIntakes();
+    if (Platform.OS !== 'ios') return entries;
+    return entries.map((entry) => ({
+        ...entry,
+        sourceUri: AudioService.currentPath(entry.sourceUri),
+        ...(entry.savedPath ? { savedPath: AudioService.currentPath(entry.savedPath) } : {}),
+    }));
+};
 
 /** Sources being handled in this process right now: the start-up recovery leaves them alone. */
 const inFlight = new Set<string>();

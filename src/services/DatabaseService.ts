@@ -314,6 +314,30 @@ const addColumn = async (
 /** Counts connections opened, so a reopened database never matches an older stamp (localDataStamp). */
 let connectionsOpened = 0;
 
+/**
+ * iOS gives the app a new folder on an update; the recordings move with it, the
+ * paths saved here do not (utils/containerPath). Before the first read, so that
+ * every comparison of paths sees the same one. Only the path changes: the rows
+ * are not marked for sync.
+ */
+const moveRecordingPathsToContainer = async (database: SQLite.SQLiteDatabase): Promise<void> => {
+    if (Platform.OS !== 'ios') return;
+    for (const [table, column] of [['notes', 'audio_file_path'], ['voice_recordings', 'file_path']]) {
+        try {
+            const rows = await database.getAllAsync<{ path: string }>(
+                `SELECT DISTINCT ${column} AS path FROM ${table} WHERE ${column} LIKE '%/Containers/Data/Application/%'`,
+            );
+            for (const { path } of rows) {
+                const moved = AudioService.currentPath(path);
+                if (moved !== path) await database.runAsync(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ?`, [moved, path]);
+            }
+        } catch (error) {
+            // AudioService still finds each file by itself.
+            console.warn(`[DatabaseService] Recording paths in ${table} were not updated:`, error);
+        }
+    }
+};
+
 const openDb = async (): Promise<SQLite.SQLiteDatabase> => {
     connectionsOpened++;
     const database = await SQLite.openDatabaseAsync('vaulto.db');
@@ -393,6 +417,8 @@ const openDb = async (): Promise<SQLite.SQLiteDatabase> => {
     if (await addColumn(database, notesColumns, 'notes', 'content_updated_at', 'TEXT')) {
         try { await database.runAsync('UPDATE notes SET content_updated_at = updated_at WHERE content_updated_at IS NULL;'); } catch (e) {}
     }
+
+    await moveRecordingPathsToContainer(database);
 
     return database;
 };

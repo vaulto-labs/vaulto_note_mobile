@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- iOS: recordings made before an update of the app play, sync and transcribe again. iOS moves the app's folder on an update, and the app kept looking for the files in the old one. The files were never lost; deleting such a recording now deletes its file too.
+
 ## [1.0.131] - 2026-12-27
 
 ### Added

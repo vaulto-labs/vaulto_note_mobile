@@ -60,7 +60,7 @@ function fakeNative(files, calls) {
     },
   };
 }
-function audioStore({ native = null } = {}) {
+function audioStore({ native = null, os = 'android', documents = 'file:///private/' } = {}) {
   const files = new Map();
   const writes = [];
   const fullReads = [];
@@ -68,9 +68,10 @@ function audioStore({ native = null } = {}) {
   const nativeModule = native ? fakeNative(files, calls) : null;
   const service = load('src/services/AudioService.ts', {
     'expo-audio': {},
-    'react-native': { Platform: { OS: 'android' }, NativeModules: {} },
+    'react-native': { Platform: { OS: os }, NativeModules: {} },
     '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
     '../utils/audioFormat': format,
+    '../utils/containerPath': load('src/utils/containerPath.ts'),
     './syncSelection': load('src/services/syncSelection.ts'),
     '../utils/recordingClock': load('src/utils/recordingClock.ts'),
     '../utils/recordingRecovery': load('src/utils/recordingRecovery.ts'),
@@ -102,7 +103,7 @@ function audioStore({ native = null } = {}) {
     '../utils/audioSizeLimit': sizeLimit,
     'expo-crypto': {},
     'expo-file-system/legacy': {
-      documentDirectory: 'file:///private/', cacheDirectory: 'file:///cache/',
+      documentDirectory: documents, cacheDirectory: 'file:///cache/',
       getInfoAsync: async uri => ({ exists: true, ...(files.has(uri) ? { size: files.get(uri).length } : {}) }),
       moveAsync: async ({ from, to }) => { files.set(to, files.get(from)); files.delete(from); },
       readDirectoryAsync: async dir => [...files.keys()].filter(uri => uri.startsWith(dir)).map(uri => uri.slice(dir.length)),
@@ -222,4 +223,17 @@ test('erasing leftovers removes stored recordings only when no account has data 
   assert.equal(files.size, 1);
   await service.eraseLeftovers({ storedRecordings: true });
   assert.equal(files.size, 0);
+});
+test('iOS moved the app folder on an update: a recording saved before it is read, measured and deleted', async () => {
+  const container = uuid => `file:///var/mobile/Containers/Data/Application/${uuid}/Documents/`;
+  const documents = container('0BDD3E25-4FEC-434C-B68C-5FF8FF5E86C0');
+  const { files, service } = audioStore({ os: 'ios', documents });
+  const now = `${documents}audio/audio_1.m4a`;
+  const saved = `${container('F53A308B-66F8-444F-9AAC-40B2C70C7FB2')}audio/audio_1.m4a`;
+  files.set(now, Buffer.from(`sealed:${m4a.toString('base64')}`));
+  assert.deepEqual(files.get(await service.readAudioFile(saved)), m4a);
+  assert.equal(await service.getFileSize(saved), files.get(now).length);
+  assert.equal(service.currentPath(saved), now);
+  await service.deleteAudioFile(saved);
+  assert.equal(files.has(now), false);
 });
