@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.0.133] - 2026-12-28
 
 ### Added
 - Settings → General: "Rate Vaulto" opens the app's page in Google Play or the App Store.
