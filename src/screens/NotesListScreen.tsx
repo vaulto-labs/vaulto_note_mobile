@@ -389,7 +389,7 @@ export const NotesListScreen = () => {
     // Back on the list after the first real note: offer a daily reminder (closed
     // without an answer, it comes back on a later day, three times at most);
     // after a transcription, on a later visit, the one-tap record button once;
-    // and on a later day ask Google Play for its rating card. Never over the recorder,
+    // and on a later day ask the store for its rating card. Never over the recorder,
     // and never while "Share -> Vaulto" is opening a note: the alert is a global
     // window and would cover the shared note.
     useFocusEffect(

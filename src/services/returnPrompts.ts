@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import * as StoreReview from 'expo-store-review';
 import { noteShortcuts } from './noteShortcuts';
 import { onNoteWritten } from './noteActivity';
@@ -13,13 +13,14 @@ import {
     parseReturnPromptState,
     pickReturnPrompt,
     recordTranscription,
+    storeReviewUrls,
     type QuickAccessSupport,
     type ReturnPrompt,
     type ReturnPromptState,
 } from '../utils/returnPrompts';
 
 /**
- * The daily reminder card, the one-tap record button offer and the Google Play
+ * The daily reminder card, the one-tap record button offer and the store
  * rating request: see utils/returnPrompts.ts for when each is due. The counters
  * stay on the phone.
  */
@@ -91,8 +92,8 @@ export async function dueReturnPrompt(): Promise<{ prompt: ReturnPrompt; support
         if (state.successes < 1 && !freshNote) return null;
         const canNudge = freshNote && !(await isDailyNudgeOn().catch(() => true)) && !(await notificationsBlocked());
         const support = await recordButtonSupport();
-        // Play's own card only: no fallback that opens the store uninvited.
-        const canReview = Platform.OS === 'android' && await StoreReview.isAvailableAsync().catch(() => false);
+        // The store's own card only: no fallback that opens the store uninvited. False in TestFlight.
+        const canReview = await StoreReview.isAvailableAsync().catch(() => false);
         const prompt = pickReturnPrompt(state, { ...support, canReview, canNudge }, Date.now());
         return prompt ? { prompt, support } : null;
     } catch {
@@ -129,11 +130,24 @@ export async function addRecordTile(): Promise<boolean> {
     }
 }
 
-/** Google Play decides whether its rating card appears; nothing is asked before or after it. */
+/** Google Play or the App Store decides whether its rating card appears; nothing is asked before or after it. */
 export async function askForReview(): Promise<void> {
     try {
         await StoreReview.requestReview();
     } catch {
-        // No Play Store, or its quota is used up: nothing to show.
+        // No store, or its quota is used up: nothing to show.
     }
+}
+
+/** "Rate Vaulto" in Settings: opens the store page. False when nothing could open it. */
+export async function openStoreReviewPage(): Promise<boolean> {
+    for (const url of storeReviewUrls(Platform.OS)) {
+        try {
+            await Linking.openURL(url);
+            return true;
+        } catch {
+            // No store app on this device: the next address, in the browser.
+        }
+    }
+    return false;
 }

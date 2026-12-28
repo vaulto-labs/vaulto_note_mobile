@@ -13,6 +13,7 @@ const {
     parseReturnPromptState,
     pickReturnPrompt,
     recordTranscription,
+    storeReviewUrls,
 } = require('../.test-build/returnPrompts/returnPrompts.js');
 
 const NOTE = 'Buy tomatoes and call the dentist about Thursday.';
@@ -178,4 +179,23 @@ test('the reminder card mark survives a restart', () => {
     const shown = markReturnPromptShown(EMPTY, 'dailyNudge', at(17).getTime());
     assert.equal(parseReturnPromptState(JSON.stringify(shown)).dailyNudgeOfferedAt, at(17).getTime());
     assert.equal(parseReturnPromptState(JSON.stringify({ successes: 2 })).dailyNudgeOfferedAt, null);
+});
+
+test('iPhone: no record button to offer, the rating keeps the same limits', () => {
+    const iphone = { canPinWidget: false, canAddTile: false, canReview: true };
+    assert.equal(pickReturnPrompt(notes(EMPTY, [17, 17, 17, 17]), iphone, at(17).getTime()), null);
+    assert.equal(pickReturnPrompt(notes(EMPTY, [17, 17, 18]), iphone, at(18).getTime()), null);
+    const due = notes(EMPTY, [17, 17, 18, 18]);
+    assert.equal(pickReturnPrompt(due, iphone, at(18).getTime()), 'review');
+    const asked = markReturnPromptShown(due, 'review', at(18).getTime());
+    assert.equal(pickReturnPrompt(asked, iphone, at(18).getTime() + REVIEW_REPEAT_MS - 1), null);
+    assert.equal(pickReturnPrompt(asked, iphone, at(18).getTime() + REVIEW_REPEAT_MS), 'review');
+});
+
+test('"Rate Vaulto" opens the page of the right store and app', () => {
+    const { expo } = require('../app.json');
+    assert.deepEqual(storeReviewUrls('ios'), ['https://apps.apple.com/app/id6824942467?action=write-review']);
+    const android = storeReviewUrls('android');
+    assert.equal(android.length, 2);
+    for (const url of android) assert.equal(new URL(url).searchParams.get('id'), expo.android.package);
 });

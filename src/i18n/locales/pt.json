@@ -169,6 +169,8 @@
       "transcriptionLang": "Idioma da Transcrição",
       "support": "Suporte",
       "feedback": "Feedback e Suporte",
+      "rate": "Avaliar o Vaulto",
+      "rateUnavailable": "Não foi possível abrir a loja.",
       "privacy": "Política de Privacidade",
       "deleteAccount": "Excluir Conta",
       "aiModel": "Modelo de IA",

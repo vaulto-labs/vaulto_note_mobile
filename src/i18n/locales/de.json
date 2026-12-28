@@ -169,6 +169,8 @@
       "transcriptionLang": "Transkriptionssprache",
       "support": "Support",
       "feedback": "Feedback & Support",
+      "rate": "Vaulto bewerten",
+      "rateUnavailable": "Der Store konnte nicht geöffnet werden.",
       "privacy": "Datenschutz",
       "deleteAccount": "Konto löschen",
       "aiModel": "KI-Modell",

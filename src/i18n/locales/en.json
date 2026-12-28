@@ -180,6 +180,8 @@
       "transcriptionLang": "Transcription language",
       "support": "Support",
       "feedback": "Feedback & support",
+      "rate": "Rate Vaulto",
+      "rateUnavailable": "Could not open the store.",
       "privacy": "Privacy Policy",
       "deleteAccount": "Delete account",
       "aiModel": "AI model",

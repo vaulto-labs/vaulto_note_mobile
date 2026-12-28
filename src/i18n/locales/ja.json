@@ -168,6 +168,8 @@
       "transcriptionLang": "文字起こし言語",
       "support": "サポート",
       "feedback": "フィードバック",
+      "rate": "Vaultoを評価",
+      "rateUnavailable": "ストアを開けませんでした。",
       "privacy": "プライバシーポリシー",
       "deleteAccount": "アカウント削除",
       "aiModel": "AIモデル",

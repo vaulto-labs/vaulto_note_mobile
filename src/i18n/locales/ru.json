@@ -182,6 +182,8 @@
       "transcriptionLang": "Язык распознавания",
       "support": "Поддержка",
       "feedback": "Обратная связь",
+      "rate": "Оценить Vaulto",
+      "rateUnavailable": "Не удалось открыть магазин приложений.",
       "privacy": "Политика конфиденциальности",
       "deleteAccount": "Удалить аккаунт",
       "aiModel": "Модель ИИ",

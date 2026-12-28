@@ -1,6 +1,6 @@
 /**
  * When to offer the daily reminder, the one-tap record button (home-screen widget,
- * Quick Settings tile) and when to ask for a Google Play rating. Pure, so the timing is tested without a
+ * Quick Settings tile) and when to ask for a store rating (Google Play, App Store). Pure, so the timing is tested without a
  * phone: tests/returnPrompts.test.cjs.
  *
  * Both follow a transcription that produced real text. A two-word microphone check
@@ -40,7 +40,7 @@ export const MEANINGFUL_TEXT_CHARS = 20;
 export const REVIEW_MIN_SUCCESSES = 4;
 /** …made on at least this many different days: the person came back. */
 export const REVIEW_MIN_DAYS = 2;
-/** Google Play decides whether its card appears; we do not ask more often than this. */
+/** The store decides whether its card appears; we do not ask more often than this. */
 export const REVIEW_REPEAT_MS = 120 * 24 * 60 * 60 * 1000;
 /** Two prompts are never shown this close together: the second waits for a later visit to the list. */
 export const PROMPT_GAP_MS = 30 * 60 * 1000;
@@ -150,6 +150,18 @@ export const markReturnPromptShown = (state: ReturnPromptState, prompt: ReturnPr
     prompt === 'quickAccess' ? { ...state, quickAccessOfferedAt: now }
         : prompt === 'dailyNudge' ? { ...state, dailyNudgeOfferedAt: now, dailyNudgeShows: state.dailyNudgeShows + 1 }
             : { ...state, reviewAskedAt: now };
+
+/**
+ * "Rate Vaulto" in Settings: the store page itself, tried in this order. Not the
+ * rating card: the store may silently not show it, and a tap must do something.
+ */
+export const storeReviewUrls = (platform: string): string[] =>
+    platform === 'ios'
+        ? ['https://apps.apple.com/app/id6824942467?action=write-review']
+        : [
+            'market://details?id=com.vaultonotemobile',
+            'https://play.google.com/store/apps/details?id=com.vaultonotemobile',
+        ];
 
 /**
  * After "Share -> Vaulto" the app opens on the list for a moment and then on the

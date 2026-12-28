@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Settings → General: "Rate Vaulto" opens the app's page in Google Play or the App Store.
+- iOS: the App Store's rating card may appear, with the same limits as on Android: after 4 transcribed notes on 2 different days, at most once in 120 days.
+
 ## [1.0.132] - 2026-12-28
 
 ### Fixed

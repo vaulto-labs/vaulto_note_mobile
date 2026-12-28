@@ -173,6 +173,8 @@
       "transcriptionLang": "لغة النسخ",
       "support": "الدعم",
       "feedback": "الملاحظات والدعم",
+      "rate": "قيّم Vaulto",
+      "rateUnavailable": "تعذّر فتح المتجر.",
       "privacy": "سياسة الخصوصية",
       "deleteAccount": "حذف الحساب",
       "aiModel": "نموذج الذكاء",

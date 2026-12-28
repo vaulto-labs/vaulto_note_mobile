@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTranslation } from 'react-i18next';
 import i18next from 'i18next';
+import { openStoreReviewPage } from '../services/returnPrompts';
 import appConfig from '../../app.json';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { Button } from '../components/Button';
@@ -917,6 +918,12 @@ export const SettingsScreen = () => {
             await Linking.openURL(`mailto:${SUPPORT_EMAIL}?subject=${subject}&body=${body}`);
         } catch {
             appAlert(t('settings.ui.feedback', 'Feedback & support'), SUPPORT_EMAIL);
+        }
+    }, [t]);
+
+    const openRate = useCallback(async () => {
+        if (!(await openStoreReviewPage())) {
+            appAlert(t('common.unavailable'), t('settings.ui.rateUnavailable', 'Could not open the store.'));
         }
     }, [t]);
 
@@ -2212,6 +2219,12 @@ export const SettingsScreen = () => {
                         title={t('settings.ui.feedback', 'Feedback & support')}
                         detail={SUPPORT_EMAIL}
                         onPress={() => { void openFeedback(); }}
+                        external
+                    />
+                    <Divider />
+                    <Row
+                        title={t('settings.ui.rate', 'Rate Vaulto')}
+                        onPress={() => { void openRate(); }}
                         external
                     />
                 </Section>

@@ -168,6 +168,8 @@
       "transcriptionLang": "转录语言",
       "support": "支持",
       "feedback": "反馈与支持",
+      "rate": "为 Vaulto 评分",
+      "rateUnavailable": "无法打开应用商店。",
       "privacy": "隐私政策",
       "deleteAccount": "删除账户",
       "aiModel": "AI 模型",
