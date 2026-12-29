@@ -29,8 +29,11 @@ export type RootStackParamList = {
         /** "Handwritten note": a new note that opens straight on a blank drawing. */
         initialDrawing?: boolean;
     };
-    /** section: scroll to that group on open (the AI sign-in prompt links to Voice & AI). */
-    Settings: { section?: 'voice' } | undefined;
+    /** page: one group of settings (none: the list of them); section 'voice': set up AI on this device. */
+    Settings: {
+        section?: 'voice';
+        page?: 'main' | 'account' | 'voice' | 'ai' | 'sync' | 'reminders' | 'transfer';
+    } | undefined;
     Trash: undefined;
     AskNotes: { question?: string; recentDays?: number } | undefined;
     /** The widget builder; bindAppWidgetId: a widget placed from the launcher list waits for its choice. */

@@ -67,6 +67,7 @@ import {
     markPendingTranscriptionFailed,
     isNoteOpen,
     resumeCloudWaiting,
+    resumeModelWaiting,
     openNoteIds,
     removePendingTranscription,
     repeatHandOff,
@@ -100,6 +101,7 @@ import {
     backgroundRouteWithCloud,
     backgroundTranscriptionRoute,
     cloudWaitEnded,
+    modelWaitEnded,
     deviceAttemptAllowed,
     yieldedBackoff,
     type BackgroundRoute,
@@ -458,6 +460,15 @@ const runPass = async () => {
         if (cloudWaitEnded(settings) && all.some((job) => job.failure === 'consent' || job.failure === 'declined')) {
             const resumed = await resumeCloudWaiting(owner);
             if (resumed) console.log(`[Transcription] Cloud AI or the speech model is there; ${resumed} recording(s) go again`);
+            all = await getPendingTranscriptions(owner);
+        }
+        // The speech model was downloaded after they were recorded: no need to open each note.
+        if (all.some((job) => job.failure === 'model' && !job.transcript)
+            && modelWaitEnded({ route: backgroundTranscriptionRoute({ ...settings, protectedNote: false }), localSpeechReady: settings.localSpeechReady })) {
+            for (const id of await resumeModelWaiting(owner)) {
+                skipped.delete(id);
+                backoff.delete(id);
+            }
             all = await getPendingTranscriptions(owner);
         }
         // Neither the cloud nor the phone can take any recording now.

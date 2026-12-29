@@ -49,6 +49,7 @@ import { offerDailyNudge } from '../services/dailyNudges';
 import { isTabletWindow } from '../utils/tabletWindow';
 import { isShareIntakeActive } from '../services/shareIntake';
 import { useNotesUnlockHold } from '../hooks/useNotesUnlockHold';
+import { isOnDeviceAIOnly, useOnDeviceAIOnly } from '../utils/onDeviceOnly';
 import { getCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIConsent';
 
 import { startupMark, startupMarked } from '../utils/startupTrace';
@@ -79,6 +80,7 @@ const PROFILE_REFRESH_MS = 20000;
 const listPendingDelete = notesPendingDelete;
 
 export const NotesListScreen = () => {
+    useOnDeviceAIOnly(); // drawn again when the server's own models appear
     const { t } = useTranslation();
     const navigation = useNavigation<NativeStackNavigationProp<any>>();
     const isFocused = useIsFocused();
@@ -124,7 +126,7 @@ export const NotesListScreen = () => {
         activeRecordingIds: activeTranscriptions,
         offline: isOffline,
         canTranscribeOnDevice,
-        cloudAIEnabled: cloudAIOn,
+        cloudAIEnabled: isOnDeviceAIOnly() || cloudAIOn,
     }), [pendingTranscriptions, activeTranscriptions, isOffline, canTranscribeOnDevice, cloudAIOn]);
     const avatarInitial = signedIn
         ? ((user?.full_name || user?.email || '').trim().charAt(0).toUpperCase() || null)

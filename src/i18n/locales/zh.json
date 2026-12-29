@@ -1,11 +1,28 @@
 {
+  "ios": {
+    "cloudAI": {
+      "toggle": "Vaulto AI",
+      "onDesc": "在 Vaulto 的服务器上运行。不会向其他 AI 服务发送任何内容",
+      "offError": "Vaulto AI 已在设置中关闭。",
+      "offSaved": "已保存为音频 · Vaulto AI 已在设置中关闭",
+      "turnOn": "开启 Vaulto AI"
+    },
+    "voice": {
+      "bgSavingHint": "Vaulto AI 已关闭：仅保存为音频，不生成文字"
+    },
+    "recordingStatus": {
+      "note": {
+        "cloudOff": "Vaulto AI 已在设置中关闭。录音已保存在此手机上，没有文字。"
+      }
+    }
+  },
+  "vaultoAI": {
+    "modelMissing": "Vaulto AI 在此设备上运行。请在设置的“语音与 AI”中下载一次文本模型（{{size}}）。",
+    "onDevice": "在此设备上运行，不会向其他 AI 服务发送任何内容。"
+  },
   "cloudAI": {
     "toggle": "云端 AI",
     "onDesc": "录音和笔记文本会经由 Vaulto 服务器发送给 OpenAI；你向 AI 询问的绘图会发送给 Anthropic",
-    "consentTitle": "发送给 OpenAI 和 Anthropic？",
-    "consentMessage": "为了将录音转成文字并提供 AI 功能，Vaulto 会将录音，或笔记文本和你的请求，经由自己的服务器发送给 OpenAI。绘图助手会将绘图、你的请求和相关笔记文本发送给 Anthropic（Claude）；如果 Anthropic 不可用，则发送给 OpenAI。两者均为第三方 AI 服务。如果选择“暂不”，则不会发送任何内容，录音会以音频形式保留在这部手机上。你可以随时在“设置 → 云端 AI”中更改。",
-    "consentDecline": "暂不",
-    "consentAllow": "允许",
     "onDescCustom": "录音和笔记文本在你自己的服务器上处理",
     "offDesc": "已关闭 · 不会为转写或 AI 向云端发送任何内容",
     "offError": "云端 AI 已在设置中关闭。",
@@ -443,7 +460,10 @@
       "turnOn": "开启",
       "summarySpeech": "语音：{{tier}}",
       "summaryAI": "AI：{{tier}}",
-      "aiReadyGuestOff": "没有账户时，AI 在本设备上运行。已下载的模型目前处于关闭状态，请将其开启后使用。"
+      "aiReadyGuestOff": "没有账户时，AI 在本设备上运行。已下载的模型目前处于关闭状态，请将其开启后使用。",
+      "both": "语音和 AI",
+      "onlySpeech": "仅语音",
+      "other": "其他模型"
     },
     "privacySummary": {
       "title": "我的录音会离开手机吗？",
@@ -494,6 +514,11 @@
       "title": "请释放存储空间",
       "body": "你的账户已关闭端到端加密，但这部手机的空间不足，无法完成笔记和录音的重新加密。它们仍可正常打开，没有任何内容丢失；在完成之前，同步可能会暂停。请释放一些空间后重试。",
       "retry": "重试"
+    },
+    "pages": {
+      "ai": "AI 运行位置",
+      "reminders": "提醒和总结",
+      "transfer": "导入和导出"
     }
   },
   "languages": {

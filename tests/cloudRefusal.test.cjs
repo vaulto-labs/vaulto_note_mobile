@@ -17,6 +17,7 @@ const {
     nextPassDelay,
     backgroundRouteWithCloud,
     cloudWaitEnded,
+    modelWaitEnded,
     classifyAttempt,
 } = require('../.test-build/consentRefusal/utils/pendingRetryPlan.js');
 
@@ -81,7 +82,7 @@ test('the note reads the Cloud AI switch for its banner and counts it as on unti
     const path = require('node:path');
     const source = fs.readFileSync(path.join(__dirname, '../src/screens/NoteEditScreen.tsx'), 'utf8');
     assert.match(source, /const \[cloudAIOn, setCloudAIOn\] = useState\(true\)/);
-    assert.match(source, /cloudAIEnabled: cloudAIOn,/);
+    assert.match(source, /cloudAIEnabled: isOnDeviceAIOnly\(\) \|\| cloudAIOn,/);
 });
 
 test('cloud AI off and no model on the phone is known before "Transcribing…" is shown', async () => {
@@ -155,6 +156,14 @@ test('the wait ends as soon as cloud AI is on (the default) or the model is read
     assert.equal(cloudWaitEnded({ cloudAllowed: false, localSpeechReady: false }), false);
     assert.equal(cloudWaitEnded({ cloudAllowed: true, localSpeechReady: false }), true);
     assert.equal(cloudWaitEnded({ cloudAllowed: false, localSpeechReady: true }), true);
+});
+
+test('recordings waiting for the speech model go once it is ready, only where the phone transcribes', () => {
+    assert.equal(modelWaitEnded({ route: 'device', localSpeechReady: true }), true);
+    assert.equal(modelWaitEnded({ route: 'device', localSpeechReady: false }), false);
+    // Too long for the cloud: it would be refused and marked again.
+    assert.equal(modelWaitEnded({ route: 'cloud', localSpeechReady: true }), false);
+    assert.equal(modelWaitEnded({ route: null, localSpeechReady: true }), false);
 });
 
 test('the note sends a waiting recording to the cloud when allowed, else to the phone, else nowhere', () => {

@@ -15,6 +15,7 @@ import {
     AccessibilityInfo,
 } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
+import { isOnDeviceAIOnly } from '../utils/onDeviceOnly';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { typography } from '../theme/typography';
@@ -218,8 +219,9 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         if (visible) {
             getAIProvider().then(async (provider) => {
                 if (provider) setAiProvider(provider);
-                // Check model status if local
-                if (provider === 'local' || provider === 'local_whisper') {
+                // Check model status if local. Not on iOS: there the note offers the
+                // download after the recording, instead of quietly keeping audio only.
+                if (!isOnDeviceAIOnly() && (provider === 'local' || provider === 'local_whisper')) {
                     const status = await getLocalWhisperModelStatus();
                     if (!status.isDownloaded) {
                         setTranscribe(false);
@@ -305,7 +307,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     }, [visible, hasRouteContext, routeProtected, routeSignedIn, transcribe]);
 
     const handleTranscriptionToggle = async (value: boolean) => {
-        if (value && (aiProvider === 'local' || aiProvider === 'local_whisper')) {
+        if (!isOnDeviceAIOnly() && value && (aiProvider === 'local' || aiProvider === 'local_whisper')) {
             const status = await getLocalWhisperModelStatus();
             if (!status.isDownloaded) {
                 setShowModelMissingWarning(true);

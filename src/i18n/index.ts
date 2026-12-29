@@ -1,10 +1,12 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import { Platform } from 'react-native';
 import * as Localization from 'expo-localization';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { applyLayoutDirection } from './direction';
 import { setErrorMessageTranslator } from '../utils/errorMessage';
 import { installPluralRulesIfMissing } from './pluralRules';
+import { platformTexts } from './platformTexts';
 
 // Hermes has no Intl.PluralRules: without it every plural used the `_other` form.
 installPluralRulesIfMissing();
@@ -34,7 +36,7 @@ export const isSupportedLanguage = (lng: string | null | undefined): lng is stri
 export const ensureLanguageLoaded = (lng: string | null | undefined): boolean => {
   if (!isSupportedLanguage(lng)) return false;
   if (!i18n.isInitialized || i18n.hasResourceBundle(lng, 'translation')) return true;
-  i18n.addResourceBundle(lng, 'translation', loaders[lng](), true, true);
+  i18n.addResourceBundle(lng, 'translation', platformTexts(loaders[lng](), Platform.OS), true, true);
   return true;
 };
 
@@ -64,8 +66,8 @@ const initI18n = async () => {
 
   if (!isSupportedLanguage(savedLanguage)) savedLanguage = 'en';
   const resources: Record<string, { translation: Record<string, unknown> }> = {
-    en: { translation: en },
-    [savedLanguage]: { translation: loaders[savedLanguage]() },
+    en: { translation: platformTexts(en, Platform.OS) },
+    [savedLanguage]: { translation: platformTexts(loaders[savedLanguage](), Platform.OS) },
   };
 
   await i18n

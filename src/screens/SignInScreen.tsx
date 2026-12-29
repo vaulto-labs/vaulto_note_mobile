@@ -9,6 +9,7 @@ import {
     ScrollView,
     StyleSheet,
 } from 'react-native';
+import { isOnDeviceAIOnly, useOnDeviceAIOnly } from '../utils/onDeviceOnly';
 
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -33,6 +34,7 @@ import { useFormKeyboard } from '../hooks/useFormKeyboard';
 const NEW_ACCOUNT_MINUTES = 30;
 
 export const SignInScreen = () => {
+    useOnDeviceAIOnly(); // drawn again when the server's own models appear
     const { t } = useTranslation();
     const navigation = useNavigation<NativeStackNavigationProp<any>>();
     const route = useRoute<any>();
@@ -108,13 +110,15 @@ export const SignInScreen = () => {
                         ) : (
                             <>
                                 <Text style={styles.title}>
-                                    {t("auth.newUserTitle", "Keep your notes and get {{minutes}} free minutes", { minutes: NEW_ACCOUNT_MINUTES })}
+                                    {isOnDeviceAIOnly()
+                                        ? t("auth.createAccount", "Create Account")
+                                        : t("auth.newUserTitle", "Keep your notes and get {{minutes}} free minutes", { minutes: NEW_ACCOUNT_MINUTES })}
                                 </Text>
-                                <Text style={styles.subtitleTight}>
+                                {!isOnDeviceAIOnly() && <Text style={styles.subtitleTight}>
                                     {t("auth.newUserSubtitle", "A free account. The minutes come with a new one.")}
-                                </Text>
+                                </Text>}
                                 <View style={styles.benefits}>
-                                    <Benefit icon="auto-awesome" text={t("auth.benefitAI", "AI tidies up text, finds tasks and answers questions about your notes")} />
+                                    {!isOnDeviceAIOnly() && <Benefit icon="auto-awesome" text={t("auth.benefitAI", "AI tidies up text, finds tasks and answers questions about your notes")} />}
                                     <Benefit icon="lock-outline" text={t("auth.benefitSync", "Sync across your devices with end-to-end encryption")} />
                                     <Benefit icon="move-to-inbox" text={t("auth.benefitKeepNotes", "Notes you made without an account come with you")} />
                                 </View>

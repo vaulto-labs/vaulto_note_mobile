@@ -20,7 +20,8 @@ interface ModelPickerSheetProps {
     privateVoiceOnly?: boolean;
     onClose: () => void;
     onApply: (plan: OfflinePlan) => void;
-    onUseCloud: () => void;
+    /** Left out where there is no cloud AI (iOS). */
+    onUseCloud?: () => void;
     /** Bytes that can be freed: set only while local models are switched off. */
     removableBytes?: number;
     onRemove?: () => void;
@@ -42,6 +43,8 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
     const [plan, setPlan] = useState<OfflinePlan | null | undefined>(undefined);
     const [loadFailed, setLoadFailed] = useState(false);
     const [reload, setReload] = useState(0);
+    // Every model by quality and size: only for someone who asks for it.
+    const [showAll, setShowAll] = useState(false);
 
     useEffect(() => {
         if (!visible) return;
@@ -51,6 +54,7 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
         setAiKey(null);
         setPlan(undefined);
         setLoadFailed(false);
+        setShowAll(false);
         void getModelChoices().then((result) => {
             if (!active) return;
             setChoices(result);
@@ -82,6 +86,45 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
     const unchanged = !!selected.speech?.current && (aiKey === null
         ? !choices?.ai.some((choice) => choice.current)
         : !!selected.ai?.current);
+
+    // The short choice: the pair in use, else the one that suits this device.
+    const simple = useMemo(() => {
+        if (!choices) return null;
+        const speech = choices.speech.find((c) => c.current) ?? choices.speech.find((c) => c.recommended && c.supported);
+        if (!speech) return null;
+        const ai = choices.ai.find((c) => c.current)
+            ?? choices.ai.find((c) => c.recommended && c.supported)
+            ?? (preferAI ? choices.ai.find((c) => c.supported) : undefined);
+        return { speech, ai, aiInUse: !!ai?.current };
+    }, [choices, preferAI]);
+
+    const renderSimpleRow = (withAI: boolean) => {
+        if (!simple) return null;
+        const isSelected = withAI ? aiKey !== null : aiKey === null;
+        const bytes = simple.speech.sizeBytes + (withAI ? simple.ai?.sizeBytes ?? 0 : 0);
+        const title = withAI ? t('settings.models.both', 'Speech and AI') : t('settings.models.onlySpeech', 'Speech only');
+        const inUse = simple.speech.current && (withAI ? simple.aiInUse : !choices?.ai.some((c) => c.current));
+        const meta = `${formatModelSize(bytes, t)}${inUse ? ` · ${t('settings.models.inUse', 'in use')}` : ''}`;
+        return (
+            <TouchableOpacity
+                style={[styles.row, isSelected && styles.rowSelected]}
+                onPress={() => setAiKey(withAI ? simple.ai?.key ?? null : null)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: isSelected, checked: isSelected }}
+                accessibilityLabel={`${title}, ${meta}`}
+            >
+                <MaterialIcons
+                    name={isSelected ? 'radio-button-checked' : 'radio-button-unchecked'}
+                    size={22}
+                    color={isSelected ? colors.primary : colors.textTertiary}
+                />
+                <View style={styles.rowText}>
+                    <Text style={styles.rowTitle}>{title}</Text>
+                    <Text style={styles.rowMeta}>{meta}</Text>
+                </View>
+            </TouchableOpacity>
+        );
+    };
 
     const tierLabel = (kind: 'speech' | 'ai', tier: ModelTier) => {
         if (tier === 'fast') return t('settings.models.fast', 'Fast');
@@ -175,6 +218,15 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
                                     ) : <ActivityIndicator style={{ marginVertical: spacing.xl }} color={colors.primary} />
                                 ) : (
                                     <>
+                                        {simple && !showAll ? (
+                                            <>
+                                                {!!simple.ai && renderSimpleRow(true)}
+                                                {!simple.aiInUse && renderSimpleRow(false)}
+                                                <TouchableOpacity onPress={() => setShowAll(true)} accessibilityRole="button" style={styles.retryButton}>
+                                                    <Text style={styles.noteAction}>{t('settings.models.other', 'Other models')}</Text>
+                                                </TouchableOpacity>
+                                            </>
+                                        ) : (<>
                                         <Text style={styles.section}>{t('settings.models.speech', 'Speech to text')}</Text>
                                         {choices.speech.filter((c) => c.supported || c.current).map((c) => renderRow('speech', c))}
                                         {choices.ai.some((c) => c.supported || c.current) && (
@@ -198,6 +250,7 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
                                                 {choices.ai.filter((c) => c.supported || c.current).map((c) => renderRow('ai', c))}
                                             </>
                                         )}
+                                        </>)}
 
                                         {heavy && (
                                             <View style={styles.note}>
@@ -205,11 +258,11 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
                                                 <View style={{ flex: 1 }}>
                                                     <Text style={styles.noteTitle}>{t('settings.models.heavyTitle', 'May be slow on this device')}</Text>
                                                     <Text style={styles.noteText}>
-                                                        {privateMode
+                                                        {privateMode && onUseCloud
                                                             ? t('settings.models.heavyPrivate', 'The cloud is faster, but data leaves the device')
                                                             : t('settings.models.heavy', 'Uses more battery')}
                                                     </Text>
-                                                    {privateMode && (
+                                                    {privateMode && onUseCloud && (
                                                         <TouchableOpacity onPress={() => { onClose(); onUseCloud(); }} accessibilityRole="button" hitSlop={8}>
                                                             <Text style={styles.noteAction}>{t('settings.models.useCloud', 'Use Vaulto cloud')}</Text>
                                                         </TouchableOpacity>

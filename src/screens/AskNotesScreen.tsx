@@ -522,7 +522,7 @@ export const AskNotesScreen = () => {
                                     {message.offline && (
                                         <TouchableOpacity
                                             style={styles.signInButton}
-                                            onPress={() => navigation.navigate('Settings')}
+                                            onPress={() => navigation.navigate('Settings', { section: 'voice' })}
                                             accessibilityRole="button"
                                         >
                                             <Text style={styles.signInText}>{t('ask.setUpOnDevice', 'Set up')}</Text>

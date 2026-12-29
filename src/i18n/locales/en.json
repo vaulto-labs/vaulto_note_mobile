@@ -1,11 +1,28 @@
 {
+  "ios": {
+    "cloudAI": {
+      "toggle": "Vaulto AI",
+      "onDesc": "Runs on Vaulto’s servers. Nothing is sent to other AI services",
+      "offError": "Vaulto AI is off in Settings.",
+      "offSaved": "Saved as audio · Vaulto AI is off in Settings",
+      "turnOn": "Turn on Vaulto AI"
+    },
+    "voice": {
+      "bgSavingHint": "Vaulto AI is off: kept as audio, without text"
+    },
+    "recordingStatus": {
+      "note": {
+        "cloudOff": "Vaulto AI is off in Settings. The recording is saved on this phone without text."
+      }
+    }
+  },
+  "vaultoAI": {
+    "modelMissing": "Vaulto AI runs on this device. Download its text model once ({{size}}) in Settings → Voice & AI.",
+    "onDevice": "Runs on this device. Nothing is sent to other AI services."
+  },
   "cloudAI": {
     "toggle": "Cloud AI",
     "onDesc": "Recordings and note text are sent through Vaulto servers to OpenAI; drawings you ask AI about go to Anthropic",
-    "consentTitle": "Send to OpenAI and Anthropic?",
-    "consentMessage": "To turn recordings into text and for AI features, Vaulto sends the recording, or the note text and your request, through its servers to OpenAI. The drawing assistant sends the drawing, your request and related note text to Anthropic (Claude), or to OpenAI if Anthropic is unavailable. Both are third-party AI services. If you choose “Not now”, nothing is sent and recordings stay on this phone as audio. You can change this any time in Settings → Cloud AI.",
-    "consentDecline": "Not now",
-    "consentAllow": "Allow",
     "onDescCustom": "Recordings and note text are processed on your own server",
     "offDesc": "Off · nothing is sent to the cloud for transcription or AI",
     "offError": "Cloud AI is off in Settings.",
@@ -444,7 +461,10 @@
       "turnOn": "Turn on",
       "summarySpeech": "Speech: {{tier}}",
       "summaryAI": "AI: {{tier}}",
-      "aiReadyGuestOff": "Without an account, AI runs on this device. Downloaded models are switched off; turn them on to use it."
+      "aiReadyGuestOff": "Without an account, AI runs on this device. Downloaded models are switched off; turn them on to use it.",
+      "both": "Speech and AI",
+      "onlySpeech": "Speech only",
+      "other": "Other models"
     },
     "privacySummary": {
       "title": "Does my recording leave the phone?",
@@ -495,6 +515,11 @@
       "title": "Free up storage space",
       "body": "End-to-end encryption is off for your account, but this phone doesn’t have enough room to finish re-encrypting its notes and recordings. They all still open and nothing is lost; sync may wait until this is done. Free up some space and try again.",
       "retry": "Try again"
+    },
+    "pages": {
+      "ai": "Where AI works",
+      "reminders": "Reminders and summaries",
+      "transfer": "Import and export"
     }
   },
   "languages": {

@@ -128,6 +128,14 @@ export const cloudWaitEnded = (state: { cloudAllowed: boolean; localSpeechReady:
     state.cloudAllowed || state.localSpeechReady;
 
 /**
+ * Recordings that wait for the phone's speech model may go again. Only when an
+ * ordinary note is transcribed on the phone too: with the cloud as the way, a
+ * file too long for it would just be refused and marked again.
+ */
+export const modelWaitEnded = (state: { route: BackgroundRoute | null; localSpeechReady: boolean }): boolean =>
+    state.route === 'device' && state.localSpeechReady;
+
+/**
  * Background runs on the phone that ended with the app while it was on screen
  * (what killed it: a phone short of memory, a crash in the model) before the
  * recording is left for the person: never a crash at every launch. Runs the

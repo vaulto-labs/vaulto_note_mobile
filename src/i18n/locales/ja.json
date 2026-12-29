@@ -1,11 +1,28 @@
 {
+  "ios": {
+    "cloudAI": {
+      "toggle": "Vaulto AI",
+      "onDesc": "Vaultoのサーバーで動作します。他のAIサービスには何も送信されません",
+      "offError": "Vaulto AIは設定でオフになっています。",
+      "offSaved": "音声として保存 · Vaulto AIは設定でオフです",
+      "turnOn": "Vaulto AIをオンにする"
+    },
+    "voice": {
+      "bgSavingHint": "Vaulto AIはオフです：テキストなしの音声として保存します"
+    },
+    "recordingStatus": {
+      "note": {
+        "cloudOff": "Vaulto AIは設定でオフになっています。録音はテキストなしでこの端末に保存されています。"
+      }
+    }
+  },
+  "vaultoAI": {
+    "modelMissing": "Vaulto AIはこのデバイス上で動作します。設定の「音声とAI」でテキスト用モデルを一度だけダウンロードしてください（{{size}}）。",
+    "onDevice": "このデバイス上で動作します。他のAIサービスには何も送信されません。"
+  },
   "cloudAI": {
     "toggle": "クラウドAI",
     "onDesc": "録音とメモのテキストはVaultoのサーバーを経由してOpenAIに、AIに質問した手描きの内容はAnthropicに送信されます",
-    "consentTitle": "OpenAIとAnthropicに送信しますか？",
-    "consentMessage": "録音の文字起こしとAI機能のために、Vaultoは録音、またはメモのテキストとリクエストを、自社サーバーを経由してOpenAIに送信します。描画アシスタントは、手描きの内容、リクエスト、関連するメモのテキストをAnthropic（Claude）に送信し、利用できない場合はOpenAIに送信します。どちらも第三者のAIサービスです。「今はしない」を選ぶと何も送信されず、録音は音声のままこの端末に残ります。設定 → クラウドAI でいつでも変更できます。",
-    "consentDecline": "今はしない",
-    "consentAllow": "許可",
     "onDescCustom": "録音とメモのテキストはご自身のサーバーで処理されます",
     "offDesc": "オフ · 文字起こしやAIのためにクラウドへ送信されるものはありません",
     "offError": "クラウドAIは設定でオフになっています。",
@@ -443,7 +460,10 @@
       "turnOn": "オンにする",
       "summarySpeech": "音声：{{tier}}",
       "summaryAI": "AI：{{tier}}",
-      "aiReadyGuestOff": "アカウントなしでは、AI はこのデバイス上で動作します。ダウンロード済みのモデルがオフになっています。使うにはオンにしてください。"
+      "aiReadyGuestOff": "アカウントなしでは、AI はこのデバイス上で動作します。ダウンロード済みのモデルがオフになっています。使うにはオンにしてください。",
+      "both": "音声認識とAI",
+      "onlySpeech": "音声認識のみ",
+      "other": "その他のモデル"
     },
     "privacySummary": {
       "title": "録音は端末の外に出ますか？",
@@ -494,6 +514,11 @@
       "title": "空き容量を増やしてください",
       "body": "アカウントのエンドツーエンド暗号化はオフになりましたが、この端末の空き容量が足りず、ノートと録音の再暗号化を完了できません。すべて今までどおり開くことができ、失われたものはありません。完了するまで同期が待機することがあります。空き容量を増やして、もう一度お試しください。",
       "retry": "もう一度試す"
+    },
+    "pages": {
+      "ai": "AIの実行場所",
+      "reminders": "リマインダーとまとめ",
+      "transfer": "インポートとエクスポート"
     }
   },
   "languages": {

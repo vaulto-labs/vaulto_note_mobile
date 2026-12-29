@@ -1,11 +1,28 @@
 {
+  "ios": {
+    "cloudAI": {
+      "toggle": "Vaulto AI",
+      "onDesc": "Läuft auf den Servern von Vaulto. An andere KI-Dienste wird nichts gesendet",
+      "offError": "Vaulto AI ist in den Einstellungen ausgeschaltet.",
+      "offSaved": "Als Audio gespeichert · Vaulto AI ist in den Einstellungen aus",
+      "turnOn": "Vaulto AI einschalten"
+    },
+    "voice": {
+      "bgSavingHint": "Vaulto AI ist aus: wird als Audio ohne Text gespeichert"
+    },
+    "recordingStatus": {
+      "note": {
+        "cloudOff": "Vaulto AI ist in den Einstellungen ausgeschaltet. Die Aufnahme ist ohne Text auf diesem Telefon gespeichert."
+      }
+    }
+  },
+  "vaultoAI": {
+    "modelMissing": "Vaulto AI läuft auf diesem Gerät. Lade das Textmodell einmal ({{size}}) in den Einstellungen unter „Sprache & KI“.",
+    "onDevice": "Läuft auf diesem Gerät. Nichts wird an andere KI-Dienste gesendet."
+  },
   "cloudAI": {
     "toggle": "Cloud-KI",
     "onDesc": "Aufnahmen und Notiztext werden über Vaulto-Server an OpenAI gesendet, Zeichnungen, zu denen du die KI fragst, an Anthropic",
-    "consentTitle": "An OpenAI und Anthropic senden?",
-    "consentMessage": "Um Aufnahmen in Text umzuwandeln und für KI-Funktionen sendet Vaulto die Aufnahme oder den Notiztext und deine Anfrage über seine Server an OpenAI. Der Zeichenassistent sendet die Zeichnung, deine Anfrage und zugehörigen Notiztext an Anthropic (Claude) oder an OpenAI, falls Anthropic nicht verfügbar ist. Beide sind KI-Dienste von Drittanbietern. Wenn du „Nicht jetzt“ wählst, wird nichts gesendet und Aufnahmen bleiben als Audio auf diesem Telefon. Du kannst das jederzeit unter Einstellungen → Cloud-KI ändern.",
-    "consentDecline": "Nicht jetzt",
-    "consentAllow": "Erlauben",
     "onDescCustom": "Aufnahmen und Notiztext werden auf deinem eigenen Server verarbeitet",
     "offDesc": "Aus · nichts wird für Transkription oder KI in die Cloud gesendet",
     "offError": "Cloud-KI ist in den Einstellungen ausgeschaltet.",
@@ -444,7 +461,10 @@
       "turnOn": "Einschalten",
       "summarySpeech": "Sprache: {{tier}}",
       "summaryAI": "KI: {{tier}}",
-      "aiReadyGuestOff": "Ohne Konto läuft die KI auf diesem Gerät. Heruntergeladene Modelle sind ausgeschaltet; schalte sie ein, um sie zu nutzen."
+      "aiReadyGuestOff": "Ohne Konto läuft die KI auf diesem Gerät. Heruntergeladene Modelle sind ausgeschaltet; schalte sie ein, um sie zu nutzen.",
+      "both": "Sprache und KI",
+      "onlySpeech": "Nur Sprache",
+      "other": "Andere Modelle"
     },
     "privacySummary": {
       "title": "Verlässt meine Aufnahme das Telefon?",
@@ -495,6 +515,11 @@
       "title": "Speicherplatz freigeben",
       "body": "Die Ende-zu-Ende-Verschlüsselung ist für dein Konto ausgeschaltet, aber auf diesem Telefon ist nicht genug Platz, um alle Notizen und Aufnahmen neu zu verschlüsseln. Sie lassen sich weiterhin öffnen, nichts ist verloren; die Synchronisierung wartet eventuell, bis das erledigt ist. Gib Speicherplatz frei und versuche es erneut.",
       "retry": "Erneut versuchen"
+    },
+    "pages": {
+      "ai": "Wo die KI läuft",
+      "reminders": "Erinnerungen und Rückblicke",
+      "transfer": "Import und Export"
     }
   },
   "languages": {

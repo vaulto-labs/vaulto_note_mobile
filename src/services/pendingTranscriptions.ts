@@ -100,6 +100,20 @@ export const resumeCloudWaiting = (userId: string): Promise<number> => serialize
 });
 
 /**
+ * The phone's speech model is there and recordings are transcribed on the
+ * phone: those that waited only for it go again. Returns their ids.
+ */
+export const resumeModelWaiting = (userId: string): Promise<string[]> => serialized(async () => {
+    userId = currentLocalOwner(userId);
+    const items = await read(userId);
+    const waits = (item: PendingTranscription) => item.failure === 'model' && !item.transcript;
+    const waiting = items.filter(waits).map((item) => item.recordingId);
+    if (!waiting.length) return [];
+    await write(userId, items.map((item) => (waits(item) ? { ...item, failure: undefined } : item)));
+    return waiting;
+});
+
+/**
  * Keeps an encrypted transcript with a queue entry for its note ('awaitingNote').
  * False when the entry is gone (the note took the recording meanwhile).
  */

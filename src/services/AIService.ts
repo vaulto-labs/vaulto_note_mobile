@@ -683,6 +683,8 @@ export async function askInkAssistant(input: InkAssistRequest): Promise<InkAssis
     const provider = input.onDeviceOnly ? 'local' : await getEffectiveAIProvider();
     if (provider === 'vaulto_ai') {
         await refuseKnownLimit(true);
+        // Cloud AI off: refused before anything is sent. Names the provider, as every AI request does.
+        const providerHeaders = await authorizeVaultoAIRequest();
         const idempotencyKey = await generateUUID();
         const body = {
             request: input.request,
@@ -698,6 +700,7 @@ export async function askInkAssistant(input: InkAssistRequest): Promise<InkAssis
         const response = await fetchWithSession(BACKEND_INK_URL, (token) => ({
             method: 'POST',
             headers: {
+                ...providerHeaders(),
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${token}`,
                 'Idempotency-Key': idempotencyKey,
@@ -708,6 +711,7 @@ export async function askInkAssistant(input: InkAssistRequest): Promise<InkAssis
             throw await refuseForLimit(response, true);
         }
         if (!response.ok) {
+            if (response.status === 412) forgetCloudAIProvider();
             console.warn('[AI] ink failed', response.status, await response.text().catch(() => ''));
             throw aiRequestFailed(response.status);
         }

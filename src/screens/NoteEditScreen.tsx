@@ -248,6 +248,7 @@ import { getEffectiveAIProvider } from '../services/effectiveProvider';
 import { getAIProvider, getDictationCleanupEnabledCached, storage } from '../utils/storage';
 import { getOfflineStatus } from '../services/offlineMode';
 import { cloudOffBeforeTranscribing, cloudWaitRetryRoute, isCloudOff } from '../utils/cloudRefusal';
+import { isOnDeviceAIOnly, useOnDeviceAIOnly } from '../utils/onDeviceOnly';
 import { getCloudAIEnabled, isCloudAIAllowed, setCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIConsent';
 import { isDeviceOffline } from '../utils/connectivity';
 import { decideUploadBeforeEncrypt, showsTextAtAnswer, startUploadThenSave, whenAnswered } from '../utils/uploadBeforeEncrypt';
@@ -827,6 +828,7 @@ const subscribeNoteProcessingState = (
 };
 
 export const NoteEditScreen = () => {
+    useOnDeviceAIOnly(); // drawn again when the server's own models appear
     // On a phone all header buttons (with Undo/Redo shown) only fit without gaps.
     const { width: windowWidth, fontScale } = useWindowDimensions();
     const compactHeader = windowWidth < 480;
@@ -1840,7 +1842,9 @@ export const NoteEditScreen = () => {
             if (!llmStatus?.isDownloaded) {
                 appAlert(
                     t('localAI.modelMissingTitle', 'Download the AI model'),
-                    t('localAI.modelMissingDesc', 'On-device AI needs its model ({{model}}, {{size}}). Turn on "AI without internet" in Settings → Voice & AI; after that everything works offline.', {
+                    isOnDeviceAIOnly() ? t('vaultoAI.modelMissing', 'Vaulto AI runs on this device. Download its text model once ({{size}}) in Settings → Voice & AI.', {
+                        size: llmStatus?.selectedModel.sizeLabel ?? '',
+                    }) : t('localAI.modelMissingDesc', 'On-device AI needs its model ({{model}}, {{size}}). Turn on "AI without internet" in Settings → Voice & AI; after that everything works offline.', {
                         model: llmStatus?.selectedModel.label ?? 'Qwen3.5',
                         size: llmStatus?.selectedModel.sizeLabel ?? '',
                     }),
@@ -1851,7 +1855,7 @@ export const NoteEditScreen = () => {
                             onPress: () => {
                                 // Back with the model downloaded, the tapped action goes on.
                                 pendingAiActionRef.current = callback;
-                                navigation.navigate('Settings');
+                                navigation.navigate('Settings', { section: 'voice' });
                             },
                         },
                     ],
@@ -2043,7 +2047,7 @@ export const NoteEditScreen = () => {
     // suggest the cloud once in a while. Not for protected notes or without
     // internet, where the phone is the only option.
     const suggestCloudIfSlow = useCallback(async () => {
-        if (isProtectedRef.current || !(await getOnDeviceTranscription())) return;
+        if (isOnDeviceAIOnly() || isProtectedRef.current || !(await getOnDeviceTranscription())) return;
         if (await isDeviceOffline()) return;
         if (!(await takeSlowTranscriptionHint())) return;
         if (slowDeviceHintTimerRef.current) clearTimeout(slowDeviceHintTimerRef.current);
@@ -6803,7 +6807,7 @@ export const NoteEditScreen = () => {
             {
                 onDevice: async () => await getOnDeviceTranscription() || await isOnDeviceTranscriptionActive(),
                 // iOS: the consent, if still missing, is asked once the audio is saved.
-                cloudAllowed: () => isCloudTranscriptionAllowed({ mayAsk: true }),
+                cloudAllowed: () => isCloudTranscriptionAllowed(),
                 localSpeechReady: () => isLocalSpeechReady(),
             },
         );
@@ -8564,8 +8568,7 @@ export const NoteEditScreen = () => {
             { transcribe: true, protectedNote: false },
             {
                 onDevice: () => isOnDeviceTranscriptionActive(),
-                // Only a retry the person asked for may bring up the iOS consent.
-                cloudAllowed: () => isCloudTranscriptionAllowed({ mayAsk: !options.silent }),
+                cloudAllowed: () => isCloudTranscriptionAllowed(),
                 localSpeechReady: () => isLocalSpeechReady(),
             },
         )) {
@@ -9376,7 +9379,8 @@ export const NoteEditScreen = () => {
         activeRecordingIds: transcribingHereId ? new Set([transcribingHereId]) : new Set<string>(),
         offline: editorOffline,
         canTranscribeOnDevice: speechModel.activeNow,
-        cloudAIEnabled: cloudAIOn,
+        // iOS: one that waited for cloud AI in an earlier version just waits for the model.
+        cloudAIEnabled: isOnDeviceAIOnly() || cloudAIOn,
         heldRecordingIds,
     }).get(localNoteId) ?? null : null;
     // Opening the note retries on its own: give that a moment before showing anything.
@@ -10670,7 +10674,7 @@ export const NoteEditScreen = () => {
                     noteRecordings={voiceRecordings}
                     getNoteText={getNoteTextForDrawing}
                     onWriteNote={handleDrawingNoteWrite}
-                    aiOnDeviceOnly={isProtected || !isAuthenticated || isGuest}
+                    aiOnDeviceOnly={isOnDeviceAIOnly() || isProtected || !isAuthenticated || isGuest}
                     aiNeedsAccount={!isAuthenticated || isGuest}
                     onRecordingFinish={(recording) => new Promise<string | null>((resolve) => {
                         // Written-while-recorded ink: the audio is kept like any recording
@@ -10746,7 +10750,7 @@ export const NoteEditScreen = () => {
                     setErrorModalVisible(false);
                     setErrorTitle(undefined);
                     setErrorShowSettingsAction(false);
-                    navigation.navigate('Settings');
+                    navigation.navigate('Settings', { page: 'ai' });
                 }}
                 onClose={() => {
                     setErrorModalVisible(false);

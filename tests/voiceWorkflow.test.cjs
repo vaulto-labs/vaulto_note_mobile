@@ -867,25 +867,31 @@ test('inline player dispatches distinct waveform, track, speed and transport act
   }
 });
 
-function cloudAIHarness(platform = 'ios', currentProvider = 'vaulto_local', initial = null) {
+function cloudAIHarness(platform = 'android', currentProvider = 'vaulto_local', initial = null) {
   const lookups = { count: 0 };
-  // iOS consent questions shown; `answer` is what the person presses ('Allow' by default).
-  const dialog = { shown: [], answer: 'cloudAI.consentAllow' };
+  // No question about cloud AI is ever shown, on any platform.
+  const dialog = { shown: [] };
   const store = new Map(initial ? Object.entries(initial) : []);
+  // currentProvider: a provider's name, or the server's whole answer.
+  const answer = { current: typeof currentProvider === 'string' ? { provider: currentProvider } : currentProvider };
+  const storage = {
+    getItem: async (key) => (store.has(key) ? store.get(key) : null),
+    setItem: async (key, value) => { store.set(key, value); },
+    removeItem: async (key) => { store.delete(key); },
+  };
+  const device = load('src/utils/onDeviceOnly.ts', {
+    '@react-native-async-storage/async-storage': storage,
+    react: { useSyncExternalStore: (_subscribe, read) => read() },
+    'react-native': { Platform: { OS: platform } },
+  });
   const cloud = load('src/services/cloudAIConsent.ts', {
-    '@react-native-async-storage/async-storage': {
-      getItem: async (key) => (store.has(key) ? store.get(key) : null),
-      setItem: async (key, value) => { store.set(key, value); },
-      removeItem: async (key) => { store.delete(key); },
-    },
-    i18next: { t: (key, fallback) => (key.startsWith('cloudAI.consent') && key !== 'cloudAI.consentMessage' ? key : typeof fallback === 'string' ? fallback : key) },
+    '@react-native-async-storage/async-storage': storage,
+    '../utils/onDeviceOnly': device,
+    i18next: { t: (key, fallback) => (typeof fallback === 'string' ? fallback : key) },
     'react-native': {
       Platform: { OS: platform },
       Alert: {
-        alert: (title, message, buttons) => {
-          dialog.shown.push({ title, message });
-          setImmediate(() => buttons.find((button) => button.text === dialog.answer).onPress());
-        },
+        alert: (title, message) => { dialog.shown.push({ title, message }); },
       },
     },
     '../utils/env': { API_URL: 'https://qa.invalid' },
@@ -896,10 +902,10 @@ function cloudAIHarness(platform = 'ios', currentProvider = 'vaulto_local', init
       lookups.count += 1;
       assert.equal(url, 'https://qa.invalid/ai/provider');
       assert.equal(options.body, undefined);
-      return { ok: true, json: async () => ({ provider: currentProvider }) };
+      return { ok: true, json: async () => answer.current };
     },
   });
-  return { cloud, lookups, store, dialog };
+  return { cloud, lookups, store, dialog, device, answer };
 }
 
 test('cloud AI is on by default for everyone and Android never shows a dialog', async () => {
@@ -915,55 +921,106 @@ test('cloud AI is on by default for everyone and Android never shows a dialog', 
   assert.equal(dialog.shown.length, 0);
 });
 
-test('iOS asks once, naming OpenAI and Anthropic, before the first request; waiting recordings go after "Allow"', async () => {
-  const { cloud, dialog, store } = cloudAIHarness('ios', 'openai');
-  const heard = [];
-  cloud.subscribeCloudAIEnabled(() => heard.push(1));
-  // Background work and the upload before saving see "not yet"; what the person started may ask.
-  assert.equal(await cloud.isCloudAIAllowed(), false);
-  assert.equal(await cloud.isCloudAIAllowed(undefined, true), true);
-  assert.equal(dialog.shown.length, 0, 'reading the state asks nothing');
-  const [one, two] = await Promise.all([cloud.authorizeVaultoAIRequest(), cloud.requireCloudAI()]);
-  assert.equal(one()['X-Vaulto-AI-Provider'], 'openai');
-  assert.doesNotThrow(two);
-  assert.equal(dialog.shown.length, 1, 'one question for two requests');
-  assert.match(dialog.shown[0].message, /to OpenAI\. .*to Anthropic \(Claude\).*third-party AI services/);
-  for (const locale of ['ar', 'de', 'en', 'es', 'fr', 'hi', 'ja', 'pt', 'ru', 'zh']) {
-    const { cloudAI } = require(`../src/i18n/locales/${locale}.json`);
-    for (const key of ['consentTitle', 'consentMessage', 'onDesc']) {
-      assert.match(cloudAI[key], /OpenAI/, `${locale} ${key}`);
-      assert.match(cloudAI[key], /Anthropic/, `${locale} ${key}`);
+const OWN_MODELS = { provider: 'openai', vaulto_local: true };
+const askServer = async (cloud) => { cloud.prefetchCloudAIProvider(); await new Promise((r) => setTimeout(r, 20)); };
+
+test('iOS sends nothing to a server without Vaulto models, whatever an earlier version stored', async () => {
+  for (const current of ['openai', { provider: 'openai', vaulto_local: false }]) {
+    for (const initial of [null, { vaulto_cloud_ai_ios_providers_consent_v1: 'true', vaulto_cloud_ai_consent_v2: '["openai"]' }]) {
+      const { cloud, dialog, device } = cloudAIHarness('ios', current, initial);
+      await askServer(cloud);
+      assert.equal(device.isOnDeviceAIOnly(), true);
+      assert.equal(await cloud.getCloudAIEnabled(), false);
+      assert.equal(await cloud.isCloudAIAllowed(), false);
+      assert.equal(await cloud.setCloudAIEnabled(true), false);
+      await assert.rejects(cloud.requireCloudAI(), { name: 'CloudAIDisabled' });
+      await assert.rejects(cloud.requireCloudAI('https://other.test'), { name: 'CloudAIDisabled' });
+      await assert.rejects(cloud.authorizeVaultoAIRequest(), { name: 'CloudAIDisabled' });
+      assert.equal(dialog.shown.length, 0);
     }
   }
-  assert.ok(heard.length > 0);
+});
+
+test('iOS uses the server once it runs Vaulto models, and every request demands them', async () => {
+  const { cloud, dialog, device, store } = cloudAIHarness('ios', OWN_MODELS);
+  let announced = 0;
+  cloud.subscribeCloudAIEnabled(() => { announced += 1; });
+  await askServer(cloud);
+  assert.equal(announced, 1, 'recordings that waited for a model go now');
+  assert.equal(device.isOnDeviceAIOnly(), false);
   assert.equal(await cloud.isCloudAIAllowed(), true);
-  const restarted = cloudAIHarness('ios', 'openai', Object.fromEntries(store));
-  await restarted.cloud.requireCloudAI();
-  assert.equal(restarted.dialog.shown.length, 0);
+  assert.equal(await cloud.isCloudAIAllowed('https://api.openai.com/v1'), false, 'never an outside server');
+  // The server's own default is OpenAI: the app still names Vaulto's models.
+  assert.equal((await cloud.authorizeVaultoAIRequest())()['X-Vaulto-AI-Provider'], 'vaulto_local');
+  assert.equal(store.get('vaulto_on_device_transcription'), undefined);
+  assert.equal(dialog.shown.length, 0);
 });
 
-test('iOS "Not now" sends nothing, switches cloud AI off and does not ask again by itself', async () => {
-  const { cloud, dialog, lookups } = cloudAIHarness('ios', 'openai');
-  dialog.answer = 'cloudAI.consentDecline';
+test('iOS goes back to the device when the server stops running Vaulto models', async () => {
+  const { cloud, device, answer } = cloudAIHarness('ios', OWN_MODELS, { vaulto_own_ai_server_v1: 'true' });
+  await cloud.authorizeVaultoAIRequest();
+  answer.current = { provider: 'openai', vaulto_local: false };
+  cloud.forgetCloudAIProvider(); // the server refused with 412
+  await assert.rejects(cloud.authorizeVaultoAIRequest(), { name: 'CloudAIProviderUnavailable' });
+  assert.equal(device.isOnDeviceAIOnly(), true);
   await assert.rejects(cloud.authorizeVaultoAIRequest(), { name: 'CloudAIDisabled' });
-  assert.equal(lookups.count, 0);
-  assert.equal(await cloud.getCloudAIEnabled(), false);
-  await assert.rejects(cloud.requireCloudAI(), { name: 'CloudAIDisabled' });
-  assert.equal(dialog.shown.length, 1);
-  // "Turn on cloud AI" asks again: refused it stays off, allowed it is on.
-  assert.equal(await cloud.setCloudAIEnabled(true), false);
-  assert.equal(await cloud.getCloudAIEnabled(), false);
-  dialog.answer = 'cloudAI.consentAllow';
-  assert.equal(await cloud.setCloudAIEnabled(true), true);
-  assert.equal(dialog.shown.length, 3);
-  await cloud.requireCloudAI();
-  assert.equal(dialog.shown.length, 3);
 });
 
-test('an "Allow" from the old iOS dialog, which did not name OpenAI, does not count', async () => {
-  const { cloud, dialog } = cloudAIHarness('ios', 'openai', { vaulto_cloud_ai_consent_v2: '["openai"]' });
-  await cloud.requireCloudAI();
-  assert.equal(dialog.shown.length, 1);
+test('iOS: someone with models downloaded stays on the device when the server models appear', async () => {
+  const { cloud, store } = cloudAIHarness('ios', OWN_MODELS, { vaulto_local_models_enabled_v1: 'true' });
+  await askServer(cloud);
+  assert.equal(store.get('vaulto_on_device_transcription'), 'true');
+});
+
+test('Android is not touched by the server having Vaulto models too', async () => {
+  const { cloud, device, store } = cloudAIHarness('android', OWN_MODELS);
+  assert.equal((await cloud.authorizeVaultoAIRequest())()['X-Vaulto-AI-Provider'], 'openai');
+  assert.equal(device.isOnDeviceAIOnly(), false);
+  assert.equal(store.has('vaulto_own_ai_server_v1'), false);
+});
+
+test('iOS calls it "Vaulto AI" in every language and names no other company; Android texts are unchanged', () => {
+  const { platformTexts } = load('src/i18n/platformTexts.ts');
+  for (const locale of ['ar', 'de', 'en', 'es', 'fr', 'hi', 'ja', 'pt', 'ru', 'zh']) {
+    const texts = require(`../src/i18n/locales/${locale}.json`);
+    const ios = platformTexts(texts, 'ios');
+    assert.equal(ios.cloudAI.toggle, 'Vaulto AI');
+    for (const text of [ios.cloudAI.offError, ios.cloudAI.offSaved, ios.cloudAI.turnOn, ios.voice.bgSavingHint, ios.recordingStatus.note.cloudOff]) {
+      assert.match(text, /Vaulto AI/, locale);
+    }
+    delete ios.ios;
+    // "OpenAI-compatible" (your own server) exists on Android only.
+    assert.doesNotMatch(JSON.stringify(ios.cloudAI), /OpenAI|Anthropic/, locale);
+    assert.equal(Object.keys(ios.voice).length, Object.keys(texts.voice).length);
+    assert.equal(platformTexts(texts, 'android'), texts);
+    assert.match(texts.cloudAI.onDesc, /OpenAI[^]*Anthropic/, locale);
+  }
+});
+
+test('iOS answers with the models on the device until the server runs Vaulto models, also after an update from a cloud version', async () => {
+  const stored = { vaulto_ai_provider: 'vaulto_ai', vaulto_local_models_enabled_v1: 'false', vaulto_on_device_transcription: 'false' };
+  const read = (os) => load('src/utils/storage.ts', {
+    '@react-native-async-storage/async-storage': { getItem: async (key) => stored[key] ?? null, setItem: async () => {} },
+    'expo-secure-store': {}, 'react-native': { Platform: { OS: os } }, '../api/auth': {}, '../crypto/e2ee': {},
+    './featureFlags': load('src/utils/featureFlags.ts'), './openaiCompat': {},
+  });
+  const ios = read('ios');
+  assert.equal(await ios.getAIProvider(), 'local');
+  assert.equal(await ios.getOnDeviceTranscription(), true, 'a missing model asks for a download, never an upload');
+  assert.equal(await ios.getLocalModelsEnabled(), true);
+  stored.vaulto_own_ai_server_v1 = 'true';
+  assert.equal(await ios.getAIProvider(), 'vaulto_ai');
+  assert.equal(await ios.getOnDeviceTranscription(), false);
+  const android = read('android');
+  assert.equal(await android.getAIProvider(), 'vaulto_ai');
+  assert.equal(await android.getOnDeviceTranscription(), false);
+  assert.equal(await android.getLocalModelsEnabled(), false);
+});
+
+test('every AI request to the server, the drawing assistant included, passes the cloud AI check', () => {
+  const ai = fs.readFileSync(path.join(root, 'src/services/AIService.ts'), 'utf8');
+  const ink = ai.slice(ai.indexOf('export async function askInkAssistant'));
+  assert.ok(ink.indexOf('await authorizeVaultoAIRequest()') > 0 && ink.indexOf('...providerHeaders()') > 0 && ink.indexOf('await authorizeVaultoAIRequest()') < ink.indexOf('fetchWithSession(BACKEND_INK_URL'));
 });
 
 test('an old "Allow cloud AI?" answer or reset changes nothing: still on', async () => {
@@ -1001,17 +1058,13 @@ test('switching it back on announces it, so waiting recordings go at once', asyn
   unsubscribe();
 });
 
-test('custom servers: any usable address on Android, never on iOS', async () => {
+test('custom servers: any usable address on Android', async () => {
   const android = cloudAIHarness('android').cloud;
   assert.equal(await android.isCloudAIAllowed('https://example.test/api'), true);
   await android.requireCloudAI('https://example.test/api');
   assert.equal(await android.isCloudAIAllowed('https://user:pw@example.test/api'), false);
   assert.equal(await android.isCloudAIAllowed('ftp://example.test'), false);
   await assert.rejects(android.requireCloudAI('not a url'), { name: 'CloudAIDisabled' });
-  const ios = cloudAIHarness('ios', 'openai').cloud;
-  await assert.rejects(ios.requireCloudAI('https://other.test'), { name: 'CloudAIDisabled' });
-  // Vaulto's own server names its provider on iOS too.
-  assert.equal((await ios.authorizeVaultoAIRequest())()['X-Vaulto-AI-Provider'], 'openai');
 });
 
 test('an unreachable provider check falls back to the downloaded speech model', async () => {
@@ -1054,11 +1107,11 @@ test('the provider is asked ahead once and reused; a 412 makes the next request 
 });
 
 test('an unknown provider sends nothing', async () => {
-  const unknown = cloudAIHarness('ios', 'something_else');
+  const unknown = cloudAIHarness('android', 'something_else');
   await assert.rejects(unknown.cloud.authorizeVaultoAIRequest(), { name: 'CloudAIProviderUnavailable' });
 });
 
-test('iOS sends content when discovery confirms the Vaulto server provider', async () => {
+test('content is sent when discovery confirms the Vaulto server provider', async () => {
   const own = cloudAIHarness();
   const headers = await own.cloud.authorizeVaultoAIRequest();
   assert.equal(headers()['X-Vaulto-AI-Provider'], 'vaulto_local');

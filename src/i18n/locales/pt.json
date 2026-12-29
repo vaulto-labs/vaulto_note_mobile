@@ -1,11 +1,28 @@
 {
+  "ios": {
+    "cloudAI": {
+      "toggle": "Vaulto AI",
+      "onDesc": "Funciona nos servidores da Vaulto. Nada é enviado a outros serviços de IA",
+      "offError": "O Vaulto AI está desativado nas Configurações.",
+      "offSaved": "Salvo como áudio · o Vaulto AI está desativado nas Configurações",
+      "turnOn": "Ativar o Vaulto AI"
+    },
+    "voice": {
+      "bgSavingHint": "O Vaulto AI está desativado: salvo como áudio, sem texto"
+    },
+    "recordingStatus": {
+      "note": {
+        "cloudOff": "O Vaulto AI está desativado nas Configurações. A gravação está salva neste telefone, sem texto."
+      }
+    }
+  },
+  "vaultoAI": {
+    "modelMissing": "O Vaulto AI funciona neste dispositivo. Baixe o modelo de texto uma vez ({{size}}) em Configurações → Voz e IA.",
+    "onDevice": "Funciona neste dispositivo. Nada é enviado a outros serviços de IA."
+  },
   "cloudAI": {
     "toggle": "IA na nuvem",
     "onDesc": "Gravações e texto das notas são enviados à OpenAI pelos servidores da Vaulto; os desenhos sobre os quais você pergunta à IA, à Anthropic",
-    "consentTitle": "Enviar à OpenAI e à Anthropic?",
-    "consentMessage": "Para transformar gravações em texto e para os recursos de IA, a Vaulto envia a gravação, ou o texto da nota e o seu pedido, pelos seus servidores à OpenAI. O assistente de desenho envia o desenho, o seu pedido e o texto relacionado da nota à Anthropic (Claude), ou à OpenAI se a Anthropic estiver indisponível. Ambas são serviços de IA de terceiros. Se você escolher “Agora não”, nada é enviado e as gravações ficam neste telefone como áudio. Você pode mudar isso a qualquer momento em Configurações → IA na nuvem.",
-    "consentDecline": "Agora não",
-    "consentAllow": "Permitir",
     "onDescCustom": "As gravações e o texto das notas são processados no seu próprio servidor",
     "offDesc": "Desativada · nada é enviado para a nuvem para transcrição ou IA",
     "offError": "A IA na nuvem está desativada nas Configurações.",
@@ -444,7 +461,10 @@
       "turnOn": "Ativar",
       "summarySpeech": "Voz: {{tier}}",
       "summaryAI": "IA: {{tier}}",
-      "aiReadyGuestOff": "Sem conta, a IA roda neste dispositivo. Os modelos baixados estão desativados; ative-os para usá-la."
+      "aiReadyGuestOff": "Sem conta, a IA roda neste dispositivo. Os modelos baixados estão desativados; ative-os para usá-la.",
+      "both": "Voz e IA",
+      "onlySpeech": "Somente voz",
+      "other": "Outros modelos"
     },
     "privacySummary": {
       "title": "Minha gravação sai do telefone?",
@@ -495,6 +515,11 @@
       "title": "Libere espaço no celular",
       "body": "A criptografia de ponta a ponta está desativada na sua conta, mas este celular não tem espaço suficiente para terminar de recriptografar as notas e gravações. Todas ainda abrem e nada foi perdido; a sincronização pode esperar até isso terminar. Libere espaço e tente novamente.",
       "retry": "Tentar novamente"
+    },
+    "pages": {
+      "ai": "Onde a IA funciona",
+      "reminders": "Lembretes e resumos",
+      "transfer": "Importar e exportar"
     }
   },
   "languages": {

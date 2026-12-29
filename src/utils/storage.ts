@@ -722,8 +722,20 @@ export const setOpenAIModel = async (model: string): Promise<void> => {
     }
 };
 
+// iOS until Vaulto's server runs its own models: the device only (utils/onDeviceOnly keeps the answer).
+const iosOnDeviceOnly = async (): Promise<boolean> => {
+    if (Platform.OS !== 'ios') return false;
+    try {
+        return (await AsyncStorage.getItem('vaulto_own_ai_server_v1')) !== 'true';
+    } catch {
+        return true;
+    }
+};
+
 // AI Provider
 export const getAIProvider = async (): Promise<AIProvider> => {
+    // Also after an update from a version with outside cloud AI.
+    if (await iosOnDeviceOnly()) return 'local';
     try {
         const value = await AsyncStorage.getItem(AI_PROVIDER_KEY);
         if (value === 'openai' && !CUSTOM_AI_ENABLED) {
@@ -1072,6 +1084,8 @@ const ON_DEVICE_TRANSCRIPTION_KEY = 'vaulto_on_device_transcription';
 
 /** Transcribe recordings with the downloaded Whisper model instead of the cloud. */
 export const getOnDeviceTranscription = async (): Promise<boolean> => {
+    // A missing model asks for its download and never turns into an upload.
+    if (await iosOnDeviceOnly()) return true;
     try {
         return (await AsyncStorage.getItem(ON_DEVICE_TRANSCRIPTION_KEY)) === 'true';
     } catch {
@@ -1095,6 +1109,8 @@ const LOCAL_MODELS_ENABLED_KEY = 'vaulto_local_models_enabled_v1';
  * Unset counts as on: before this switch, models on the phone were always in use.
  */
 export const getLocalModelsEnabled = async (): Promise<boolean> => {
+    // There is no other AI to switch to.
+    if (await iosOnDeviceOnly()) return true;
     try {
         return (await AsyncStorage.getItem(LOCAL_MODELS_ENABLED_KEY)) !== 'false';
     } catch {

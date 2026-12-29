@@ -45,6 +45,7 @@ import { attachOfflineDownload, cancelOfflineDownload, downloadOfflineModels, ge
 import { offersSpeechOnly } from '../utils/offlineChoice';
 import { checkVocabulary, formatVocabulary, normalizeVocabulary, VOCABULARY_MAX_CHARS } from '../utils/whisperText';
 import { ModelPickerSheet } from '../components/ModelPickerSheet';
+import { isOnDeviceAIOnly, useOnDeviceAIOnly } from '../utils/onDeviceOnly';
 import { getCloudAIEnabled, setCloudAIEnabled } from '../services/cloudAIConsent';
 import { testOpenAIConnection } from '../services/TranscriptionService';
 import { SignInRequiredModal } from '../components/SignInRequiredModal';
@@ -73,6 +74,7 @@ import { CUSTOM_AI_ENABLED, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED, isLocal
 import { getLocalWhisperModelStatus } from '../services/LocalWhisperService';
 import { SearchableLanguageSelector } from '../components/SearchableLanguageSelector';
 import { RecoveryCodeModal } from '../components/RecoveryCodeModal';
+import type { RootStackParamList } from '../navigation/types';
 import { afterDeviceUnlock, recoveryKeyGate } from '../utils/recoveryKeyGate';
 import { createStyles } from '../theme/createStyles';
 import { useTheme } from '../theme/ThemeContext';
@@ -150,12 +152,15 @@ interface RowProps {
     /** Opens something outside the app. */
     external?: boolean;
     accessibilityLabel?: string;
+    /** One option of a choice: a radio mark in place of the chevron. */
+    selected?: boolean;
 }
 
 const Row: React.FC<RowProps> = ({
-    title, detail, detailLines, attention, value, tone = 'default', onPress, disabled, accessory, external, accessibilityLabel,
+    title, detail, detailLines, attention, value, tone = 'default', onPress, disabled, accessory, external, accessibilityLabel, selected,
 }) => {
-    const showChevron = !!onPress && accessory === undefined && tone !== 'danger';
+    const isOption = selected !== undefined;
+    const showChevron = !!onPress && !isOption && accessory === undefined && tone !== 'danger';
     // A row with a switch is announced as one switch with its state; the inner
     // Switch is hidden from screen readers so the name is not read twice.
     const switchProps = React.isValidElement<{ value: boolean; disabled?: boolean }>(accessory) && accessory.type === Toggle
@@ -184,6 +189,13 @@ const Row: React.FC<RowProps> = ({
                     {accessory}
                 </View>
             ) : accessory}
+            {isOption && (
+                <MaterialIcons
+                    name={selected ? 'radio-button-checked' : 'radio-button-unchecked'}
+                    size={22}
+                    color={selected ? colors.primary : colors.textTertiary}
+                />
+            )}
             {showChevron && (
                 <MaterialIcons
                     name={external ? 'north-east' : 'chevron-right'}
@@ -201,8 +213,8 @@ const Row: React.FC<RowProps> = ({
             onPress={onPress}
             disabled={disabled || !!switchProps?.disabled}
             activeOpacity={0.6}
-            accessibilityRole={switchProps ? 'switch' : 'button'}
-            accessibilityState={switchProps ? { checked: switchProps.value, disabled: !!(disabled || switchProps.disabled) } : undefined}
+            accessibilityRole={switchProps ? 'switch' : isOption ? 'radio' : 'button'}
+            accessibilityState={isOption ? { selected, checked: selected } : switchProps ? { checked: switchProps.value, disabled: !!(disabled || switchProps.disabled) } : undefined}
             accessibilityLabel={accessibilityLabel}
         >
             {content}
@@ -256,6 +268,8 @@ const SubscriptionRows: React.FC<SubscriptionRowsProps> = ({
     if (!isAuthenticated || isGuest) return null;
 
     if (isLoading) {
+        // Nothing is sold on the device-only setup: no spinner for a row that will not come.
+        if (isOnDeviceAIOnly()) return null;
         return (
             <>
                 <Divider />
@@ -265,6 +279,7 @@ const SubscriptionRows: React.FC<SubscriptionRowsProps> = ({
     }
 
     if (isPro && onProTrial) {
+        if (isOnDeviceAIOnly()) return null;
         return (
             <>
                 <Divider />
@@ -297,6 +312,10 @@ const SubscriptionRows: React.FC<SubscriptionRowsProps> = ({
         );
     }
 
+    // Pro is server minutes and server AI: not sold on iOS while Vaulto's server has no models of its own.
+    // Someone who already pays keeps the rows above to manage or cancel it.
+    if (isOnDeviceAIOnly()) return null;
+
     return (
         <>
             <Divider />
@@ -317,7 +336,10 @@ const SubscriptionRows: React.FC<SubscriptionRowsProps> = ({
 // person who tapped Dark near the bottom would land at the top of Settings.
 let lastSettingsScroll: ScrollMemory | null = null;
 
+type SettingsPage = NonNullable<NonNullable<RootStackParamList['Settings']>['page']>;
+
 export const SettingsScreen = () => {
+    useOnDeviceAIOnly(); // drawn again when the server's own models appear
     // Edge-to-edge: the last rows must scroll clear of the navigation bar.
     const insets = useSafeAreaInsets();
     const navigation = useNavigation<any>();
@@ -336,30 +358,24 @@ export const SettingsScreen = () => {
         const timer = setTimeout(() => { pendingRestoreRef.current = null; }, 1500);
         return () => clearTimeout(timer);
     }, []);
-    const voiceSectionYRef = useRef<number | null>(null);
-    const syncSectionYRef = useRef<number | null>(null);
-    const requestedSectionRef = useRef<string | undefined>(route.params?.section);
-    // "Set up AI on this device" opens Settings at the voice group: the models sheet
-    // then opens by itself with an AI model chosen, so the next step is one button.
+    // Settings is a short list of links; each opens this screen again with one group
+    // (`page`), so the system back gesture works. "Set up AI on this device" links
+    // straight to "Where AI works" with the models sheet open and an AI model chosen.
+    const page: SettingsPage = route.params?.page ?? (route.params?.section === 'voice' ? 'ai' : 'main');
+    const openPage = (next: SettingsPage) => navigation.push('Settings', { page: next });
     const aiSetupRef = useRef(route.params?.section === 'voice');
     const [modelPickerForAI, setModelPickerForAI] = useState(false);
-    // Opened for a specific group (e.g. "set up AI on this device"): scroll to it
-    // once its position is known.
-    const scrollToRequestedSection = useCallback(() => {
-        if (requestedSectionRef.current !== 'voice' || voiceSectionYRef.current === null) return;
-        requestedSectionRef.current = undefined;
-        // Consumed: a remount (e.g. a theme switch) must not scroll or open the sheet again.
-        navigation.setParams({ section: undefined });
-        const y = Math.max(0, voiceSectionYRef.current - spacing.m);
-        setTimeout(() => scrollRef.current?.scrollTo({ y, animated: true }), 250);
-        if (aiSetupRef.current && LOCAL_WHISPER_ENABLED) {
-            setTimeout(() => {
-                if (!navigation.isFocused()) return;
-                setModelPickerForAI(true);
-                setShowModelPicker(true);
-            }, 650);
-        }
-    }, [navigation]);
+    useEffect(() => {
+        if (route.params?.section !== 'voice') return;
+        // Consumed: a remount (e.g. a theme switch) must not open the sheet again.
+        navigation.setParams({ section: undefined, page: 'ai' });
+        if (!LOCAL_WHISPER_ENABLED) return;
+        setTimeout(() => {
+            if (!navigation.isFocused()) return;
+            setModelPickerForAI(true);
+            setShowModelPicker(true);
+        }, 650);
+    }, [navigation, route.params?.section]);
     const { t, i18n } = useTranslation();
     const [showAppLanguageModal, setShowAppLanguageModal] = useState(false);
     const { preference: themePreference, setPreference: setThemePreference } = useTheme();
@@ -787,7 +803,10 @@ export const SettingsScreen = () => {
     const showCustomAIConfig = usingOpenAI || customAIPending;
     const usingLocalWhisper = LOCAL_MODELS_ENABLED && ((aiProvider as string) === 'local_whisper' || (aiProvider as string) === 'local');
     const guestSecondsLeft = user?.transcription_remaining_seconds;
-    const trialInfoText = typeof guestSecondsLeft === 'number'
+    // On the device only (iOS without Vaulto's server models): an account is for sync.
+    const trialInfoText = isOnDeviceAIOnly()
+        ? t('auth.benefitSync', 'Sync across your devices with end-to-end encryption')
+        : typeof guestSecondsLeft === 'number'
         ? (guestSecondsLeft > 0
             ? t('settings.ui.guestMinutesLeft', 'Free speech-to-text left: {{minutes}} min', { minutes: Math.max(1, Math.round(guestSecondsLeft / 60)) })
             : t('settings.ui.guestMinutesUsed', 'Minutes used up · sign in or turn on “Work without internet”'))
@@ -1017,16 +1036,18 @@ export const SettingsScreen = () => {
         }
     }, []);
 
-    useEffect(() => {
-        loadPreferences();
-        void getOnDeviceTranscription().then(setOnDeviceTranscriptionState);
-        void getCloudAIEnabled().then(setCloudAIEnabledState);
-    }, []);
+    // On focus: another page of Settings may have changed them.
+    useFocusEffect(
+        useCallback(() => {
+            void loadPreferences();
+            void getOnDeviceTranscription().then(setOnDeviceTranscriptionState);
+            void getCloudAIEnabled().then(setCloudAIEnabledState);
+        }, [])
+    );
 
     const toggleCloudAI = useCallback(async (enabled: boolean) => {
         setCloudAIEnabledState(enabled);
         try {
-            // iOS asks for the consent first; "Not now" leaves the switch off.
             setCloudAIEnabledState(await setCloudAIEnabled(enabled));
         } catch {
             setCloudAIEnabledState(!enabled);
@@ -1097,7 +1118,8 @@ export const SettingsScreen = () => {
             // A phone-only setup without its speech model (chosen before the model was
             // downloaded, or the file was removed) has nothing to turn off in the new
             // settings and would fail every recording: hand it back to the cloud.
-            if (isLocalAIProvider(provider) && !whisperStatus.isDownloaded) {
+            // On the device only: there is no server to hand it back to.
+            if (!isOnDeviceAIOnly() && isLocalAIProvider(provider) && !whisperStatus.isDownloaded) {
                 await setAIProvider('vaulto_ai');
                 await setOnDeviceTranscription(false);
                 setOnDeviceTranscriptionState(false);
@@ -1316,6 +1338,23 @@ export const SettingsScreen = () => {
         }
     }, [offlineStatus?.aiReady]);
 
+    // "Where AI works" is one choice. "Only on this device" means it for speech and
+    // text alike, so the cloud goes off too; without the models it offers them at once.
+    const onlyOnDevice = privateMode || !cloudAIEnabled;
+    const chooseWhereAIWorks = async (onDevice: boolean) => {
+        if (onDevice === onlyOnDevice) return;
+        haptics.selection();
+        if (!onDevice) {
+            if (privateMode) await handleTogglePrivateMode(false);
+            await toggleCloudAI(true);
+            return;
+        }
+        if (offlineOffKept) await handleToggleOffline(true);
+        await toggleCloudAI(false);
+        await handleTogglePrivateMode(true);
+        if (!offlineStatus?.speechReady && !offlineDownloading) setShowModelPicker(true);
+    };
+
     // After "set up AI on this device": a guest has no cloud AI, so the downloaded
     // model is only used with "Only on this device" on. Offer that switch once.
     const modelApplyingRef = useRef(false);
@@ -1489,6 +1528,43 @@ export const SettingsScreen = () => {
     const currentAppLanguage = appLanguages.find(l => l.key === i18n.language)?.label || 'English';
     const showAccountActions = isAuthenticated && !isGuest;
 
+    const subscriptionRows = (
+        <SubscriptionRows
+            isAuthenticated={isAuthenticated}
+            isGuest={isGuest}
+            isPro={isPro}
+            isLoading={subscriptionLoading}
+            onUpgrade={() => navigation.navigate('Paywall')}
+            onOpenMinutesSheet={openMinutesSheet}
+            canManageSubscription={isSubscriptionActive}
+            onManageSubscription={openManageSubscription}
+            onProTrial={proTrial.active}
+            trialOfferDays={proTrial.available ? proTrial.days : null}
+        />
+    );
+    const pageTitle: Record<SettingsPage, string> = {
+        main: t('settings.ui.settingsHeader', 'Settings'),
+        account: t('settings.ui.account', 'Account'),
+        voice: t('settings.voice.title', 'Voice & AI'),
+        ai: t('settings.pages.ai', 'Where AI works'),
+        sync: t('settings.ui.cloudSync', 'Cloud Sync'),
+        reminders: t('settings.pages.reminders', 'Reminders and summaries'),
+        transfer: t('settings.pages.transfer', 'Import and export'),
+    };
+    const vaultLocked = hasConfiguredKey && encryptionStatus === 'locked';
+    // What needs the person on the sync page shows on its link too.
+    const syncNeedsAttention = resetRecoveryPending || vaultLocked || turningOff
+        || (hasConfiguredKey && !!recoveryCode && !keyBackup?.cloud);
+    const syncSummary = resetRecoveryPending
+        ? t('settings.resetRecovery.title', 'Encrypted vault was reset')
+        : vaultLocked
+            ? t('settings.ui.vaultLocked', 'Vault is locked')
+            : !syncEnabled
+                ? t('settings.sync.off', 'This device only')
+                : hasConfiguredKey
+                    ? t('settings.sync.onE2ee', 'End-to-end encrypted')
+                    : t('settings.sync.onPlain', 'On all your devices');
+
     return (
         <ScreenContainer>
             <View style={[styles.topBar, titleScrolledAway && styles.topBarScrolled]}>
@@ -1504,7 +1580,7 @@ export const SettingsScreen = () => {
                 </TouchableOpacity>
                 {titleScrolledAway && (
                     <Text style={styles.topBarTitle} numberOfLines={1} accessible={false}>
-                        {t('settings.ui.settingsHeader', 'Settings')}
+                        {pageTitle[page]}
                     </Text>
                 )}
             </View>
@@ -1535,13 +1611,19 @@ export const SettingsScreen = () => {
                     if (away !== titleScrolledAway) setTitleScrolledAway(away);
                 }}
             >
-                <Text style={styles.title} accessibilityRole="header">{t('settings.ui.settingsHeader', 'Settings')}</Text>
+                <Text style={styles.title} accessibilityRole="header">{pageTitle[page]}</Text>
 
                 {/* Account */}
-                <Section>
+                {page === 'main' && <Section>
                     {isAuthenticated && user ? (
                         <>
-                            <View style={styles.accountRow}>
+                            <TouchableOpacity
+                                style={styles.accountRow}
+                                onPress={() => openPage('account')}
+                                disabled={!showAccountActions}
+                                activeOpacity={0.6}
+                                accessibilityRole={showAccountActions ? 'button' : undefined}
+                            >
                                 <View style={styles.userAvatar}>
                                     <Text style={styles.userAvatarText}>
                                         {(user.full_name || user.email || 'U').charAt(0).toUpperCase()}
@@ -1558,7 +1640,8 @@ export const SettingsScreen = () => {
                                         <Text style={styles.userEmail} numberOfLines={1} ellipsizeMode="middle">{user.email}</Text>
                                     )}
                                 </View>
-                            </View>
+                                {showAccountActions && <MaterialIcons name="chevron-right" size={20} color={colors.textTertiary} style={rtlFlip} />}
+                            </TouchableOpacity>
                             {(!isPro || proTrial.active) && (
                                 <UsageCard
                                     user={user}
@@ -1581,22 +1664,12 @@ export const SettingsScreen = () => {
                         </View>
                     )}
 
-                    <SubscriptionRows
-                        isAuthenticated={isAuthenticated}
-                        isGuest={isGuest}
-                        isPro={isPro}
-                        isLoading={subscriptionLoading}
-                        onUpgrade={() => navigation.navigate('Paywall')}
-                        onOpenMinutesSheet={openMinutesSheet}
-                        canManageSubscription={isSubscriptionActive}
-                        onManageSubscription={openManageSubscription}
-                        onProTrial={proTrial.active}
-                        trialOfferDays={proTrial.available ? proTrial.days : null}
-                    />
-                </Section>
+                    {/* Someone who pays manages it on the account page. */}
+                    {(!isPro || proTrial.active) && subscriptionRows}
+                </Section>}
 
                 {/* Widgets: near the top, not after Trash (UX audit 2026-12-19). */}
-                {Platform.OS === 'android' && (
+                {page === 'main' && Platform.OS === 'android' && (
                     <Section>
                         <Row
                             title={t('widgets.title', 'Home-screen widgets')}
@@ -1606,30 +1679,32 @@ export const SettingsScreen = () => {
                     </Section>
                 )}
 
-                {/* Voice & AI: works out of the box (cloud), one switch for offline */}
-                <View onLayout={(event) => { voiceSectionYRef.current = event.nativeEvent.layout.y; scrollToRequestedSection(); }}>
-                {/* No footer: the card above the switches already says where
-                    speech and AI run (UX review 2026-11-20, P2-14). */}
-                <Section label={t("settings.voice.title", "Voice & AI")}>
-                    {/* "Does my recording leave the phone?" answered from the settings below. */}
-                    <ProcessingSummaryCard
-                        signedIn={!isGuestOrAnonymous}
-                        // A locked vault does not sync, but the notes already on the
-                        // server are there, encrypted: the card says both, as Sync does.
-                        syncEnabled={syncEnabled && !(hasConfiguredKey && encryptionStatus === 'locked')}
-                        e2ee={hasConfiguredKey}
-                        vaultLocked={hasConfiguredKey && encryptionStatus === 'locked'}
-                        refreshKey={[
-                            aiProvider,
-                            onDeviceTranscription,
-                            cloudAIEnabled,
-                            localModelsEnabled,
-                            offlineStatus?.speechReady,
-                            offlineStatus?.aiReady,
-                            modelSummary,
-                        ].join('|')}
-                    />
-                    <Divider />
+                {page === 'main' && (
+                    <Section>
+                        <Row title={pageTitle.voice} onPress={() => openPage('voice')} />
+                        {/* Guests have nothing to sync yet; the account card above offers sign-in. */}
+                        {!isGuestOrAnonymous && (
+                            <>
+                                <Divider />
+                                <Row
+                                    title={pageTitle.sync}
+                                    detail={syncSummary}
+                                    attention={syncNeedsAttention}
+                                    onPress={() => openPage('sync')}
+                                />
+                            </>
+                        )}
+                        <Divider />
+                        <Row title={pageTitle.reminders} onPress={() => openPage('reminders')} />
+                        <Divider />
+                        <Row title={pageTitle.transfer} onPress={() => openPage('transfer')} />
+                        <Divider />
+                        <Row title={t('trash.title', 'Trash')} onPress={() => navigation.navigate('Trash')} />
+                    </Section>
+                )}
+
+                {page === 'voice' && (
+                <Section>
                     <Row
                         title={t('settings.voice.commands', 'Voice commands')}
                         detail={voiceCommandsAvailable === false
@@ -1729,23 +1804,63 @@ export const SettingsScreen = () => {
                         </View>
                         );
                     })()}
+                    <Divider />
+                    <Row title={pageTitle.ai} onPress={() => openPage('ai')} />
+                </Section>
+                )}
+
+                {/* Where AI works: one choice, and the models on this device. */}
+                {page === 'ai' && (
+                <>
+                {!isOnDeviceAIOnly() && LOCAL_WHISPER_ENABLED && (
+                    <Section>
+                        <Row
+                            title={t('cloudAI.toggle', 'Cloud AI')}
+                            // Your own OpenAI-compatible server: nothing goes to Vaulto for AI.
+                            detail={usingOpenAI
+                                ? t('cloudAI.onDescCustom', 'Recordings and note text are processed on your own server')
+                                : t('cloudAI.onDesc', 'Recordings and note text are sent through Vaulto servers to OpenAI; drawings you ask AI about go to Anthropic')}
+                            selected={!onlyOnDevice}
+                            onPress={() => { void chooseWhereAIWorks(false); }}
+                        />
+                        <Divider />
+                        <Row
+                            title={t('settings.voice.private', 'Only on this device')}
+                            // Switched on in an earlier version without the AI model: only voice stays here.
+                            detail={privateMode && privateVoiceOnly && cloudAIEnabled
+                                ? t('settings.voice.privateVoiceDesc', 'Transcription never uses the cloud')
+                                : t('settings.voice.privateDesc', 'Transcription and AI never use the cloud')}
+                            selected={onlyOnDevice}
+                            onPress={() => { void chooseWhereAIWorks(true); }}
+                        />
+                    </Section>
+                )}
+                <Section>
                     {LOCAL_WHISPER_ENABLED && (
                         <>
-                            <Divider />
+                            {/* Otherwise "Models" is enough: what is downloaded is used without internet. */}
+                            {(isOnDeviceAIOnly() || offlineDownloading || offlineOffKept) && (
+                                <>
                             <Row
-                                title={t("settings.voice.offlineMode", "Work without internet")}
-                                detail={offlineDescription}
+                                title={isOnDeviceAIOnly() ? 'Vaulto AI' : t("settings.voice.offlineMode", "Work without internet")}
+                                detail={isOnDeviceAIOnly()
+                                    ? `${offlineDescription}\n${t('vaultoAI.onDevice', 'Runs on this device. Nothing is sent to other AI services.')}`
+                                    : offlineDescription}
+                                detailLines={isOnDeviceAIOnly() ? 4 : undefined}
                                 // The whole row toggles, like every other switch row; with speech
                                 // ready but AI missing, a tap adds the AI model instead.
                                 // While downloading, the Cancel below is the only way to stop it.
+                                // On the device only it is one row: it opens the models.
                                 onPress={offlineDownloading
                                     ? undefined
+                                    : isOnDeviceAIOnly()
+                                    ? () => setShowModelPicker(true)
                                     : offlineAIMissing
                                     ? () => { void handleEnableOffline(); }
-                                    : (!offlineOn && !offlineOffKept && !offlinePlan)
+                                    : !offlineOn && !offlineOffKept && !offlinePlan
                                         ? undefined
                                         : () => { void handleToggleOffline(!offlineOn); }}
-                                accessory={(
+                                accessory={isOnDeviceAIOnly() ? undefined : (
                                     <Toggle
                                         value={offlineOn}
                                         onChange={(value) => { void handleToggleOffline(value); }}
@@ -1767,42 +1882,24 @@ export const SettingsScreen = () => {
                                     </TouchableOpacity>
                                 </View>
                             )}
-
-                            {/* Only once speech can run here: before that it would leave recordings waiting. */}
-                            {((offlineOn && !!offlineStatus?.speechReady) || privateMode) && (
-                                <>
-                                    <Divider />
-                                    <Row
-                                        title={t("settings.voice.private", "Only on this device")}
-                                        detail={privateVoiceOnly
-                                            ? t("settings.voice.privateVoiceDesc", 'Transcription never uses the cloud')
-                                            : t("settings.voice.privateDesc", 'Transcription and AI never use the cloud')}
-                                        onPress={() => { void handleTogglePrivateMode(!privateMode); }}
-                                        accessory={(
-                                            <Toggle
-                                                value={privateMode}
-                                                onChange={(value) => { void handleTogglePrivateMode(value); }}
-                                                label={t("settings.voice.private", "Only on this device")}
-                                            />
-                                        )}
-                                    />
+                                    {!offlineDownloading && !isOnDeviceAIOnly() && <Divider />}
                                 </>
                             )}
                             {/* Before the first download too: picking speech only (or a smaller
                                 model) must be possible before anything is downloaded. */}
-                            {!offlineDownloading && (
+                            {!offlineDownloading && !isOnDeviceAIOnly() && (
                                 <>
-                                    <Divider />
                                     <Row
                                         title={t("settings.models.row", "Models")}
-                                        detail={modelSummaryText || null}
+                                        detail={modelSummaryText || (offlineChecked && !offlineStatus?.speechReady
+                                            ? t('settings.voice.offlineMode', 'Work without internet')
+                                            : null)}
                                         onPress={() => setShowModelPicker(true)}
                                     />
                                 </>
                             )}
                         </>
                     )}
-
                             {/* Setup for Custom AI (OpenAI & Compatible) */}
                             {CUSTOM_AI_ENABLED && showCustomAIConfig && (
                                 <View style={styles.openAIConfigCard}>
@@ -1901,35 +1998,34 @@ export const SettingsScreen = () => {
                                 </View>
                             )}
 
-                    <Divider />
-                    {/* On by default for everyone; iOS asks for consent before the first request. */}
-                    <Row
-                        title={t('cloudAI.toggle', 'Cloud AI')}
-                        detail={cloudAIEnabled
-                            // Your own OpenAI-compatible server: nothing goes to Vaulto for AI.
-                            ? usingOpenAI
-                                ? t('cloudAI.onDescCustom', 'Recordings and note text are processed on your own server')
-                                : t('cloudAI.onDesc', 'Recordings and note text are sent through Vaulto servers to OpenAI; drawings you ask AI about go to Anthropic')
-                            : t('cloudAI.offDesc', 'Off · nothing is sent to the cloud for transcription or AI')}
-                        detailLines={4}
-                        onPress={() => { void toggleCloudAI(!cloudAIEnabled); }}
-                        accessory={(
-                            <Toggle
-                                value={cloudAIEnabled}
-                                onChange={(value) => { void toggleCloudAI(value); }}
-                                label={t('cloudAI.toggle', 'Cloud AI')}
-                            />
-                        )}
+                </Section>
+                <Section>
+                    {/* "Does my recording leave the phone?" answered from the settings above. */}
+                    <ProcessingSummaryCard
+                        signedIn={!isGuestOrAnonymous}
+                        // A locked vault does not sync, but the notes already on the
+                        // server are there, encrypted: the card says both, as Sync does.
+                        syncEnabled={syncEnabled && !(hasConfiguredKey && encryptionStatus === 'locked')}
+                        e2ee={hasConfiguredKey}
+                        vaultLocked={hasConfiguredKey && encryptionStatus === 'locked'}
+                        refreshKey={[
+                            aiProvider,
+                            onDeviceTranscription,
+                            cloudAIEnabled,
+                            localModelsEnabled,
+                            offlineStatus?.speechReady,
+                            offlineStatus?.aiReady,
+                            modelSummary,
+                        ].join('|')}
                     />
                 </Section>
-                </View>
+                </>
+                )}
 
                 {/* Cloud Sync */}
-                {/* Guests have nothing to sync yet; the account card above offers sign-in. */}
-                {!isGuestOrAnonymous && (
-                    <View onLayout={(event) => { syncSectionYRef.current = event.nativeEvent.layout.y; }}>
+                {page === 'sync' && !isGuestOrAnonymous && (
                     <Section
-                        label={t("settings.ui.cloudSync", "Cloud Sync")}
+                        label={t('settings.sync.title', 'Sync')}
                         labelAccessory={(
                             <TouchableOpacity
                                 onPress={() => setShowSecurityInfoModal(true)}
@@ -2088,11 +2184,9 @@ export const SettingsScreen = () => {
                             </>
                         )}
                     </Section>
-                    </View>
                 )}
 
-                {/* Your notes: digest, daily reminder, summary of the day, trash, export, import */}
-                <Section label={t('data.title', 'Notes')}>
+                {page === 'reminders' && <Section>
                     <Row
                         title={t('digest.settingTitle', 'Weekly summary')}
                         detail={t('digest.settingDesc', 'Sunday evenings')}
@@ -2129,7 +2223,7 @@ export const SettingsScreen = () => {
                     <Row
                         title={t('dayRecap.settingTitle', 'Summary of the day')}
                         detail={daily && !daily.recapAvailable
-                            ? t('dayRecap.settingNeedsAccount', 'Comes after you sign in (free) or set up AI on this device')
+                            ? (isOnDeviceAIOnly() ? t('settings.voice.commandsNeedAI', 'Needs AI on this device') : t('dayRecap.settingNeedsAccount', 'Comes after you sign in (free) or set up AI on this device'))
                             : t('dayRecap.settingDesc', 'In the evening, only on days with notes')}
                         onPress={() => { void toggleDayRecap(!daily?.recapEnabled); }}
                         accessory={(
@@ -2140,12 +2234,9 @@ export const SettingsScreen = () => {
                             />
                         )}
                     />
-                    <Divider />
-                    <Row
-                        title={t('trash.title', 'Trash')}
-                        onPress={() => navigation.navigate('Trash')}
-                    />
-                    <Divider />
+                </Section>}
+
+                {page === 'transfer' && <Section>
                     <Row
                         title={t('data.exportTitle', 'Export notes')}
                         onPress={handleExport}
@@ -2167,10 +2258,10 @@ export const SettingsScreen = () => {
                         disabled={transferBusy !== null}
                         accessory={transferBusy === 'import' ? <ActivityIndicator size="small" color={colors.textSecondary} /> : undefined}
                     />
-                </Section>
+                </Section>}
 
                 {/* General */}
-                <Section label={t('settings.ui.general', 'General')}>
+                {page === 'main' && <Section label={t('settings.ui.general', 'General')}>
                     <Row
                         title={t('settings.languageSelection', 'App Language')}
                         value={currentAppLanguage}
@@ -2227,9 +2318,10 @@ export const SettingsScreen = () => {
                         onPress={() => { void openRate(); }}
                         external
                     />
-                </Section>
+                </Section>}
 
-                {showAccountActions && (
+                {page === 'account' && isPro && <Section><View style={styles.firstRows}>{subscriptionRows}</View></Section>}
+                {page === 'account' && showAccountActions && (
                     <Section>
                         <Row title={t("settings.account.signOut", "Sign Out")} onPress={handleSignOut} accessory={null} />
                         <Divider />
@@ -2241,7 +2333,7 @@ export const SettingsScreen = () => {
                     </Section>
                 )}
 
-                <View style={styles.about}>
+                {page === 'main' && <View style={styles.about}>
                     <TouchableOpacity onPress={() => Linking.openURL('https://vaultonote.com')} hitSlop={8}>
                         <Text style={styles.versionText}>
                             {t('settings.ui.vaultoVersion', 'Vaulto v{{version}}', { version: appConfig.expo.version })}
@@ -2257,7 +2349,7 @@ export const SettingsScreen = () => {
                             <Text style={styles.legalLink}>{t('settings.ui.termsOfService', 'Terms of Service')}</Text>
                         </TouchableOpacity>
                     </View>
-                </View>
+                </View>}
             </ScrollView>
             </KeyboardAvoidingView>
 
@@ -2394,8 +2486,8 @@ export const SettingsScreen = () => {
                     }, 0);
                 }}
                 onApply={(plan) => { void handleApplyModels(plan); }}
-                onUseCloud={() => { void handleTogglePrivateMode(false); }}
-                removableBytes={offlineOffKept && !offlineDownloading ? offlineStatus?.bytesOnPhone ?? 0 : 0}
+                onUseCloud={isOnDeviceAIOnly() ? undefined : () => { void handleTogglePrivateMode(false); }}
+                removableBytes={(isOnDeviceAIOnly() ? offlineOn : offlineOffKept) && !offlineDownloading ? offlineStatus?.bytesOnPhone ?? 0 : 0}
                 onRemove={() => setShowRemoveModelsConfirm(true)}
             />
             <DeleteConfirmationDialog
@@ -2729,6 +2821,10 @@ const styles = createStyles(() => ({
         fontSize: 15,
         fontWeight: '500',
         color: colors.primary,
+    },
+    // These rows start with a divider: hidden under the group's top edge.
+    firstRows: {
+        marginTop: -1,
     },
     accountRow: {
         flexDirection: 'row',

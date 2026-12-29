@@ -10,6 +10,7 @@ import {
     Linking,
     StyleSheet,
 } from 'react-native';
+import { isOnDeviceAIOnly, useOnDeviceAIOnly } from '../utils/onDeviceOnly';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { SocialSignInButtons } from '../components/SocialSignInButtons';
@@ -26,6 +27,7 @@ import { appAlert } from '../components/AppAlert';
 import { useFormKeyboard } from '../hooks/useFormKeyboard';
 
 export const SignUpScreen = () => {
+    useOnDeviceAIOnly(); // drawn again when the server's own models appear
     const { t } = useTranslation();
     const navigation = useNavigation<NativeStackNavigationProp<any>>();
     const [email, setEmail] = useState('');
@@ -107,7 +109,9 @@ export const SignUpScreen = () => {
 
                     <View style={styles.header}>
                         <Text style={styles.title}>{t("auth.createAccount", "Create Account")}</Text>
-                        <Text style={styles.subtitle}>{t("auth.signUpPerk", "30 minutes of transcription free")}</Text>
+                        <Text style={styles.subtitle}>{isOnDeviceAIOnly()
+                            ? t("auth.benefitSync", "Sync across your devices with end-to-end encryption")
+                            : t("auth.signUpPerk", "30 minutes of transcription free")}</Text>
                     </View>
 
                     <View style={styles.form}>

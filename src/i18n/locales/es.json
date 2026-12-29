@@ -1,11 +1,28 @@
 {
+  "ios": {
+    "cloudAI": {
+      "toggle": "Vaulto AI",
+      "onDesc": "Funciona en los servidores de Vaulto. No se envía nada a otros servicios de IA",
+      "offError": "Vaulto AI está desactivado en Ajustes.",
+      "offSaved": "Guardado como audio · Vaulto AI está desactivado en Ajustes",
+      "turnOn": "Activar Vaulto AI"
+    },
+    "voice": {
+      "bgSavingHint": "Vaulto AI está desactivado: se guarda como audio, sin texto"
+    },
+    "recordingStatus": {
+      "note": {
+        "cloudOff": "Vaulto AI está desactivado en Ajustes. La grabación está guardada en este teléfono sin texto."
+      }
+    }
+  },
+  "vaultoAI": {
+    "modelMissing": "Vaulto AI funciona en este dispositivo. Descarga su modelo de texto una vez ({{size}}) en Ajustes → Voz e IA.",
+    "onDevice": "Funciona en este dispositivo. No se envía nada a otros servicios de IA."
+  },
   "cloudAI": {
     "toggle": "IA en la nube",
     "onDesc": "Las grabaciones y el texto de las notas se envían a OpenAI a través de los servidores de Vaulto; los dibujos sobre los que preguntas a la IA, a Anthropic",
-    "consentTitle": "¿Enviar a OpenAI y Anthropic?",
-    "consentMessage": "Para convertir las grabaciones en texto y para las funciones de IA, Vaulto envía la grabación, o el texto de la nota y tu petición, a través de sus servidores a OpenAI. El asistente de dibujo envía el dibujo, tu petición y el texto relacionado de la nota a Anthropic (Claude), o a OpenAI si Anthropic no está disponible. Ambos son servicios de IA de terceros. Si eliges «Ahora no», no se envía nada y las grabaciones se quedan en este teléfono como audio. Puedes cambiarlo cuando quieras en Ajustes → IA en la nube.",
-    "consentDecline": "Ahora no",
-    "consentAllow": "Permitir",
     "onDescCustom": "Las grabaciones y el texto de las notas se procesan en tu propio servidor",
     "offDesc": "Desactivada · no se envía nada a la nube para transcribir ni para la IA",
     "offError": "La IA en la nube está desactivada en Ajustes.",
@@ -444,7 +461,10 @@
       "turnOn": "Activar",
       "summarySpeech": "Voz: {{tier}}",
       "summaryAI": "IA: {{tier}}",
-      "aiReadyGuestOff": "Sin cuenta, la IA funciona en este dispositivo. Los modelos descargados están desactivados; actívalos para usarla."
+      "aiReadyGuestOff": "Sin cuenta, la IA funciona en este dispositivo. Los modelos descargados están desactivados; actívalos para usarla.",
+      "both": "Voz e IA",
+      "onlySpeech": "Solo voz",
+      "other": "Otros modelos"
     },
     "privacySummary": {
       "title": "¿Sale mi grabación del teléfono?",
@@ -495,6 +515,11 @@
       "title": "Libera espacio en el teléfono",
       "body": "El cifrado de extremo a extremo está desactivado en tu cuenta, pero este teléfono no tiene espacio suficiente para terminar de volver a cifrar sus notas y grabaciones. Todas se siguen abriendo y no se ha perdido nada; la sincronización puede esperar hasta que termine. Libera espacio e inténtalo de nuevo.",
       "retry": "Reintentar"
+    },
+    "pages": {
+      "ai": "Dónde funciona la IA",
+      "reminders": "Recordatorios y resúmenes",
+      "transfer": "Importar y exportar"
     }
   },
   "languages": {

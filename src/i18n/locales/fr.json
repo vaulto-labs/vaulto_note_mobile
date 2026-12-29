@@ -1,11 +1,28 @@
 {
+  "ios": {
+    "cloudAI": {
+      "toggle": "Vaulto AI",
+      "onDesc": "Fonctionne sur les serveurs de Vaulto. Rien n’est envoyé à d’autres services d’IA",
+      "offError": "Vaulto AI est désactivé dans les réglages.",
+      "offSaved": "Enregistré en audio · Vaulto AI est désactivé dans les réglages",
+      "turnOn": "Activer Vaulto AI"
+    },
+    "voice": {
+      "bgSavingHint": "Vaulto AI est désactivé : gardé en audio, sans texte"
+    },
+    "recordingStatus": {
+      "note": {
+        "cloudOff": "Vaulto AI est désactivé dans les réglages. L’enregistrement est conservé sur ce téléphone, sans texte."
+      }
+    }
+  },
+  "vaultoAI": {
+    "modelMissing": "Vaulto AI fonctionne sur cet appareil. Téléchargez son modèle de texte une fois ({{size}}) dans Réglages → Voix et IA.",
+    "onDevice": "Fonctionne sur cet appareil. Rien n’est envoyé à d’autres services d’IA."
+  },
   "cloudAI": {
     "toggle": "IA dans le cloud",
     "onDesc": "Les enregistrements et le texte des notes sont envoyés à OpenAI via les serveurs Vaulto ; les dessins sur lesquels vous interrogez l’IA, à Anthropic",
-    "consentTitle": "Envoyer à OpenAI et Anthropic ?",
-    "consentMessage": "Pour transformer les enregistrements en texte et pour les fonctions d’IA, Vaulto envoie l’enregistrement, ou le texte de la note et votre demande, via ses serveurs à OpenAI. L’assistant de dessin envoie le dessin, votre demande et le texte associé de la note à Anthropic (Claude), ou à OpenAI si Anthropic est indisponible. Ce sont deux services d’IA tiers. Si vous choisissez « Pas maintenant », rien n’est envoyé et les enregistrements restent sur ce téléphone en audio. Vous pouvez changer cela à tout moment dans Paramètres → IA dans le cloud.",
-    "consentDecline": "Pas maintenant",
-    "consentAllow": "Autoriser",
     "onDescCustom": "Les enregistrements et le texte des notes sont traités sur votre propre serveur",
     "offDesc": "Désactivée · rien n’est envoyé dans le cloud pour la transcription ou l’IA",
     "offError": "L’IA dans le cloud est désactivée dans les réglages.",
@@ -444,7 +461,10 @@
       "turnOn": "Activer",
       "summarySpeech": "Voix : {{tier}}",
       "summaryAI": "IA : {{tier}}",
-      "aiReadyGuestOff": "Sans compte, l’IA fonctionne sur cet appareil. Les modèles téléchargés sont désactivés ; activez-les pour l’utiliser."
+      "aiReadyGuestOff": "Sans compte, l’IA fonctionne sur cet appareil. Les modèles téléchargés sont désactivés ; activez-les pour l’utiliser.",
+      "both": "Voix et IA",
+      "onlySpeech": "Voix seule",
+      "other": "Autres modèles"
     },
     "privacySummary": {
       "title": "Mon enregistrement quitte-t-il le téléphone ?",
@@ -495,6 +515,11 @@
       "title": "Libérez de l’espace de stockage",
       "body": "Le chiffrement de bout en bout est désactivé pour votre compte, mais ce téléphone n’a pas assez de place pour finir de rechiffrer ses notes et enregistrements. Ils s’ouvrent toujours et rien n’est perdu ; la synchronisation peut attendre que ce soit terminé. Libérez de l’espace, puis réessayez.",
       "retry": "Réessayer"
+    },
+    "pages": {
+      "ai": "Où fonctionne l’IA",
+      "reminders": "Rappels et résumés",
+      "transfer": "Importer et exporter"
     }
   },
   "languages": {
