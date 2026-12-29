@@ -32,7 +32,7 @@
     "test:return-prompts": "tsc --ignoreConfig src/utils/returnPrompts.ts src/utils/dailyNudges.ts --target ES2020 --module commonjs --outDir .test-build/returnPrompts --skipLibCheck --esModuleInterop && node --test tests/returnPrompts.test.cjs tests/dailyNudges.test.cjs",
     "test:first-ai-card": "tsc --ignoreConfig src/utils/firstAiCard.ts --target ES2020 --module commonjs --outDir .test-build/firstAiCard --skipLibCheck --esModuleInterop && node --test tests/firstAiCard.test.cjs",
     "test:first-text-actions": "tsc --ignoreConfig src/utils/firstTextActions.ts --target ES2020 --module commonjs --outDir .test-build/firstTextActions --skipLibCheck --esModuleInterop && node --test tests/firstTextActions.test.cjs",
-    "test:offline-choice": "tsc --ignoreConfig src/utils/offlineChoice.ts --target ES2020 --module commonjs --outDir .test-build/offlineChoice --skipLibCheck --esModuleInterop && node --test tests/offlineChoice.test.cjs",
+    "test:offline-choice": "tsc --ignoreConfig src/utils/offlineChoice.ts src/utils/downloadParts.ts --target ES2020 --module commonjs --outDir .test-build/offlineChoice --skipLibCheck --esModuleInterop && node --test tests/offlineChoice.test.cjs tests/downloadParts.test.cjs",
     "test:plural-rules": "tsc --ignoreConfig src/i18n/pluralRules.ts --target ES2020 --module commonjs --outDir .test-build/pluralRules --skipLibCheck --esModuleInterop && node --test tests/pluralRules.test.cjs",
     "test:mic-route": "node --test tests/micRoute.test.cjs",
     "typecheck": "tsc --noEmit",

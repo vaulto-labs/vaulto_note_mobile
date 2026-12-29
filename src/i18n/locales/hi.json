@@ -1381,6 +1381,7 @@
     "useModel": "यह मॉडल इस्तेमाल करें",
     "downloadSize": "डाउनलोड करें · {{size}}",
     "progressShort": "{{loaded}} / {{total}}",
+    "downloadInterrupted": "डाउनलोड रुक गया। जितना डाउनलोड हुआ वह सुरक्षित है: जारी रखने के लिए इसे फिर से शुरू करें।",
     "notificationTitle": "Vaulto · ऑफ़लाइन मोड"
   },
   "welcome": {

@@ -1381,6 +1381,7 @@
     "useModel": "Dieses Modell verwenden",
     "downloadSize": "Herunterladen · {{size}}",
     "progressShort": "{{loaded}} von {{total}}",
+    "downloadInterrupted": "Der Download wurde unterbrochen. Das bereits Geladene bleibt erhalten: Starte ihn erneut, um fortzufahren.",
     "notificationTitle": "Vaulto · Offline-Modus"
   },
   "welcome": {

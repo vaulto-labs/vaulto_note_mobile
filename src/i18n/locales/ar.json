@@ -1401,6 +1401,7 @@
     "useModel": "استخدام هذا النموذج",
     "downloadSize": "تنزيل · {{size}}",
     "progressShort": "{{loaded}} من {{total}}",
+    "downloadInterrupted": "انقطع التنزيل. تم الاحتفاظ بما نُزّل: ابدأه مرة أخرى للمتابعة.",
     "notificationTitle": "وضع عدم الاتصال · Vaulto"
   },
   "welcome": {

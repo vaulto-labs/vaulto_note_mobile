@@ -6,6 +6,7 @@ import { canDeviceRunModel, describeDeviceMemory } from './DeviceCapabilities';
 import { releaseLocalLLMContext } from './LocalLLMService';
 import {
     createMutex,
+    deletePartialModelDownload,
     DOWNLOAD_CANCELLED,
     downloadModelFile,
     formatBytes,
@@ -444,6 +445,7 @@ export const deleteLocalWhisperModel = async (key?: string): Promise<void> => {
     }
 
     await FileSystem.deleteAsync(fileUri, { idempotent: true });
+    await deletePartialModelDownload(fileUri);
 };
 
 export const transcribeWithLocalWhisper = async (

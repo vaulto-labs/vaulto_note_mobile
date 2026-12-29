@@ -1384,6 +1384,7 @@
     "useModel": "Utiliser ce modèle",
     "downloadSize": "Télécharger · {{size}}",
     "progressShort": "{{loaded}} sur {{total}}",
+    "downloadInterrupted": "Le téléchargement a été interrompu. Ce qui est téléchargé est conservé : relancez-le pour continuer.",
     "notificationTitle": "Vaulto · mode hors ligne"
   },
   "welcome": {

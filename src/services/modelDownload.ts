@@ -1,8 +1,10 @@
 import { base64 } from '@scure/base';
+import { File as ExpoFile } from 'expo-file-system';
 import * as FileSystem from 'expo-file-system/legacy';
 import { NativeModules, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import i18next from 'i18next';
+import { downloadInParts, isTooSlowForOneRequest } from '../utils/downloadParts';
 
 /**
  * Shared download pipeline for the on-device Whisper and LLM weights.
@@ -63,13 +65,29 @@ export const hasRoomForModel = async (sizeBytes: number): Promise<boolean> => {
     return free >= Math.round(sizeBytes * FREE_SPACE_HEADROOM);
 };
 
-const assertEnoughFreeSpace = async (sizeBytes: number): Promise<void> => {
+const assertEnoughFreeSpace = async (sizeBytes: number, alreadyOnDisk = 0): Promise<void> => {
     const free = await getFreeDiskSpace();
-    const required = Math.round(sizeBytes * FREE_SPACE_HEADROOM);
+    const required = Math.max(0, Math.round(sizeBytes * FREE_SPACE_HEADROOM) - alreadyOnDisk);
     if (free < required) {
         throw new Error(
             `Not enough free space: the model needs ${formatBytes(required)} and only ${formatBytes(free)} is available.`
         );
+    }
+};
+
+const fileSize = async (uri: string): Promise<number> => {
+    const info = await FileSystem.getInfoAsync(uri).catch(() => null);
+    return info?.exists ? info.size ?? 0 : 0;
+};
+
+/** What has arrived of a model fetched in parts (iOS; utils/downloadParts). */
+const partialUri = (fileUri: string): string => `${fileUri}.partial`;
+
+/** Cancelled, or the model is removed: nothing of an unfinished download stays. */
+export const deletePartialModelDownload = async (fileUri: string): Promise<void> => {
+    const partial = partialUri(fileUri);
+    for (const uri of [partial, `${partial}.part`, `${fileUri}.whole`, `${fileUri}.download`]) {
+        await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
     }
 };
 
@@ -145,7 +163,7 @@ const writeJob = async (fileUri: string, job: { id: string; url: string } | null
 
 /** A system download for this file is still alive (it already holds its disk space). */
 export const hasPendingModelDownload = async (fileUri: string): Promise<boolean> => {
-    if (!systemDownloader) return false;
+    if (!systemDownloader) return (await fileSize(partialUri(fileUri))) > 0;
     const job = (await readJobs())[fileUri];
     if (!job) return false;
     const state = await systemDownloader.query(job.id).catch(() => null);
@@ -236,42 +254,134 @@ export const downloadModelFile = async (
         await downloadWithSystemManager(systemDownloader, spec, fileUri, onProgress, onTaskCreated);
         return;
     }
-    await assertEnoughFreeSpace(spec.sizeBytes);
+    const partial = partialUri(fileUri);
+    await assertEnoughFreeSpace(spec.sizeBytes, await fileSize(partial));
 
-    const tempUri = `${fileUri}.download`;
-    await FileSystem.deleteAsync(tempUri, { idempotent: true });
-
-    const task = FileSystem.createDownloadResumable(
-        spec.url,
-        tempUri,
-        {},
-        ({ totalBytesExpectedToWrite, totalBytesWritten }) => {
-            if (!onProgress) return;
-            const total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : spec.sizeBytes;
-            onProgress(total > 0 ? totalBytesWritten / total : 0, totalBytesWritten, total);
+    let cancelled = false;
+    let running: FileSystem.DownloadResumable | null = null;
+    onTaskCreated?.({
+        cancelAsync: async () => {
+            cancelled = true;
+            await running?.cancelAsync().catch(() => undefined);
         },
-    );
-    onTaskCreated?.(task);
+    });
 
     try {
-        const result = await task.downloadAsync();
-
-        if (!result?.uri) {
+        // One request first: iOS finishes it with the phone locked. Not when an
+        // earlier try already left something to go on from.
+        const whole = (await fileSize(partial)) === 0 && await downloadWhole(
+            spec, `${fileUri}.whole`, onProgress, (task) => { running = task; }, () => cancelled,
+        );
+        if (cancelled) throw new Error(DOWNLOAD_CANCELLED);
+        if (!whole) {
+            const finished = await downloadInParts(spec.sizeBytes, partsIO(spec, partial, (task) => { running = task; }, () => cancelled),
+                (loaded) => onProgress?.(loaded / spec.sizeBytes, loaded, spec.sizeBytes));
+            if (!finished) throw new Error(DOWNLOAD_CANCELLED);
+        }
+        const ready = whole ? `${fileUri}.whole` : partial;
+        try {
+            await verifyDownloadedFile(ready, spec);
+        } catch (error) {
+            // Complete but wrong: nothing to go on from.
+            await FileSystem.deleteAsync(ready, { idempotent: true }).catch(() => undefined);
+            throw error;
+        }
+        await FileSystem.deleteAsync(fileUri, { idempotent: true });
+        await FileSystem.moveAsync({ from: ready, to: fileUri });
+    } catch (error) {
+        if (cancelled) {
+            await deletePartialModelDownload(fileUri);
             throw new Error(DOWNLOAD_CANCELLED);
         }
-
-        if (result.status !== 200) {
-            throw new Error(`The model host answered with HTTP ${result.status}. The model is unavailable right now.`);
+        if ((await fileSize(partial)) > 0) {
+            console.warn('[ModelDownload] Stopped; what arrived is kept', error instanceof Error ? error.message : 'unknown');
+            throw new Error(i18next.t('localModels.downloadInterrupted', {
+                defaultValue: 'The download was interrupted. What has been downloaded is kept: start it again to continue.',
+            }));
         }
-
-        await verifyDownloadedFile(tempUri, spec);
-
-        await FileSystem.deleteAsync(fileUri, { idempotent: true });
-        await FileSystem.moveAsync({ from: tempUri, to: fileUri });
-    } catch (error) {
-        await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => undefined);
         throw error;
     }
+};
+
+/** The whole file in one request; false when it has to be fetched in parts instead. */
+const downloadWhole = async (
+    spec: ModelFileSpec,
+    uri: string,
+    onProgress: ModelDownloadProgress | undefined,
+    onTask: (task: FileSystem.DownloadResumable) => void,
+    isCancelled: () => boolean,
+): Promise<boolean> => {
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+    if (isCancelled()) return false;
+    const startedAt = Date.now();
+    let tooSlow = false;
+    const task = FileSystem.createDownloadResumable(spec.url, uri, {}, ({ totalBytesWritten }) => {
+        if (tooSlow) return;
+        onProgress?.(totalBytesWritten / spec.sizeBytes, totalBytesWritten, spec.sizeBytes);
+        if (isTooSlowForOneRequest(Date.now() - startedAt, totalBytesWritten, spec.sizeBytes)) {
+            tooSlow = true;
+            void task.cancelAsync().catch(() => undefined);
+        }
+    });
+    onTask(task);
+    try {
+        const result = await task.downloadAsync();
+        if (result?.status === 200 && (await fileSize(uri)) === spec.sizeBytes) return true;
+    } catch (error) {
+        console.warn('[ModelDownload] One request did not work, going on in parts', error instanceof Error ? error.message : 'unknown');
+    }
+    await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+    return false;
+};
+
+const APPEND_BLOCK_BYTES = 4 * 1024 * 1024;
+
+const partsIO = (
+    spec: ModelFileSpec,
+    partial: string,
+    onTask: (task: FileSystem.DownloadResumable) => void,
+    isCancelled: () => boolean,
+) => {
+    const side = `${partial}.part`;
+    return {
+        size: () => fileSize(partial),
+        fetchPart: async (from: number, to: number, onLoaded: (bytes: number) => void): Promise<number> => {
+            await FileSystem.deleteAsync(side, { idempotent: true });
+            const task = FileSystem.createDownloadResumable(
+                spec.url, side, { headers: { Range: `bytes=${from}-${to}` } },
+                ({ totalBytesWritten }) => onLoaded(totalBytesWritten),
+            );
+            onTask(task);
+            const result = await task.downloadAsync();
+            if (!result?.uri) throw new Error('The connection was lost.');
+            if (result.status !== 206) throw new Error(`The model host answered with HTTP ${result.status}.`);
+            return fileSize(side);
+        },
+        appendPart: async () => {
+            const target = new ExpoFile(partial);
+            if (!target.exists) target.create();
+            const input = new ExpoFile(side).open();
+            const output = target.open();
+            try {
+                output.offset = output.size ?? 0;
+                for (;;) {
+                    const block = input.readBytes(APPEND_BLOCK_BYTES);
+                    if (!block.length) break;
+                    output.writeBytes(block);
+                    // The screen stays alive between blocks.
+                    await sleep(0);
+                }
+            } finally {
+                input.close();
+                output.close();
+            }
+            await FileSystem.deleteAsync(side, { idempotent: true });
+        },
+        wait: async (ms: number) => {
+            for (let left = ms; left > 0 && !isCancelled(); left -= 500) await sleep(Math.min(left, 500));
+        },
+        isCancelled,
+    };
 };
 
 /**

@@ -1383,6 +1383,7 @@
     "useModel": "Use this model",
     "downloadSize": "Download · {{size}}",
     "progressShort": "{{loaded}} of {{total}}",
+    "downloadInterrupted": "The download was interrupted. What has been downloaded is kept: start it again to continue.",
     "notificationTitle": "Vaulto · offline mode"
   },
   "welcome": {

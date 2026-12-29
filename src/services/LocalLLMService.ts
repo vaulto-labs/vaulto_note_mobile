@@ -6,6 +6,7 @@ import { hasLocalAIMemoryBudget } from './offlineModelPolicy';
 import { holdLocalWhisperForForeground, releaseLocalWhisperContext } from './LocalWhisperService';
 import {
     createMutex,
+    deletePartialModelDownload,
     DOWNLOAD_CANCELLED,
     downloadModelFile,
     formatBytes,
@@ -360,6 +361,7 @@ export const deleteLocalLLMModel = async (key?: string): Promise<void> => {
     }
 
     await FileSystem.deleteAsync(fileUri, { idempotent: true });
+    await deletePartialModelDownload(fileUri);
 };
 
 export interface LocalLLMGenerateOptions {

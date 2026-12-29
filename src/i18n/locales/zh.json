@@ -1376,6 +1376,7 @@
     "useModel": "使用此模型",
     "downloadSize": "下载 · {{size}}",
     "progressShort": "{{loaded}} / {{total}}",
+    "downloadInterrupted": "下载已中断。已下载的部分已保留，重新开始即可继续。",
     "notificationTitle": "Vaulto · 离线模式"
   },
   "welcome": {

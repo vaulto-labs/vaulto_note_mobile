@@ -1384,6 +1384,7 @@
     "useModel": "Usar este modelo",
     "downloadSize": "Descargar · {{size}}",
     "progressShort": "{{loaded}} de {{total}}",
+    "downloadInterrupted": "La descarga se interrumpió. Lo descargado se conserva: iníciala de nuevo para continuar.",
     "notificationTitle": "Vaulto · modo sin conexión"
   },
   "welcome": {

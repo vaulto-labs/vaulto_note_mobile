@@ -1395,6 +1395,7 @@
     "useModel": "Использовать эту модель",
     "downloadSize": "Скачать · {{size}}",
     "progressShort": "{{loaded}} из {{total}}",
+    "downloadInterrupted": "Скачивание прервалось. Скачанное сохранено: запустите ещё раз, и оно продолжится.",
     "notificationTitle": "Vaulto · офлайн-режим"
   },
   "welcome": {

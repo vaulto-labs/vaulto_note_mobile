@@ -1376,6 +1376,7 @@
     "useModel": "このモデルを使う",
     "downloadSize": "ダウンロード · {{size}}",
     "progressShort": "{{loaded}} / {{total}}",
+    "downloadInterrupted": "ダウンロードが中断されました。ダウンロード済みの分は保存されています。もう一度開始すると続きから再開します。",
     "notificationTitle": "Vaulto · オフラインモード"
   },
   "welcome": {
