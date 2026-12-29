@@ -7490,7 +7490,9 @@ export const NoteEditScreen = () => {
                     showVoiceResultStatus('Saved recording', voiceId);
                 }
                 if (targetVariantId === 'original' && !(isAuthenticated && !isGuest)) {
-                    await applyLocalTitleIfUntitled(instantList.heading || transcribedText);
+                    // "Сделай чек-лист: …" is a request, not a name for the note.
+                    await applyLocalTitleIfUntitled(instantList.heading
+                        || (looksLikeVoiceCommand(transcribedText) ? instantList.items.join(', ') : transcribedText));
                 }
                 if (insertedPlainTextEarly && shouldUseAgentModeForThisRecording) {
                     await executeAgentFlow(transcribedText, {

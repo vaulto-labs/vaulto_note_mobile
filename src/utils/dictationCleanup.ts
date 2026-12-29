@@ -319,9 +319,23 @@ const itemsLookShort = (items: string[], maxWords = MAX_ITEM_WORDS): boolean => 
     return count >= 1 && count <= maxWords && item.length <= MAX_ITEM_CHARS && !/[?]/.test(item);
 });
 
+/** A request to the app before the list's name ("Сделай список покупок", "Please make a checklist"). */
+const LIST_REQUEST_REGEX = new RegExp(
+    '^(?:(?:пожалуйста|please|давай|теперь|now|а|ну|и|and|vaulto|ok|okay|окей)[\\s,]+)*'
+    + '(?:сделай(?:те)?|создай(?:те)?|составь(?:те)?|make|create|start)(?:[\\s,]+(?:пожалуйста|please|мне|нам|me|us))*'
+    + '\\s+(?:(?:новый|a|an|the|new)\\s+)*(?=(?:[\\p{L}-]+\\s+){0,2}(?:список|перечень|чек-?\\s?лист|checklist|(?:check|to-?do|shopping|grocery|packing)?[\\s-]?list)(?![\\p{L}]))',
+    'iu',
+);
+/** "Добавь в список: …" says where the items go; it is never their heading. */
+const ADD_REQUEST_REGEX = /^(?:(?:пожалуйста|please)[\s,]+)?(?:добавь(?:те)?|допиши|впиши|add)\s+(?:.*\s)?(?:список|чек-?\s?лист|(?:check)?list)$/iu;
+/** The bare word for a list names nothing once the request before it is gone. */
+const NAMELESS_LIST_REGEX = /^(?:список|перечень|чек-?\s?лист|(?:check[\s-]?)?list)$/iu;
+
 const tidyHeading = (lead: string): string | null => {
-    const heading = cleanItem(lead);
-    if (!heading) return null;
+    const said = cleanItem(lead);
+    if (ADD_REQUEST_REGEX.test(said)) return null;
+    const heading = said.replace(LIST_REQUEST_REGEX, '');
+    if (!heading || (heading !== said && NAMELESS_LIST_REGEX.test(heading))) return null;
     return heading.charAt(0).toLocaleUpperCase() + heading.slice(1);
 };
 

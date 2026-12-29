@@ -205,3 +205,18 @@ test('the first-launch example phrase really becomes a checklist (en, ru)', () =
         assert.ok(list.items.length >= 3, lang);
     }
 });
+
+test('a request to make the list is not its heading', () => {
+    const heading = (text) => detectDictatedList(text)?.heading;
+    assert.deepEqual(detectDictatedList('Сделай чек-лист: купить молоко, хлеб и яблоки.'), {
+        kind: 'todo', heading: null, items: ['купить молоко', 'хлеб', 'яблоки'],
+    });
+    assert.equal(heading('Пожалуйста, сделай список покупок: молоко, хлеб.'), 'Список покупок');
+    assert.equal(heading('Составь мне список дел: позвонить в банк, забрать посылку.'), 'Список дел');
+    assert.equal(heading('Make a checklist: milk, bread, eggs.'), null);
+    assert.equal(heading('Make a shopping list: milk, bread, eggs.'), 'Shopping list');
+    assert.equal(heading('Добавь в список: молоко, хлеб.'), null);
+    // Said as a name, it stays one.
+    assert.equal(heading('Чек-лист: паспорт, билеты.'), 'Чек-лист');
+    assert.equal(heading('Нужно сделать: отчёт, звонок.'), 'Нужно сделать');
+});
