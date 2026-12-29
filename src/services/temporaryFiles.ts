@@ -92,7 +92,7 @@ export const eraseTemporaryFiles = async (options: { recording?: boolean; keepIn
             await deleteWhenUnused(`${cache}${encodeURIComponent(name)}`);
         }
     }
-    const folders = [...OWN_FOLDERS, ...SHARED_FOLDERS, ...OTHER_FOLDERS, ...(options.recording ? [] : ['Audio'])];
+    const folders = [...OWN_FOLDERS, ...SHARED_FOLDERS, ...OTHER_FOLDERS, ...(options.recording ? [] : ['Audio', 'ExpoAudio'])];
     for (const folder of folders) {
         for (const name of await list(`${cache}${folder}/`)) await deleteWhenUnused(`${cache}${folder}/${encodeURIComponent(name)}`);
     }

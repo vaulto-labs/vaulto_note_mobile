@@ -11,6 +11,7 @@ import {
     findRecoveryGroups,
     playableParts,
     pruneRecoveryState,
+    recorderFolder,
     withHandled,
     withoutJournaledGroups,
     type RawAudioFile,
@@ -30,7 +31,7 @@ import { journaledIntakeSources } from './recordingIntake';
  * played. See utils/recordingRecovery for the rules.
  */
 
-const recorderDir = (): string | null => (FileSystem.cacheDirectory ? `${FileSystem.cacheDirectory}Audio/` : null);
+const recorderDir = (): string | null => (FileSystem.cacheDirectory ? `${FileSystem.cacheDirectory}${recorderFolder(Platform.OS)}` : null);
 
 const listRecorderFiles = async (dir: string): Promise<RawAudioFile[]> => {
     const info = await FileSystem.getInfoAsync(dir).catch(() => null);

@@ -258,6 +258,7 @@ import { takeSlowTranscriptionHint } from '../services/localSpeechSpeed';
 import NetInfo, { useNetInfo } from '@react-native-community/netinfo';
 import { cancelTaskReminder, getNoteReminderTitles, notificationsBlocked, scheduleTaskReminder } from '../services/notifications';
 import { appAlert } from '../components/AppAlert';
+import { formatModelSize } from '../components/OnDeviceModelSection';
 import { showMicPermissionDenied } from '../utils/micPermission';
 import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionErrors';
 import { needsSignInForAI, type SignInPromptSource } from '../utils/aiSignInPrompt';
@@ -1843,7 +1844,7 @@ export const NoteEditScreen = () => {
                 appAlert(
                     t('localAI.modelMissingTitle', 'Download the AI model'),
                     isOnDeviceAIOnly() ? t('vaultoAI.modelMissing', 'Vaulto AI runs on this device. Download its text model once ({{size}}) in Settings → Voice & AI.', {
-                        size: llmStatus?.selectedModel.sizeLabel ?? '',
+                        size: llmStatus ? formatModelSize(llmStatus.selectedModel.sizeBytes, t) : '',
                     }) : t('localAI.modelMissingDesc', 'On-device AI needs its model ({{model}}, {{size}}). Turn on "AI without internet" in Settings → Voice & AI; after that everything works offline.', {
                         model: llmStatus?.selectedModel.label ?? 'Qwen3.5',
                         size: llmStatus?.selectedModel.sizeLabel ?? '',

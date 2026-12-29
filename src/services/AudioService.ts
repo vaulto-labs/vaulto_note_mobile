@@ -22,7 +22,7 @@ import { base64ByteLength } from './syncSelection';
 import { AudioTooLargeError, audioSizeLimit, checkAudioSize, isAudioTooLarge, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
 import * as Crypto from 'expo-crypto';
 import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
-import { fileNameOf, isRecorderOutputName, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
+import { fileNameOf, isRecorderOutputName, recorderFolder, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
 import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordingMode, noteRecordingPart } from './recordingJournal';
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
 import { clearExportTemp } from './exportTemp';
@@ -1084,7 +1084,7 @@ class AudioServiceClass {
             }
         };
         const cache = FileSystem.cacheDirectory;
-        await sweep(`${cache}Audio/`, isRecorderOutputName, true);
+        await sweep(`${cache}${recorderFolder(Platform.OS)}`, isRecorderOutputName, true);
         await sweep(`${cache}shared/`, () => true);
         // Decrypted recordings and export ZIPs handed to the share sheet.
         removed += await sweepSharedAudio(now);

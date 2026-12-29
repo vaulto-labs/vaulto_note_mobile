@@ -59,7 +59,10 @@ export const fileNameOf = (uri: string): string => {
     return clean.slice(clean.lastIndexOf('/') + 1);
 };
 
-/** An audio file in the recorder's own folder (`cache/Audio/`). */
+/** The recorder's folder in the cache: expo-audio names it differently on iOS. */
+export const recorderFolder = (platform: string): string => (platform === 'ios' ? 'ExpoAudio/' : 'Audio/');
+
+/** An audio file in the recorder's own folder (`recorderFolder`). */
 export const isRecorderOutputName = (name: string): boolean => RECORDER_OUTPUT.test(name);
 
 /** Reads the stored state, tolerating anything malformed. */
@@ -244,7 +247,7 @@ export const withoutJournaledGroups = (groups: RecoveryGroup[], journaled: Itera
     for (const uri of journaled) {
         const clean = uri.split('?')[0];
         const dir = clean.slice(0, clean.lastIndexOf('/') + 1);
-        if (dir.endsWith('/Audio/')) names.add(fileNameOf(clean));
+        if (/\/(?:Expo)?Audio\/$/.test(dir)) names.add(fileNameOf(clean));
     }
     if (!names.size) return groups;
     return groups.filter((group) => !group.files.some((name) => names.has(name)));

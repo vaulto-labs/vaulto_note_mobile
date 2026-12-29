@@ -227,8 +227,16 @@ test('a recording the intake journal names is left to it: never offered as a sec
     assert.equal(groups.length, 1);
     // Killed after the upload, before the encrypted copy: the journal has it under its id.
     assert.deepEqual(withoutJournaledGroups(groups, ['file:///data/cache/Audio/recording-p1.m4a']), []);
+    // iOS: expo-audio records into cache/ExpoAudio.
+    assert.deepEqual(withoutJournaledGroups(groups, ['file:///var/Library/Caches/ExpoAudio/recording-p1.m4a']), []);
     // Same name elsewhere (a shared file in incoming/) is not this recording.
     assert.deepEqual(withoutJournaledGroups(groups, ['file:///data/files/incoming/recording-p1.m4a']), groups);
     assert.deepEqual(withoutJournaledGroups(groups, []), groups);
     assert.deepEqual(withoutJournaledGroups(groups, new Set(['file:///data/cache/Audio/other.m4a'])), groups);
+});
+
+test('the recorder folder is the one expo-audio writes to on each platform', () => {
+    const { recorderFolder } = require('../.test-build/recorderAudio/recordingRecovery.js');
+    assert.equal(recorderFolder('ios'), 'ExpoAudio/');
+    assert.equal(recorderFolder('android'), 'Audio/');
 });
