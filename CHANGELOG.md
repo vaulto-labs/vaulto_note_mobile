@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- iOS: nothing is sent to OpenAI or Anthropic. AI works on the phone with downloaded models; if Vaulto's server has its own models, they can be used too, and the app can be kept on the device in Settings → Voice & AI. The "Use cloud AI?" question is gone.
+- Settings are split into short pages, and one choice of where AI works replaces the separate switches. The list of models offers two choices, with the rest behind "Other models".
+- Recordings that waited for the speech model are transcribed on their own once it is downloaded.
+
+### Fixed
+- iOS: a slow or broken download of a model continues from where it stopped; it used to end in an error after an hour and start over.
+- iOS: a recording interrupted by a crash or restart is offered back, and "Delete from device" erases unfinished recordings too.
+- "Make a checklist: milk, bread" no longer leaves the words of the request above the items.
+
 ## [1.0.133] - 2026-12-28
 
 ### Added
