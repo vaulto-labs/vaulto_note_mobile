@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.0.134] - 2026-12-30
 
 ### Changed
 - iOS: nothing is sent to OpenAI or Anthropic. AI works on the phone with downloaded models; if Vaulto's server has its own models, they can be used too, and the app can be kept on the device in Settings → Voice & AI. The "Use cloud AI?" question is gone.
