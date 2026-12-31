@@ -932,7 +932,12 @@
     "firstActions": {
       "findTasks": "Найти задачи",
       "improve": "Улучшить текст",
-      "hide": "Скрыть эти подсказки"
+      "hide": "Скрыть эти подсказки",
+      "remindTomorrow": "Напомнить завтра",
+      "remindTomorrowAt": "Напомнить завтра в {{time}}",
+      "reminderSetTomorrow": "Напомним завтра в {{time}}",
+      "remindWhen": "Когда напомнить?",
+      "tomorrowAt": "Завтра в {{time}}"
     },
     "reloadEditor": "Перезагрузить редактор"
   },

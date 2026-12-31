@@ -78,6 +78,7 @@ import {
     tasksToChecklistMarkdown,
     type ExtractedTask,
 } from '../utils/taskExtraction';
+import type { NoteMoment } from '../utils/noteReminder';
 import { markdownToTiptapHtml } from '../utils/tiptapMarkdownAdapter';
 import { CompareVersionsModal } from '../components/CompareVersionsModal';
 import {
@@ -116,7 +117,7 @@ import { forgetInkRecovery } from '../services/inkRecoveryCleanup';
 import { readInkRecoveryLink } from '../services/inkRecoveryLink';
 import { fileNameOf } from '../utils/recordingRecovery';
 import { getCryptoMode } from '../crypto/encryption';
-import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, queueNoteAudioDelete, isAudioFileInUse, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
+import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, queueNoteAudioDelete, isAudioFileInUse, getNoteById, getNoteAudioMark, getNoteSyncMetaByIdLocal, noteHasVoiceRecordings } from '../services/DatabaseService';
 import { shareNoteAudio } from '../services/notesTransfer';
 import { pickNoteAudioFiles, shareAudioProblem } from '../utils/noteTransferFormat';
 import { pickPlayableRecording } from '../utils/playableRecording';
@@ -2676,6 +2677,24 @@ export const NoteEditScreen = () => {
         setReparseTrigger((prev) => prev + 1);
     }, [localNoteId, notes, resolveNoteViewState, startOpenTexts, syncVisibleContent, syncVisibleTitle]);
 
+    // Opened from a notification (or a link) after the note was deleted, or under
+    // another account: say so instead of an empty editor for a note that is not there.
+    const opensMissingNote = !!routeNoteId && !existingNote;
+    useEffect(() => {
+        if (!opensMissingNote || !routeNoteId || !userId) return undefined;
+        let active = true;
+        const timer = setTimeout(() => {
+            // Shown before (deleted since, on another device): not this case.
+            if (pendingRouteNoteSyncRef.current !== routeNoteId) return;
+            void getNoteSyncMetaByIdLocal(userId, routeNoteId).then((stored) => {
+                if (!active || (stored && !stored.deleted && !stored.pending_delete) || !navigation.canGoBack()) return;
+                navigation.goBack();
+                appAlert(t('edit.shortcutMissing'));
+            });
+        }, 1500);
+        return () => { active = false; clearTimeout(timer); };
+    }, [navigation, opensMissingNote, routeNoteId, t, userId]);
+
     const applyTrackedProcessingState = useCallback((patch: Partial<NoteProcessingState>, noteIdOverride?: string) => {
         const noteId = noteIdOverride ?? localNoteIdRef.current;
         if (!noteId) return;
@@ -5163,27 +5182,22 @@ export const NoteEditScreen = () => {
         return task.time ? `${label}, ${task.time}` : label;
     }, [i18n.language]);
 
-    // A local notification at the task's time (9:00 if it has only a date, or
-    // an hour from now if that is today and 9:00 has passed);
-    // tapping it opens this note. Works offline, nothing leaves the phone.
-    const handleRemindTask = useCallback(async (task: ExtractedTask): Promise<{ ok: boolean; message?: string }> => {
-        if (!task.date) return { ok: false };
-        // A protected note's text must not appear on the lock screen.
-        const reminderTitle = isProtectedRef.current ? t('notify.protectedReminder', 'Reminder from a protected note') : task.title;
+    // A local notification that opens the note. Works offline, nothing leaves the
+    // phone. Notifications off for good: says where to turn them on.
+    const scheduleReminder = useCallback(async (
+        noteId: string | null | undefined, reminder: { title: string; date: string; time: string | null; wholeNote?: boolean },
+    ) => {
         const result = await scheduleTaskReminder({
-            title: reminderTitle,
-            taskTitle: task.title,
-            date: task.date,
-            time: task.time,
-            noteId: localNoteIdRef.current,
+            ...reminder,
+            // A protected note's text must not appear on the lock screen.
+            title: isProtectedRef.current ? t('notify.protectedReminder', 'Reminder from a protected note') : reminder.title,
+            taskTitle: reminder.title,
+            noteId,
             userId,
         });
-        if ('id' in result) {
-            haptics.success();
-            const when = result.at.toLocaleString(i18n.language, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-            return { ok: true, message: t('edit.tasks.reminderSet', 'Reminder: {{when}}', { when }) };
-        }
-        if (result.error === 'permission') {
+        void reminderAsked();
+        if ('id' in result) haptics.success();
+        else if (result.error === 'permission') {
             appAlert(
                 t('edit.tasks.notifyOffTitle', 'Notifications are off'),
                 t('edit.tasks.notifyOffText', 'Allow notifications in Settings'),
@@ -5192,13 +5206,33 @@ export const NoteEditScreen = () => {
                     { text: t('edit.tasks.openSettings', 'Open settings'), onPress: () => { void Linking.openSettings(); } },
                 ],
             );
-            return { ok: false };
+        }
+        return result;
+    }, [t, userId]);
+
+    // At the task's time (9:00 if it has only a date, or an hour from now if
+    // that is today and 9:00 has passed).
+    const handleRemindTask = useCallback(async (task: ExtractedTask): Promise<{ ok: boolean; message?: string }> => {
+        if (!task.date) return { ok: false };
+        const result = await scheduleReminder(localNoteIdRef.current, { title: task.title, date: task.date, time: task.time });
+        if ('id' in result) {
+            const when = result.at.toLocaleString(i18n.language, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+            return { ok: true, message: t('edit.tasks.reminderSet', 'Reminder: {{when}}', { when }) };
         }
         if (result.error === 'past') {
             return { ok: false, message: t('edit.tasks.reminderPast', 'This time has already passed') };
         }
         return { ok: false };
-    }, [i18n.language, t, userId]);
+    }, [i18n.language, scheduleReminder, t]);
+
+    // "Remind me tomorrow" under the first texts: about the note itself.
+    const handleRemindNote = useCallback(async (noteId: string, title: string, moment: NoteMoment): Promise<Date | null> => {
+        const result = await scheduleReminder(noteId, { title, ...moment, wholeNote: true });
+        if ('id' in result) return result.at;
+        if (result.error === 'past') showToast(t('edit.tasks.reminderPast', 'This time has already passed'));
+        return null;
+    }, [scheduleReminder, t]);
+    const handleCancelNoteReminder = useCallback(async (noteId: string) => { await cancelTaskReminder(noteId, null); }, []);
 
     const handleCancelTaskReminder = useCallback(async (task: ExtractedTask): Promise<{ ok: boolean; message?: string }> => {
         const noteId = localNoteIdRef.current;
@@ -11080,15 +11114,19 @@ export const NoteEditScreen = () => {
             <FirstTextActions
                 noteId={localNoteId}
                 plainText={plainContent}
-                busy={!aiReady || isTranscribing || !!transcribingHereId || isAIProcessing
+                busy={isTranscribing || !!transcribingHereId || isAIProcessing
                     || (FIRST_AI_CARD && !!firstAiCard && firstAiCard.noteId === localNoteId)
                     || keyboardVisibleState || isColorPickerVisible || showVoiceRecorder
-                    || !appearanceReady || !noteViewReady || (routeNoteId !== undefined && routeNoteId !== localNoteId)
-                    // A list is what "Find tasks" would make.
-                    || countChecklistItems(content) > 0}
+                    || !appearanceReady || !noteViewReady || (routeNoteId !== undefined && routeNoteId !== localNoteId)}
+                // A list is what "Find tasks" would make.
+                offerActions={aiReady && countChecklistItems(content) === 0}
+                offerReminder={!isProtected && privacy !== 'hidden'}
                 reserveEnd={FLOATING_MIC_BUTTON_SIZE + spacing.xl + spacing.s}
                 onFindTasks={handleFindTasks}
                 onImprove={openImprove}
+                createdAt={existingNote?.created_at}
+                onRemind={handleRemindNote}
+                onCancelReminder={handleCancelNoteReminder}
             />
 
             {editMode === 'visual' && (keyboardVisibleState || isColorPickerVisible) && (

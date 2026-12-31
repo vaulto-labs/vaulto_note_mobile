@@ -74,7 +74,8 @@ test('someone with many earlier notes never sees it; a newcomer does', () => {
     assert.equal(initialFirstTextActionsState(null, 10).done, true);
     assert.equal(initialFirstTextActionsState(null, 0), EMPTY);
     assert.equal(initialFirstTextActionsState(null, FIRST_TEXT_ACTIONS_NOTES), EMPTY);
-    const stored = { noteIds: ['a'], done: false };
+    assert.equal(initialFirstTextActionsState(null, 10).remind.done, true);
+    const stored = { noteIds: ['a'], done: false, remind: { noteIds: [], done: false } };
     assert.equal(initialFirstTextActionsState(stored, 10), stored);
 });
 
@@ -85,8 +86,43 @@ test('stored state from anywhere parses without throwing', () => {
     assert.deepEqual(parseFirstTextActionsState('{"noteIds":["a",3,"",null,"b","c","d"],"done":"yes"}'), {
         noteIds: ['a', 'b', 'c'],
         done: false,
+        // Stored before the reminder existed: it goes on from the same place.
+        remind: { noteIds: ['a', 'b', 'c'], done: false },
     });
-    assert.deepEqual(parseFirstTextActionsState('{"done":true}'), { noteIds: [], done: true });
+    assert.deepEqual(parseFirstTextActionsState('{"done":true}'), { noteIds: [], done: true, remind: { noteIds: [], done: true } });
+    const state = { noteIds: ['a'], done: true, remind: { noteIds: ['a', 'b'], done: false } };
+    assert.deepEqual(parseFirstTextActionsState(JSON.stringify(state)), state);
+});
+
+test('the reminder and the AI actions end apart, × ends both', () => {
+    const { firstReminderDecision: remind, closeFirstTextStrip } = require('../.test-build/firstTextActions/firstTextActions.js');
+    const both = remind(decide(EMPTY, ready('a')).next, ready('a'));
+    assert.equal(both.show, true);
+    assert.deepEqual(both.next, { noteIds: ['a'], done: false, remind: { noteIds: ['a'], done: false } });
+    assert.equal(remind(both.next, ready('a')).next, both.next);
+    // "Find tasks" was used: the reminder stays, here and under the next notes.
+    const used = finishFirstTextActions(both.next);
+    assert.equal(decide(used, ready('a')).show, false);
+    assert.equal(remind(used, ready('a')).show, true);
+    assert.equal(remind(used, ready('b')).show, true);
+    const closed = closeFirstTextStrip(both.next);
+    assert.equal(decide(closed, ready('a')).show, false);
+    assert.equal(remind(closed, ready('a')).show, false);
+    assert.equal(closeFirstTextStrip(closed), closed);
+    // Under three notes, then never again.
+    let state = EMPTY;
+    for (const id of ['a', 'b', 'c']) state = remind(state, ready(id)).next;
+    const fourth = remind(state, ready('d'));
+    assert.equal(fourth.show, false);
+    assert.equal(fourth.next.remind.done, true);
+    assert.equal(fourth.next.done, false);
+});
+
+test('a short sentence is enough for a reminder', () => {
+    const { FIRST_REMINDER_MIN_CHARS: min } = require('../.test-build/firstTextActions/firstTextActions.js');
+    assert.equal(hasReadyText('Call the dentist tomorrow', min), true);
+    assert.equal(hasReadyText('Call the dentist tomorrow'), false);
+    assert.equal(hasReadyText('one two three', min), false);
 });
 
 test('a chip label keeps its longest word whole; scripts without spaces have none', () => {

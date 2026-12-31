@@ -181,17 +181,21 @@ export const scheduleTaskReminder = async (task: {
     written?: string;
     /** The line's time before this one: the reminder that had it is this one. */
     movedFrom?: string;
+    /** About the note itself, not a line of it: one per note, set by one tap under its text. */
+    wholeNote?: boolean;
 }): Promise<ReminderResult> => {
     const now = Date.now();
     const at = reminderDateFor(task.date, task.time, now);
     if (!at) return { error: 'invalid' };
     if (at.getTime() <= now + REMINDER_MIN_LEAD_MS) return { error: 'past' };
+    const asksNow = !!task.wholeNote && notificationAskStep(await Notifications.getPermissionsAsync()) === 'explain';
     const permission = await ensureNotificationPermission('reminder');
-    if (permission !== 'granted') return { error: permission === 'declined' ? 'declined' : 'permission' };
+    // Refused a second ago in the system's own dialog: no window about Settings after it.
+    if (permission !== 'granted') return { error: permission === 'declined' || asksNow ? 'declined' : 'permission' };
     const { noteId, userId } = task;
     return withRegistry(async (entries) => {
         // Reminding the same task again moves its reminder instead of adding a second one.
-        const previous = noteId ? entries.filter((entry) => isSameTask(entry, noteId, task.taskTitle)
+        const previous = noteId ? entries.filter((entry) => isSameTask(entry, noteId, task.wholeNote ? null : task.taskTitle)
             || (!!task.movedFrom && entry.noteId === noteId && entry.when === task.movedFrom
                 && isTaskInNote({ title: entry.title }, checklistTitlesFromMarkdown(`- [ ] ${task.taskTitle}`)))) : [];
         await cancelNotifications(previous.map((entry) => entry.id));
@@ -203,11 +207,12 @@ export const scheduleTaskReminder = async (task: {
                 ...(task.written ? { when: whenKey(task.written) } : {}),
                 ...(task.movedFrom ? { before: [task.movedFrom] } : {}),
                 ...(task.title !== task.taskTitle ? { hidden: true } : {}),
+                ...(task.wholeNote && task.time ? { wholeNote: { date: task.date, time: task.time } } : {}),
             }]
             : kept;
         return { entries: next, result: { id, at } };
     }).then((result) => {
-        void offerExactReminderTime(result.at).catch(() => undefined);
+        void offerExactReminderTime(result.at, asksNow).catch(() => undefined);
         return result;
     });
 };
@@ -234,11 +239,13 @@ export const scheduleSpokenReminder = (
  * Android 12+ without exact alarms allowed: the reminder is set, but Android
  * may deliver it up to about an hour late. Offers the "Alarms & reminders"
  * setting right after a reminder is set, at most once a month; never at start.
+ * `quiet`: another window has just been answered, the next reminder will ask.
  */
-const offerExactReminderTime = async (at: Date) => {
+const offerExactReminderTime = async (at: Date, quiet = false) => {
     if (Platform.OS !== 'android') return;
     const canScheduleExact = canScheduleExactAlarms();
     if (canScheduleExact === false) await AsyncStorage.setItem(LATE_REMINDERS_KEY, 'true').catch(() => undefined);
+    if (quiet) return;
     const askedAt = Number(await AsyncStorage.getItem(EXACT_ALARM_ASKED_KEY).catch(() => null)) || null;
     const step = exactAlarmStep({
         platform: Platform.OS,
@@ -293,12 +300,18 @@ const rescheduleLateReminders = async () => {
 export const getNoteReminderTitles = async (noteId: string): Promise<string[]> => {
     const now = Date.now();
     return (await readReminders())
-        .filter((entry) => entry.noteId === noteId && new Date(entry.at).getTime() > now)
+        .filter((entry) => entry.noteId === noteId && !entry.wholeNote && new Date(entry.at).getTime() > now)
         .map((entry) => entry.title);
 };
 
-/** Cancels the reminder of one task of a note. */
-export const cancelTaskReminder = (noteId: string, taskTitle: string): Promise<boolean> =>
+/** When the reminder about the note itself will ring; null without one. */
+export const getNoteReminderAt = async (noteId: string): Promise<Date | null> => {
+    const at = (await readReminders()).filter((entry) => isSameTask(entry, noteId, null)).map((entry) => new Date(entry.at)).pop();
+    return at && at.getTime() > Date.now() ? at : null;
+};
+
+/** Cancels the reminder of one task of a note; null: the one about the note itself. */
+export const cancelTaskReminder = (noteId: string, taskTitle: string | null): Promise<boolean> =>
     withRegistry(async (entries) => {
         const matching = entries.filter((entry) => isSameTask(entry, noteId, taskTitle));
         if (matching.length === 0) return { entries: null, result: false };

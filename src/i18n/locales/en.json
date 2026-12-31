@@ -926,7 +926,12 @@
     "firstActions": {
       "findTasks": "Find tasks",
       "improve": "Improve text",
-      "hide": "Hide these suggestions"
+      "hide": "Hide these suggestions",
+      "remindTomorrow": "Remind me tomorrow",
+      "remindTomorrowAt": "Remind me tomorrow, {{time}}",
+      "reminderSetTomorrow": "Reminder set for tomorrow, {{time}}",
+      "remindWhen": "When should we remind you?",
+      "tomorrowAt": "Tomorrow, {{time}}"
     },
     "reloadEditor": "Reload editor"
   },

@@ -927,7 +927,12 @@
     "firstActions": {
       "findTasks": "Trouver les tâches",
       "improve": "Améliorer le texte",
-      "hide": "Masquer ces suggestions"
+      "hide": "Masquer ces suggestions",
+      "remindTomorrow": "Me rappeler demain",
+      "remindTomorrowAt": "Me rappeler demain, {{time}}",
+      "reminderSetTomorrow": "Rappel prévu demain, {{time}}",
+      "remindWhen": "Quand vous le rappeler ?",
+      "tomorrowAt": "Demain, {{time}}"
     },
     "reloadEditor": "Recharger l’éditeur"
   },
