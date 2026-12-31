@@ -1,5 +1,5 @@
 import { noteShortcuts, shortcutLabel } from '../services/noteShortcuts';
-import { dailyNudgeAnswered, noteTranscribed } from '../services/returnPrompts';
+import { dailyNudgeAnswered, noteTranscribed, noteTranscriptionFailed, reminderAsked } from '../services/returnPrompts';
 import { isDailyNudgeOn, offerDailyNudge } from '../services/dailyNudges';
 import { claimFirstAiCard } from '../services/firstAiCard';
 import { FirstAiCard, type FirstAiCardModel } from '../components/FirstAiCard';
@@ -7800,6 +7800,8 @@ export const NoteEditScreen = () => {
 
             // Show informative message if transcription failed (but don't block saving)
             if (!isTranscriptionSuccess) {
+                // Asked for text and got none (not "To text" off, not a pause for the person).
+                if ((shouldTranscribe || skippedOffline || skippedCloudOff) && !yieldedToUser) noteTranscriptionFailed();
                 const errorMsg = transcription.error ? getErrorMessage(transcription.error, '') : '';
                 const errorMsgLower = errorMsg.toLowerCase();
                 const rawErrorLower = (transcription.error || '').toLowerCase();
@@ -9130,6 +9132,7 @@ export const NoteEditScreen = () => {
                     yieldedToUser = true;
                     return false;
                 }
+                if (!options.silent) noteTranscriptionFailed();
                 const meetingResult = transcription as MeetingTranscriptionResult;
                 if (options.segments?.length && meetingResult.partial) {
                     // The parts that came back this time go where their markers are.
@@ -9195,6 +9198,7 @@ export const NoteEditScreen = () => {
                 return true;
             }
 
+            noteTranscriptionFailed(false);
             // The note gets the words cleaned (not a meeting); the recording keeps them as heard.
             // Read as a new recording is: a list, a tick, a reminder come out the same
             // when the text arrives late (offline, no speech model yet).

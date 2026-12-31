@@ -20,6 +20,10 @@ export type ReturnPromptState = {
     dailyNudgeShows: number;
     /** It was answered: "No, thanks" or a time. Never shown again. */
     dailyNudgeAnsweredAt: number | null;
+    /** A reminder was last set by the person (or notifications refused for it): no other question right after. */
+    reminderAskedAt: number | null;
+    /** The latest transcription gave no text: not the moment to ask for a rating. */
+    lastTranscriptionFailed: boolean;
 };
 
 export type ReturnPrompt = 'dailyNudge' | 'quickAccess' | 'review';
@@ -32,14 +36,18 @@ export const EMPTY_RETURN_PROMPT_STATE: ReturnPromptState = {
     dailyNudgeOfferedAt: null,
     dailyNudgeShows: 0,
     dailyNudgeAnsweredAt: null,
+    reminderAskedAt: null,
+    lastTranscriptionFailed: false,
 };
 
 /** Shorter text is a microphone check ("one two three"), not a note. */
 export const MEANINGFUL_TEXT_CHARS = 20;
-/** A rating is asked for after this many real notes… */
-export const REVIEW_MIN_SUCCESSES = 4;
-/** …made on at least this many different days: the person came back. */
-export const REVIEW_MIN_DAYS = 2;
+/**
+ * A rating is asked for after this many real notes, however few days they took.
+ * Nothing is asked before the store's card ("Do you like it?" is against Google
+ * Play's rules).
+ */
+export const REVIEW_MIN_SUCCESSES = 3;
 /** The store decides whether its card appears; we do not ask more often than this. */
 export const REVIEW_REPEAT_MS = 120 * 24 * 60 * 60 * 1000;
 /** Two prompts are never shown this close together: the second waits for a later visit to the list. */
@@ -81,13 +89,20 @@ export const parseReturnPromptState = (raw: string | null | undefined): ReturnPr
             // Earlier versions stored only that the card was shown: once.
             dailyNudgeShows: dailyNudgeOfferedAt !== null ? Math.max(shows, 1) : shows,
             dailyNudgeAnsweredAt: timestamp(value.dailyNudgeAnsweredAt),
+            reminderAskedAt: timestamp(value.reminderAskedAt),
+            lastTranscriptionFailed: value.lastTranscriptionFailed === true,
         };
     } catch {
         return EMPTY_RETURN_PROMPT_STATE;
     }
 };
 
-export const recordTranscription = (state: ReturnPromptState, text: string, now: Date): ReturnPromptState => {
+/** How the latest transcription ended, apart from counting it (a retry counts no new note). */
+export const recordTranscriptionFailed = (state: ReturnPromptState, failed: boolean): ReturnPromptState =>
+    state.lastTranscriptionFailed === failed ? state : { ...state, lastTranscriptionFailed: failed };
+
+export const recordTranscription = (previous: ReturnPromptState, text: string, now: Date): ReturnPromptState => {
+    const state = recordTranscriptionFailed(previous, false);
     if (text.trim().length < MEANINGFUL_TEXT_CHARS) return state;
     const day = localDay(now);
     const days = state.days.includes(day) ? state.days : [...state.days, day].slice(-MAX_DAYS);
@@ -110,12 +125,12 @@ export type QuickAccessSupport = {
 
 /**
  * At most one prompt at a time, and none on the first day: the first notes are
- * for looking at. After a note on a later day, back on the list: "Want a nudge
- * tomorrow?"; closed without an
- * answer, again after a note on a later day, DAILY_NUDGE_MAX_SHOWS in all. The record
- * button follows after the first transcription, once, on a later visit to the
- * list than any other prompt. A rating is asked for later still, never on the
- * day of another prompt.
+ * for looking at. After REVIEW_MIN_SUCCESSES transcriptions a rating is asked for,
+ * before the other two, never on the day of another prompt nor after a
+ * transcription that failed. After a note on a later day, back on the list: "Want a
+ * nudge tomorrow?"; closed without an answer, again after a note on a later day,
+ * DAILY_NUDGE_MAX_SHOWS in all. The record button follows after the first
+ * transcription, once, on a later visit to the list than any other prompt.
  */
 export const pickReturnPrompt = (
     state: ReturnPromptState,
@@ -133,21 +148,26 @@ export const pickReturnPrompt = (
     const sameDay = (at: number | null) => at !== null && localDay(new Date(at)) === localDay(new Date(now));
     // The first day is for the app itself: no card asks for anything until the person is back.
     if (!state.days.some((day) => day !== localDay(new Date(now)))) return null;
+    // Asked for already, also by an earlier version: not again within the repeat window.
+    if (support.canReview && state.successes >= REVIEW_MIN_SUCCESSES && !state.lastTranscriptionFailed
+        && (state.reviewAskedAt === null || now - state.reviewAskedAt >= REVIEW_REPEAT_MS)
+        && !sameDay(state.quickAccessOfferedAt) && !sameDay(state.dailyNudgeOfferedAt) && !recent(state.reminderAskedAt)) {
+        return 'review';
+    }
     if (support.canNudge && dailyNudgeStillOpen(state) && !sameDay(state.dailyNudgeOfferedAt)
+        // A reminder about a note already brings the person back.
+        && !sameDay(state.reminderAskedAt)
         && !recent(state.quickAccessOfferedAt) && !recent(state.reviewAskedAt)) {
         return 'dailyNudge';
     }
     if (state.successes < 1) return null;
-    if (state.quickAccessOfferedAt === null && (support.canPinWidget || support.canAddTile)) {
-        return recent(state.dailyNudgeOfferedAt) ? null : 'quickAccess';
-    }
-    if (!support.canReview) return null;
-    if (state.successes < REVIEW_MIN_SUCCESSES || state.days.length < REVIEW_MIN_DAYS) return null;
-    // Not in the session that already showed another offer.
-    if (sameDay(state.quickAccessOfferedAt) || sameDay(state.dailyNudgeOfferedAt)) return null;
-    if (state.reviewAskedAt !== null && now - state.reviewAskedAt < REVIEW_REPEAT_MS) return null;
-    return 'review';
+    if (state.quickAccessOfferedAt !== null || !(support.canPinWidget || support.canAddTile)) return null;
+    return [state.dailyNudgeOfferedAt, state.reviewAskedAt, state.reminderAskedAt].some((at) => recent(at)) ? null : 'quickAccess';
 };
+
+/** The person tapped "Remind me": set, or notifications refused. Either way enough questions for now. */
+export const markReminderAsked = (state: ReturnPromptState, now: number): ReturnPromptState =>
+    ({ ...state, reminderAskedAt: now });
 
 export const markReturnPromptShown = (state: ReturnPromptState, prompt: ReturnPrompt, now: number): ReturnPromptState =>
     prompt === 'quickAccess' ? { ...state, quickAccessOfferedAt: now }

@@ -370,10 +370,10 @@ export const NotesListScreen = () => {
     };
     const handleMicRelease = () => setMicHold((hold) => (hold === 'held' ? 'released' : hold));
 
-    // Back on the list after the first real note: offer a daily reminder (closed
-    // without an answer, it comes back on a later day, three times at most);
-    // after a transcription, on a later visit, the one-tap record button once;
-    // and on a later day ask the store for its rating card. Never over the recorder,
+    // Back on the list on a later day than the first: after the third transcription
+    // ask the store for its rating card; after a real note offer a daily reminder
+    // (closed without an answer, it comes back on a later day, three times at most);
+    // on a later visit, offer the one-tap record button once. Never over the recorder,
     // and never while "Share -> Vaulto" is opening a note: the alert is a global
     // window and would cover the shared note.
     useFocusEffect(
