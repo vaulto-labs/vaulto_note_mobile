@@ -1009,6 +1009,9 @@
       "micHint": "Mantén pulsado para escribir palabra por palabra"
     },
     "routeShort": {
+      "cloudOpenAI": "Nube · OpenAI",
+      "onPhone": "En este teléfono",
+      "onPhoneLater": "En este teléfono · texto tras la descarga",
       "audioOnly": "Solo audio",
       "devicePrivate": "Solo en este dispositivo",
       "deviceModelMissing": "Sin modelo de voz",
@@ -1362,6 +1365,23 @@
     "progressShort": "{{loaded}} de {{total}}",
     "downloadInterrupted": "La descarga se interrumpió. Lo descargado se conserva: iníciala de nuevo para continuar.",
     "notificationTitle": "Vaulto · modo sin conexión"
+  },
+  "phoneSwitch": {
+    "cloudLine": "Tu grabación se convierte en texto en la nube, con OpenAI.",
+    "keep": "Dejarla en este teléfono ({{size}})",
+    "keepNoSize": "Dejarla en este teléfono",
+    "downloading": "Descargando la transcripción para este teléfono · {{percent}} %",
+    "meanwhile": "Ya puedes grabar: el texto aparecerá cuando termine la descarga.",
+    "waitingNetwork": "Sin internet. La descarga continuará sola.",
+    "stopped": "La descarga se detuvo. Las grabaciones se quedan en este teléfono a la espera de su texto.",
+    "stoppedNoSpace": "No hay espacio libre suficiente para la descarga. Las grabaciones se quedan en este teléfono a la espera de su texto.",
+    "useCloud": "Usar la nube (OpenAI)",
+    "ready": "Listo. Tu voz ahora se transcribe en este teléfono, incluso sin internet. La IA necesita otra descarga.",
+    "readyNoAI": "Listo. Tu voz ahora se transcribe en este teléfono, incluso sin internet. La IA está desactivada en este modo; para usarla, activa «IA en la nube» en Ajustes.",
+    "downloadAI": "Descargar la IA ({{size}})",
+    "savedUntilReady": "Guardado · texto tras la descarga",
+    "noteWaits": "La grabación está guardada en este teléfono. Su texto aparecerá cuando se descargue el modelo de voz.",
+    "noteChoose": "La grabación está guardada sin texto. Descarga el modelo de voz para obtenerlo en este teléfono o toca «Reintentar» para usar la nube."
   },
   "welcome": {
     "title": "Aquí vivirán tus notas",

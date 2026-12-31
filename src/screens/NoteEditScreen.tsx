@@ -102,6 +102,9 @@ import { deliverTranscriptAfterLeaving, takeTranscriptForNote } from '../service
 import { bodyHasTranscript, isBackgroundRetryable, isLimitOrAuthFailure, mayPostponeNoteRetry, pendingEntryAction, queuePollDelay, retriedOnNoteOpen, transcriptsToRestore } from '../utils/pendingRetryPlan';
 import { isAudioRejected } from '../utils/audioRejected';
 import { usePendingTranscriptions } from '../hooks/useRecordingStatus';
+import { usePhoneModelComing } from '../hooks/usePhoneTranscription';
+import { isPhoneModelComing } from '../services/phoneTranscription';
+import { exceedsCloudAudioLimit } from '../utils/cloudAudioLimit';
 import { initialRecordingFailure, noteRecordingStatuses, recordingFailureFor } from '../utils/recordingStatus';
 import { useSettledVisibility } from '../components/statusPill';
 import { persistMeetingParts, transcribeMeetingParts, type MeetingTranscriptionResult } from '../services/meetingTranscription';
@@ -2084,6 +2087,9 @@ export const NoteEditScreen = () => {
         setSlowDeviceHint(false);
         // Same as turning off "Only on this device": the models stay for offline use.
         await setOnDeviceTranscription(false);
+        // Settings and the first screen switch it off with that choice; left off,
+        // every recording would still go to the slow phone.
+        await setCloudAIEnabled(true);
         const provider = await getAIProvider();
         if (provider === 'local' || provider === 'local_whisper' || provider === 'local_llm') {
             await setAIProvider('vaulto_ai');
@@ -2094,6 +2100,11 @@ export const NoteEditScreen = () => {
 
     /** `once`: after a recording it is asked once ever; later ones say it in a line, and the note's own banner has the button. */
     const promptOnDeviceModelRequired = useCallback(async (once = false) => {
+        // Already on its way ("Keep it on this phone instead"): nothing to decide.
+        if (isPhoneModelComing()) {
+            showToast(t('phoneSwitch.savedUntilReady', 'Saved · text once the download finishes'), 4500);
+            return;
+        }
         if (once) {
             if (await getMicHintSeen('speechModelPrompt').catch(() => false)) {
                 showToast(t('voice.privateModelMissing', 'Saved · download the speech model for text'), 4000);
@@ -7285,7 +7296,11 @@ export const NoteEditScreen = () => {
         const releaseHeldInNote = holdRecordingInNote(voiceId);
         // Cloud AI off is known already: queued as audio only from the first
         // write, so the note says "Cloud AI is off" at once (utils/recordingStatus).
-        const queuedFailure = initialRecordingFailure({ cloudOff: cloudOffAtStart });
+        // The phone was chosen and its model is still downloading: marked so from the
+        // first write, so it is never taken for one waiting for the cloud.
+        const modelMissingAtStart = isPhoneModelComing()
+            && await getOnDeviceTranscription() && !(await isLocalSpeechModelDownloaded());
+        const queuedFailure = initialRecordingFailure({ cloudOff: cloudOffAtStart, modelMissing: modelMissingAtStart });
         // Meetings keep their own path (their parts are stored and queued later).
         const intakeKey = !recording.meeting && userId ? recording.uri : null;
         /** Set when the phone's model was taken back for the person (a recording started elsewhere). */
@@ -7334,7 +7349,9 @@ export const NoteEditScreen = () => {
                     durationSeconds: recording.duration,
                     transcribed: result.success,
                     yielded: result.error === LOCAL_WHISPER_YIELDED,
-                    comesByItself: result.error === LATER_WHEN_ONLINE || isTranscriptionTransportFailure(result) || isGuestSessionUnavailable(result.error),
+                    comesByItself: result.error === LATER_WHEN_ONLINE || isTranscriptionTransportFailure(result) || isGuestSessionUnavailable(result.error)
+                        // The speech model is downloading: the whole recording is transcribed with it.
+                        || (result.error === ON_DEVICE_MODEL_REQUIRED && isPhoneModelComing()),
                 });
                 if (use === 'no') return result;
                 if (use === 'usePartial') {
@@ -9907,6 +9924,7 @@ export const NoteEditScreen = () => {
     // onDeviceOnly: "Transcribe on this phone" is on, so the cloud is never asked.
     const [speechModel, setSpeechModel] = useState({ ready: false, activeNow: false, onDeviceOnly: false });
     const hasPendingHere = pendingHere.length > 0;
+    const phoneModelComing = usePhoneModelComing();
     useEffect(() => {
         if (!hasPendingHere || !LOCAL_WHISPER_ENABLED) return undefined;
         let active = true;
@@ -9987,6 +10005,9 @@ export const NoteEditScreen = () => {
             setShowLocalWhisperModal(true);
         },
     };
+    // Recorded while the phone was chosen, and then the cloud was: sent only by Retry.
+    const mayGoToCloud = pendingBannerStatus === 'needsModel' && !isProtected && !speechModel.onDeviceOnly
+        && !!bannerRecording?.duration && !exceedsCloudAudioLimit({ durationSeconds: bannerRecording.duration });
     const pendingBanner = pendingBannerStatus ? {
         icon: ({ waitingNetwork: 'cloud-off', failed: 'error-outline', needsModel: 'smartphone', awaitingNote: 'notes', audioOnly: 'mic-none', queued: 'schedule' } as const)[pendingBannerStatus],
         text: {
@@ -9997,18 +10018,23 @@ export const NoteEditScreen = () => {
                 : t('recordingStatus.note.failed', 'Couldn’t transcribe. The recording is saved on this phone; nothing is lost.'),
             // Protected, or "Transcribe on this phone" on without the model: the phone
             // only. Otherwise only a file too long for the cloud waits for the model.
-            needsModel: isProtected || speechModel.onDeviceOnly
+            needsModel: phoneModelComing
+                ? t('phoneSwitch.noteWaits', 'The recording is saved on this phone. Its text will appear once the speech model has downloaded.')
+                : mayGoToCloud
+                ? t('phoneSwitch.noteChoose', 'The recording is saved without text. Download the speech model to get it on this phone, or tap Retry to use the cloud.')
+                : isProtected || speechModel.onDeviceOnly
                 ? t('recordingStatus.note.needsModel', 'The recording is saved. This note is transcribed only on this phone: download the speech model to get its text.')
                 : t('recordingStatus.note.tooLongForCloud', 'The recording is saved. It is too long for cloud transcription (over 30 minutes or 25 MB): download the speech model to transcribe it on this phone.'),
             queued: t('recordingStatus.note.queued', 'The recording is saved. Its text isn’t ready yet.'),
             awaitingNote: t('recordingStatus.note.awaitingNote', 'The text of the recording is ready but hasn’t been added yet. Tap Retry to add it.'),
             audioOnly: t('recordingStatus.note.cloudOff', 'Cloud AI is off in Settings. The recording is saved on this phone without text.'),
         }[pendingBannerStatus],
-        retry: pendingBannerStatus === 'failed' || pendingBannerStatus === 'queued' || pendingBannerStatus === 'awaitingNote',
+        retry: pendingBannerStatus === 'failed' || pendingBannerStatus === 'queued' || pendingBannerStatus === 'awaitingNote'
+            || (mayGoToCloud && !phoneModelComing),
         // The cloud failed, the phone can do it: offered unless it already tried there.
         onDevice: LOCAL_WHISPER_ENABLED && speechModel.ready && !onDeviceOnlyHere && (
             (pendingBannerStatus === 'failed' && !speechModel.activeNow) || pendingBannerStatus === 'audioOnly'),
-        download: LOCAL_WHISPER_ENABLED && !editorOffline && (
+        download: LOCAL_WHISPER_ENABLED && !editorOffline && !phoneModelComing && (
             pendingBannerStatus === 'needsModel' || (pendingBannerStatus === 'audioOnly' && !speechModel.ready)),
         // Kept while cloud AI was off: turns it back on (as in Settings) and sends it.
         allowCloud: pendingBannerStatus === 'audioOnly' && !onDeviceOnlyHere,

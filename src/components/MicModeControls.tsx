@@ -1,5 +1,5 @@
 import React from 'react';
-import { Switch, Text, TouchableOpacity, View } from 'react-native';
+import { Platform, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -67,6 +67,28 @@ export const routeShortLabel = (t: TFunction, route: TranscriptionRoute): string
         case 'cloud':
         default: return t('voice.routeShort.cloud', 'Vaulto cloud');
     }
+};
+
+/**
+ * The line under the recorder's timer. Android says where every recording goes,
+ * the usual ways too: the first screen offers the choice between them. On iOS
+ * only a route worth a word is named (routeIsNotable).
+ */
+export const routeCaption = (
+    t: TFunction,
+    route: TranscriptionRoute,
+    /** The speech model this recording waits for is downloading. */
+    modelComing = false,
+): string | null => {
+    if (Platform.OS === 'android') {
+        if (route === 'cloud') return t('voice.routeShort.cloudOpenAI', 'Cloud · OpenAI');
+        if (route === 'device' || route === 'device_private') return t('voice.routeShort.onPhone', 'On this phone');
+        if (route === 'device_model_missing' && modelComing) {
+            return t('voice.routeShort.onPhoneLater', 'On this phone · text after the download');
+        }
+        return routeShortLabel(t, route);
+    }
+    return routeIsNotable(route) ? routeShortLabel(t, route) : null;
 };
 
 /**

@@ -46,17 +46,18 @@ import {
 } from '../utils/recordingClock';
 import NetInfo from '@react-native-community/netinfo';
 import { MicRoute, readMicRoute } from '../services/micRouteState';
+import { usePhoneModelComing } from '../hooks/usePhoneTranscription';
 import { AuthContext } from '../context/AuthContext';
 import { cloudMinutesNotice, type CloudMinutesNotice } from '../utils/cloudMinutes';
 import { recorderMode } from '../utils/micRoute';
 import {
     MicRouteNote,
+    routeCaption,
     routeIsNotable,
     micHintKind,
     OptionSwitchRow,
     outcomeText,
     routeLabel,
-    routeShortLabel,
 } from './MicModeControls';
 import type { RecordedNote } from '../utils/recordingRecovery';
 
@@ -266,8 +267,10 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     }, [visible, autoStart]);
 
     // Where this recording will be processed. Read again when "To text" or the
-    // connection changes, so the line never promises a route that no longer applies.
+    // connection changes, or a speech model has arrived, so the line never
+    // promises a route that no longer applies.
     const [route, setRoute] = useState<MicRoute | null>(null);
+    const phoneModelComing = usePhoneModelComing();
     // Everything that is not the bar itself lives in one panel above it,
     // opened by "⋯" or a tap on the route line. The first recording of each
     // kind explains itself once.
@@ -301,7 +304,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
             active = false;
             unsubscribe();
         };
-    }, [visible, hasRouteContext, routeProtected, routeSignedIn, transcribe]);
+    }, [visible, hasRouteContext, routeProtected, routeSignedIn, transcribe, phoneModelComing]);
 
     const handleTranscriptionToggle = async (value: boolean) => {
         if (!isOnDeviceAIOnly() && value && (aiProvider === 'local' || aiProvider === 'local_whisper')) {
@@ -952,8 +955,14 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         language: i18n.language,
     });
 
+    // Nothing else can transcribe (no speech model, cloud AI off), but the phone hears the
+    // words itself: they become the note's text. A warning here would only frighten; if no
+    // words came, the note says so.
+    const liveIsText = (route?.transcription === 'device_model_missing' || (route?.transcription === 'audio_only' && wantsText))
+        && !meetingMode && isLiveTranscriptionSupported();
+
     const hintKind = micHintKind({
-        route,
+        route: liveIsText ? null : route,
         mode: shownMode,
         meeting: meetingMode && transcribe,
         transcribe: transcribe || micMode === 'force_text',
@@ -970,7 +979,15 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
             void setMicHintSeen(hintKind);
         });
     }, [visible, hintKind, isInstruction, hasRouteContext, route]);
-    const routeInfo = route ? routeLabel(t, route.transcription, route.cloudFallback) : null;
+    // The model is on its way: nothing to warn about, the text comes after it.
+    const waitsForModel = phoneModelComing && route?.transcription === 'device_model_missing';
+    const routeInfo = !route
+        ? null
+        : liveIsText && Platform.OS === 'android'
+            ? routeLabel(t, 'device', false)
+            : waitsForModel
+                ? { icon: 'smartphone' as const, text: routeCaption(t, route.transcription, true) ?? '', tone: 'default' as const }
+                : routeLabel(t, route.transcription, route.cloudFallback);
     const showRouteCaption = hasRouteContext && !isInstruction;
     // Nothing to choose for a spoken instruction: no "⋯" there.
     const hasOptions = !isInstruction;
@@ -983,15 +1000,12 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         : micMode === 'force_text' && !isInstruction && !isMainScreen
             ? t('voice.mode.dictateOnce', 'Dictate once')
             : null;
-    // The usual route (Vaulto cloud) goes unsaid; only a different one is named.
-    // Nothing else can transcribe, but the phone hears the words itself: they become
-    // the note's text. A warning here would only frighten; if no words came, the note says so.
-    const liveIsText = route?.transcription === 'device_model_missing' && !meetingMode
-        && isLiveTranscriptionSupported();
-    const captionRoute = route && !liveIsText && routeIsNotable(route.transcription) ? routeShortLabel(t, route.transcription) : null;
+    const captionRoute = !route ? null
+        : !liveIsText ? routeCaption(t, route.transcription, waitsForModel)
+            : Platform.OS === 'android' ? routeCaption(t, 'device') : null;
     // Cloud minutes, only when few are left or this recording outgrows them:
-    // the cloud route is otherwise unsaid, so the line is free for it.
-    const cloudNotice = hasRouteContext && !isInstruction && !captionRoute
+    // they name the cloud too, so they take the place of the cloud route.
+    const cloudNotice = hasRouteContext && !isInstruction && (!captionRoute || route?.transcription === 'cloud')
         ? cloudMinutesNotice({
             profile: authUser,
             isGuest: authIsGuest,
@@ -1016,7 +1030,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     }, [visible, cloudNoticeKind]);
     // A warning colour once the cloud will refuse and nothing takes over.
     const cloudWarning = !!cloudNotice && cloudNotice.kind !== 'low' && cloudNotice.next !== 'device';
-    const captionText = [microphoneTaken ? t('voice.recordingInterrupted', 'Recording interrupted') : isPaused ? t('voice.paused', 'Paused') : null, captionMode, captionRoute ?? cloudLine]
+    const captionText = [microphoneTaken ? t('voice.recordingInterrupted', 'Recording interrupted') : isPaused ? t('voice.paused', 'Paused') : null, captionMode, cloudLine ?? captionRoute]
         .filter(Boolean)
         .join(' · ');
 
@@ -1327,18 +1341,18 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
                                 </View>
                                 {showRouteCaption && (
                                     // Kept in place while the route is read, so nothing jumps.
-                                    // Nothing to say on the usual route: the line stays empty (same height).
+                                    // Nothing to say (iOS, the usual route): the line stays empty (same height).
                                     <View style={[styles.routeCaption, (!routeInfo || !captionText) && styles.invisible]}>
                                         {/* An icon only for a route worth naming; "Commands" alone needs none. */}
                                         {(!!captionRoute || !!cloudLine) && !isPaused && <MaterialIcons
-                                            name={captionRoute ? (routeInfo?.icon ?? 'cloud-queue') : 'cloud-queue'}
+                                            name={cloudLine ? 'cloud-queue' : (routeInfo?.icon ?? 'cloud-queue')}
                                             size={13}
-                                            color={(captionRoute ? routeInfo?.tone === 'warning' : cloudWarning) ? colors.warning : colors.textSecondary}
+                                            color={(cloudLine ? cloudWarning : routeInfo?.tone === 'warning') ? colors.warning : colors.textSecondary}
                                         />}
                                         <Text
                                             style={[
                                                 styles.routeCaptionText,
-                                                (captionRoute ? routeInfo?.tone === 'warning' : cloudWarning) && styles.routeCaptionWarning,
+                                                (cloudLine ? cloudWarning : routeInfo?.tone === 'warning') && styles.routeCaptionWarning,
                                             ]}
                                             // Not cut at large text: the mode and route wrap instead.
                                             numberOfLines={bigText ? undefined : 2}

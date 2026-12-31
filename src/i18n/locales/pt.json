@@ -1009,6 +1009,9 @@
       "micHint": "Segure para escrever palavra por palavra"
     },
     "routeShort": {
+      "cloudOpenAI": "Nuvem · OpenAI",
+      "onPhone": "Neste telefone",
+      "onPhoneLater": "Neste telefone · texto após o download",
       "audioOnly": "Só áudio",
       "devicePrivate": "Só neste dispositivo",
       "deviceModelMissing": "Sem modelo de voz",
@@ -1362,6 +1365,23 @@
     "progressShort": "{{loaded}} de {{total}}",
     "downloadInterrupted": "O download foi interrompido. O que já foi baixado foi mantido: inicie de novo para continuar.",
     "notificationTitle": "Vaulto · modo offline"
+  },
+  "phoneSwitch": {
+    "cloudLine": "Sua gravação vira texto na nuvem, pela OpenAI.",
+    "keep": "Manter neste telefone ({{size}})",
+    "keepNoSize": "Manter neste telefone",
+    "downloading": "Baixando a transcrição para este telefone · {{percent}}%",
+    "meanwhile": "Você já pode gravar: o texto aparecerá quando o download terminar.",
+    "waitingNetwork": "Sem internet. O download continuará sozinho.",
+    "stopped": "O download parou. As gravações ficam neste telefone e aguardam o texto.",
+    "stoppedNoSpace": "Não há espaço livre suficiente para o download. As gravações ficam neste telefone e aguardam o texto.",
+    "useCloud": "Usar a nuvem (OpenAI)",
+    "ready": "Pronto. Sua voz agora é transcrita neste telefone, mesmo sem internet. A IA precisa de outro download.",
+    "readyNoAI": "Pronto. Sua voz agora é transcrita neste telefone, mesmo sem internet. A IA fica desativada neste modo; para usá-la, ative “IA na nuvem” nas configurações.",
+    "downloadAI": "Baixar a IA ({{size}})",
+    "savedUntilReady": "Salvo · texto após o download",
+    "noteWaits": "A gravação está salva neste telefone. O texto aparecerá quando o modelo de fala for baixado.",
+    "noteChoose": "A gravação está salva sem texto. Baixe o modelo de fala para obtê-lo neste telefone ou toque em “Tentar novamente” para usar a nuvem."
   },
   "welcome": {
     "title": "Suas notas ficarão aqui",

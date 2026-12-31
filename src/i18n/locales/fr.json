@@ -1009,6 +1009,9 @@
       "micHint": "Maintenez pour écrire mot à mot"
     },
     "routeShort": {
+      "cloudOpenAI": "Cloud · OpenAI",
+      "onPhone": "Sur ce téléphone",
+      "onPhoneLater": "Sur ce téléphone · texte après le téléchargement",
       "audioOnly": "Audio seul",
       "devicePrivate": "Uniquement sur cet appareil",
       "deviceModelMissing": "Pas de modèle vocal",
@@ -1362,6 +1365,23 @@
     "progressShort": "{{loaded}} sur {{total}}",
     "downloadInterrupted": "Le téléchargement a été interrompu. Ce qui est téléchargé est conservé : relancez-le pour continuer.",
     "notificationTitle": "Vaulto · mode hors ligne"
+  },
+  "phoneSwitch": {
+    "cloudLine": "Votre enregistrement est transcrit dans le cloud, par OpenAI.",
+    "keep": "Le garder sur ce téléphone ({{size}})",
+    "keepNoSize": "Le garder sur ce téléphone",
+    "downloading": "Téléchargement de la transcription pour ce téléphone · {{percent}} %",
+    "meanwhile": "Vous pouvez déjà enregistrer : le texte apparaîtra à la fin du téléchargement.",
+    "waitingNetwork": "Pas d’internet. Le téléchargement reprendra tout seul.",
+    "stopped": "Le téléchargement s’est arrêté. Les enregistrements restent sur ce téléphone en attendant leur texte.",
+    "stoppedNoSpace": "Pas assez d’espace libre pour le téléchargement. Les enregistrements restent sur ce téléphone en attendant leur texte.",
+    "useCloud": "Utiliser le cloud (OpenAI)",
+    "ready": "C’est prêt. Votre voix est désormais transcrite sur ce téléphone, même sans internet. L’IA demande un téléchargement à part.",
+    "readyNoAI": "C’est prêt. Votre voix est désormais transcrite sur ce téléphone, même sans internet. L’IA est désactivée dans ce mode ; pour l’utiliser, activez « IA dans le cloud » dans les réglages.",
+    "downloadAI": "Télécharger l’IA ({{size}})",
+    "savedUntilReady": "Enregistré · texte après le téléchargement",
+    "noteWaits": "L’enregistrement est sauvegardé sur ce téléphone. Son texte apparaîtra une fois le modèle vocal téléchargé.",
+    "noteChoose": "L’enregistrement est sauvegardé sans texte. Téléchargez le modèle vocal pour l’obtenir sur ce téléphone, ou touchez « Réessayer » pour utiliser le cloud."
   },
   "welcome": {
     "title": "Vos notes vivront ici",

@@ -1008,6 +1008,9 @@
       "micHint": "Hold to write word for word"
     },
     "routeShort": {
+      "cloudOpenAI": "Cloud · OpenAI",
+      "onPhone": "On this phone",
+      "onPhoneLater": "On this phone · text after the download",
       "audioOnly": "Audio only",
       "devicePrivate": "Only on this device",
       "deviceModelMissing": "No speech model",
@@ -1361,6 +1364,23 @@
     "progressShort": "{{loaded}} of {{total}}",
     "downloadInterrupted": "The download was interrupted. What has been downloaded is kept: start it again to continue.",
     "notificationTitle": "Vaulto · offline mode"
+  },
+  "phoneSwitch": {
+    "cloudLine": "Your recording is turned into text in the cloud, by OpenAI.",
+    "keep": "Keep it on this phone instead ({{size}})",
+    "keepNoSize": "Keep it on this phone instead",
+    "downloading": "Downloading speech to text for this phone · {{percent}}%",
+    "meanwhile": "You can record now: the text will appear when the download finishes.",
+    "waitingNetwork": "No internet. The download will go on by itself.",
+    "stopped": "The download stopped. Recordings stay on this phone and wait for their text.",
+    "stoppedNoSpace": "Not enough free space for the download. Recordings stay on this phone and wait for their text.",
+    "useCloud": "Use the cloud (OpenAI)",
+    "ready": "Done. Your voice is now transcribed on this phone, even without internet. AI needs its own download.",
+    "readyNoAI": "Done. Your voice is now transcribed on this phone, even without internet. AI is off in this mode; to use it, turn on Cloud AI in Settings.",
+    "downloadAI": "Download AI ({{size}})",
+    "savedUntilReady": "Saved · text once the download finishes",
+    "noteWaits": "The recording is saved on this phone. Its text will appear once the speech model has downloaded.",
+    "noteChoose": "The recording is saved without text. Download the speech model to get it on this phone, or tap Retry to use the cloud."
   },
   "welcome": {
     "title": "Your notes will live here",

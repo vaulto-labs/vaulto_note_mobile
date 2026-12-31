@@ -180,6 +180,15 @@ test('specific device routes name the reason', () => {
   assert.equal(micRoute.routeSendsAudio('later'), false);
 });
 
+test('with Cloud AI off the cloud is never named', () => {
+  assert.equal(micRoute.routeWithCloudOff('cloud', true), 'device');
+  assert.equal(micRoute.routeWithCloudOff('cloud', false), 'audio_only');
+  assert.equal(micRoute.routeWithCloudOff('custom', false), 'audio_only');
+  for (const route of ['device_private', 'device_model_missing', 'device_offline', 'device', 'later', 'audio_only']) {
+    assert.equal(micRoute.routeWithCloudOff(route, true), route);
+  }
+});
+
 // ─── Voice agent route parity ───────────────────────────────────────────────
 
 test('the agent shown at the mic is the agent that decides (every combination)', async () => {

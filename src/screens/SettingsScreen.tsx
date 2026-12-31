@@ -2,7 +2,6 @@ import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { View, ScrollView, TouchableOpacity, ActivityIndicator, Switch, Linking, Modal, Pressable, Platform, Image, StyleSheet, useWindowDimensions, KeyboardAvoidingView } from 'react-native';
 import { Text } from '../components/AppText';
 import { TITLE_MAX_SCALE } from '../utils/textScale';
-import NetInfo from '@react-native-community/netinfo';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTranslation } from 'react-i18next';
@@ -40,7 +39,8 @@ import {
     setDictationCleanupEnabled,
 } from '../utils/storage';
 import { formatModelSize } from '../components/OnDeviceModelSection';
-import { attachOfflineDownload, cancelOfflineDownload, downloadOfflineModels, getModelChoices, getOfflineDownloadProgress, getOfflineStatus, ModelTier, OfflinePlan, OfflineStatus, planModelSwitch, planOfflineModels, removeOfflineModels } from '../services/offlineMode';
+import { applyPrivateMode, attachOfflineDownload, cancelOfflineDownload, downloadOfflineModels, getModelChoices, getOfflineDownloadProgress, getOfflineStatus, ModelTier, OfflinePlan, OfflineStatus, planOfflineModels, planSpeechOnly, removeOfflineModels } from '../services/offlineMode';
+import { confirmModelDownload, showModelDownloadError, showNoSpaceForModels } from '../services/offlineDownloadPrompts';
 import { offersSpeechOnly } from '../utils/offlineChoice';
 import { checkVocabulary, formatVocabulary, normalizeVocabulary, VOCABULARY_MAX_CHARS } from '../utils/whisperText';
 import { ModelPickerSheet } from '../components/ModelPickerSheet';
@@ -1221,43 +1221,15 @@ export const SettingsScreen = () => {
         try {
             const fullPlan = await planOfflineModels();
             if (!fullPlan) {
-                appAlert(
-                    t('settings.voice.offlineNoSpaceTitle', 'Not enough space'),
-                    t('settings.voice.offlineNoSpace', 'Not enough free space on this device'),
-                );
+                showNoSpaceForModels(t);
                 return;
             }
-            // The full plan, unless the person asks for transcription alone below.
-            let plan: OfflinePlan = fullPlan;
+            let plan: OfflinePlan | null = fullPlan;
             if (fullPlan.downloadBytes > 0) {
-                const net = await NetInfo.fetch().catch(() => null);
                 // Transcription alone is a fraction of the full download: offer it too.
-                const speechOnly = fullPlan.llmKey ? await planModelSwitch(fullPlan.whisperKey, null).catch(() => null) : null;
-                const speechOnlyOffered = offersSpeechOnly(fullPlan, speechOnly);
-                const proceed = await new Promise<boolean | 'speech'>((resolve) => {
-                    appAlert(
-                        t('settings.voice.offlineMode', 'Work without internet'),
-                        [
-                            t('settings.voice.offlineConfirmDesc', '{{size}} · one-time download', {
-                                size: formatModelSize(fullPlan.downloadBytes, t),
-                            }),
-                            net?.type === 'cellular' ? t('localAI.downloadCellular', 'You are on mobile data — Wi-Fi is recommended.') : '',
-                        ].filter(Boolean).join('\n\n'),
-                        [
-                            { text: t('common.cancel'), style: 'cancel', onPress: () => resolve(false) },
-                            ...(speechOnlyOffered && speechOnly ? [{
-                                text: t('settings.voice.offlineSpeechOnly', 'Transcription only · {{size}}', {
-                                    size: formatModelSize(speechOnly.downloadBytes, t),
-                                }),
-                                onPress: () => resolve('speech' as const),
-                            }] : []),
-                            { text: t('localAI.download', 'Download'), onPress: () => resolve(true) },
-                        ],
-                        { cancelable: true, onDismiss: () => resolve(false) },
-                    );
-                });
-                if (!proceed) return;
-                if (proceed === 'speech' && speechOnly) plan = speechOnly;
+                const speechOnly = fullPlan.llmKey ? await planSpeechOnly(fullPlan).catch(() => null) : null;
+                plan = await confirmModelDownload(t, fullPlan, offersSpeechOnly(fullPlan, speechOnly) ? speechOnly : null);
+                if (!plan) return;
             }
             setOfflineProgress({ loaded: 0, total: plan.downloadBytes });
             offlineStartingRef.current = false;
@@ -1270,10 +1242,7 @@ export const SettingsScreen = () => {
                     await updateProvider('local');
                 }
             } catch (error: any) {
-                if (!String(error?.message ?? '').toLowerCase().includes('cancel')) {
-                    console.warn('[Settings] Download stopped', getErrorMessage(error, ''));
-                    appAlert(t('alerts.downloadFailed', 'Download failed'), t('localAI.downloadStopped', 'The download stopped. Check your connection and free space, then try again.'));
-                }
+                showModelDownloadError(t, error);
             } finally {
                 setOfflineProgress(null);
                 await refreshOffline();
@@ -1325,15 +1294,9 @@ export const SettingsScreen = () => {
 
     const handleTogglePrivateMode = useCallback(async (on: boolean) => {
         setOnDeviceTranscriptionState(on);
-        await setOnDeviceTranscription(on);
-        // AI moves to the phone only when its model is there; otherwise "local"
-        // would block every AI feature. Voice alone stays private then.
-        if (!on) {
-            await updateProvider('vaulto_ai');
-        } else if (offlineStatus?.aiReady) {
-            await updateProvider('local');
-        }
-    }, [offlineStatus?.aiReady]);
+        const provider = await applyPrivateMode(on);
+        if (provider) setAiProviderState(provider);
+    }, []);
 
     // "Where AI works" is one choice. "Only on this device" means it for speech and
     // text alike, so the cloud goes off too; without the models it offers them at once.
@@ -1418,10 +1381,7 @@ export const SettingsScreen = () => {
             }
             await offerOnDeviceAIForGuest();
         } catch (error: any) {
-            if (!String(error?.message ?? '').toLowerCase().includes('cancel')) {
-                console.warn('[Settings] Download stopped', getErrorMessage(error, ''));
-                appAlert(t('alerts.downloadFailed', 'Download failed'), t('localAI.downloadStopped', 'The download stopped. Check your connection and free space, then try again.'));
-            }
+            showModelDownloadError(t, error);
         } finally {
             setOfflineProgress(null);
             await refreshOffline();

@@ -330,7 +330,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5, modules = {} } = {}) => {
         'services/noteActivity.ts': { noteWritten: never, onNoteWritten: () => never },
         'services/pendingTranscriptionRetry.ts': stub({ requestPendingTranscriptionRetry: never }),
         'services/effectiveProvider.ts': stub({ getEffectiveAIProvider: async () => 'vaulto_ai' }),
-        'services/offlineMode.ts': stub({ getOfflineStatus: async () => ({}) }),
+        'services/offlineMode.ts': stub({ getOfflineStatus: async () => ({}), getOfflineDownloadProgress: () => null, subscribeOfflineDownload: () => never }),
         'services/cloudAIConsent.ts': stub({ getCloudAIEnabled: async () => true, isCloudAIAllowed: async () => true, subscribeCloudAIEnabled: () => never }),
         'services/temporaryFiles.ts': stub({ deleteSharedFileLater: never }),
         'services/silentRecordings.ts': stub({ silentRecordingPaths: async () => new Set() }),

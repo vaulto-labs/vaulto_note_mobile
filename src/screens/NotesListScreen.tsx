@@ -7,6 +7,7 @@ import { ScreenContainer } from '../components/ScreenContainer';
 import { NoteCard } from '../components/NoteCard';
 import type { Note } from '../api/notes';
 import { EmptyState } from '../components/EmptyState';
+import { PhoneTranscriptionNotice } from '../components/PhoneTranscriptionNotice';
 import { VoiceRecorder } from '../components/VoiceRecorder';
 import { SelectionActionPanel } from '../components/SelectionActionPanel';
 import { UNDO_WINDOW_MS, UndoSnackbar } from '../components/UndoSnackbar';
@@ -74,6 +75,8 @@ const GROW_ROWS_PER_FRAME = 6;
 // Tag chips (36) and the gap under them: the row folds away with the search bar.
 const TAG_ROW_HEIGHT = 44;
 const DOCK_HEIGHT = 68;
+// "Tap the mic" above the dock on the empty screen: the last lines scroll clear of it.
+const WELCOME_HINT_HEIGHT = 45;
 // Placeholder card heights while notes unlock: uneven, like a real masonry grid.
 const SKELETON_HEIGHTS = [132, 96, 164, 112];
 const PROFILE_REFRESH_MS = 20000;
@@ -1032,6 +1035,8 @@ export const NotesListScreen = () => {
                                             : t('notes.unlockToRestore')
                                 : ''}
                         />
+                        {/* Not with an account: there "on this phone" would miss that recordings sync. */}
+                        {isWelcomeEmpty && <PhoneTranscriptionNotice offer={!signedIn} />}
                     </View>
                 ) : tagEmptyReason === 'elsewhere' && activeTag ? (
                     <View style={[styles.emptyContainer, styles.tagEmpty]}>
@@ -1056,6 +1061,8 @@ export const NotesListScreen = () => {
                     </View>
                 ) : (
                     <>
+                    {/* A switch to the phone started on the empty screen, until it is done. */}
+                    {!hasSearch && !activeTag && <PhoneTranscriptionNotice offer={false} />}
                     {noteSections.map((section, sectionIndex) => (
                         <React.Fragment key={section.key}>
                             {section.title && (
@@ -1093,7 +1100,7 @@ export const NotesListScreen = () => {
                     </>
                 )}
                 {/* Room for the floating dock, so the last cards can scroll clear of it. */}
-                <View style={{ height: DOCK_HEIGHT + Math.max(insets.bottom, spacing.m) + spacing.l }} pointerEvents="none" />
+                <View style={{ height: DOCK_HEIGHT + Math.max(insets.bottom, spacing.m) + spacing.l + (shouldShowWelcomeHint ? WELCOME_HINT_HEIGHT : 0) }} pointerEvents="none" />
             </ScrollView>
 
             {/* First launch: the one thing to do, right above the button that does it. */}

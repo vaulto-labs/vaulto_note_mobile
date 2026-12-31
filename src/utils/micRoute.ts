@@ -74,6 +74,13 @@ export const pickTranscriptionRoute = (i: MicRouteInputs): TranscriptionRoute =>
 /** Cloud speech falls back to the phone (lost connection, minutes used up). */
 export const cloudFallsBackToDevice = (i: MicRouteInputs): boolean => isLocalSpeechReady(i);
 
+/**
+ * "Cloud AI" is off in Settings: a cloud route sends nothing. The phone's model
+ * takes the recording when it is ready, otherwise it is kept as audio only.
+ */
+export const routeWithCloudOff = (route: TranscriptionRoute, cloudFallback: boolean): TranscriptionRoute =>
+    (route === 'cloud' || route === 'custom' ? (cloudFallback ? 'device' : 'audio_only') : route);
+
 /** Whether the audio itself leaves the phone for this route. */
 export const routeSendsAudio = (route: TranscriptionRoute): boolean => route === 'cloud' || route === 'custom';
 

@@ -1005,6 +1005,9 @@
       "micHint": "长按可逐字听写"
     },
     "routeShort": {
+      "cloudOpenAI": "云端 · OpenAI",
+      "onPhone": "本机",
+      "onPhoneLater": "本机 · 下载完成后转成文字",
       "audioOnly": "仅音频",
       "devicePrivate": "仅在此设备上",
       "deviceModelMissing": "无语音模型",
@@ -1354,6 +1357,23 @@
     "progressShort": "{{loaded}} / {{total}}",
     "downloadInterrupted": "下载已中断。已下载的部分已保留，重新开始即可继续。",
     "notificationTitle": "Vaulto · 离线模式"
+  },
+  "phoneSwitch": {
+    "cloudLine": "录音会在云端由 OpenAI 转成文字。",
+    "keep": "改为只在本机处理（{{size}}）",
+    "keepNoSize": "改为只在本机处理",
+    "downloading": "正在下载本机转写模型 · {{percent}}%",
+    "meanwhile": "现在就可以录音：下载完成后会出现文字。",
+    "waitingNetwork": "没有网络。下载会自动继续。",
+    "stopped": "下载已停止。录音保留在本机，等待转成文字。",
+    "stoppedNoSpace": "可用空间不足，无法下载。录音保留在本机，等待转成文字。",
+    "useCloud": "使用云端（OpenAI）",
+    "ready": "已完成。语音现在在本机转写，没有网络也可以。AI 需要另行下载。",
+    "readyNoAI": "已完成。语音现在在本机转写，没有网络也可以。此模式下 AI 已关闭；如需使用，请在设置中开启“云端 AI”。",
+    "downloadAI": "下载 AI（{{size}}）",
+    "savedUntilReady": "已保存 · 下载完成后转成文字",
+    "noteWaits": "录音已保存在本机。语音模型下载完成后会出现文字。",
+    "noteChoose": "录音已保存，但没有文字。可下载语音模型在本机转写，或点按“重试”使用云端。"
   },
   "welcome": {
     "title": "你的笔记会出现在这里",

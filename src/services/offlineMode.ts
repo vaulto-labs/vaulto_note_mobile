@@ -25,7 +25,7 @@ import { getDeviceCapabilities } from './DeviceCapabilities';
 import { recommendOfflineAI, recommendSpeechModel, speechModelLineup } from './offlineModelPolicy';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getAIProvider, getOnDeviceTranscription, setAIProvider, setLocalModelsEnabled } from '../utils/storage';
+import { getAIProvider, getOnDeviceTranscription, setAIProvider, setLocalModelsEnabled, setOnDeviceTranscription } from '../utils/storage';
 
 /**
  * "Offline mode" is one switch: the best speech model and the best on-device AI
@@ -221,6 +221,25 @@ export const planModelSwitch = async (
     return { whisperKey, llmKey, downloadBytes };
 };
 
+/** Transcription alone: the speech model of this plan, without the AI model; null when it does not fit. */
+export const planSpeechOnly = async (full: OfflinePlan | null): Promise<OfflinePlan | null> =>
+    (full ? planModelSwitch(full.whisperKey, null) : null);
+
+/**
+ * "Only on this device" (Settings, and the first screen): voice stays on the
+ * phone, and AI too once its model is there; "local" without the model would
+ * block every AI feature. Off: back to Vaulto's cloud. Returns the AI provider
+ * it chose, null when that stays as it was.
+ */
+export const applyPrivateMode = async (on: boolean): Promise<'vaulto_ai' | 'local' | null> => {
+    await setOnDeviceTranscription(on);
+    const provider = !on
+        ? 'vaulto_ai'
+        : (await getOfflineStatus().catch(() => null))?.aiReady ? 'local' : null;
+    if (provider) await setAIProvider(provider);
+    return provider;
+};
+
 /** Whole-plan progress: bytes across both models. */
 export type OfflineProgress = (loadedBytes: number, totalBytes: number) => void;
 
@@ -229,6 +248,18 @@ let cancelled = false;
 let running: Promise<void> | null = null;
 let progressListener: OfflineProgress | undefined;
 let lastProgress: { loaded: number; total: number } | null = null;
+
+// Everyone who shows that a download runs (the first screen, the recorder, a note).
+const downloadListeners = new Set<() => void>();
+/** Told on every progress step, and when a download starts or ends. */
+export const subscribeOfflineDownload = (listener: () => void): (() => void) => {
+    downloadListeners.add(listener);
+    return () => { downloadListeners.delete(listener); };
+};
+const announceDownload = () => downloadListeners.forEach((listener) => listener());
+
+/** The running download, without taking over its progress (attachOfflineDownload does). */
+export const getRunningOfflineDownload = (): Promise<void> | null => running;
 
 export const getOfflineDownloadProgress = () => (running ? lastProgress ?? { loaded: 0, total: 0 } : null);
 
@@ -253,18 +284,21 @@ export const downloadOfflineModels = (plan: OfflinePlan, onProgress?: OfflinePro
         const clamped = Math.min(loaded, total);
         lastProgress = { loaded: clamped, total };
         progressListener?.(clamped, total);
+        announceDownload();
     }).finally(() => {
         running = null;
         lastProgress = null;
         void AsyncStorage.removeItem(PLAN_KEY).catch(() => undefined);
+        announceDownload();
     });
+    announceDownload();
     return running;
 };
 
 const PLAN_KEY = 'vaulto_offline_download_plan_v1';
 
-/** Called at app start: continues an offline download the app was closed during. */
-export const resumeOfflineDownload = async (): Promise<void> => {
+/** Starts an offline download the app was closed during, if there is one; does not wait for its end. */
+export const startPendingOfflineDownload = async (): Promise<void> => {
     if (running) return;
     let plan: OfflinePlan | null = null;
     try {
@@ -272,9 +306,9 @@ export const resumeOfflineDownload = async (): Promise<void> => {
     } catch {
         plan = null;
     }
-    if (!plan?.whisperKey) return;
+    if (!plan?.whisperKey || running) return;
     console.log('[OfflineMode] Resuming the offline download');
-    await downloadOfflineModels(plan).catch((error) => {
+    void downloadOfflineModels(plan).catch((error) => {
         console.warn('[OfflineMode] Resumed download stopped', error instanceof Error ? error.message : 'unknown');
     });
 };

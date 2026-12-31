@@ -1008,6 +1008,9 @@
       "micHint": "Halten, um Wort für Wort zu diktieren"
     },
     "routeShort": {
+      "cloudOpenAI": "Cloud · OpenAI",
+      "onPhone": "Auf diesem Handy",
+      "onPhoneLater": "Auf diesem Handy · Text nach dem Download",
       "audioOnly": "Nur Audio",
       "devicePrivate": "Nur auf diesem Gerät",
       "deviceModelMissing": "Kein Sprachmodell",
@@ -1359,6 +1362,23 @@
     "progressShort": "{{loaded}} von {{total}}",
     "downloadInterrupted": "Der Download wurde unterbrochen. Das bereits Geladene bleibt erhalten: Starte ihn erneut, um fortzufahren.",
     "notificationTitle": "Vaulto · Offline-Modus"
+  },
+  "phoneSwitch": {
+    "cloudLine": "Deine Aufnahme wird in der Cloud von OpenAI in Text umgewandelt.",
+    "keep": "Stattdessen auf diesem Handy lassen ({{size}})",
+    "keepNoSize": "Stattdessen auf diesem Handy lassen",
+    "downloading": "Transkription für dieses Handy wird geladen · {{percent}} %",
+    "meanwhile": "Du kannst schon aufnehmen: Der Text erscheint, sobald der Download fertig ist.",
+    "waitingNetwork": "Kein Internet. Der Download geht von selbst weiter.",
+    "stopped": "Der Download wurde angehalten. Aufnahmen bleiben auf diesem Handy und warten auf ihren Text.",
+    "stoppedNoSpace": "Nicht genug freier Speicher für den Download. Aufnahmen bleiben auf diesem Handy und warten auf ihren Text.",
+    "useCloud": "Cloud nutzen (OpenAI)",
+    "ready": "Fertig. Deine Stimme wird jetzt auf diesem Handy transkribiert, auch ohne Internet. Für die KI ist ein eigener Download nötig.",
+    "readyNoAI": "Fertig. Deine Stimme wird jetzt auf diesem Handy transkribiert, auch ohne Internet. Die KI ist in diesem Modus aus; um sie zu nutzen, schalte „Cloud-KI“ in den Einstellungen ein.",
+    "downloadAI": "KI herunterladen ({{size}})",
+    "savedUntilReady": "Gespeichert · Text nach dem Download",
+    "noteWaits": "Die Aufnahme ist auf diesem Handy gespeichert. Ihr Text erscheint, sobald das Sprachmodell geladen ist.",
+    "noteChoose": "Die Aufnahme ist ohne Text gespeichert. Lade das Sprachmodell, um ihn auf diesem Handy zu erhalten, oder tippe auf „Erneut versuchen“, um die Cloud zu nutzen."
   },
   "welcome": {
     "title": "Hier leben deine Notizen",

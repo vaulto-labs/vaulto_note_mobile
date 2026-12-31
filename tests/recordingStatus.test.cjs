@@ -115,5 +115,7 @@ test('a recording the open note is working on never reads "not ready · Retry"',
     // Queued with cloud AI off (and no model): audio only from the first write.
     assert.equal(initialRecordingFailure({ cloudOff: true }), 'consent');
     assert.equal(initialRecordingFailure({ cloudOff: false }), undefined);
+    // The phone was chosen and its model is still downloading: never taken for a cloud one.
+    assert.equal(initialRecordingFailure({ cloudOff: false, modelMissing: true }), 'model');
     assert.equal(recordingStatusOf(job({ failure: initialRecordingFailure({ cloudOff: true }) }), env({ cloudAIEnabled: false })), 'audioOnly');
 });
