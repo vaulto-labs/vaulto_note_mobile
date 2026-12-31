@@ -33,6 +33,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { createStyles } from '../theme/createStyles';
 import { haptics } from '../utils/haptics';
 import { LiveTranscriptView } from './LiveTranscriptView';
+import { playableMs } from '../services/audioPlayback';
 import { isLiveTranscriptionSupported, prepareLiveTranscription } from '../services/liveTranscription';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { appAlert } from './AppAlert';
@@ -443,21 +444,44 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         if (interruptionHandledRef.current) {
             return;
         }
-        // A meeting already has finished parts: save them instead of losing them.
-        if (meetingSegmentsRef.current.length > 0) {
-            interruptionHandledRef.current = true;
-            void finishMeeting(null);
-            return;
-        }
         interruptionHandledRef.current = true;
+        // Until it is saved nothing else can be started or discarded.
+        setIsStopping(true);
+        void (async () => {
+            // Up to an hour may be in this part (screen off): saved, never thrown away.
+            const kept = isInstruction ? null : await keepInterruptedRecording();
+            if (meetingSegmentsRef.current.length > 0 || (kept && (meetingMode || kept.pieces))) {
+                await finishMeeting(kept);
+            } else if (kept) {
+                setIsRecording(false);
+                setIsPaused(false);
+                recordingStartAtRef.current = null;
+                onFinish(kept, transcribe);
+            } else {
+                offerRetryAfterInterruption(message);
+                return;
+            }
+            appAlert(t("voice.recordingInterrupted", "Recording interrupted"));
+        })().finally(() => setIsStopping(false));
+    };
+
+    /** The part being recorded when the recorder broke off, if it plays. */
+    const keepInterruptedRecording = async (): Promise<AudioRecording | null> => {
+        const last = await AudioService.stopRecording(meetingMode ? LONG_MEETING_PART_SECONDS : cutOverSeconds).catch(() => null);
+        const ms = last?.uri ? await playableMs(last.uri) : null;
+        // The clock ran on after the break: the length is the file's own.
+        return last && ms ? { ...last, duration: segmentStartRef.current + Math.round(ms / 1000) } : null;
+    };
+
+    const offerRetryAfterInterruption = (message: string) => {
         setIsRecording(false);
         setIsPaused(false);
-        setIsStopping(false);
         setIsStartPending(false);
         recordingStartAtRef.current = null;
         currentMetering.current = -160;
         meteringSamples.current = 0;
         voiceSamples.current = 0;
+        // An instruction is not kept; for the rest there is nothing left to cancel.
         void AudioService.cancelRecording().catch(() => undefined);
 
         appAlert(
@@ -535,7 +559,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
             disposed = true;
             clearInterval(interval);
         };
-    }, [visible, isRecording, isPaused, isStopping, isStartPending, onCancel]);
+    }, [visible, isRecording, isPaused, isStopping, isStartPending, onCancel, meetingMode, transcribe]);
 
     useEffect(() => {
         if (
@@ -594,6 +618,9 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     // transcribed on its own (server and on-device limits), then joined.
     useEffect(() => {
         if (!meetingMode || !visible || !isRecording || isPaused || isStopping || rollingRef.current) return;
+        // Back after an hour with the screen off: the limit above is stopping the
+        // recorder in this same pass, a new part would go on with nobody to stop it.
+        if (maxDurationHandledRef.current) return;
         if (duration - segmentStartRef.current < MEETING_SEGMENT_SECONDS) return;
         rollingRef.current = true;
         void (async () => {
