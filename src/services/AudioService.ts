@@ -9,7 +9,7 @@ import {
     type RecordingOptions,
 } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
-import { NativeModules, Platform } from 'react-native';
+import { AppState, NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import {
     encrypt, decrypt, currentEncryptionKey, deviceEncryptionKey, encryptAudioBase64ForSync, decryptAudioBase64FromSync,
     isDamagedCiphertextError, isMasterStoredHead, isV3StoredHead, masterTextToDevice, UnreadableCiphertextError, v3DecryptionKey, v3StoredAudioBytes,
@@ -22,7 +22,7 @@ import { base64ByteLength } from './syncSelection';
 import { AudioTooLargeError, audioSizeLimit, checkAudioSize, isAudioTooLarge, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
 import * as Crypto from 'expo-crypto';
 import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
-import { fileNameOf, isRecorderOutputName, recorderFolder, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS } from '../utils/recordingRecovery';
+import { fileNameOf, isRecorderOutputName, recorderFolder, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS, type RecordedNote } from '../utils/recordingRecovery';
 import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordingMode, noteRecordingPart } from './recordingJournal';
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
 import { clearExportTemp } from './exportTemp';
@@ -56,6 +56,8 @@ export interface AudioRecording {
      * the note says so instead of showing an empty page.
      */
     noSpeech?: boolean;
+    /** What the phone's own recognizer heard while recording: the note's text when nothing else can transcribe. */
+    liveText?: string;
 }
 
 /**
@@ -85,8 +87,65 @@ function flattenRecordingOptions(options: RecordingOptions): Partial<RecordingOp
  */
 const backgroundRecording = (): boolean => backgroundRecordingPlan({ platform: Platform.OS }).background;
 
+type AdtsRecorder = {
+    remuxAdts(uri: string): Promise<string>;
+    splitAdts(uri: string, segmentMs: number): Promise<string[]>;
+    beginAdtsSync?(uri: string): void;
+    endAdtsSync?(uri: string): void;
+};
+
+// ADTS has a header on each frame. A power cut cannot orphan the entire
+// lecture for lack of a final MP4 index. Old builds keep their old recorder.
+const adtsRecorder = (): AdtsRecorder | null => {
+    if (Platform.OS !== 'android') return null;
+    const native = NativeModules.AudioConcat as Partial<AdtsRecorder> | undefined;
+    return native?.remuxAdts && native.splitAdts ? native as AdtsRecorder : null;
+};
+
 class AudioServiceClass {
     private recording: AudioRecorder | null = null;
+    private adtsUri: string | null = null;
+    /** Written beside ink: never rolled into parts while it runs. */
+    private isInk = false;
+
+    get capturesContinuousInk(): boolean {
+        return this.isInk && !!this.adtsUri;
+    }
+
+    /**
+     * The recorder file being written: the whole recording on Android; on iOS
+     * its first part, the recovery finds the others through the journal.
+     */
+    get inkSource(): string | null {
+        const uri = this.adtsUri ?? (Platform.OS === 'ios' ? this.recording?.uri : null);
+        return uri ? fileNameOf(uri).replace(/\.aac$/, '.m4a') : null;
+    }
+
+    /** Convert only a closed recording. A failed conversion retains the original for recovery. */
+    async closeInkStream(source: string, split: boolean): Promise<{ uri: string; segments?: string[] }> {
+        const native = adtsRecorder();
+        if (!native) throw new Error('No ADTS reader');
+        const uri = await native.remuxAdts(source);
+        let segments: string[] | undefined;
+        if (split) {
+            try {
+                const parts = await native.splitAdts(source, MEETING_SEGMENT_MS);
+                if (parts.length > 1) segments = parts;
+                else if (parts.length) await FileSystem.deleteAsync(parts[0], { idempotent: true });
+            } catch (error) {
+                // A transcription failure cannot invalidate the complete, playable original.
+                console.warn('[AudioService] Could not prepare transcription parts', error);
+            }
+        }
+        await FileSystem.deleteAsync(source, { idempotent: true }).catch(() => undefined);
+        return { uri, ...(segments ? { segments } : {}) };
+    }
+
+    private finishInkSync(): void {
+        const uri = this.adtsUri;
+        this.adtsUri = null;
+        if (uri) adtsRecorder()?.endAdtsSync?.(uri);
+    }
     private playbackCopySequence = 0;
     /** Recordings being stored right now (storedAudioSettled). */
     private readonly savesInFlight = new Set<Promise<unknown>>();
@@ -99,9 +158,21 @@ class AudioServiceClass {
     private micPermissionGranted = false;
     // The recording in progress, for offering it back if the app is killed
     // (see utils/recordingRecovery): a meeting's parts share one session.
-    private session: { id: string; startedAt: number; mode: 'note' | 'meeting' } | null = null;
+    private session: { id: string; startedAt: number; mode: 'note' | 'meeting'; note?: RecordedNote } | null = null;
+    private recordedNote: RecordedNote | undefined;
     private sessionUris: string[] = [];
     private rollingSegment = false;
+    // iOS: the system took the microphone away (a call, Siri, an alarm). The
+    // file so far is closed at once and the recording goes on in a new one.
+    private held: string[] = [];
+    private interrupted = false;
+    private holding: Promise<void> | null = null;
+    private resuming: Promise<boolean> | null = null;
+    private pausedByUser = false;
+    /** Parts of this recording were handed out already (rollSegment): the caller joins them all. */
+    private handedOut = false;
+    private watchingInterruptions = false;
+    private interruptionListener: ((interrupted: boolean) => void) | null = null;
     /** Recorder files written since the app started: never leftovers of an earlier run. */
     private readonly filesThisRun = new Set<string>();
 
@@ -229,10 +300,11 @@ class AudioServiceClass {
     async startRecording(
         onMeteringUpdate?: (level: number) => void,
         mode: 'note' | 'meeting' = 'note',
-        options: { permissionGranted?: boolean } = {},
+        options: { permissionGranted?: boolean; ink?: boolean; note?: RecordedNote } = {},
     ): Promise<void> {
         this.lastMeteringCallback = onMeteringUpdate;
         this.lastRecordingMode = mode;
+        this.recordedNote = options.note;
         if (Platform.OS === 'web') {
             alert('Audio recording is not supported in the browser. Please use the mobile app.');
             return;
@@ -265,12 +337,22 @@ class AudioServiceClass {
             // AAC/m4a, 44.1 kHz mono @ 64 kbps for every recording. Phone microphones
             // are mono, so the HIGH_QUALITY stereo 128 kbps preset only doubled the file:
             // slower cloud uploads and sync for no gain in speech (meetings proved it).
+            // An .m4a gets its index only at the end: a power cut left nothing of it (0 bytes).
+            const continuous = adtsRecorder();
+            // With JS file encryption, 64 kb/s exceeds the 12 MiB cap in 26 minutes.
+            // Speech at 24 kb/s for an hour fits including the audio container.
+            const speech = options.ink && !(await nativeAudioFiles())
+                ? { sampleRate: 22050, bitRate: 24000 }
+                : { sampleRate: 44100, bitRate: 64000 };
             const recordingOptions: RecordingOptions = {
                 ...RecordingPresets.HIGH_QUALITY,
                 numberOfChannels: 1,
-                bitRate: 64000,
-                android: { ...RecordingPresets.HIGH_QUALITY.android, numberOfChannels: 1, bitRate: 64000 } as any,
-                ios: { ...RecordingPresets.HIGH_QUALITY.ios, numberOfChannels: 1, bitRate: 64000 } as any,
+                ...speech,
+                android: {
+                    ...RecordingPresets.HIGH_QUALITY.android, numberOfChannels: 1, ...speech,
+                    ...(continuous ? { extension: '.aac', outputFormat: 'aac_adts', sampleRate: 44100 } : {}),
+                } as any,
+                ios: { ...RecordingPresets.HIGH_QUALITY.ios, numberOfChannels: 1, ...speech } as any,
                 isMeteringEnabled: true,
             };
 
@@ -278,13 +360,19 @@ class AudioServiceClass {
             if (this.recording) {
                 console.log('[AudioService] Cleaning up dangling recording instance');
                 await this.releaseRecorder(this.recording);
+                this.finishInkSync();
                 this.recording = null;
             }
 
             // Create recording - it will use its own temp storage
             const recording = new AudioModule.AudioRecorder(flattenRecordingOptions(recordingOptions));
-            await recording.prepareToRecordAsync();
-            recording.record();
+            try {
+                await recording.prepareToRecordAsync();
+                recording.record();
+            } catch (error) {
+                await this.releaseRecorder(recording);
+                throw error;
+            }
 
             if (onMeteringUpdate) {
                 this.meteringTimer = setInterval(() => {
@@ -302,9 +390,18 @@ class AudioServiceClass {
             console.log('[V3] Recording created successfully');
             this.recording = recording;
             this.recordingStartTime = Date.now();
-            this.trackRecordingPart(recording.uri, mode);
+            this.adtsUri = continuous ? recording.uri : null;
+            this.isInk = !!options.ink;
+            if (this.adtsUri) {
+                this.filesThisRun.add(fileNameOf(this.adtsUri));
+                continuous?.beginAdtsSync?.(this.adtsUri);
+            }
+            // Give the journal the final name even if the process dies before remux.
+            this.trackRecordingPart(this.adtsUri?.replace(/\.aac$/, '.m4a') ?? recording.uri, mode);
             this.activeClock.start(this.recordingStartTime);
             this.completedSegmentsMs = 0;
+            if (!this.rollingSegment) this.forgetInterruption();
+            this.watchInterruptions();
         } catch (error) {
             console.error('Failed to start recording:', error);
             if (!this.recording) this.setRecordingActive(false);
@@ -312,10 +409,97 @@ class AudioServiceClass {
         }
     }
 
+    /** Told when the system takes the microphone away and when recording goes on. */
+    onInterruption(listener: ((interrupted: boolean) => void) | null): void {
+        this.interruptionListener = listener;
+    }
+
+    private forgetInterruption(): void {
+        this.held = [];
+        this.interrupted = false;
+        this.pausedByUser = false;
+        this.handedOut = false;
+    }
+
+    /** iOS only: Android's recorder keeps running through a call. */
+    private watchInterruptions(): void {
+        if (this.watchingInterruptions || Platform.OS !== 'ios' || !NativeModules.AudioInterruption) return;
+        this.watchingInterruptions = true;
+        new NativeEventEmitter(NativeModules.AudioInterruption).addListener('audioInterruption', (event: { began: boolean; at?: number; shouldResume?: boolean }) => {
+            if (event.began) this.holdRecording(event.at);
+            else if (event.shouldResume && !this.pausedByUser) void this.continueRecording().catch(() => undefined);
+        });
+        // The end of a call is not always announced to an app that was stopped meanwhile.
+        AppState.addEventListener('change', (state) => {
+            if (state === 'active' && this.interrupted && !this.pausedByUser) void this.continueRecording().catch(() => undefined);
+        });
+    }
+
+    private holdRecording(at: number = Date.now()): void {
+        const recorder = this.recording;
+        // A part being switched right now ends by itself (rollSegment).
+        if (!recorder || this.interrupted || this.rollingSegment) return;
+        this.interrupted = true;
+        this.activeClock.pause(Math.min(at, Date.now()));
+        this.stopMetering();
+        this.recording = null;
+        this.holding = (async () => {
+            const uri = recorder.uri;
+            try {
+                await recorder.stop();
+            } catch (error) {
+                console.warn('[AudioService] Could not close the interrupted part', error);
+            }
+            try { recorder.release(); } catch { /* native recorder already gone */ }
+            // A part that did not close is left out of the join natively.
+            if (uri) this.held.push(uri);
+        })();
+        this.setRecordingActive(false);
+        this.interruptionListener?.(true);
+    }
+
+    /** Goes on in a new part after an interruption; false while the microphone is still taken. */
+    private continueRecording(): Promise<boolean> {
+        if (this.resuming) return this.resuming;
+        const run = (async () => {
+            await this.holding;
+            if (!this.interrupted) return !!this.recording;
+            const recordedMs = this.completedSegmentsMs + this.activeClock.elapsedMs(Date.now());
+            const startedAt = this.recordingStartTime;
+            try {
+                this.rollingSegment = true;
+                await this.startRecording(this.lastMeteringCallback, this.lastRecordingMode, { permissionGranted: true });
+            } catch {
+                return false;
+            } finally {
+                this.rollingSegment = false;
+            }
+            this.recordingStartTime = startedAt;
+            this.completedSegmentsMs = recordedMs;
+            const recorder = this.recording as AudioRecorder | null;
+            if (recorder?.isRecording === false) {
+                // Accepted, but the microphone is still someone else's.
+                await this.releaseRecorder(recorder);
+                this.recording = null;
+                this.activeClock.reset();
+                this.setRecordingActive(false);
+                return false;
+            }
+            this.interrupted = false;
+            this.pausedByUser = false;
+            this.interruptionListener?.(false);
+            return true;
+        })();
+        this.resuming = run;
+        const clear = () => { if (this.resuming === run) this.resuming = null; };
+        void run.then(clear, clear);
+        return run;
+    }
+
     /** Notes the file being written, so an interrupted recording can be found after a kill. */
     private trackRecordingPart(uri: string | null | undefined, mode: 'note' | 'meeting'): void {
         if (!this.rollingSegment || !this.session) {
-            this.session = { id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, startedAt: Date.now(), mode };
+            this.session = { id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, startedAt: Date.now(), mode, ...(this.recordedNote ? { note: this.recordedNote } : {}) };
             this.sessionUris = [];
         }
         if (!uri) return;
@@ -350,13 +534,27 @@ class AudioServiceClass {
         return noteRecordingHandled(uris);
     }
 
+    /** Discard a temporary recording explicitly finished by its owner. */
+    async discardTemporaryRecording(recording: AudioRecording | null): Promise<void> {
+        if (!recording?.uri) return;
+        await noteRecordingHandled([recording.uri]);
+        await this.deleteAudioFile(recording.uri).catch(() => undefined);
+    }
+
     /**
      * Stop recording and return the audio file
      */
     async stopRecording(): Promise<AudioRecording | null> {
         if (Platform.OS === 'web') return null;
         this.setRecordingActive(false);
+        await this.resuming?.catch(() => undefined);
+        await this.holding;
         try {
+            const held = this.held;
+            if (this.interrupted && held.length) {
+                const ms = this.completedSegmentsMs + this.activeClock.elapsedMs(Date.now());
+                return await this.joinHeld(held, msToStoredSeconds(ms));
+            }
             if (!this.recording) {
                 return null;
             }
@@ -366,17 +564,31 @@ class AudioServiceClass {
             // Read before stop: the recorder's own count skips paused time.
             const nativeMs = this.readNativeDurationMs(recorder);
             const trackedMs = this.activeClock.elapsedMs(Date.now());
-            await recorder.stop();
-            const uri = recorder.uri;
-            recorder.release();
+            const stream = this.adtsUri;
+            let uri: string | null = null;
+            try {
+                await recorder.stop();
+                uri = recorder.uri;
+            } catch (error) {
+                // A dead microphone can still have left complete ADTS frames.
+                if (!stream && !held.length) throw error;
+            } finally {
+                this.finishInkSync();
+                try { recorder.release(); } catch { /* native recorder already gone */ }
+            }
+            const duration = msToStoredSeconds(this.completedSegmentsMs + resolveRecordedMs(nativeMs, trackedMs));
+            if (stream) {
+                const audio = await this.closeInkStream(stream, this.isInk && duration * 1000 > MEETING_SEGMENT_MS);
+                return { ...audio, duration, mimeType: 'audio/m4a' };
+            }
+
+            if (held.length) return await this.joinHeld([...held, ...(uri ? [uri] : [])], duration);
 
             if (!uri) {
                 return null;
             }
 
             // Paused time is not part of the recording (nor of a meeting's earlier parts).
-            const duration = msToStoredSeconds(this.completedSegmentsMs + resolveRecordedMs(nativeMs, trackedMs));
-
             return {
                 uri,
                 duration,
@@ -390,6 +602,23 @@ class AudioServiceClass {
             this.recordingStartTime = 0;
             this.activeClock.reset();
             this.completedSegmentsMs = 0;
+            this.forgetInterruption();
+        }
+    }
+
+    /**
+     * One recording again after interruptions. When the caller has earlier
+     * parts, or the join fails, `segments` names every file so none is lost.
+     */
+    private async joinHeld(parts: string[], duration: number): Promise<AudioRecording> {
+        const base = { duration, mimeType: 'audio/m4a' };
+        if (parts.length === 1) return { ...base, uri: parts[0] };
+        if (this.handedOut) return { ...base, uri: parts[0], segments: parts };
+        try {
+            return { ...base, uri: await this.concatSegments(parts) };
+        } catch (error) {
+            console.warn('[AudioService] Could not join the interrupted recording', error);
+            return { ...base, uri: parts[0], meeting: true, segments: parts };
         }
     }
 
@@ -398,7 +627,7 @@ class AudioServiceClass {
      * recorder's timer reads this, so what it shows is what gets stored.
      */
     getRecordedMs(): number {
-        if (!this.recording) return 0;
+        if (!this.recording && !this.interrupted) return 0;
         return this.completedSegmentsMs + this.activeClock.elapsedMs(Date.now());
     }
 
@@ -414,18 +643,36 @@ class AudioServiceClass {
     /**
      * Meeting mode: closes the current segment and continues recording into a
      * new one with the same settings; returns the finished segment's file.
-     * The gap is a few milliseconds.
+     * The gap is a few milliseconds. `earlier`: what an interruption had cut
+     * off from this segment, before `uri`.
      */
-    async rollSegment(): Promise<{ uri: string | null; restarted: boolean }> {
+    async rollSegment(): Promise<{ uri: string | null; restarted: boolean; earlier?: string[] }> {
+        await this.resuming?.catch(() => undefined);
+        // Waiting for the microphone: the segment goes on when it is back.
+        if (this.interrupted) return { uri: null, restarted: true };
         if (!this.recording) return { uri: null, restarted: false };
         const recorder = this.recording;
+        const earlier = this.held.length ? { earlier: this.held } : {};
+        this.held = [];
+        this.handedOut = true;
         this.stopMetering();
         const segmentMs = resolveRecordedMs(this.readNativeDurationMs(recorder), this.activeClock.elapsedMs(Date.now()));
         const completedBefore = this.completedSegmentsMs;
+        const stream = this.adtsUri;
         await recorder.stop();
-        const uri = recorder.uri ?? null;
+        const file = recorder.uri ?? null;
+        this.finishInkSync();
         recorder.release();
         this.recording = null;
+        // Once the next part records: closing 25 minutes takes a while. If it
+        // fails, the stream is kept for the recovery at the next start.
+        const finished = async (): Promise<string | null> => {
+            if (!stream) return file;
+            return this.closeInkStream(stream, false).then((audio) => audio.uri, (error) => {
+                console.warn('[AudioService] Could not close a finished part', error);
+                return null;
+            });
+        };
         const startedAt = this.recordingStartTime;
         try {
             this.rollingSegment = true;
@@ -434,7 +681,7 @@ class AudioServiceClass {
             // The finished segment is still good: hand it back so the meeting
             // can be saved with what was recorded so far.
             console.warn('[AudioService] Could not start the next segment', error);
-            return { uri, restarted: false };
+            return { uri: await finished(), restarted: false, ...earlier };
         } finally {
             this.rollingSegment = false;
         }
@@ -442,14 +689,14 @@ class AudioServiceClass {
         this.recordingStartTime = startedAt;
         // startRecording reset the counters; the finished part still counts.
         this.completedSegmentsMs = completedBefore + segmentMs;
-        return { uri, restarted: true };
+        return { uri: await finished(), restarted: true, ...earlier };
     }
 
-    /** Joins meeting segments into one .m4a (Android); returns the first file elsewhere. */
+    /** Joins meeting segments into one .m4a (natively, the audio is copied as it is). */
     async concatSegments(uris: string[]): Promise<string> {
         if (uris.length === 1) return uris[0];
         const native = NativeModules.AudioConcat as { concatM4a?: (uris: string[]) => Promise<string> } | undefined;
-        if (Platform.OS === 'android' && native?.concatM4a) {
+        if (native?.concatM4a) {
             const joined = await native.concatM4a(uris);
             // Storing the join stores its parts: they are not offered back after a kill.
             await noteRecordingJoin(joined, uris).catch(() => undefined);
@@ -459,6 +706,7 @@ class AudioServiceClass {
     }
 
     async pauseRecording(): Promise<void> {
+        this.pausedByUser = true;
         if (this.recording) {
             this.recording.pause();
             this.activeClock.pause(Date.now());
@@ -469,6 +717,11 @@ class AudioServiceClass {
      * Resume recording
      */
     async resumeRecording(): Promise<void> {
+        if (this.interrupted) {
+            if (!(await this.continueRecording())) throw new Error('The microphone is in use');
+            return;
+        }
+        this.pausedByUser = false;
         if (this.recording) {
             this.recording.record();
             this.activeClock.resume(Date.now());
@@ -478,7 +731,16 @@ class AudioServiceClass {
     /**
      * Get current recording status
      */
-    async getRecordingStatus(): Promise<RecorderState | null> {
+    async getRecordingStatus(): Promise<(RecorderState & { interrupted?: boolean }) | null> {
+        // On iOS the status goes on saying "recording" after the system has
+        // stopped it; the recorder itself knows.
+        if (Platform.OS === 'ios' && this.recording && !this.pausedByUser && !this.rollingSegment && !this.recording.isRecording) {
+            this.holdRecording();
+            void this.continueRecording().catch(() => undefined);
+        }
+        if (this.interrupted) {
+            return { canRecord: true, isRecording: false, interrupted: true, durationMillis: this.getRecordedMs() } as RecorderState & { interrupted: boolean };
+        }
         if (!this.recording) {
             return null;
         }
@@ -490,25 +752,40 @@ class AudioServiceClass {
      */
     async cancelRecording(): Promise<void> {
         this.setRecordingActive(false);
+        await this.resuming?.catch(() => undefined);
+        await this.holding;
+        const held = this.held;
+        const wasInterrupted = this.interrupted;
+        this.forgetInterruption();
+        if (held.length) {
+            await noteRecordingHandled([...this.sessionUris, ...held]);
+            for (const uri of held) await this.deleteAudioFile(uri).catch(() => undefined);
+        }
+        if (wasInterrupted && !this.recording) {
+            this.recordingStartTime = 0;
+            this.activeClock.reset();
+            this.completedSegmentsMs = 0;
+        }
         if (this.recording) {
+            const recorder = this.recording;
+            const original = this.adtsUri ?? recorder.uri;
+            const sources = [...this.sessionUris];
             try {
-                const recorder = this.recording;
                 this.stopMetering();
                 await recorder.stop();
-                const uri = recorder.uri;
-                recorder.release();
-                // Discarded: the parts (deleted by the caller) are not offered back.
-                void noteRecordingHandled(this.sessionUris);
-                if (uri) {
-                    await this.deleteAudioFile(uri);
-                }
             } catch (err) {
                 console.error('Error cancelling recording:', err);
             } finally {
+                const uri = original ?? recorder.uri;
+                this.finishInkSync();
+                try { recorder.release(); } catch { /* native recorder already gone */ }
                 this.recording = null;
                 this.recordingStartTime = 0;
                 this.activeClock.reset();
                 this.completedSegmentsMs = 0;
+                // An explicit discard must remain a discard even if native Stop failed.
+                await noteRecordingHandled([...sources, uri]);
+                if (uri) await this.deleteAudioFile(uri).catch(() => undefined);
             }
         }
     }
@@ -623,11 +900,10 @@ class AudioServiceClass {
                 });
             }
 
-            // Stored in a note: not an interrupted recording to offer back.
-            await noteRecordingHandled([tempUri]);
-
             // Delete temp file if requested
             if (shouldDeleteOriginal) {
+                // For retained sources, NoteEditScreen acknowledges after the DB write.
+                await noteRecordingHandled([tempUri]);
                 await FileSystem.deleteAsync(tempUri, { idempotent: true });
             }
 
@@ -710,7 +986,7 @@ class AudioServiceClass {
     /**
      * A stored recording as a plain audio file at `targetUri` (sharing it).
      * Natively from file to file, whatever its size; a format only the JS code
-     * reads, or without the native module (iOS), through JS memory within its
+     * reads, or without the native module, through JS memory within its
      * limit (AudioTooLargeError over it). Returns base64 of the first bytes, for
      * utils/audioFormat. Nothing is left at `targetUri` on failure.
      */
@@ -1105,7 +1381,7 @@ class AudioServiceClass {
      */
     async eraseLeftovers(options: { storedRecordings: boolean; keepIncoming?: ReadonlySet<string> }): Promise<void> {
         if (Platform.OS === 'web') return;
-        await eraseTemporaryFiles({ recording: !!this.recording, keepIncoming: options.keepIncoming });
+        await eraseTemporaryFiles({ recording: !!this.recording || this.interrupted, keepIncoming: options.keepIncoming });
         if (!options.storedRecordings) return;
         const dir = await this.getAudioDir();
         for (const name of await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[])) {

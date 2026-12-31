@@ -23,23 +23,34 @@ object PdfPages {
     val descriptor: ParcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "r")
       ?: throw IllegalArgumentException("Cannot open the PDF")
     val dir = File(context.cacheDir, "pdf-pages").apply { mkdirs() }
-    val stamp = System.currentTimeMillis()
     descriptor.use { fd ->
       PdfRenderer(fd).use { renderer ->
         val pages = ArrayList<Map<String, Any>>()
+        val files = ArrayList<File>()
         val count = minOf(renderer.pageCount, maxPages)
-        for (index in 0 until count) {
-          renderer.openPage(index).use { page ->
-            val height = maxOf(1, Math.round(width.toFloat() * page.height / page.width))
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            // Pages are transparent where nothing is printed: paper is white.
-            bitmap.eraseColor(Color.WHITE)
-            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            val file = File(dir, "page-$stamp-$index.jpg")
-            FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out) }
-            bitmap.recycle()
-            pages.add(mapOf("uri" to Uri.fromFile(file).toString(), "width" to width, "height" to height))
+        try {
+          for (index in 0 until count) {
+            renderer.openPage(index).use { page ->
+              val (pageWidth, pageHeight) = PdfPageSize.fit(page.width, page.height, width)
+              val bitmap = Bitmap.createBitmap(pageWidth, pageHeight, Bitmap.Config.ARGB_8888)
+              try {
+                // Pages are transparent where nothing is printed: paper is white.
+                bitmap.eraseColor(Color.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                val file = File.createTempFile("page-", ".jpg", dir)
+                files.add(file)
+                FileOutputStream(file).use { out ->
+                  check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out))
+                }
+                pages.add(mapOf("uri" to Uri.fromFile(file).toString(), "width" to pageWidth, "height" to pageHeight))
+              } finally {
+                bitmap.recycle()
+              }
+            }
           }
+        } catch (error: Throwable) {
+          files.forEach { it.delete() }
+          throw error
         }
         return mapOf("pages" to pages, "total" to renderer.pageCount)
       }

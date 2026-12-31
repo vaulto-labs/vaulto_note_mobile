@@ -93,7 +93,8 @@ const AUDIT_KEYS = [
     'settings.recovery.explainRequested', 'settings.recovery.backupTip',
     'settings.sync.keyRequestedIcloud', 'settings.sync.keyRequestedGoogle',
     'notes.tagNoResults', 'notes.tagEmpty', 'notes.tagSearchAll', 'notes.tagShowAll',
-    'data.exportSummaryCount', 'data.exportSummaryExcluded', 'data.exportSkippedProtectedCount',
+    'data.exportAudioAsk', 'data.exportVoiceOnlyCount', 'data.exportDesc', 'data.importDesc',
+    'localAI.downloadStopped', 'dayRecap.settingNeedsDownload', 'auth.benefitMinutes', 'data.exportSkippedProtectedCount',
     'data.exportSkippedLockedCount', 'data.exportNothingReadable',
     'paywall.ctaTrialThen', 'paywall.ctaSubscribe', 'paywall.ctaSubscribeOffer',
     'paywall.planYearlyPro', 'paywall.planMonthlyPro', 'paywall.purchaseWelcomeTitle', 'paywall.purchaseDoneTitle',
@@ -349,4 +350,24 @@ test('Arabic reset-encryption warnings are translated', () => {
         assert.match(get(locales.ar, key), /[\u0600-\u06FF]/, key);
         assert.doesNotMatch(get(locales.ar, key), /[A-Za-z]{3}/, key);
     }
+});
+
+test('phone drawing row: every tool and swatch fits, down to narrow phones', () => {
+    for (const width of [340, 360, 393, 412, 430]) {
+        const count = toolRow.phoneSwatchCount(width);
+        assert.ok(count >= 2, `${width}: ${count} swatches`);
+        assert.ok(toolRow.phoneRowWidth(count) <= width, `${width}: the row needs ${toolRow.phoneRowWidth(count)}dp`);
+    }
+});
+
+test('the timer digits are not cut by the line under them; a new text size reaches an unedited note', () => {
+    const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    assert.match(read('src/components/VoiceRecorder.tsx'), /timerCompactLarge: \{[^}]*lineHeight: 36/);
+    assert.match(read('src/components/RichTextEditor.tsx'), /pageStyleStaleRef\.current/);
+});
+
+test('"Only on this device" is taken back when no model is chosen; "use the cloud" turns the cloud on', () => {
+    const settings = fs.readFileSync(path.join(__dirname, '../src/screens/SettingsScreen.tsx'), 'utf8');
+    assert.match(settings, /if \(revertToCloudRef\.current\) void useCloudAgain\(\);/);
+    assert.match(settings, /const useCloudAgain = async \(\) => \{[^}]*handleTogglePrivateMode\(false\);\s*await toggleCloudAI\(true\);/);
 });

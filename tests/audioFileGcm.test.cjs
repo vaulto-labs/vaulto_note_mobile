@@ -3,7 +3,8 @@
 // the phone's `v3m.<hex nonce>.<hex GCM(base64)>` and the synced VAE1 bytes, so
 // files already on phones, other devices and older app versions are unaffected.
 // Both directions are checked against OpenSSL (node:crypto), which plays the JS
-// side. Needs a JDK (javac); skipped without one.
+// side. Needs a JDK (javac); skipped without one. The same checks run on the iOS
+// code (ios/VaultoNote/AudioFileGcm.swift) with AUDIO_GCM=swift, on a Mac with Xcode.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -29,21 +30,28 @@ const findJavac = () => {
     }
 };
 
-const javac = findJavac();
+const swift = process.env.AUDIO_GCM === 'swift';
+const javac = swift ? 'swiftc' : findJavac();
 const java = javac === 'javac' ? 'java' : javac && path.join(path.dirname(javac), 'java');
 
 let tmp;
 const setup = () => {
     if (tmp) return;
     fs.mkdirSync(outDir, { recursive: true });
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'audiofilegcm-'));
+    if (swift) {
+        execFileSync('xcrun', ['swiftc', '-O', '-parse-as-library', '-o', path.join(outDir, 'cli'),
+            path.join(root, 'ios/VaultoNote/AudioFileGcm.swift'), path.join(root, 'tests/fixtures/AudioFileGcmCli.swift')]);
+        return;
+    }
     execFileSync(javac, ['-d', outDir,
         path.join(root, 'android/app/src/main/java/com/vaultonotemobile/AudioFileGcm.java'),
         path.join(root, 'tests/fixtures/AudioFileGcmCli.java')]);
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'audiofilegcm-'));
 };
 
 /** One JVM per batch: [[op, ...args], ...] -> results in order. */
-const runAll = (commands) => execFileSync(java, ['-cp', outDir, 'com.vaultonotemobile.AudioFileGcmCli'], {
+const cli = () => (swift ? [path.join(outDir, 'cli'), []] : [java, ['-cp', outDir, 'com.vaultonotemobile.AudioFileGcmCli']]);
+const runAll = (commands) => execFileSync(...cli(), {
     input: commands.map((args) => args.join('\t')).join('\n'),
     maxBuffer: 16 * 1024 * 1024,
 }).toString().trim().split('\n').map((line) => JSON.parse(line));
@@ -132,7 +140,7 @@ test('a target that cannot be replaced is never deleted to make room', { skip: !
     const dst = file();
     fs.mkdirSync(dst);
     const src = file(undefined, jsLocal(crypto.randomBytes(100), key));
-    assert.throws(() => execFileSync(java, ['-cp', outDir, 'com.vaultonotemobile.AudioFileGcmCli'], {
+    assert.throws(() => execFileSync(...cli(), {
         input: ['reencrypt', src, dst, key.toString('hex'), master.toString('hex'), 'v3d.'].join('\t'), stdio: ['pipe', 'ignore', 'pipe'],
     }), /Cannot rename to the target file/);
     assert.ok(fs.existsSync(dst));
@@ -273,7 +281,7 @@ test('a long file round-trips (the 29 MB WAV of the report, scaled down)', { ski
     assert.ok(fs.readFileSync(plain).equals(raw));
 });
 
-test('GCM itself matches OpenSSL for any piece sizes and nonces (NIST vector included)', { skip: !javac }, () => {
+test('GCM itself matches OpenSSL for any piece sizes and nonces (NIST vector included)', { skip: !javac || swift }, () => {
     setup();
     // NIST SP 800-38D / McGrew-Viega test case 14: AES-256, zero key and IV, one zero block.
     const nist = run('gcm', '00'.repeat(32), '00'.repeat(12), '00'.repeat(16), '');

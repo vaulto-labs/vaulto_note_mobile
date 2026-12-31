@@ -17,7 +17,7 @@
     }
   },
   "vaultoAI": {
-    "modelMissing": "Vaulto AI funciona en este dispositivo. Descarga su modelo de texto una vez ({{size}}) en Ajustes → Voz e IA.",
+    "modelMissing": "Vaulto AI funciona en este mismo dispositivo. Primero necesita una descarga.",
     "onDevice": "Funciona en este dispositivo. No se envía nada a otros servicios de IA."
   },
   "cloudAI": {
@@ -407,7 +407,6 @@
       "offlineAIMissing": "Transcripción lista · toca para añadir IA ({{size}})",
       "offlineNoSpace": "No hay espacio libre suficiente en el dispositivo",
       "offlineNoSpaceTitle": "No hay espacio",
-      "offlineConfirmTitle": "¿Descargar modelos?",
       "offlineConfirmDesc": "{{size}} · se descarga una vez",
       "offlineSpeechOnly": "Solo transcripción · {{size}}",
       "offlineModeOffTitle": "¿Eliminar los modelos descargados?",
@@ -416,11 +415,6 @@
       "offlineHintSpeech": "Transcripción · {{size}}",
       "offlineOffKept": "Modelos descargados",
       "removeModelsDesc": "Libera {{size}}. Podrás descargarlos de nuevo.",
-      "commands": "Comandos de voz",
-      "commandsDesc": "Di «haz una lista de tareas» o «llámala…»",
-      "commandsSignIn": "Inicia sesión para usarlos",
-      "commandsUnavailable": "No disponible con esta configuración de IA",
-      "commandsNeedAI": "Requiere IA en el dispositivo",
       "cleanup": "Limpiar dictado",
       "cleanupDesc": "Quita muletillas y lapsus; las listas dictadas se vuelven checklists",
       "vocabulary": "Palabras a reconocer",
@@ -430,9 +424,7 @@
       "vocabularyDropped": "No cabe y no se guardará: {{words}}"
     },
     "models": {
-      "row": "Modelos",
-      "title": "Modelos en este dispositivo",
-      "subtitle": "Funcionan sin internet",
+      "title": "IA en este dispositivo",
       "subtitlePrivate": "La voz y la IA funcionan solo en este dispositivo.",
       "speech": "Voz a texto",
       "ai": "Asistente de IA",
@@ -462,9 +454,9 @@
       "summarySpeech": "Voz: {{tier}}",
       "summaryAI": "IA: {{tier}}",
       "aiReadyGuestOff": "Sin cuenta, la IA funciona en este dispositivo. Los modelos descargados están desactivados; actívalos para usarla.",
-      "both": "Voz e IA",
-      "onlySpeech": "Solo voz",
-      "other": "Otros modelos"
+      "other": "Más opciones",
+      "givesAll": "Convierte la voz en texto, lo ordena y responde preguntas sobre tus notas. Funciona sin internet.",
+      "givesSpeech": "Convierte la voz en texto sin internet."
     },
     "privacySummary": {
       "title": "¿Sale mi grabación del teléfono?",
@@ -519,7 +511,8 @@
     "pages": {
       "ai": "Dónde funciona la IA",
       "reminders": "Recordatorios y resúmenes",
-      "transfer": "Importar y exportar"
+      "transfer": "Importar y exportar",
+      "advanced": "Más ajustes"
     }
   },
   "languages": {
@@ -536,7 +529,6 @@
   },
   "auth": {
     "welcomeBack": "Bienvenido de nuevo",
-    "signInToContinue": "Inicie sesión para continuar",
     "email": "Correo electrónico",
     "password": "Contraseña",
     "forgotPassword": "¿Olvidó su contraseña?",
@@ -582,8 +574,6 @@
     "andThe": "y",
     "locallyStoredUnaffected": "Tus notas locales permanecerán seguras y accesibles.",
     "signUpPerk": "30 minutos de transcripción gratis",
-    "newUserTitle": "Conserva tus notas y consigue {{minutes}} minutos gratis",
-    "newUserSubtitle": "Una cuenta gratuita. Los minutos vienen con una cuenta nueva.",
     "benefitAI": "La IA pule el texto, encuentra tareas y responde preguntas sobre tus notas",
     "benefitSync": "Sincronización entre tus dispositivos con cifrado de extremo a extremo",
     "benefitKeepNotes": "Las notas que creaste sin cuenta se vienen contigo",
@@ -592,7 +582,8 @@
     "sessionExpiredText": "Vuelve a iniciar sesión para seguir usando la IA y la sincronización. Tus notas se quedan en este teléfono.",
     "signInAgain": "Volver a iniciar sesión",
     "showPassword": "Mostrar contraseña",
-    "hidePassword": "Ocultar contraseña"
+    "hidePassword": "Ocultar contraseña",
+    "benefitMinutes": "{{minutes}} minutos gratis de transcripción con una cuenta nueva"
   },
   "edit": {
     "visualEditor": "Editor visual",
@@ -655,13 +646,8 @@
       "addedToImproved": "Añadido a la mejora",
       "savedRecording": "Grabación guardada",
       "cancelled": "Cambio cancelado",
-      "commandLimit": "Límite de IA · comando no ejecutado",
-      "commandFailed": "No funcionó: «{{text}}»",
       "limitNotice": "Límite de IA alcanzado · añadido como texto",
-      "insertAsText": "Insertar como texto",
-      "guestRequestHint": "Inicia sesión para crear listas por voz",
-      "guestRequestHintTitle": "Inicia sesión para renombrar por voz",
-      "guestRequestHintEdit": "Inicia sesión para usar comandos de voz"
+      "guestRequestHintEdit": "Inicia sesión para reescribir notas con la voz"
     },
     "improvePreview": {
       "title": "Sugerencia de IA",
@@ -691,7 +677,7 @@
       "cancelDownload": "Cancelar descarga",
       "downloadFailed": "Error al descargar",
       "offlineTitle": "Voz sin internet",
-      "offlineDesc": "Descárgalo una vez y las grabaciones y el dictado se convertirán en texto incluso sin internet. El mejor modelo para este dispositivo, {{size}}."
+      "offlineDesc": "Descárgalo una vez ({{size}}) y las grabaciones y el dictado se convertirán en texto incluso sin internet."
     },
     "titlePlaceholder": "Título",
     "charactersCount": "{{count}} caracteres",
@@ -822,13 +808,14 @@
       "listen": "Escuchar",
       "listenA11y": "Escuchar dónde se dijo: {{quote}}",
       "chip": "Tareas",
+      "needsModel": "Para encontrar tareas en este texto, la IA necesita una descarga.",
       "alreadyInNote": "Estas tareas ya están en la nota"
     },
     "protected": {
       "protectNote": "Proteger nota",
       "protect": "Proteger",
       "protectTitle": "¿Proteger esta nota?",
-      "protectDesc": "El texto nunca sale de este dispositivo sin cifrar: las funciones de IA y la transcripción de voz en la nube se desactivan para esta nota. La voz se transcribe en el dispositivo.",
+      "protectDesc": "El texto nunca sale de este dispositivo sin cifrar: para esta nota, la IA y la transcripción de voz funcionan solo en el dispositivo.",
       "protectNoE2ee": "El cifrado de extremo a extremo está desactivado, así que la nota se elimina del servidor y de tus otros dispositivos y se queda en este dispositivo hasta que actives el cifrado.",
       "unprotect": "Quitar protección",
       "unprotectTitle": "¿Quitar la protección?",
@@ -844,8 +831,6 @@
       "syncWaitsTitle": "La sincronización espera al cifrado",
       "syncWaitsE2ee": "Las notas protegidas solo se sincronizan con cifrado de extremo a extremo. Actívalo en Ajustes → Sincronización en la nube y la nota se sincronizará.",
       "syncWaitsSignIn": "Sin cuenta, las notas se quedan en este dispositivo. Inicia sesión y activa el cifrado de extremo a extremo para sincronizar.",
-      "aiBlockedTitle": "Nota protegida",
-      "aiBlockedDesc": "Las funciones de IA envían el texto a un servidor, por eso están desactivadas en las notas protegidas. Quita la protección para usarlas.",
       "modelTitle": "Grabación guardada sin texto",
       "modelDesc": "Las notas protegidas solo se transcriben en el dispositivo. Descarga una vez el modelo de voz para obtener texto de las grabaciones.",
       "modelDownload": "Descargar modelo",
@@ -936,7 +921,8 @@
       "audioLocked": "La clave de esta grabación no está disponible en este momento. Si el cifrado está bloqueado, desbloquéalo en Ajustes y vuelve a intentarlo.",
       "audioUnreadable": "No se pudo leer la grabación: el archivo está dañado o cifrado con otra clave.",
       "audioTooLarge": "Esta grabación es demasiado grande para enviarla desde este dispositivo.",
-      "audioSkippedCount": "Grabaciones no enviadas: {{count}}. No se pudieron leer o son demasiado grandes para enviarlas desde este dispositivo."
+      "audioSkippedCount": "Grabaciones no enviadas: {{count}}. No se pudieron leer o son demasiado grandes para enviarlas desde este dispositivo.",
+      "more": "Más opciones"
     },
     "firstActions": {
       "findTasks": "Buscar tareas",
@@ -991,6 +977,7 @@
     "discardConfirmHint": "Toca otra vez para borrar",
     "instructionHint": "Al terminar, la instrucción aparecerá en el campo",
     "retryingTranscription": "Sin conexión · reintentando…",
+    "liveTextPartial": "El texto puede estar incompleto · grabación guardada",
     "savedUnreachable": "Guardado · el texto aparecerá después",
     "savedConnecting": "Guardado · conectando con Vaulto, el texto llegará enseguida",
     "noSpeechDetected": "Sin voz · grabación guardada",
@@ -1015,20 +1002,11 @@
       "later": "Se guardará · texto al tener conexión",
       "modelMissing": "Se guardará · descarga el modelo de voz para el texto",
       "dictate": "Palabra por palabra",
-      "editDevice": "Comandos: lista de tareas, lista, renombrar",
       "editCloud": "Prueba: «haz una lista de tareas», «llámala Viaje»"
     },
     "mode": {
-      "dictate": "Dictado",
-      "edit": "Comandos",
-      "label": "Modo del micrófono",
-      "dictateHint": "Palabra por palabra",
-      "editHint": "Los comandos cambian la nota; lo demás se vuelve texto",
-      "micHintEdit": "Comandos activos · mantén para solo dictar",
-      "micHintDictate": "Dictado · palabra por palabra",
       "dictateOnce": "Dictar una vez",
-      "stateOn": "Comandos activados en esta nota",
-      "stateOffHint": "Toca dos veces para volver a dictar"
+      "micHint": "Mantén pulsado para escribir palabra por palabra"
     },
     "routeShort": {
       "audioOnly": "Solo audio",
@@ -1064,14 +1042,13 @@
       "over": "Más largo que los {{minutes}} min en la nube",
       "usedUp": "Minutos en la nube agotados",
       "thenPhone": "luego en el teléfono",
-      "thenSignInOrModel": "luego inicia sesión o usa el modelo del teléfono",
-      "thenModelOrPro": "luego el modelo del teléfono o Pro",
-      "thenModel": "luego el modelo del teléfono",
       "textOnPhone": "texto en el teléfono",
       "savedNoText": "se guarda sin texto"
     },
     "tooLongForCloudTitle": "Demasiado larga para la nube",
-    "tooLongForCloudDesc": "La grabación está guardada. La transcripción en la nube admite hasta 30 minutos o 25 MB de una vez. Descarga el modelo de voz para transcribir esta grabación en tu teléfono."
+    "tooLongForCloudDesc": "La grabación está guardada. La transcripción en la nube admite hasta 30 minutos o 25 MB de una vez. Descarga el modelo de voz para transcribir esta grabación en tu teléfono.",
+    "paused": "En pausa",
+    "notDone": "No entendí qué hacer · guardé tus palabras como texto"
   },
   "aux": {
     "emailVerified": "¡Correo verificado!",
@@ -1158,7 +1135,6 @@
     "connectionWorking": "La conexión funciona.",
     "connectionFailed": "Error de conexión. Revisa la URL de la API y la clave.",
     "downloadFailed": "Error al descargar",
-    "unableDownloadWhisper": "No se pudo descargar el modelo Whisper.",
     "purchaseProRequired": "Crea una cuenta para comprar Pro.",
     "unlimitedCloudSync": "Sincronización en la nube ilimitada",
     "minsMonthTranscription": "{{minutes}} minutos de voz a texto cada mes",
@@ -1312,7 +1288,7 @@
   },
   "ask": {
     "title": "Pregunta a tus notas",
-    "askAbout": "Preguntar a la IA: «{{query}}»",
+    "askAbout": "Preguntar a tus notas: «{{query}}»",
     "privacyNote": "Las notas se buscan en este dispositivo; solo los fragmentos relevantes se envían a la IA.",
     "emptyTitle": "Pregunta lo que quieras sobre tus notas",
     "example1": "¿Qué planeé para esta semana?",
@@ -1323,17 +1299,12 @@
     "thinking": "Buscando en tus notas…",
     "noNotes": "Aún no hay notas para buscar.",
     "emptyAnswer": "No llegó ninguna respuesta. Prueba a reformular la pregunta.",
-    "failed": "No se pudo obtener una respuesta. Revisa tu conexión e inténtalo de nuevo.",
     "untitled": "Sin título",
     "signInRequired": "Inicia sesión para preguntar a la IA sobre tus notas.",
     "signIn": "Iniciar sesión",
     "privacyNoteLocal": "Funciona por completo en este dispositivo, sin conexión: no se envía nada.",
-    "offlineHint": "La IA en el dispositivo funciona sin internet.",
-    "setUpOnDevice": "Configurar",
     "subtitle": "Respuestas a partir de todo lo que has anotado, con enlaces a las notas.",
     "examplesLabel": "Prueba a preguntar",
-    "gateText": "Preguntar a tus notas funciona con una cuenta gratuita o con IA en este dispositivo, sin conexión y en privado.",
-    "lockedPlaceholder": "Inicia sesión o configura la IA para preguntar",
     "limitGeneric": "Se alcanzó un límite de uso, así que esta pregunta no tiene respuesta. Inténtalo más tarde.",
     "aiLimitDate": "El cupo de IA de este mes está agotado, así que esta pregunta no tiene respuesta. Se renueva el {{date}}.",
     "aiLimit": "El cupo de IA de este mes está agotado, así que esta pregunta no tiene respuesta. Se renueva al inicio del próximo periodo.",
@@ -1343,16 +1314,22 @@
     "stopped": "Detenido",
     "stop": "Detener",
     "readingOnDevice": "Leyendo estas notas en el dispositivo…",
-    "fragmentsIntro": "Esto es lo que dicen tus notas. El modelo del dispositivo es demasiado pequeño para redactar respuestas; uno más grande sí puede."
+    "mentions": "Estas notas lo mencionan:",
+    "latestNotes": "Tus notas más recientes:",
+    "subtitleSearch": "Encuentra las notas que mencionan lo que preguntas.",
+    "offerSignIn": "Inicia sesión gratis y la IA escribirá la respuesta a partir de tus notas.",
+    "offerDownload": "Descarga la IA una vez y escribirá la respuesta a partir de tus notas en este mismo dispositivo.",
+    "noAnswerNow": "La IA no ha podido responder ahora."
   },
   "localAI": {
-    "modelMissingTitle": "Descarga el modelo de IA",
-    "modelMissingDesc": "La IA en el dispositivo necesita su modelo ({{model}}, {{size}}). Activa «IA sin internet» en Ajustes → Voz e IA; después todo funciona sin conexión.",
+    "modelMissingTitle": "Descarga la IA",
+    "modelMissingDesc": "La IA del dispositivo necesita una descarga. Después funciona sin internet.",
     "openSettings": "Abrir ajustes",
     "downloadTitle": "¿Descargar {{model}}?",
     "downloadDesc": "El modelo ocupa {{size}}. Se descarga una vez; después la IA funciona en este dispositivo sin internet y no se envía nada.",
     "downloadCellular": "Estás usando datos móviles: se recomienda Wi-Fi.",
-    "download": "Descargar"
+    "download": "Descargar",
+    "downloadStopped": "La descarga se ha detenido. Comprueba la conexión y el espacio libre e inténtalo de nuevo."
   },
   "localModels": {
     "gb": "{{value}} GB",
@@ -1381,7 +1358,6 @@
     "llm2": "Rápida, buena para notas cortas",
     "llm4": "Mejores respuestas, necesita 8 GB+ de RAM",
     "runtimeMissing": "Esta versión de la app no puede ejecutar IA en el dispositivo. Actualiza la app.",
-    "useModel": "Usar este modelo",
     "downloadSize": "Descargar · {{size}}",
     "progressShort": "{{loaded}} de {{total}}",
     "downloadInterrupted": "La descarga se interrumpió. Lo descargado se conserva: iníciala de nuevo para continuar.",
@@ -1390,7 +1366,7 @@
   "welcome": {
     "title": "Aquí vivirán tus notas",
     "simpleTitle": "Graba tu primer pensamiento",
-    "simpleBody": "Conviértelo en texto, tareas y notas con búsqueda. Empieza con el micrófono de abajo.",
+    "simpleBody": "Solo habla. Tus palabras se convierten en una nota, una lista o un recordatorio.",
     "voiceTitle": "Habla y obtén texto",
     "voiceText": "Las grabaciones se convierten en texto, incluso sin internet.",
     "aiTitle": "La IA lo ordena",
@@ -1405,7 +1381,7 @@
     "transcriptionProvider": "No se pudo transcribir el audio. Vuelve a intentarlo.",
     "serverUnavailable": "El servidor no está disponible por ahora. Tus notas están a salvo; inténtalo en un minuto.",
     "timeout": "La solicitud tardó demasiado. Revisa tu conexión e inténtalo de nuevo.",
-    "localAIMemory": "No hay memoria suficiente para esta IA. Elige un modelo más ligero o IA en la nube en Ajustes.",
+    "localAIMemory": "No hay memoria suficiente para este modelo de IA. Elige uno más ligero en Ajustes.",
     "unreachable": "No se pudo conectar con el servidor. Inténtalo de nuevo en un momento.",
     "guestSessionUnavailable": "Aún no se pudo conectar con Vaulto. El audio está guardado; inténtalo de nuevo en un momento.",
     "sessionExpired": "Tu sesión ha caducado. Vuelve a iniciar sesión para continuar.",
@@ -1506,25 +1482,19 @@
     "importNothing": "No se encontraron notas en estos archivos. Compatibles: .md, .txt, .zip y Google Keep (Takeout).",
     "importDone": "Notas importadas: {{count}}",
     "importFailed": "No se pudieron importar las notas.",
-    "exportDesc": "Archivos Markdown en un ZIP",
-    "importDesc": ".md, .txt, .zip o Google Keep (Takeout)",
-    "exportSummaryCount": "Notas en el ZIP: {{count}}, como texto Markdown de la versión que se muestra en la app.",
-    "exportSummaryExcluded": "No se incluyen: grabaciones ni otras versiones de las notas. Se quedan en la app.",
+    "exportDesc": "Todas las notas en un archivo, para guardar o enviar",
+    "importDesc": "Archivos de texto (.txt, .md), .zip o Google Keep",
     "exportSkippedProtectedCount": "Notas protegidas omitidas: {{count}}. Nunca salen del dispositivo sin cifrar.",
     "exportSkippedLockedCount": "Notas no desbloqueadas en este dispositivo omitidas: {{count}}.",
     "exportNothingReadable": "No se puede exportar nada: todas las notas están protegidas o no están desbloqueadas en este dispositivo.",
-    "exportAudioOption": "Grabaciones en este dispositivo: {{count}}, unos {{size}}. Solo se añaden con «Con grabaciones». Las otras versiones de las notas se quedan en la app.",
     "exportWithAudio": "Con grabaciones ({{size}})",
-    "exportDrawingsCount": "Dibujos: {{count}}, como imágenes PNG en la carpeta drawings.",
-    "exportVoiceOnlyCount": "Notas de voz sin texto: {{count}}. No tienen texto que guardar, así que solo se pueden exportar sus grabaciones, con «Con grabaciones».",
+    "exportVoiceOnlyCount": "Notas de voz sin texto: {{count}}. Solo se pueden exportar sus grabaciones.",
     "exportSkippedNoContentCount": "Notas omitidas sin texto, dibujo ni grabación en este dispositivo: {{count}}.",
     "exportNothingWritable": "Todavía no hay nada que exportar.",
     "vaultTitle": "Exportar para Obsidian",
-    "vaultDesc": "Todas las notas como archivos Markdown: para Obsidian o tus propias herramientas de IA",
-    "vaultIntro": "Cada nota se convierte en un archivo Markdown con propiedades (título, fechas, etiquetas) en una carpeta dentro de un ZIP. Descomprímelo y abre la carpeta como bóveda en Obsidian, o dásela a cualquier app o IA de tu dispositivo. No se envía nada a ningún servidor.",
-    "vaultSummaryCount": "Notas: {{count}}, con transcripciones. Los dibujos se enlazan como imágenes de la carpeta attachments.",
+    "vaultDesc": "Una carpeta con un archivo de texto por nota",
+    "vaultIntro": "Una carpeta con un archivo de texto por nota. Descomprímela y ábrela en Obsidian.",
     "vaultWithVersions": "Con versiones de IA",
-    "vaultAudioAsk": "Grabaciones en este dispositivo: {{count}}, unos {{size}}. ¿Copiarlas a la carpeta attachments, enlazadas desde sus notas?",
     "vaultWithoutAudio": "Sin grabaciones",
     "vaultRecording": "Grabación",
     "vaultDrawing": "Dibujo",
@@ -1550,7 +1520,8 @@
     "exportPicturesSkippedCount": "Dibujos e imágenes no incluidos en la exportación: {{count}}. Siguen en Vaulto en este dispositivo.",
     "exportPicturesSkippedNoteCount": "«{{note}}» (imágenes: {{count}})",
     "importUnreadable": "No se pudo leer «{{name}}».",
-    "importNotImported": "Notas o archivos no importados: {{count}}."
+    "importNotImported": "Notas o archivos no importados: {{count}}.",
+    "exportAudioAsk": "¿Añadir también las grabaciones?"
   },
   "notify": {
     "remindersChannel": "Recordatorios de tareas",
@@ -1659,6 +1630,9 @@
     "restoreFailed": "No se pudieron restaurar las compras. Revisa tu conexión y tu cuenta de la tienda y vuelve a intentarlo."
   },
   "drawing": {
+    "saveFailedTitle": "Dibujo no guardado",
+    "ownerChanged": "La cuenta cambió mientras este dibujo estaba abierto. Inicia sesión en la cuenta en la que lo empezaste y vuelve a tocar Listo.",
+    "recordInterrupted": "Grabación interrumpida. Vuelve a abrir la aplicación para comprobar si se puede recuperar el audio.",
     "done": "Listo",
     "eraser": "Borrador",
     "erasePartial": "Borrar parte",
@@ -1683,6 +1657,8 @@
     "paste": "Pegar",
     "copied": "Copiado. Pégalo aquí o en otro dibujo con el lazo.",
     "share": "Compartir dibujo",
+    "pngResolutionTitle": "Dibujo grande",
+    "pngResolutionBody": "Una sola imagen se reducirá para caber. Un PDF mantiene las páginas separadas y facilita su lectura.",
     "sharePdf": "Documento PDF",
     "sharePng": "Imagen (PNG)",
     "shareFailedTitle": "No se puede compartir el dibujo",
@@ -1702,6 +1678,7 @@
     "recordFailed": "Permite el acceso al micrófono para Vaulto Note e inténtalo de nuevo.",
     "recognizeUnavailableTitle": "No se puede leer la escritura",
     "recognizeUnavailable": "No se pudo descargar el modelo de escritura para tu idioma. Comprueba la conexión e inténtalo de nuevo.",
+    "recognizeUnsupported": "Este dispositivo aún no puede leer escritura en este idioma: {{language}}. Elige otro en «Papel» → «Idioma de la escritura».",
     "recognizeNothing": "No se encontró texto en la selección",
     "handwriting": {
       "language": "Idioma de la escritura",
@@ -1753,6 +1730,9 @@
       "dark": "{{color}} oscuro"
     },
     "paper": {
+      "fitTitle": "¿Ajustar el dibujo a una página?",
+      "fitBody": "Parte del dibujo quedaría recortada. Puedes ajustarlo a una página o mantener el lienzo. Puedes deshacer este cambio.",
+      "fitAction": "Ajustar",
       "title": "Papel",
       "pattern": "Patrón",
       "color": "Color del papel",
@@ -2077,8 +2057,7 @@
     "body": "Lo principal y las tareas pendientes de hoy.",
     "settingTitle": "Resumen del día",
     "settingDesc": "Por la tarde, solo los días con notas",
-    "signInTitle": "Inicia sesión para tu resumen del día",
-    "signInText": "El resumen del día lo escribe Vaulto AI con una cuenta gratuita; inicia sesión y se escribe al momento. O configura la IA en el dispositivo: sin conexión y privada.",
-    "settingNeedsAccount": "Llega tras iniciar sesión (gratis) o con IA en el dispositivo"
+    "settingNeedsSignIn": "Lo escribe la IA · inicia sesión gratis",
+    "settingNeedsDownload": "Lo escribe la IA en este dispositivo · descargar {{size}}"
   }
 }

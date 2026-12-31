@@ -187,40 +187,37 @@ test('the agent shown at the mic is the agent that decides (every combination)',
     for (const privateMode of [false, true])
       for (const protectedNote of [false, true])
         for (const signedIn of [false, true])
-          for (const offline of [false, true])
+          for (const [offline, cloudOff] of [[false, false], [true, false], [false, true]])
             for (const [ready, model] of [[false, 'qwen3.5-2b'], [true, 'qwen3.5-2b'], [true, 'qwen3.5-0.8b']]) {
               const { resolveVoiceAgentRoute, modelUnderstandsRequests } = load('src/services/voiceAgent.ts', {
                 '../utils/storage': { getAIProvider: async () => provider, getOnDeviceTranscription: async () => privateMode },
                 '../utils/connectivity': { isDeviceOffline: async () => offline },
                 './effectiveProvider': { isLocalLLMReady: async () => ready },
+                './cloudAIConsent': { getCloudAIEnabled: async () => !cloudOff },
                 './LocalLLMService': { getSelectedLocalLLMModel: async () => ({ key: model }) },
+                '../utils/spokenRequest': {},
                 '../utils/voiceCommand': voiceCommand,
                 '../utils/checklistCleanup': load('src/utils/checklistCleanup.ts'),
               });
               const real = await resolveVoiceAgentRoute({ signedIn, protectedNote });
               const shown = micRoute.pickVoiceAgentRoute({
-                provider, privateMode, protectedNote, signedIn, offline,
+                provider, privateMode, protectedNote, signedIn, offline, cloudOff,
                 deviceAgentReady: ready && modelUnderstandsRequests(model),
               });
-              assert.equal(shown, real, JSON.stringify({ provider, privateMode, protectedNote, signedIn, offline, ready, model }));
+              assert.equal(shown, real, JSON.stringify({ provider, privateMode, protectedNote, signedIn, offline, cloudOff, ready, model }));
+              if (cloudOff) assert.notEqual(real, 'cloud', 'Cloud AI off: nothing is sent');
             }
 });
 
 // ─── Microphone mode ────────────────────────────────────────────────────────
 
-test('mode: remembered value is parsed safely; meeting, hold and no agent always dictate', () => {
-  assert.equal(micRoute.parseVoiceInputMode('dictate'), 'dictate');
-  assert.equal(micRoute.parseVoiceInputMode('edit'), 'edit');
-  assert.equal(micRoute.parseVoiceInputMode(null), micRoute.DEFAULT_VOICE_INPUT_MODE);
-  assert.equal(micRoute.parseVoiceInputMode('agent'), micRoute.DEFAULT_VOICE_INPUT_MODE);
-  // Review 2026-11-20 P1-4: the mic always dictates unless editing by voice is chosen.
-  assert.equal(micRoute.DEFAULT_VOICE_INPUT_MODE, 'dictate');
-  assert.equal(micRoute.effectiveVoiceInputMode(micRoute.DEFAULT_VOICE_INPUT_MODE, 'cloud'), 'dictate');
-  assert.equal(micRoute.effectiveVoiceInputMode('edit', 'cloud'), 'edit');
-  assert.equal(micRoute.effectiveVoiceInputMode('dictate', 'cloud'), 'dictate');
-  assert.equal(micRoute.effectiveVoiceInputMode('edit', null), 'dictate');
-  assert.equal(micRoute.effectiveVoiceInputMode('edit', 'device', { meeting: true }), 'dictate');
-  assert.equal(micRoute.effectiveVoiceInputMode('edit', 'device', { holdToDictate: true }), 'dictate');
+test('mode: nothing to choose; holding dictates, requests are understood by rules or by an agent', () => {
+  const mode = (over) => micRoute.recorderMode({ dictateOnly: false, agent: null, language: 'ru', ...over });
+  assert.equal(mode({ dictateOnly: true, agent: 'cloud' }), 'dictate');
+  assert.equal(mode({}), 'edit', 'a guest: lists and reminders by rules');
+  assert.equal(mode({ language: 'en-US' }), 'edit');
+  assert.equal(mode({ language: 'de' }), null, 'no rules for the language and no agent: plain text');
+  assert.equal(mode({ language: 'de', agent: 'cloud' }), 'edit');
 });
 
 // ─── Settings summary ───────────────────────────────────────────────────────
@@ -368,33 +365,39 @@ test('gate: plain dictation, look-alikes and negations never reach it (with the 
 
 // The whole on-device agent with a model that answers "checklist" to anything
 // (the failure the audit worries about): dictation must still come out as text.
+const spokenRequest = require('./spokenRequestModule.cjs').loadSpokenRequest();
 function deviceAgent(model) {
   const calls = { model: 0 };
   const agent = load('src/services/voiceAgent.ts', {
     '../utils/storage': { getAIProvider: async () => 'local', getOnDeviceTranscription: async () => true },
     '../utils/connectivity': { isDeviceOffline: async () => true },
     './effectiveProvider': { isLocalLLMReady: async () => true },
+    './cloudAIConsent': { getCloudAIEnabled: async () => false },
     './LocalLLMService': {
       getSelectedLocalLLMModel: async () => ({ key: 'qwen3.5-2b' }),
       generateWithLocalLLM: async (prompt) => { calls.model++; return JSON.stringify(model(prompt)); },
     },
     '../utils/voiceCommand': voiceCommand,
+    '../utils/spokenRequest': spokenRequest,
     '../utils/checklistCleanup': load('src/utils/checklistCleanup.ts'),
   }, { JSON, Array, Set, Date });
   return { agent, calls };
 }
 
-const transcriptOf = (prompt) => prompt.split('<transcript>\n')[1].split('\n</transcript>')[0];
+const transcriptOf = (prompt) => prompt.split('<words>\n')[1].split('\n</words>')[0];
 const misfiringModel = (prompt) => {
   const words = transcriptOf(prompt).split(/[\s,:]+/).filter((w) => w.length > 2);
-  return { intent: 'checklist', items: words.slice(0, 3), title: '', note_title: 'Список' };
+  return { action: 'checklist', items: words.slice(0, 3), when: '', title: 'Список' };
 };
 const cooperativeModel = (prompt) => {
   const text = transcriptOf(prompt);
   const rename = text.match(/(?:rename (?:the note to|it)|name the note|переименуй заметку в|назови заметку|озаглавь заметку)\s+(.+)$/i);
-  if (rename) return { intent: 'rename', items: [], title: rename[1], note_title: rename[1] };
-  const items = (text.split(':')[1] || text.replace(/^.*?(?:add|добавь)( в список)?/i, '')).split(/,| and | и /).map((s) => s.replace(/to the list/i, '').trim()).filter(Boolean);
-  return { intent: 'checklist', items: items.length ? items : ['молоко'], title: '', note_title: 'Покупки' };
+  if (rename) return { action: 'rename', items: [], when: '', title: rename[1] };
+  // "Turn this into a list": the things are the note's.
+  const note = (prompt.split('<note>\n')[1] || '').split('\n</note>')[0];
+  const named = text.split(':')[1] || (/add|добав/i.test(text) ? text.replace(/^.*?(?:add|добавь|добавить)( в список)?/i, '') : note.replace(/\n/g, ','));
+  const items = named.split(/,| and | и /).map((s) => s.replace(/to the list/i, '').trim()).filter(Boolean);
+  return { action: 'checklist', items: items.length ? items : ['молоко'], when: '', title: 'Покупки' };
 };
 
 test('on-device agent: a misfiring model cannot turn dictation or negations into edits', async () => {

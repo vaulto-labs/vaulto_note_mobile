@@ -8,8 +8,12 @@
 import * as Crypto from 'expo-crypto';
 import { gcm } from '@noble/ciphers/aes';
 
-/** Below this the bridge round trip costs more than noble. */
-export const NATIVE_GCM_MIN_BYTES = 64 * 1024;
+/**
+ * Below this the bridge round trip costs more than noble. In Hermes noble takes
+ * about 0.5 ms a kilobyte on a desktop, several times that on a phone: a note of
+ * 30 thousand letters held the screen for a quarter of a second at every save.
+ */
+export const NATIVE_GCM_MIN_BYTES = 8 * 1024;
 const NONCE_SIZE = 12;
 const TAG_SIZE = 16;
 

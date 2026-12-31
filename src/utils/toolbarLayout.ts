@@ -39,8 +39,8 @@ export interface EditorHeaderLayout {
 }
 
 /**
- * Header actions keep fixed places: Back on the left; from the right edge ⋮
- * (or ✓ while typing), Improve, Aa, then Undo/Redo when there is history. The
+ * Header actions keep fixed places: Back on the left; from the right edge ⋮,
+ * Improve, Aa, then Undo and Redo when there is something to take back. The
  * layout depends only on the window and text size, never on state, so nothing
  * jumps when Undo appears or a recording is added. The Improve label is shown
  * only if it fits next to every icon that can appear at that width.

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { StackActions } from '@react-navigation/native';
-import { AppState, NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import { AppState, NativeEventEmitter, NativeModules } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import i18n from 'i18next';
 import { appAlert } from '../components/AppAlert';
@@ -89,7 +89,7 @@ const importShare = async (payload: SharedPayload) => {
                 return;
             }
             // Copying, converting and transcribing a shared file takes a minute or
-            // more, and users often leave right after sharing. Android lets the
+            // more, and users often leave right after sharing (no-op on iOS). Android lets the
             // foreground service start only now, while Vaulto is in front.
             heldPath = audioPath;
             holdSharedAudioKeepAlive(audioPath);
@@ -175,7 +175,8 @@ const drain = createShareDrain(takeOne);
 /**
  * "Share -> Vaulto": text from another app becomes a new note (its subject, if
  * any, the title); an audio file goes through the normal recording flow, so it
- * is transcribed and kept as a playable card.
+ * is transcribed and kept as a playable card. On iOS audio files only, opened
+ * from another app (ios/VaultoNote/ShareIntentModule.swift).
  *
  * The listener is set up once and never re-subscribed: createNote changes on
  * every render of the notes (constantly during a sync), and re-running the
@@ -186,7 +187,7 @@ export const useShareIntake = (createNote: CreateNote) => {
     createNoteForShare = createNote;
 
     useEffect(() => {
-        if (Platform.OS !== 'android' || !native?.takePendingShare) return undefined;
+        if (!native?.takePendingShare) return undefined;
         const emitter = new NativeEventEmitter(NativeModules.VaultoShareIntent);
         const subscription = emitter.addListener('VaultoShareReceived', () => { void drain.request(); });
         // An event sent while no listener was there (a reload, the app in the background) is not lost.

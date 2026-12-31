@@ -347,7 +347,7 @@ export const getErrorMessage = (error: unknown, fallback = 'Something went wrong
         return translate('errors.transcriptionProvider', 'Could not transcribe the audio. Please try again.');
     }
     if (/not enough memory for on-device AI/i.test(messageOf(error))) {
-        return translate('errors.localAIMemory', 'Not enough memory for AI on this device. Choose a lighter model or cloud AI in Settings.');
+        return translate('errors.localAIMemory', 'Not enough memory for this AI model. Choose a lighter one in Settings.');
     }
     const transport = describeTransportFailure(error);
     if (transport) return transport;

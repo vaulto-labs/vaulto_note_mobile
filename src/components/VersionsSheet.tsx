@@ -47,9 +47,9 @@ export const VersionsSheet = ({
 
     return (
         <Modal visible={visible} transparent animationType="slide" onRequestClose={close} statusBarTranslucent navigationBarTranslucent>
-            <TouchableWithoutFeedback onPress={close}>
+            <TouchableWithoutFeedback accessible={false} onPress={close}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.m) }]}>
                             <View style={styles.header}>
                                 <Text style={styles.title}>{t('edit.versions.sheetTitle', 'Versions')}</Text>

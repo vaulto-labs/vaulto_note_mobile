@@ -321,15 +321,15 @@ const tell = (message: string) => {
 };
 
 /**
- * "Want a nudge tomorrow?" after the first real note: morning, evening, or the
- * time of this note. Notifications are asked for only after a choice, with the
+ * "Want a nudge tomorrow?" after the first real note: morning or evening (any
+ * other time is in Settings). Notifications are asked for only after a choice, with the
  * reason. The summary of the day comes with it (the card says so).
  */
 /**
  * "Want a nudge tomorrow?". onAnswered runs for "No, thanks" or a time, not when
  * the card is closed by system back or a tap outside: that only puts it off.
  */
-export const offerDailyNudge = (onAnswered: () => void, now: Date = new Date()) => {
+export const offerDailyNudge = (onAnswered: () => void) => {
     const choose = (time: ClockTime) => {
         onAnswered();
         void enableDailyNudge(time, { withRecap: true }).then((permission) => {
@@ -340,7 +340,6 @@ export const offerDailyNudge = (onAnswered: () => void, now: Date = new Date()) 
             }
         }).catch(() => undefined);
     };
-    const sameTime = roundToQuarter(now);
     // A guest without AI on the phone gets no evening summary (scheduleRecapNow):
     // the card does not promise one. It comes after a sign-in, as the setting is on.
     void isDaySummaryAvailable().then((withSummary) => appAlert(
@@ -350,7 +349,6 @@ export const offerDailyNudge = (onAnswered: () => void, now: Date = new Date()) 
             : i18n.t('dailyNudge.bodyNoSummary', 'A short reminder to say what’s on your mind: 30 seconds of voice is enough.'),
         [
             { text: i18n.t('dailyNudge.notNow', 'No, thanks'), style: 'cancel', onPress: onAnswered },
-            { text: i18n.t('dailyNudge.sameTime', 'At this time · {{time}}', { time: formatClockTime(sameTime) }), onPress: () => choose(sameTime) },
             { text: i18n.t('dailyNudge.evening', 'Evening · {{time}}', { time: formatClockTime(NUDGE_EVENING) }), onPress: () => choose(NUDGE_EVENING) },
             { text: i18n.t('dailyNudge.morning', 'Morning · {{time}}', { time: formatClockTime(NUDGE_MORNING) }), onPress: () => choose(NUDGE_MORNING) },
         ],

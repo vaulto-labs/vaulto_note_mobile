@@ -56,11 +56,12 @@ export const readMicRoute = async (options: {
 }): Promise<MicRoute> => {
     const local = await readLocalState();
     const offline = await isDeviceOffline();
+    const cloudOff = !(await getCloudAIEnabled().catch(() => true));
     const inputs: MicRouteInputs = { ...local, protectedNote: options.protectedNote, offline, transcribe: options.transcribe };
     return {
         transcription: pickTranscriptionRoute(inputs),
         cloudFallback: cloudFallsBackToDevice(inputs),
-        agent: pickVoiceAgentRoute({ ...local, protectedNote: options.protectedNote, signedIn: options.signedIn, offline }),
+        agent: pickVoiceAgentRoute({ ...local, protectedNote: options.protectedNote, signedIn: options.signedIn, offline, cloudOff }),
     };
 };
 

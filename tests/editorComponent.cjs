@@ -103,7 +103,8 @@ const settle = async () => { for (let i = 0; i < 12; i += 1) await Promise.resol
  * the editor last had, and keeps what it got as its own state.
  * `lateKeys`: how many keys still reach the field after focus moved to the page.
  */
-const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0 } = {}) => {
+const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0, os = 'android' } = {}) => {
+    let scheme = 'light';
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
     const start = Date.now();
     const clock = () => Date.now() - start;
@@ -252,7 +253,7 @@ const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0
     Object.assign(bridge, {
         webviewRef: { current: { requestFocus: () => { app.page.androidFocus = true; app.focus('page'); } } },
         injectJS: (code) => app.page.js(code),
-        injectCSS() {}, setPlaceholder() {}, updateScrollThresholdAndMargin() {}, focus() {}, blur() {},
+        injectCSS: (css, tag) => { app.css[tag] = css; }, setPlaceholder() {}, updateScrollThresholdAndMargin() {}, focus() {}, blur() {},
         setContent: (html) => app.page.queue(() => app.page.load(html)),
         getHTML: () => new Promise((resolve) => { app.page.queue(() => resolve(app.page.html())); }),
         getText: () => new Promise((resolve) => { app.page.queue(() => resolve(app.page.text())); }),
@@ -264,8 +265,8 @@ const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0
         TaskListBridge: { name: 'taskList', configureCSS: () => ({}) },
         TenTapStartKit: [],
         RichText: 'RichText',
-        editorHtml: '<html><head></head></html>',
-        useEditorBridge: (options) => { bridge.initialContent = options.initialContent; extensions = options.bridgeExtensions; return bridge; },
+        editorHtml: '<html><head><script type="module">editor()</script></head></html>',
+        useEditorBridge: (options) => { bridge.initialContent = options.initialContent; extensions = options.bridgeExtensions; app.pageOptions = options; return Object.create(bridge); },
         useBridgeState: () => { const [value, set] = useState({}); useEffect(() => { refresh.push(() => set(editorState)); }, []); return value; },
         // As tentap's: the page is asked `debounceInterval` after its last change.
         useEditorContent: (editor, { type, debounceInterval }) => {
@@ -285,15 +286,18 @@ const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0
         react: React,
         'react-native': {
             AppState: { currentState: 'active' },
-            Platform: { OS: 'android' },
+            Keyboard: { addListener: () => ({ remove() {} }) },
+            Platform: { OS: os }, NativeModules: {},
             TextInput: Object.assign(function TextInput() {}, { State: { currentlyFocusedInput: () => (focusedField === 'page' ? null : focusedField) } }),
             KeyboardAvoidingView: 'KeyboardAvoidingView', Pressable: 'Pressable', Text: 'Text', View: 'View',
         },
         'react-i18next': { useTranslation: () => ({ t: (key, fallback) => fallback ?? key }) },
         '@10play/tentap-editor': tentap,
     };
-    const colors = new Proxy({}, { get: () => '#000000' });
-    overrides[path.join(root, 'src/theme/colors')] = { colors, isDarkScheme: () => false, onColorSchemeChange: () => () => {} };
+    const colors = new Proxy({}, { get: () => (scheme === 'dark' ? '#eeeeee' : '#000000') });
+    overrides[path.join(root, 'src/theme/ThemeContext')] = { useTheme: () => ({ scheme }) };
+    overrides[path.join(root, 'src/components/EditorPageIos')] = { EditorPageIos: 'RichText' };
+    overrides[path.join(root, 'src/theme/colors')] = { colors, isDarkScheme: () => scheme === 'dark', onColorSchemeChange: () => () => {} };
     overrides[path.join(root, 'src/theme/createStyles')] = { createStyles: (make) => make() };
     overrides[path.join(root, 'src/components/MarkdownToolbar')] = { MarkdownToolbar: 'MarkdownToolbar' };
     const cache = new Map();
@@ -317,7 +321,11 @@ const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0
 
     const ref = { current: null };
     const app = {
-        ref, primer, title, warnings: [], commands: [],
+        /** The page's own commands, and what it was started with (a new object at every render, as tentap's). */
+        bridge, pageOptions: null,
+        ref, primer, title, warnings: [], commands: [], css: {},
+        /** The system's theme changes (at sunset). */
+        setTheme: async (next) => { scheme = next; rerender(); await settle(); },
         /** What the screen was told, in order; the last one is what it saves. */
         reports: [], focusEvents: [],
         page: null,
@@ -369,8 +377,17 @@ const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0
         const input = field();
         if (input) input.props.ref.current = primer;
         else if (focusedField === primer) focusedField = null;
-        const { key } = find(tree, 'RichText').props;
-        if (key !== pageKey) { pageKey = key; editorState = { ...editorState }; app.page = newPage(); }
+        // UIKit: a field inside a view that takes no touches loses the keyboard.
+        const inside = (element, out) => {
+            if (!element || typeof element !== 'object') return false;
+            if (Array.isArray(element)) return element.some((child) => inside(child, out));
+            if (element === input) return out;
+            return inside(element.children, out || element.props?.pointerEvents === 'none');
+        };
+        if (os === 'ios' && input && focusedField === primer && inside(tree, false)) app.focus(null);
+        // On iOS the page starts after the keyboard is there.
+        const key = find(tree, 'RichText')?.props.key;
+        if (key && key !== pageKey) { pageKey = key; editorState = { ...editorState }; app.page = newPage(); }
         effects.forEach((run) => run());
     };
     function rerender() {
@@ -412,6 +429,8 @@ const openNewNote = async (t, { lag = 5, props = {}, saves = false, lateKeys = 0
         },
         setPrimer: async (text) => { primer.text = text; primer.selection = { start: text.length, end: text.length }; field().props.onChangeText(text); await settle(); },
         ready: async () => { app.page.becomeReady(); await settle(); },
+        /** The document of the page finished loading (react-native-webview onLoadEnd). */
+        loaded: async () => { find(tree, 'RichText').props.onLoadEnd?.(); await settle(); },
         killPage: async () => { app.page.alive = false; find(tree, 'RichText').props.onRenderProcessGone({}); await settle(); },
         /** The screen loads a text, as syncVisibleContent does. */
         load: async (html) => { editorProps.initialContent = html; ref.current.setContent(html); rerender(); await settle(); },

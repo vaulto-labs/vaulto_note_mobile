@@ -3,6 +3,22 @@ export type InkChunk<T, Picture> = { strokes: T[]; picture: Picture };
 
 export const INK_CHUNK_SIZE = 32;
 
+/** Lifted strokes awaiting the editor snapshot which accepted them. The
+ * snapshot's revision survives audio metadata copies and undo/redo. */
+export type StrokeCommit = { id: number; revision: number };
+
+export const readyStrokeCommits = (queue: StrokeCommit[], revision: number, nativeIdBase: number) => {
+    const waiting: StrokeCommit[] = [];
+    const native: number[] = [];
+    const previews: number[] = [];
+    for (const item of queue) {
+        if (item.revision > revision) waiting.push(item);
+        else if (item.id >= nativeIdBase) native.push(item.id - nativeIdBase);
+        else previews.push(item.id);
+    }
+    return { waiting, native, previews };
+};
+
 /**
  * Keep intact groups across cuts, deletions, insertion and undo. Group boundaries
  * follow the surviving objects instead of array indices, which shift on erasing.

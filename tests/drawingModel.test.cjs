@@ -1,6 +1,18 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { drawingReducer, initialDrawingState, selectInLasso } = require('../.test-build/drawing/drawing/drawingModel');
+const { drawingReducer, initialDrawingState, selectInLasso, layoutNeedsFit, openingCanvasView } = require('../.test-build/drawing/drawing/drawingModel');
+
+test('opening a canvas shows negative and distant notes together without enlarging normal notes', () => {
+    const view = { width: 1280, height: 640 };
+    assert.equal(openingCanvasView({ minX: 18, minY: 50, maxX: 200, maxY: 120 }, view, 1, 12, 0.15), null);
+    for (const base of [1, 0.5]) {
+        const box = { minX: -1200, minY: -100, maxX: 2000, maxY: 860 };
+        const { tx, ty, zoom } = openingCanvasView(box, view, base, 12, 0.15);
+        assert.ok(zoom <= 1 && zoom >= 0.15);
+        assert.ok(tx + box.minX * base * zoom >= 11.99 && tx + box.maxX * base * zoom <= 1268.01);
+        assert.ok(ty + box.minY * base * zoom >= 11.99 && ty + box.maxY * base * zoom <= 628.01);
+    }
+});
 
 const stroke = (y) => ({ tool: 'ballpoint', color: '#000', size: 2, points: [10, y, 0.5, 50, y, 0.5] });
 const label = (text, y = 100) => ({ x: 20, y, text, size: 20, color: '#000' });
@@ -72,6 +84,66 @@ test('paper is part of the content and its change can be undone', () => {
     s = drawingReducer(s, { type: 'undo' });
     s = drawingReducer(s, { type: 'undo' });
     assert.deepEqual(s.content.paper, { pattern: 'blank', color: null, layout: 'pages' });
+});
+
+const canvasPaper = { pattern: 'grid', color: '#FFF8E7', layout: 'canvas' };
+const pagesPaper = { ...canvasPaper, layout: 'pages' };
+
+test('page conversion leaves objects on one or several valid sheets in place', () => {
+    const content = {
+        paper: canvasPaper,
+        strokes: [{ tool: 'ballpoint', color: '#000', size: 2, points: [10, 10, 0.5, 80, 90, 0.5] }],
+        texts: [{ x: 10, y: 170, text: 'label', size: 10, color: '#000' }],
+        images: [{ x: 10, y: 340, width: 50, height: 50, data: 'a', thumb: 'b' }],
+    };
+    const boxes = [{ width: 30, height: 13 }];
+    assert.equal(layoutNeedsFit(content, 100, boxes), false);
+    const state = initialDrawingState(content);
+    const changed = drawingReducer(state, { type: 'setPaper', paper: pagesPaper, docWidth: 100, boxes });
+    assert.equal(changed.content.strokes, content.strokes);
+    assert.equal(changed.content.texts, content.texts);
+    assert.equal(changed.content.images, content.images);
+    assert.equal(drawingReducer(changed, { type: 'undo' }).content, content);
+});
+
+test('page fit detects edges, gaps, text boxes and pictures independently', () => {
+    const empty = { strokes: [], texts: [], paper: canvasPaper, images: [] };
+    assert.equal(layoutNeedsFit(empty, 100), false);
+    assert.equal(layoutNeedsFit({ ...empty, texts: [{ x: -5, y: -5, text: '  ', size: 10, color: '#000' }] }, 100), false);
+    assert.equal(layoutNeedsFit({ ...empty, strokes: [{ tool: 'ballpoint', color: '#000', size: 2, points: [20, 130, 0.5, 20, 170, 0.5] }] }, 100), true);
+    assert.equal(layoutNeedsFit({ ...empty, images: [{ x: 5, y: 145, width: 10, height: 5, data: '', thumb: '' }] }, 100), true);
+    const text = { x: 75, y: 10, text: 'a', size: 10, color: '#000' };
+    assert.equal(layoutNeedsFit({ ...empty, texts: [text] }, 100, [{ width: 30, height: 12 }]), true);
+    assert.equal(layoutNeedsFit({ ...empty, texts: [text] }, 100, [{ width: 20, height: 12 }]), false);
+    assert.equal(layoutNeedsFit({ ...empty, images: [{ x: 90, y: 10, width: 20, height: 10, data: '', thumb: '' }] }, 100), true);
+    assert.equal(layoutNeedsFit({ ...empty, strokes: [{ tool: 'ballpoint', color: '#000', size: 2, points: [-5, 10, 0.5] }] }, 0), false);
+});
+
+test('fitting uses one uniform transform, preserves ink timing and is one undo step', () => {
+    const original = {
+        paper: canvasPaper,
+        strokes: [{ tool: 'ballpoint', color: '#000', size: 4, points: [-100, -50, 0.3, 100, 50, 0.8], rec: 2, at: 1234 }],
+        texts: [{ x: -50, y: 60, text: 'one\ntwo', size: 20, color: '#123' }],
+        images: [{ x: 100, y: 70, width: 100, height: 100, data: 'image', thumb: 'thumb' }],
+    };
+    const state = initialDrawingState(original);
+    const boxes = [{ width: 60, height: 50 }];
+    const changed = drawingReducer(state, { type: 'setPaper', paper: pagesPaper, docWidth: 100, boxes });
+    assert.equal(changed.undo.length, 1);
+    assert.equal(changed.content.paper.layout, 'pages');
+    const scale = changed.content.strokes[0].size / original.strokes[0].size;
+    assert.ok(scale > 0 && scale < 1);
+    assert.ok(Math.abs(changed.content.texts[0].size / 20 - scale) < 1e-9);
+    assert.ok(Math.abs(changed.content.images[0].width / 100 - scale) < 1e-9);
+    assert.equal(changed.content.strokes[0].rec, 2);
+    assert.equal(changed.content.strokes[0].at, 1234);
+    assert.equal(changed.content.strokes[0].points[2], 0.3);
+    assert.equal(changed.content.strokes[0].points[5], 0.8);
+    assert.equal(changed.content.images[0].data, 'image');
+    const scaledBoxes = boxes.map(({ width, height }) => ({ width: width * scale, height: height * scale }));
+    assert.equal(layoutNeedsFit(changed.content, 100, scaledBoxes), false);
+    assert.equal(drawingReducer(changed, { type: 'undo' }).content, original);
+    assert.equal(drawingReducer(drawingReducer(changed, { type: 'undo' }), { type: 'redo' }).content, changed.content);
 });
 
 test('the eraser rubs out only the ink under it and splits the stroke there', () => {
@@ -274,4 +346,137 @@ test('paste adds copies on top as one undo step, without recording times', () =>
     s = drawingReducer(s, { type: 'undo' });
     assert.equal(s.content.strokes.length, 1);
     assert.equal(s.content.texts.length, 0);
+});
+
+test('lasso preserves corners when pointer samples are unevenly spaced', () => {
+    const loop = [];
+    for (let i = 0; i < 1000; i++) loop.push(i / 10, 0);
+    loop.push(100, 0, 100, 100, 0, 100);
+    const content = {
+        strokes: [{ ...stroke(50), points: [20, 50, 0.5, 80, 50, 0.5] }],
+        texts: [{ ...label('inside', 30), x: 30 }],
+        images: [{ x: 40, y: 40, width: 10, height: 10 }],
+        paper: canvasPaper,
+    };
+    assert.deepEqual(selectInLasso(content, [{ width: 20, height: 10 }], loop),
+        { strokes: [0], texts: [0], images: [0] });
+});
+
+test('lasso votes cover the whole stroke without repeatedly sampling one phase', () => {
+    const points = [];
+    for (let i = 0; i < 96; i++) points.push(i % 2 ? 90 : 25, i % 2 ? 90 : 25, 0.5);
+    const content = { strokes: [{ ...stroke(50), points }], texts: [], paper: canvasPaper };
+    const loop = [0, 0, 100, 0, 0, 100];
+    assert.deepEqual(selectInLasso(content, [], loop).strokes, [], 'half the samples are outside');
+    points[3] = 25;
+    points[4] = 25;
+    points[9] = 25;
+    points[10] = 25;
+    assert.deepEqual(selectInLasso(content, [], loop).strokes, [0], 'a clear majority is inside');
+});
+
+test('lasso matches an even-odd ray test for crossing loops and points at different heights', () => {
+    let seed = 42;
+    const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+    const contains = (x, y, loop) => {
+        let result = false;
+        for (let i = 0, j = loop.length - 2; i < loop.length; j = i, i += 2) {
+            const ax = loop[i], ay = loop[i + 1], bx = loop[j], by = loop[j + 1];
+            if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) result = !result;
+        }
+        return result;
+    };
+    for (let trial = 0; trial < 10; trial++) {
+        const loop = Array.from({ length: 180 }, () => random() * 200 - 100);
+        const texts = Array.from({ length: 150 }, () => ({ ...label('x'), x: random() * 240 - 120, y: random() * 240 - 120 }));
+        const boxes = texts.map(() => ({ width: 2, height: 2 }));
+        const expected = texts.flatMap((t, i) => contains(t.x + 1, t.y + 1, loop) ? [i] : []);
+        assert.deepEqual(selectInLasso({ strokes: [], texts, paper: canvasPaper }, boxes, loop).texts, expected);
+    }
+});
+
+test('incomplete, non-finite and flat lasso loops select nothing', () => {
+    const content = { strokes: [stroke(10)], texts: [label('x')], paper: canvasPaper };
+    for (const loop of [[0, 0, 100, 0, 100], [0, 0, 100, 0, 100, NaN], [0, 0, 50, 0, 100, 0]]) {
+        assert.deepEqual(selectInLasso(content, [], loop), { strokes: [], texts: [], images: [] });
+    }
+});
+
+test('a drag inside a tiny selection moves the ink at every zoom and leaves the handles usable', () => {
+    const { selectionHandles, selectionActionAt } = require('../.test-build/drawing/drawing/drawingModel');
+    const box = { minX: -2, minY: 78, maxX: 2, maxY: 82 };
+    for (const zoom of [0.15, 1, 3, 8]) {
+        const h = selectionHandles(box, zoom);
+        assert.equal(selectionActionAt(box, zoom, 0, 80), 'move');
+        assert.equal(selectionActionAt(box, zoom, 2, 82), 'move');
+        assert.equal(selectionActionAt(box, zoom, h.scaleX, h.scaleY), 'scale');
+        assert.equal(selectionActionAt(box, zoom, h.rotateX, h.rotateY), 'rotate');
+        assert.equal(selectionActionAt(box, zoom, box.minX - 99 / zoom, 80), null);
+    }
+});
+
+test('lasso and ink share the stopped viewport after a pan and zoom and preserve pen pressure', () => {
+    const { remapNativePoints } = require('../.test-build/drawing/drawing/drawingModel');
+    const from = [10, -15, 2], to = [-10, 5, 0.5];
+    const loop = [5, 20, 15, 10, 25, 30];
+    assert.deepEqual(remapNativePoints(loop, 2, from, to), [60, 40, 100, 0, 140, 80]);
+    assert.deepEqual(remapNativePoints([5, 20, 0.8, 15, 10, 0.4], 3, from, to), [60, 40, 0.8, 100, 0, 0.4]);
+    assert.equal(remapNativePoints(loop, 2, from, from), loop);
+    assert.equal(remapNativePoints(loop, 2, undefined, to), loop);
+    assert.deepEqual(loop, [5, 20, 15, 10, 25, 30]);
+});
+
+test('selection transforms use the lift point without accumulating the last MOVE twice', () => {
+    const { IDENTITY_TRANSFORM, selectionDragAt } = require('../.test-build/drawing/drawing/drawingModel');
+    const start = { ...IDENTITY_TRANSFORM, px: 10, py: 20, startX: 40, startY: 60, startAngle: 0 };
+    const moved = selectionDragAt('move', start, 50, 65);
+    assert.deepEqual(selectionDragAt('move', moved, 72, 59), { ...start, dx: 32, dy: -1 });
+    assert.deepEqual(selectionDragAt('scale', start, 40, 60), start);
+    const scaled = selectionDragAt('scale', start, 55, 80);
+    assert.equal(scaled.scale, 1.5);
+    assert.equal(selectionDragAt('scale', scaled, 70, 100).scale, 2);
+    const turned = selectionDragAt('rotate', { ...start, startY: 20 }, 20, 30);
+    assert.equal(turned.angle, Math.PI / 4);
+    assert.equal(selectionDragAt('rotate', turned, 10.1, 40).angle, Math.PI / 2);
+});
+
+test('twice around one area cancels it, with a neighbouring single loop still selected', () => {
+    const a = [0, 0, 60, 0, 60, 40, 0, 40, 0, 0];
+    const b = [0, 60, 60, 60, 60, 100, 0, 100, 0, 60];
+    const s = { strokes: [stroke(15), stroke(75)], texts: [], paper: canvasPaper };
+    assert.deepEqual(selectInLasso(s, [], [...a, ...a, ...b]).strokes, [1]);
+});
+
+test('a distant page is skipped after rendering has cached its stroke bounds', () => {
+    const { strokeBounds } = require('../.test-build/drawing/drawing/ink');
+    const far = stroke(8000);
+    strokeBounds([far]);
+    Object.defineProperty(far, 'points', { get() { throw new Error('rescanned distant points'); } });
+    const s = { strokes: [far, stroke(10)], texts: [], paper: canvasPaper };
+    assert.deepEqual(selectInLasso(s, [], [0, 0, 100, 0, 100, 100, 0, 100]).strokes, [1]);
+});
+
+test('an eraser pass reads no samples of strokes it is nowhere near', () => {
+    const { strokeBounds } = require('../.test-build/drawing/drawing/ink');
+    const far = stroke(8000);
+    strokeBounds([far]);
+    const s = run([{ type: 'addStroke', stroke: far }, { type: 'addStroke', stroke: stroke(10) }]);
+    Object.defineProperty(far, 'points', { get() { throw new Error('read distant points'); } });
+    const erased = drawingReducer(s, { type: 'eraseAt', x: 10, y: 10, path: [20, 10, 30, 10, 40, 10, 50, 10], radius: 8, boxes: [], mode: 'partial' });
+    assert.equal(erased.content.strokes[0], far, 'the far stroke is the same object');
+    assert.ok(!erased.content.strokes.includes(s.content.strokes[1]));
+});
+
+test('a moved selection remembers what it was moved from, across moves; a scaled one does not', () => {
+    const { isShifted, takeShift } = require('../.test-build/drawing/drawing/ink');
+    const first = stroke(10);
+    const selection = { strokes: [0], texts: [] };
+    const move = (state, dx, dy, scale = 1) => drawingReducer(state, { type: 'transformSelection', selection, boxes: [], transform: { dx, dy, scale, angle: 0, px: 0, py: 0 } });
+    const once = move(run([{ type: 'addStroke', stroke: first }]), 5, 7);
+    const twice = move(once, 10, -2);
+    const moved = twice.content.strokes[0];
+    assert.deepEqual(moved.points, [25, 15, 0.5, 65, 15, 0.5]);
+    assert.deepEqual(takeShift(moved), { from: first, dx: 15, dy: 5 });
+    assert.equal(takeShift(moved), undefined, 'told once, then the old stroke can go');
+    assert.equal(isShifted(move(twice, 0, 0, 2).content.strokes[0]), false);
 });

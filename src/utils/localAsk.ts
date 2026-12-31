@@ -4,6 +4,7 @@
  * "not found" sentence, fewer and only relevant excerpts, and a way to skip the
  * model when the notes plainly do not hold the answer. Pure logic, no React Native.
  */
+import { namesShopping } from './listNames';
 import {
     buildNoteSources,
     excerptForQuestion,
@@ -234,7 +235,7 @@ export const askFragments = (
 
 export type AskLanguage = 'en' | 'ru' | 'de' | 'es' | 'fr' | 'pt' | 'ar' | 'hi' | 'ja' | 'zh' | 'ko';
 
-const LANGUAGE_NAMES: Record<AskLanguage, string> = {
+export const LANGUAGE_NAMES: Record<AskLanguage, string> = {
     en: 'English', ru: 'Russian', de: 'German', es: 'Spanish', fr: 'French', pt: 'Portuguese',
     ar: 'Arabic', hi: 'Hindi', ja: 'Japanese', zh: 'Chinese', ko: 'Korean',
 };
@@ -322,10 +323,18 @@ const TASK_PREFIXES = [
 const TASK_WORDS = new Set(['дела', 'дел', 'делам', 'сделать', 'доделать']);
 const TASK_SUBSTRINGS = ['タスク', 'やること', '任务', '待办', '할 일'];
 
+/** "What do I need to do today?" asks for them without the word, in the languages of the app. */
+const WHAT_TO_DO = new RegExp([
+    "\\bwhat(?:'s| is| do| should| must| have)?\\b[^?]*\\b(?:i|we)\\b[^?]*\\bto do\\b", '\\bwhat (?:should|must) (?:i|we) do\\b',
+    '\\bwas (?:muss|soll|habe) ich\\b[^?]*(?:tun|machen)\\b', 'qué (?:tengo|debo|necesito)(?: que)? hacer',
+    'que dois-je faire', 'je dois faire', '(?:tenho|preciso)(?: (?:que|de))? fazer',
+    'क्या करना है', 'علي أن أفعل', 'يجب أن أفعل', 'しなければ|すべきこと', '要做什[么麼]|需要做什[么麼]',
+].join('|'), 'i');
+
 /** A question about open tasks or to-dos. */
 export const isTaskQuestion = (question: string): boolean => {
     if (TASK_SUBSTRINGS.some((part) => (question || '').includes(part))) return true;
-    if (/\bto-?dos?\b/i.test(question || '')) return true;
+    if (/\bto-?dos?\b/i.test(question || '') || WHAT_TO_DO.test(question || '')) return true;
     return tokenize(question).some((word) => TASK_WORDS.has(word) || TASK_PREFIXES.some((prefix) => word.startsWith(prefix)));
 };
 
@@ -339,9 +348,13 @@ const TASK_FILLER_PREFIXES = [
     'quelles', 'quels', 'restent', 'faire', 'sont', 'mes', 'quais', 'ainda', 'estão', 'abertas', 'minhas',
 ];
 
+// The same, as whole words: these are too short to stand for every word they begin.
+const TASK_FILLER_WORDS = new Set(['कौन', 'से', 'काम', 'अभी', 'हैं', 'मेरे', 'ما', 'التي', 'لم', 'تنجز', 'تُنجز', 'بعد']);
+
 const topicWords = (question: string): string[] => tokenize(question).filter((word) => (
     queryTerms(word).length > 0
     && !TASK_WORDS.has(word)
+    && !TASK_FILLER_WORDS.has(word)
     && !TASK_FILLER_PREFIXES.some((prefix) => word.startsWith(prefix))
 ));
 
@@ -444,3 +457,112 @@ export const planOpenTasks = (
 /** The list answer: an intro line, then one task per line with its citation. */
 export const formatOpenTasksAnswer = (intro: string, tasks: OpenTask[]): string =>
     [intro, '', ...tasks.map((task) => `- ${task.text} [${task.source}]`)].join('\n');
+
+// ---------------------------------------------------------------------------
+// Without AI (no model on the phone yet, a guest, a failed request): a plain search
+// of the notes answers, so a question never ends in an error.
+
+/** Word starts of a question about shopping; "bought", "купил" ask about the past. */
+const SHOPPING_PREFIXES = [
+    'shopping', 'grocer', 'покупк', 'покупок', 'закуп', 'einkauf', 'einkäuf', 'compra', 'achat', 'achet', 'शॉपिंग', 'खरीद', 'ख़रीद', 'تسوق', 'التسوق', 'مشتريات', 'المشتريات',
+];
+const BUY_WORDS = new Set(['buy', 'купить', 'докупить', 'покупать', 'kaufen', 'besorgen']);
+/** Words that go with them and name no other subject. */
+const SHOPPING_WORDS = new Set([...BUY_WORDS, 'courses', 'أشتري', 'اشتري', 'نشتري', 'شراء', 'store', 'магазин', 'магазине', 'supermarkt', 'list', 'список', 'liste', 'lista', 'today', 'сегодня', 'heute', 'hoy', 'hoje']);
+const SHOPPING_ASKED = /(?:買|买)(?!った|っ|了|過|过)|購入|购物/;
+
+/**
+ * "What do I need to buy?" with nothing else in it. "…for the birthday" names a
+ * subject: the words are searched for as usual.
+ */
+const isShoppingQuestion = (question: string): boolean => {
+    if (SHOPPING_ASKED.test(question)) return true;
+    if (/\bdid\b/i.test(question) || !namesShopping(question)
+        && !tokenize(question).some((word) => SHOPPING_PREFIXES.some((prefix) => word.startsWith(prefix)) || BUY_WORDS.has(word) || /شتري/.test(word))) return false;
+    return tokenize(question).every((word) => queryTerms(word).length === 0
+        || SHOPPING_WORDS.has(word) || SHOPPING_PREFIXES.some((prefix) => word.startsWith(prefix)));
+};
+
+/** Notes with things to buy: open lists first, then notes named so, then those that say "buy this"; done lists last. */
+const shoppingSources = (notes: SearchableNote[], question: string): NoteSource[] => {
+    const rank = (note: SearchableNote): number => {
+        const lines = (note.text || '').split('\n').map((line) => line.trim()).filter(Boolean);
+        // The name of the note, or of a list in it: "Shopping list: milk, bread".
+        const named = [note.title, ...lines.filter((line) => /^#{1,6}\s|[:：]/.test(line)).map((line) => line.split(/[:：]/)[0]), lines[0] ?? '']
+            .some((name) => name.length <= 60 && !/[.!?]/.test(name) && namesShopping(name));
+        const items = lines.map((line) => line.match(CHECKLIST_LINE)).filter((item) => !!item);
+        const open = items.some((item) => item?.[1] === ' ' || item?.[2]);
+        if (named) return items.length > 0 && !open ? 1 : open ? 4 : 3;
+        // "Buy a cake", "надо купить подарок"; not an essay with "buy" somewhere in a sentence.
+        return lines.some((line) => !/^[^\p{L}]*\[[xX]\]/u.test(line)
+            && line.split(/[.!?]\s/).some((sentence) => namesShopping(sentence.trim().split(/\s+/).slice(0, 5).join(' ')))) ? 2 : 0;
+    };
+    return notes
+        .map((note) => ({ note, rank: rank(note) }))
+        .filter((entry) => entry.rank > 0)
+        .sort((a, b) => b.rank - a.rank || (b.note.updatedAt || '').localeCompare(a.note.updatedAt || ''))
+        .slice(0, PLAIN_SOURCES.limit)
+        .map(({ note }, index) => ({
+            index: index + 1,
+            id: note.id,
+            title: note.title,
+            excerpt: excerptForQuestion(note.text, question, PLAIN_SOURCES.perNoteChars),
+            matched: true,
+            coverage: 1,
+        }));
+};
+
+export type PlainAnswer =
+    | { kind: 'no-notes'; sources: NoteSource[] }
+    | { kind: 'not-found'; sources: NoteSource[] }
+    | { kind: 'tasks'; sources: NoteSource[]; tasks: OpenTask[] }
+    /** Notes that mention the question's words. */
+    | { kind: 'matches'; sources: NoteSource[] }
+    /** A question about a period, or one the search cannot judge: the latest notes, called that. */
+    | { kind: 'recent'; sources: NoteSource[] };
+
+const PLAIN_SOURCES = { limit: 8, perNoteChars: 900, totalChars: 7200 };
+
+export const planPlainAnswer = (
+    notes: SearchableNote[],
+    question: string,
+    { recentOnly = false }: { recentOnly?: boolean } = {},
+): PlainAnswer => {
+    // No question words: the notes come most recent first, from their beginning.
+    const recent = (limit: number): PlainAnswer => {
+        const sources = buildNoteSources(notes, '', { ...PLAIN_SOURCES, limit });
+        return { kind: sources.length > 0 ? 'recent' : 'no-notes', sources };
+    };
+    if (recentOnly) return recent(PLAIN_SOURCES.limit);
+    const openTasks = planOpenTasks(notes, question);
+    if (openTasks) return { kind: 'tasks', ...openTasks };
+    const asksShopping = isShoppingQuestion(question);
+    const shopping = asksShopping ? shoppingSources(notes, question) : [];
+    if (shopping.length > 0) return { kind: 'matches', sources: shopping };
+    const sources = buildNoteSources(notes, question, PLAIN_SOURCES);
+    if (sources.length === 0) return { kind: 'no-notes', sources };
+    const matched = sources.filter((source) => source.matched);
+    if (matched.length > 0) {
+        // One word of three is noise next to notes that share most of the question.
+        const close = matched.filter((source) => source.coverage >= RELEVANT_COVERAGE);
+        return { kind: 'matches', sources: close.length > 0 ? close : matched };
+    }
+    if (!asksShopping && (isBroadQuestion(question) || !canTellNoMatch(question))) return recent(4);
+    return { kind: 'not-found', sources: [] };
+};
+
+/** A found passage as people read it: no Markdown marks, and not the title said twice. */
+export const readableFragment = (text: string, title = ''): string => {
+    const clean = (text || '')
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/^[ \t]*(?:[-*+][ \t]+)?\[ \][ \t]*/gm, '☐ ')
+        .replace(/^[ \t]*(?:[-*+][ \t]+)?\[[xX]\][ \t]*/gm, '☑ ')
+        .replace(/^[ \t]*[-*+][ \t]+/gm, '• ')
+        .replace(/^[ \t]*(?:#{1,6}|>)[ \t]+/gm, '')
+        .replace(/\*\*|__|~~|`/g, '')
+        .replace(/\n\s*\n+/g, '\n')
+        .trim();
+    const heading = title.trim();
+    return heading && clean.startsWith(heading) ? clean.slice(heading.length).replace(/^[\s.:,]+/, '') : clean;
+};

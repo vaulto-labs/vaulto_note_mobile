@@ -1,4 +1,4 @@
-import React, { useMemo, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Text, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useTranslation } from 'react-i18next';
@@ -6,7 +6,7 @@ import { SearchableLanguageSelector } from '../components/SearchableLanguageSele
 import { colors } from '../theme/colors';
 import { createStyles } from '../theme/createStyles';
 import { HANDWRITING_LANGUAGES, SAME_AS_APP, handwritingLanguageName } from './handwritingLanguages';
-import { getHandwritingLanguage, handwritingTag, subscribeHandwritingLanguage } from './recognizer';
+import { getHandwritingLanguage, handwritingTag, languagesAreDownloaded, readableLanguages, subscribeHandwritingLanguage } from './recognizer';
 
 type Props = {
     /** Starts the switch; its progress and outcome show in this row. */
@@ -18,9 +18,15 @@ export const HandwritingLanguageRow: React.FC<Props> = ({ onPick }) => {
     const { t } = useTranslation();
     const { choice, pending, failed } = useSyncExternalStore(subscribeHandwritingLanguage, getHandwritingLanguage);
     const sameAsApp = t('drawing.handwriting.sameAsApp', 'Same as the app');
+    const [languages, setLanguages] = useState(HANDWRITING_LANGUAGES);
+    useEffect(() => {
+        let active = true;
+        void readableLanguages().then((list) => { if (active) setLanguages(list); }).catch(() => undefined);
+        return () => { active = false; };
+    }, []);
     const options = useMemo(
-        () => [{ key: SAME_AS_APP, label: sameAsApp }, ...HANDWRITING_LANGUAGES],
-        [sameAsApp]
+        () => [{ key: SAME_AS_APP, label: sameAsApp }, ...languages],
+        [sameAsApp, languages]
     );
     const nameOf = (value: string) => handwritingLanguageName(handwritingTag(value));
     const title = t('drawing.handwriting.language', 'Handwriting language');
@@ -47,7 +53,7 @@ export const HandwritingLanguageRow: React.FC<Props> = ({ onPick }) => {
                     </TouchableOpacity>
                 )}
             />
-            {pending !== null && (
+            {pending !== null && languagesAreDownloaded && (
                 <View style={styles.status} accessibilityLiveRegion="polite">
                     <ActivityIndicator size="small" color={colors.primary} />
                     <Text style={styles.statusText}>

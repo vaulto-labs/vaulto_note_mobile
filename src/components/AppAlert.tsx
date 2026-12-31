@@ -107,9 +107,9 @@ export const AppAlertHost = () => {
 
     return (
         <Modal key={current.id} visible transparent animationType="fade" statusBarTranslucent onRequestClose={handleRequestClose}>
-            <TouchableWithoutFeedback onPress={handleRequestClose}>
+            <TouchableWithoutFeedback accessible={false} onPress={handleRequestClose}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={styles.card} accessibilityViewIsModal>
                             <ScrollView bounces={false} style={styles.body} contentContainerStyle={styles.bodyContent}>
                                 {!!current.title && (

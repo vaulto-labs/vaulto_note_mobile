@@ -9,7 +9,7 @@ import React, {
     useRef,
     useState,
 } from 'react';
-import { AppState, KeyboardAvoidingView, Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { AppState, Keyboard, KeyboardAvoidingView, NativeModules, Platform, Pressable, Text, TextInput, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import {
     BridgeExtension,
@@ -23,20 +23,26 @@ import {
     useEditorContent,
 } from '@10play/tentap-editor';
 import { colors, isDarkScheme } from '../theme/colors';
-import { darkDrawingCssRule, drawingSrcsIn } from '../drawing/drawingFormat';
-import { getTagHighlightJs } from './editorTagHighlight';
+import { useTheme } from '../theme/ThemeContext';
+import { EditorPageIos } from './EditorPageIos';
+import { darkDrawingCssRule, drawingHtmlAnchor, DrawingHtmlAnchor, drawingSrcsIn, upsertDrawingInHtml } from '../drawing/drawingFormat';
+import { getTagColorCss, getTagHighlightJs } from './editorTagHighlight';
+import { withFirstPaint } from './editorFirstPaint';
 import { EDITOR_SNAPSHOT_MESSAGE_TYPE, getEditorSnapshotJs } from './editorSnapshot';
 import { MarkdownFormatType, MarkdownToolbar } from './MarkdownToolbar';
 import {
     AudioEmbedControlPayload,
     AudioEmbedRuntimeState,
     InsertAudioEmbedPayload,
+    getAudioEmbedPaletteJs,
     getAudioEmbedRuntimeJs,
     getAudioEmbedBridge,
 } from './richTextAudioBridge';
 import {
+    DRAWING_STYLE_TAG,
     DrawingDocument,
     buildDrawingCommandJs,
+    buildDrawingCss,
     getDrawingBridge,
     getDrawingRuntimeJs,
 } from '../drawing/drawingEmbeds';
@@ -50,6 +56,7 @@ import {
 } from '../utils/richContent';
 import { editDuringLoads, isEditOfTextBefore, isSameText, mergeNoteText } from '../utils/openNoteText';
 import { buildAdoptJs, EDITOR_ADOPT_MESSAGE_TYPE, type EditorAdopt, type EditorAdoptAnswer } from './editorAdopt';
+import { buildStepJs } from './editorStep';
 import {
     buildAudioEmbedPreviewSrc,
     stripTransientAudioEmbedState,
@@ -129,6 +136,10 @@ interface RichTextEditorProps {
     autoFocus?: boolean;
 }
 
+/** The page of a new note starts by then, keyboard or not. */
+const PAGE_AFTER_KEYBOARD_MS = 1500;
+const KEYBOARD_PASSING_MS = 400;
+
 export interface RichTextEditorHandle {
     handleFormat: (type: MarkdownFormatType) => void;
     focusBlockAt: (lineIndex: number, ratio?: number) => void;
@@ -145,6 +156,10 @@ export interface RichTextEditorHandle {
      * text of the note `content` was made from.
      */
     adoptContent: (content: string, textKey?: string, base?: string) => void;
+    /** As setContent, for Undo/Redo: only what differs changes in the page, and the caret and the view go there. */
+    stepContent: (content: string, textKey?: string) => void;
+    /** The keyboard is passing from the field of a new note to the page: iOS says it hides, then shows. */
+    isKeyboardPassingOver: () => boolean;
     /** Another note is on screen: the next render's text is loaded, whatever it is. */
     loadNextContent: () => void;
     /** The text that flushPendingChanges and latestReportedContent answer with. */
@@ -152,8 +167,11 @@ export interface RichTextEditorHandle {
     insertAudioEmbed: (payload: InsertAudioEmbedPayload) => void;
     setAudioEmbedState: (payload: AudioEmbedRuntimeState) => void;
     /** Inserts a new drawing, replaces the one with this id, or removes it (src null). */
-    applyDrawing: (command: { id: string; src: string | null; pos?: number; atCaret?: boolean }) => void;
-    flushPendingChanges: () => Promise<string>;
+    applyDrawing: (command: { id: string; src: string | null; pos?: number; atCaret?: boolean; anchor?: DrawingHtmlAnchor | null }) => void;
+    /** `asInPage`: what the page itself holds, without a drawing it has not taken yet. */
+    flushPendingChanges: (options?: { asInPage?: boolean }) => Promise<string>;
+    /** Another id for the drawing at `pos` (a pasted copy has the id of the first one). */
+    replaceDrawingAt: (command: { id: string; src: string; pos?: number }) => void;
     /**
      * Whether the new-note primer still holds the note's text (not handed to
      * the page yet): flushPendingChanges then waits for it to settle first.
@@ -212,7 +230,8 @@ const injectEditorCssIntoSource = (sourceHtml: string, css: string): string => {
 };
 
 const resolveEditorPlaceholder = (sourceHtml: string, placeholder?: string): string => {
-    if (!placeholder) {
+    // A text this long is not an empty note: asked after every edit.
+    if (!placeholder || (sourceHtml || '').length > 4000) {
         return '';
     }
 
@@ -234,10 +253,10 @@ const getChecklistCss = (baseFontSize: number, checklistScaleFactor: number) => 
     const checkmarkHeight = Math.max(6, Math.round(checkboxSize * 0.32));
     const checkboxTopOffset = Math.max(1, Math.round((checklistLineHeight - checkboxSize) / 2) + 1);
     const checkboxSpacing = Math.max(8, Math.round(baseFontSize * 0.55 * checklistScaleFactor));
-    // Rows at least 44 px apart (as Google Keep and other list apps): each
-    // checkbox gets a finger-sized target that does not reach the next row.
-    const checklistRowPitch = Math.max(44, checklistLineHeight + Math.round(baseFontSize * 0.2 * checklistScaleFactor));
-    const checklistItemSpacing = Math.max(4, checklistRowPitch - checklistLineHeight);
+    // A little further apart than lines of text, so that the list reads as one
+    // with them; the box's target is as tall as its row, and wide (below).
+    const checklistRowPitch = Math.max(36, checklistLineHeight + Math.round(baseFontSize * 0.5 * checklistScaleFactor));
+    const checklistItemSpacing = checklistRowPitch - checklistLineHeight;
     const checkboxHitVertical = Math.max(0, Math.floor((checklistRowPitch - checkboxSize) / 2));
     // Room on the left for the finger (the list is indented by it), the gap on
     // the right: the target never covers the item text, so tapping a word edits it.
@@ -1015,6 +1034,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         onHorizontalSwipe,
         autoFocus = false,
     } = props;
+    // The page lives on when the theme changes (at sunset, in the middle of a
+    // word): it gets the new colours, below, and keeps its text, caret,
+    // keyboard and undo.
+    const { scheme } = useTheme();
+    /** The theme the page mounted now was given its colours in. */
+    const pageSchemeRef = useRef(scheme);
 
     const onChecklistToggledWhileIdleRef = useRef(onChecklistToggledWhileIdle);
     onChecklistToggledWhileIdleRef.current = onChecklistToggledWhileIdle;
@@ -1024,7 +1049,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const onEditorSnapshotRef = useRef<((html: string) => void) | null>(null);
     /** Newest pushed copy; null until the next edit after a programmatic load. */
     const snapshotHtmlRef = useRef<string | null>(null);
-    // New note (Android): the primer's text is the note until the editor
+    // New note: the primer's text is the note until the editor
     // reports a text that holds it (keyboardPrimer.ts). Meanwhile the editor's
     // reports (an empty or still loading page) must not replace it. Null when
     // the primer owns nothing.
@@ -1133,6 +1158,14 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // primer: the primer's text would replace the note.
     const [autoFocusPending, setAutoFocusPending] = useState(() => autoFocus && !hasMeaningfulRichContent(initialContent));
     const startsWithPrimerRef = useRef(autoFocusPending);
+    // On iOS starting a page holds up the main thread: the field gets the
+    // keyboard first, then the page starts.
+    const [pageMayStart, setPageMayStart] = useState(() => Platform.OS !== 'ios' || !autoFocusPending);
+    useEffect(() => {
+        if (pageMayStart) return undefined;
+        const timer = setTimeout(() => setPageMayStart(true), PAGE_AFTER_KEYBOARD_MS);
+        return () => clearTimeout(timer);
+    }, [pageMayStart]);
     const contentChecklistScaleFactor = useMemo(() => (
         lockedChecklistScaleFactor
             ?? (autoScalingEnabled
@@ -1147,21 +1180,6 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     if (initialTaskListCssRef.current === null) {
         initialTaskListCssRef.current = getChecklistCss(baseFontSize, contentChecklistScaleFactor);
     }
-    // The task-item and audio-card scripts ship inside the page as well: injectJS only runs
-    // once the bridge reports ready, seconds after open, and a checkbox tapped
-    // before that still switched the note into edit mode. Its install flag
-    // keeps the later injectJS call from adding the listeners twice.
-    const editorSourceHtml = useMemo(() => {
-        // Dark pictures for the drawings already in the note, in the page itself:
-        // the bridge reports ready only after the first edit (same tag as injectCSS).
-        const darkDrawingCss = isDarkScheme()
-            ? darkDrawingRulesFor(drawingSrcsIn(bridgeInitialContent), darkDrawingRulesRef.current)
-            : '';
-        lastDarkDrawingCssRef.current = darkDrawingCss;
-        return injectEditorCssIntoSource(tentapEditorHtml, initialEditorCssRef.current || '')
-            .replace('</head>', `${darkDrawingCss ? `<style data-tag="vaulto-dark-drawings">${darkDrawingCss}</style>` : ''}<script>${getTaskItemRefocusJs()}</script><script>${getAudioEmbedRuntimeJs()}</script><script>${getDrawingRuntimeJs()}</script><script>${getTagHighlightJs(colors.primary)}</script><script>${getEditorSnapshotJs()}</script>${autoFocus ? `<script>${getReportReadyJs()}</script>` : ''}</head>`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
     // The placeholder must be part of the initial extension config: tentap's
     // runtime setPlaceholder only swaps the option without redrawing, so a
     // fresh note kept showing tentap's built-in English "Write something ...".
@@ -1178,6 +1196,31 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             getDrawingBridge(onDrawingOpen),
         ]
     ), [onAudioAction, onDrawingOpen, taskItemRefocusBridge]);
+    // The task-item and audio-card scripts ship inside the page as well: injectJS only runs
+    // once the bridge reports ready, seconds after open, and a checkbox tapped
+    // before that still switched the note into edit mode. Its install flag
+    // keeps the later injectJS call from adding the listeners twice.
+    const editorSourceHtml = useMemo(() => {
+        // Dark pictures for the drawings already in the note, in the page itself:
+        // the bridge reports ready only after the first edit (same tag as injectCSS).
+        const darkDrawingCss = isDarkScheme()
+            ? darkDrawingRulesFor(drawingSrcsIn(bridgeInitialContent), darkDrawingRulesRef.current)
+            : '';
+        lastDarkDrawingCssRef.current = darkDrawingCss;
+        // The extensions' styles too, under the names tentap gives them once the
+        // page has loaded: the first paint already has the final look.
+        const extensionCss = new Map(editorBridgeExtensions.map((extension) => [extension.name, extension.extendCSS || '']));
+        const extensionStyles = Array.from(extensionCss)
+            .filter(([, css]) => css.trim())
+            .map(([name, css]) => `<style data-tag="${name}">${css}</style>`)
+            .join('');
+        // A new note has no text to show, and its typing waits for the editor.
+        const source = startsWithPrimerRef.current ? tentapEditorHtml : withFirstPaint(tentapEditorHtml);
+        return injectEditorCssIntoSource(source, initialEditorCssRef.current || '')
+            .replace('</head>', () => `${extensionStyles}</head>`)
+            .replace('</head>', `${darkDrawingCss ? `<style data-tag="vaulto-dark-drawings">${darkDrawingCss}</style>` : ''}<script>${getTaskItemRefocusJs()}</script><script>${getAudioEmbedRuntimeJs()}</script><script>${getDrawingRuntimeJs()}</script><script>${getTagHighlightJs(colors.primary)}</script><script>${getEditorSnapshotJs()}</script>${autoFocus ? `<script>${getReportReadyJs()}</script>` : ''}</head>`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     const editorTheme = useMemo(() => ({
         webview: {
             backgroundColor: colors.background,
@@ -1191,10 +1234,21 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // content is then an older copy of the primer's text, and a page that began
     // with it got the text a second time at the handover, or passed it off as an
     // edit made after a transcript was loaded.
-    const pageStartHtml = startsWithPrimerRef.current && (pageGeneration === 0 || autoFocusPending)
-        ? initialEditorHtmlRef.current
-        : bridgeInitialContent;
-    const editor = useEditorBridge({
+    // Once the page has started, it stays what this page began with: it goes
+    // to the WebView as a script with the whole note, and every edit of a long
+    // note sent all of it to the native side again for nothing.
+    const pageStartRef = useRef<{ generation: number; html: string; started: boolean }>({ generation: -1, html: '', started: false });
+    if (pageStartRef.current.generation !== pageGeneration || !pageStartRef.current.started) {
+        pageStartRef.current = {
+            generation: pageGeneration,
+            html: startsWithPrimerRef.current && (pageGeneration === 0 || autoFocusPending)
+                ? initialEditorHtmlRef.current
+                : bridgeInitialContent,
+            started: false,
+        };
+    }
+    const pageStartHtml = pageStartRef.current.html;
+    const latestEditor = useEditorBridge({
         autofocus: false,
         avoidIosKeyboard: true,
         bridgeExtensions: editorBridgeExtensions,
@@ -1202,6 +1256,15 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         initialContent: pageStartHtml,
         theme: editorTheme,
     });
+    // tentap returns a new object on every render, all of them working on the
+    // same refs. Kept as one: with a new one per keystroke the page got its
+    // styles and scripts again each time (all of a long note laid out anew),
+    // and was asked for its whole text once per letter instead of once per pause.
+    const editor = useMemo(
+        () => latestEditor,
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [editorBridgeExtensions, editorSourceHtml, editorTheme, pageStartHtml]
+    );
 
     const editorState = useBridgeState(editor) as Record<string, any>;
     // The bridge is ready, and so is the page now mounted (a replaced page
@@ -1272,6 +1335,16 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // state. Taken for a text to load, that copy replaced what had been typed
     // since ("[ ] milk", "eggs", "after" was left without "eggs").
     const pendingEchoes = useRef<string[]>([]);
+    const pendingDrawingCommands = useRef(new Map<string, { src: string | null; anchor: DrawingHtmlAnchor | null }>());
+    const drawingCommandsOn = (html: string, acknowledge: boolean): string => {
+        pendingDrawingCommands.current.forEach(({ src, anchor }, id) => {
+            // Held already: another copy of the drawing (pasted) is not to become this one.
+            const patched = src !== null && html.includes(src) ? html : upsertDrawingInHtml(html, id, src, anchor);
+            if (acknowledge && patched === html) pendingDrawingCommands.current.delete(id);
+            html = patched;
+        });
+        return html;
+    };
     const givenToScreen = (html: string): string => {
         if (pendingEchoes.current[pendingEchoes.current.length - 1] !== html) {
             pendingEchoes.current.push(html);
@@ -1280,7 +1353,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     };
     const reportEdit = (html: string) => {
         typedSinceLoadRef.current = true;
-        onChange(givenToScreen(html), textKeyRef.current);
+        onChange(givenToScreen(drawingCommandsOn(html, true)), textKeyRef.current);
     };
     /** The screen's text the editor last took in; null: whatever comes next is to be loaded. */
     const lastExternalContentRef = useRef<string | null>(initialContent);
@@ -1317,6 +1390,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     /** The page's own text, as it last reported it. */
     const pageHtmlRef = useRef(initialEditorHtmlRef.current);
     const pendingFlushTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    /** Since when the screen has not been told of the typing. */
+    const unreportedSinceRef = useRef<number | null>(null);
     const loadCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const unmountedRef = useRef(false);
     useEffect(() => {
@@ -1385,7 +1460,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     // colour) from a stylesheet; rules are cached per drawing src, so typing
     // does not rebuild SVGs (see darkDrawingCssRule).
     useEffect(() => {
-        if (!bridgeReady || !isDarkScheme() || typeof currentEditorHtml !== 'string') return;
+        if (!bridgeReady || typeof currentEditorHtml !== 'string') return;
+        if (!isDarkScheme()) {
+            if (!lastDarkDrawingCssRef.current) return;
+            lastDarkDrawingCssRef.current = '';
+            editorApi.injectCSS?.('', 'vaulto-dark-drawings');
+            return;
+        }
         const cache = darkDrawingRulesRef.current;
         const srcs = drawingSrcsIn(currentEditorHtml);
         const rules = darkDrawingRulesFor(srcs, cache);
@@ -1397,7 +1478,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         lastDarkDrawingCssRef.current = rules;
         editorApi.injectCSS?.(rules, 'vaulto-dark-drawings');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentEditorHtml, bridgeReady]);
+    }, [currentEditorHtml, bridgeReady, scheme]);
     const checklistSourceHtml = typeof currentEditorHtml === 'string'
         ? currentEditorHtml
         : bridgeInitialContent;
@@ -1594,7 +1675,14 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         reportEdit(lastHtmlRef.current);
     };
 
-    const applyProgrammaticContent = (content: string, nextHtmlOverride?: string, key = textKeyRef.current) => {
+    /** The text of an Undo/Redo step on its way into the page: it goes in as a change (editorStep.ts). */
+    const stepHtmlRef = useRef<string | null>(null);
+    const sendWholeText = (html: string) => {
+        if (stepHtmlRef.current === html && editorApi.injectJS) editorApi.injectJS(buildStepJs(html));
+        else editor.setContent(html);
+    };
+
+    const applyProgrammaticContent = (content: string, nextHtmlOverride?: string, key = textKeyRef.current, isStep = false) => {
         const nextHtml = nextHtmlOverride ?? richContentToEditorHtml(content);
         const isOtherText = key !== textKeyRef.current;
 
@@ -1603,6 +1691,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             versionLoadRef.current += 1;
             const left = { key: textKeyRef.current, html: lastHtmlRef.current, load: versionLoadRef.current, ...(adoptsRef.current.length ? { adopts: adoptsRef.current, page: pageHtmlRef.current } : {}) };
             if (!pageDownRef.current) leftTextsRef.current.push(left);
+            pendingDrawingCommands.current.clear();
             textKeyRef.current = key;
             if (unreported !== null && !isSameText(left.html, unreported)) {
                 // The last keys, still on their way to the screen.
@@ -1611,7 +1700,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 onChange(unreported, left.key, base);
             }
         } else if (
-            nextHtml === lastHtmlRef.current
+            // An Undo straight after typing: the last text reported is the one to go back to.
+            (nextHtml === lastHtmlRef.current && !(isStep && snapshotHtmlRef.current !== null && snapshotHtmlRef.current !== nextHtml))
             || (primerActive() && isPrimerEcho(nextHtml, richContentToEditorHtml(primerTextToHtml(primerTextRef.current))))
         ) {
             lastExternalContentRef.current = content;
@@ -1630,6 +1720,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         adoptedLoadRef.current = null;
         adoptsRef.current = [];
         const keyboardOnPrimer = supersedePrimer();
+        stepHtmlRef.current = isStep && !isOtherText && !keyboardOnPrimer ? nextHtml : null;
         primerIsPartRef.current = true;
         textStampRef.current += 1;
 
@@ -1646,7 +1737,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         snapshotHtmlRef.current = null;
         lastHtmlRef.current = nextHtml;
         lastExternalContentRef.current = content;
-        editor.setContent(nextHtml);
+        sendWholeText(nextHtml);
         if (isOtherText) void askPage().catch(() => undefined);
         if (keyboardOnPrimer) {
             // The caret goes to the end of the loaded text, then the keyboard.
@@ -1709,7 +1800,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             }
             if (step === 'resend') {
                 console.warn(`[RichTextEditor] The editor page missed a loaded text; sent again (check ${attempt + 1})`);
-                editor.setContent(nextHtml);
+                sendWholeText(nextHtml);
             }
             followProgrammaticLoad(nextHtml, attempt + 1);
         }, delay);
@@ -1830,11 +1921,66 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         return () => {
             clearTimeout(thresholdTimer);
         };
-    }, [baseFontSize, bridgeReady, checklistScaleFactor, contentBottomPadding, editor, editorApi, resolvedPlaceholder]);
+    }, [baseFontSize, bridgeReady, checklistScaleFactor, contentBottomPadding, editor, editorApi, resolvedPlaceholder, scheme]);
+    // Tentap writes its own margin again whenever the keyboard comes or goes
+    // (200 ms after it on Android): ours goes after it.
+    useEffect(() => {
+        if (!bridgeReady) return undefined;
+        const caretInset = Math.max(0, Math.round(contentBottomPadding));
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const assertMargin = () => {
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => editor.updateScrollThresholdAndMargin(caretInset), 400);
+        };
+        const subscriptions = [
+            Keyboard.addListener('keyboardDidShow', assertMargin),
+            Keyboard.addListener('keyboardDidHide', assertMargin),
+        ];
+        return () => {
+            if (timer) clearTimeout(timer);
+            subscriptions.forEach((subscription) => subscription.remove());
+        };
+    }, [bridgeReady, contentBottomPadding, editor]);
+
+    // The bridge reports ready only after the first edit, but the text size can be
+    // changed on a note that is only being read: the page gets the styles itself.
+    const pageStyleRef = useRef({ baseFontSize, checklistScaleFactor });
+    const latestEditorCssRef = useRef('');
+    latestEditorCssRef.current = getEditorCss(baseFontSize, checklistScaleFactor, contentBottomPadding);
+    const pageStyleStaleRef = useRef(false);
+    useEffect(() => {
+        const shown = pageStyleRef.current;
+        if (shown.baseFontSize === baseFontSize && shown.checklistScaleFactor === checklistScaleFactor) return;
+        pageStyleRef.current = { baseFontSize, checklistScaleFactor };
+        // Sent again when the page finishes loading, in case it was not there yet.
+        pageStyleStaleRef.current = true;
+        if (!bridgeReady) editorApi.injectCSS?.(latestEditorCssRef.current, 'vaulto-editor-minimal-css');
+    }, [baseFontSize, bridgeReady, checklistScaleFactor, editorApi]);
+
+    /** The colours of the theme now on, for a page that began with the other one's. */
+    const paintPage = useCallback(() => {
+        editorApi.injectCSS?.(latestEditorCssRef.current, 'vaulto-editor-minimal-css');
+        editorApi.injectCSS?.(buildDrawingCss(), DRAWING_STYLE_TAG);
+        editorApi.injectCSS?.(getTagColorCss(colors.primary), 'vaulto-tag-color');
+        editorApi.injectJS?.(getAudioEmbedPaletteJs());
+        // The bridge reports ready only after the first edit (see above).
+        const drawings = isDarkScheme() ? darkDrawingRulesFor(drawingSrcsIn(latestHtmlRef.current), darkDrawingRulesRef.current) : '';
+        lastDarkDrawingCssRef.current = drawings;
+        editorApi.injectCSS?.(drawings, 'vaulto-dark-drawings');
+    }, [editorApi]);
+    /** The theme the page's source was written in. */
+    const sourceSchemeRef = useRef(scheme);
+    useEffect(() => {
+        if (pageSchemeRef.current === scheme) return;
+        pageSchemeRef.current = scheme;
+        paintPage();
+        // The words in the field keep the colour they were typed in; the page's do not.
+        if (primerTextRef.current) onHandedOverPageRef.current(() => undefined);
+    }, [paintPage, scheme]);
 
     // Once per editor: a fresh note opens ready to type. Android does not raise
-    // the keyboard for a WebView focused from code, and the page can take seconds
-    // to load, so a visible field over the editor in the same font (the "primer")
+    // the keyboard for a WebView focused from code, and on both systems the page
+    // can take seconds to load, so a visible field over the editor in the same font (the "primer")
     // takes the typing. It keeps it until the typing is over or the page is
     // needed (keyboardPrimer.ts): moving focus between two words lost and
     // reordered keys.
@@ -1954,9 +2100,11 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         primerMirrorTimerRef.current = setTimeout(flushPrimerMirror, 250);
     }, [flushPrimerMirror]);
 
+    const keyboardPassedAtRef = useRef(-Infinity);
     const moveFocusToEditor = useCallback(() => {
         const { editor: bridge } = primerLatestRef.current;
         console.log('[RichTextEditor] Focus moves from the primer to the editor');
+        keyboardPassedAtRef.current = Date.now();
         bridge.webviewRef.current?.requestFocus();
         // Moves no caret; keeps tentap's focus state and its delayed request.
         bridge.focus(false);
@@ -2202,6 +2350,9 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     });
     const handlePrimerFocus = useCallback(() => {
         console.log('[RichTextEditor] Primer focused', primerTimingRef.current());
+        // Android spaces only text set from JS: typed lines would jump at the handover.
+        if (Platform.OS === 'android') NativeModules.ThemePreference?.spaceFocusedField?.(1.55);
+        setPageMayStart(true);
         primerDismissedRef.current = false;
         if (primerActive() && primerTextRef.current) {
             tellPrimerFocus(true);
@@ -2309,9 +2460,17 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
     const readyWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     // The generation whose document finished loading (-1: none yet).
     const loadedGenerationRef = useRef(-1);
+    const keepPageStart = useCallback(() => {
+        const generation = pageGenerationRef.current;
+        if (readyGenerationRef.current !== generation || loadedGenerationRef.current !== generation) return;
+        if (pageStartRef.current.generation === generation) pageStartRef.current.started = true;
+    }, []);
     const handlePageLoadEnd = useCallback(() => {
         loadedGenerationRef.current = pageGenerationRef.current;
-    }, []);
+        keepPageStart();
+        if (pageStyleStaleRef.current) editorApi.injectCSS?.(latestEditorCssRef.current, 'vaulto-editor-minimal-css');
+        if (sourceSchemeRef.current !== pageSchemeRef.current) paintPage();
+    }, [editorApi, keepPageStart, paintPage]);
 
     const remountPage = (reason: EditorRecoveryCause | 'manual') => {
         const generation = pageGenerationRef.current + 1;
@@ -2427,6 +2586,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         if (readyGenerationRef.current === generation) return;
         readyGenerationRef.current = generation;
         recoveryRef.current.readyAt = Date.now();
+        keepPageStart();
         if (readyWatchdogRef.current) {
             clearTimeout(readyWatchdogRef.current);
             readyWatchdogRef.current = null;
@@ -2537,6 +2697,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             }
 
             lastHtmlRef.current = nextHtml;
+            unreportedSinceRef.current = null;
             reportEdit(nextHtml);
         };
 
@@ -2581,6 +2742,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         latestHtmlRef.current = normalizedEditorHtml;
 
         if (normalizedEditorHtml === lastHtmlRef.current) {
+            unreportedSinceRef.current = null;
             return;
         }
 
@@ -2588,10 +2750,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             clearTimeout(pendingFlushTimeoutRef.current);
         }
 
+        // In a pause, or after 2 s without one: a killed app loses what was not told.
+        unreportedSinceRef.current ??= Date.now();
+        const wait = Math.min(500, Math.max(0, unreportedSinceRef.current + 2000 - Date.now()));
         pendingFlushTimeoutRef.current = setTimeout(() => {
             pendingFlushTimeoutRef.current = null;
             void flushPendingHtml();
-        }, 500);
+        }, wait);
 
         return () => {
             if (pendingFlushTimeoutRef.current) {
@@ -2599,7 +2764,8 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 pendingFlushTimeoutRef.current = null;
             }
         };
-    }, [currentEditorHtml, editor, editorState.isReady, normalizeEditorHtml, onChange]);
+        // `editorState` is a new object after every key: the report waits for a pause.
+    }, [currentEditorHtml, editor, editorState, normalizeEditorHtml, onChange]);
 
     const screenLoadsAtRender = screenLoadsRef.current;
     useEffect(() => {
@@ -2854,6 +3020,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             pendingEchoes.current.push(content);
             applyProgrammaticContent(content, undefined, key);
         },
+        isKeyboardPassingOver: () => Date.now() - keyboardPassedAtRef.current < KEYBOARD_PASSING_MS,
+        stepContent: (content: string, key?: string) => {
+            screenLoadsRef.current += 1;
+            pendingEchoes.current.push(content);
+            applyProgrammaticContent(content, undefined, key, true);
+        },
         adoptContent: (content: string, key?: string, base?: string) => {
             screenLoadsRef.current += 1;
             pendingEchoes.current.push(content);
@@ -2861,6 +3033,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         },
         loadNextContent: () => {
             pendingEchoes.current = [];
+            pendingDrawingCommands.current.clear();
             lastExternalContentRef.current = null;
         },
         textKey: () => textKeyRef.current,
@@ -2914,9 +3087,20 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                 true;
             `);
         },
-        applyDrawing: (command: { id: string; src: string | null; pos?: number; atCaret?: boolean }) => {
+        applyDrawing: (command: { id: string; src: string | null; pos?: number; atCaret?: boolean; anchor?: DrawingHtmlAnchor | null }) => {
+            const previous = pendingDrawingCommands.current.get(command.id);
+            const anchor = command.anchor ?? previous?.anchor ?? drawingHtmlAnchor(latestHtmlRef.current, command.id);
+            pendingDrawingCommands.current.set(command.id, { src: command.src, anchor });
             if (!newNotePageLoading()) {
                 onHandedOverPage(() => editorApi.injectJS?.(buildDrawingCommandJs(command)));
+                return;
+            }
+            const updated = upsertDrawingInHtml(latestHtmlRef.current, command.id, null);
+            if (updated !== latestHtmlRef.current) {
+                applyProgrammaticContent(command.src
+                    ? upsertDrawingInHtml(latestHtmlRef.current, command.id, command.src)
+                    : updated);
+                reportEdit(lastHtmlRef.current);
                 return;
             }
             if (!command.src) {
@@ -2931,12 +3115,17 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
             applyProgrammaticContent(html);
             reportEdit(lastHtmlRef.current);
         },
-        flushPendingChanges: async () => givenToScreen(await flushPendingContent()),
+        flushPendingChanges: async (options) => {
+            const page = await flushPendingContent();
+            const html = givenToScreen(drawingCommandsOn(page, false));
+            return options?.asInPage ? page : html;
+        },
+        replaceDrawingAt: (command) => editorApi.injectJS?.(buildDrawingCommandJs(command)),
         reportPrimerText: () => {
             if (primerActive()) flushPrimerMirror();
         },
         holdsPrimerText: () => primerOwnsContentRef.current !== null && primerForwardedRef.current === null,
-        latestReportedContent: () => givenToScreen(snapshotHtmlRef.current ?? latestHtmlRef.current),
+        latestReportedContent: () => givenToScreen(drawingCommandsOn(snapshotHtmlRef.current ?? latestHtmlRef.current, false)),
         pushedContent: () => (
             snapshotHtmlRef.current === null || lastExternalContentRef.current === null
                 ? undefined
@@ -2953,19 +3142,31 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         },
     }), [applyFormat, editor, editorApi]);
 
-    return (
-        <View style={styles.editorShell}>
-            <RichText
+    // Rendered again only for a new page: each render writes the page's start
+    // script anew, with the whole note in it.
+    // `scheme`: the colours around the page follow the theme; the page stays.
+    const page = useMemo(() => {
+        const Page = Platform.OS === 'ios' ? EditorPageIos : RichText;
+        return (
+            <Page
                 key={`editor-page-${pageGeneration}`}
                 editor={editor}
                 androidLayerType={Platform.OS === 'android' ? 'software' : undefined}
                 nestedScrollEnabled
                 overScrollMode="never"
                 style={styles.webview}
+                containerStyle={styles.webviewContainer}
                 onLoadEnd={handlePageLoadEnd}
                 onRenderProcessGone={handleRenderProcessGone}
                 onContentProcessDidTerminate={handleRenderProcessGone}
             />
+        );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editor, handlePageLoadEnd, handleRenderProcessGone, pageGeneration, scheme]);
+
+    return (
+        <View style={styles.editorShell}>
+            {pageMayStart && page}
             {offerReload && (
                 <View pointerEvents="box-none" style={styles.reloadLayer}>
                     <Pressable
@@ -2977,15 +3178,19 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                     </Pressable>
                 </View>
             )}
-            {autoFocusPending && Platform.OS === 'android' && (
+            {autoFocusPending && (
                 // Over the editor, in its font: empty, it lets the page's
                 // placeholder show; with text, it covers the page. Taps place
                 // its own caret. Cleared, it only holds the keyboard.
                 <View
                     collapsable={false}
-                    pointerEvents={primerCleared ? 'none' : 'auto'}
+                    // iOS takes the keyboard from a field inside a view that takes no
+                    // touches; clear, the view lets them through there by itself.
+                    pointerEvents={primerCleared && Platform.OS !== 'ios' ? 'none' : 'auto'}
                     style={[
                         styles.keyboardPrimerLayer,
+                        // iOS scrolls the caret into the field, not above its padding.
+                        Platform.OS === 'ios' && { bottom: Math.max(0, Math.round(contentBottomPadding)) },
                         // Not on the field: Android resets a field's padding with its
                         // background (the text jumped, and hid behind the toolbar).
                         primerHasText && styles.keyboardPrimerFilled,
@@ -3001,9 +3206,13 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
                         {
                             fontSize: baseFontSize,
                             lineHeight: Math.round(baseFontSize * 1.55),
-                            paddingBottom: Math.max(0, Math.round(contentBottomPadding)),
+                            // iOS puts the letters at the foot of the line, the page in its middle.
+                            marginTop: Platform.OS === 'ios' ? -0.17 * baseFontSize : 0,
+                            paddingBottom: Platform.OS === 'ios' ? 0 : Math.max(0, Math.round(contentBottomPadding)),
                         },
                     ]}
+                    // On iOS the size is the page's, scaled already.
+                    allowFontScaling={Platform.OS !== 'ios'}
                     textAlignVertical="top"
                     underlineColorAndroid="transparent"
                     selectionColor={colors.primary}
@@ -3086,6 +3295,9 @@ const styles = createStyles(() => ({
     },
     webview: {
         flex: 1,
+        backgroundColor: colors.background,
+    },
+    webviewContainer: {
         backgroundColor: colors.background,
     },
     keyboardPrimerLayer: {

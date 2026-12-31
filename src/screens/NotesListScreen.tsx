@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import React, { useEffect, useMemo, useState, useRef, useCallback, useSyncExternalStore } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, useWindowDimensions, Animated, TextInput, RefreshControl, AppState, LayoutAnimation, UIManager, Platform, StyleSheet, BackHandler, ToastAndroid } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { View, ScrollView, TouchableOpacity, ActivityIndicator, useWindowDimensions, Animated, TextInput, RefreshControl, AppState, LayoutAnimation, UIManager, Platform, StyleSheet, BackHandler, ToastAndroid } from 'react-native';
+import { Text } from '../components/AppText';
+import { TITLE_MAX_SCALE } from '../utils/textScale';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { NoteCard } from '../components/NoteCard';
 import type { Note } from '../api/notes';
@@ -30,8 +31,8 @@ import { ResetEncryptionModal } from '../components/ResetEncryptionModal';
 import { UnlockingOverlay } from '../components/UnlockingOverlay';
 import { HomeStatusArea } from '../components/HomeStatusArea';
 import { getHomeStatusPresentation, type HomeStatusAction } from '../utils/homeStatus';
-import { hasMeaningfulRichContent, richContentToPlainText } from '../utils/richContent';
-import { countTags, hasTag, tagFilterEmptyReason } from '../utils/tags';
+import { noteListFacts } from '../utils/noteListFacts';
+import { countTagLists, includesTag, tagFilterEmptyReason } from '../utils/tags';
 import { createStyles } from '../theme/createStyles';
 import { haptics } from '../utils/haptics';
 import { compareByContentDateDesc } from '../utils/contentDate';
@@ -54,7 +55,8 @@ import { getCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIC
 
 import { startupMark, startupMarked } from '../utils/startupTrace';
 import { reportFirstScreenLaidOut, isFirstScreenReady, onFirstScreenReady } from '../utils/firstScreen';
-import { DOCK_PREF_KEY, STYLUS_SEEN_KEY, peekLaunchPref, rememberLaunchPref } from '../utils/launchPrefs';
+import { STYLUS_SEEN_KEY, peekLaunchPref } from '../utils/launchPrefs';
+import { loadTextAppearance } from '../utils/storage';
 import { setDrawingThumbnailWidthHint } from '../drawing/DrawingThumbnail';
 
 
@@ -194,12 +196,12 @@ export const NotesListScreen = () => {
         if (firstScreenShown) return undefined;
         return onFirstScreenReady(() => setFirstScreenShown(true));
     }, [firstScreenShown]);
+    // The first note opened needs these at once (NoteEditScreen).
+    useEffect(() => {
+        if (firstScreenShown) void loadTextAppearance();
+    }, [firstScreenShown]);
 
     // Read as the app started (launchPrefs), so the first frame has the right dock.
-    const [isMicPrimary, setIsMicPrimary] = useState(() => {
-        const stored = peekLaunchPref(DOCK_PREF_KEY);
-        return stored == null ? true : stored === 'true';
-    });
 
     // Search Bar Animation
     // The search bar (with settings) is shown at the top and slides away while
@@ -272,36 +274,6 @@ export const NotesListScreen = () => {
             subscription.remove();
         };
     }, []);
-
-    // Load dock preference when screen is focused
-    useEffect(() => {
-        if (isFocused) {
-            loadDockPreference();
-        }
-    }, [isFocused]);
-
-    const loadDockPreference = async () => {
-        try {
-            const pref = await AsyncStorage.getItem(DOCK_PREF_KEY);
-            if (pref !== null) {
-                setIsMicPrimary(pref === 'true');
-            }
-        } catch (e) {
-            console.error('Failed to load dock preference', e);
-        }
-    };
-
-    const toggleDockLayout = async () => {
-        const newValue = !isMicPrimary;
-        setIsMicPrimary(newValue);
-        haptics.medium();
-        rememberLaunchPref(DOCK_PREF_KEY, String(newValue));
-        try {
-            await AsyncStorage.setItem(DOCK_PREF_KEY, String(newValue));
-        } catch (e) {
-            console.error('Failed to save dock preference', e);
-        }
-    };
 
     const handleNotePress = (note: any) => {
         if (isSelectionMode) {
@@ -384,9 +356,19 @@ export const NotesListScreen = () => {
         LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     }, [homeStatusKey]);
 
+    // Held, the microphone records until the finger lets go, as messengers do.
+    // The dock stays mounted (unseen) meanwhile: an unmounted button hears no release.
+    const [micHold, setMicHold] = useState<'held' | 'released' | null>(null);
     const handleMicPress = () => {
+        setMicHold(null);
         setIsVoiceRecorderVisible(true);
     };
+    const handleMicHold = () => {
+        haptics.medium();
+        setMicHold('held');
+        setIsVoiceRecorderVisible(true);
+    };
+    const handleMicRelease = () => setMicHold((hold) => (hold === 'held' ? 'released' : hold));
 
     // Back on the list after the first real note: offer a daily reminder (closed
     // without an answer, it comes back on a later day, three times at most);
@@ -691,26 +673,12 @@ export const NotesListScreen = () => {
     // Filter out empty notes (no title, content, or audio)
     const filteredNotes = notes.filter(n => {
         if (hiddenDeleteIds.includes(n.id)) return false;
-        const activeChild = n.improvements?.find(imp => imp.is_active);
-        const displayTitle = (activeChild?.title || activeChild?.label || n.title || '').trim();
-        const displayContent = activeChild?.content || n.content || '';
-        const hasTitle = displayTitle.length > 0;
-        const hasContent = hasMeaningfulRichContent(displayContent);
-        const hasAudio = n.has_audio;
-        return hasTitle || hasContent || hasAudio;
+        return noteListFacts(n).hasContent;
     });
 
     // Tags come from #hashtags in the notes (all notes, not just the search hits).
-    // The original text counts too: AI tags are written there, also when an AI version is shown.
-    const notePlainText = (n: typeof notes[number]) => {
-        const activeChild = n.improvements?.find(imp => imp.is_active);
-        const shown = richContentToPlainText(activeChild?.content || n.content || '');
-        return activeChild
-            ? `${n.title || ''}\n${shown}\n${richContentToPlainText(n.content || '')}`
-            : `${n.title || ''}\n${shown}`;
-    };
     const allTags = useMemo(
-        () => countTags(getAllNotes().filter(n => !n.deleted).map(notePlainText)),
+        () => countTagLists(getAllNotes().filter(n => !n.deleted).map(n => noteListFacts(n).tags)),
         // Recomputed whenever the visible notes change (edits, sync, deletes).
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [notes],
@@ -718,7 +686,7 @@ export const NotesListScreen = () => {
     useEffect(() => {
         if (activeTag && !allTags.some(item => item.tag === activeTag)) setActiveTag(null);
     }, [activeTag, allTags]);
-    const tagFilteredNotes = activeTag ? filteredNotes.filter(n => hasTag(notePlainText(n), activeTag)) : filteredNotes;
+    const tagFilteredNotes = activeTag ? filteredNotes.filter(n => includesTag(noteListFacts(n).tags, activeTag)) : filteredNotes;
     // Matches exist, just not under the selected tag: explain it instead of a blank list.
     const tagEmptyReason = !loading ? tagFilterEmptyReason(activeTag, filteredNotes.length, tagFilteredNotes.length) : null;
 
@@ -867,78 +835,6 @@ export const NotesListScreen = () => {
     const selectedNotes = sortedNotes.filter(n => selectedNoteIds.has(n.id));
     const allSelectedPinned = selectedNotes.length > 0 && selectedNotes.every(n => n.is_pinned);
 
-    const PrimaryButton = () => {
-        if (isMicPrimary) {
-            return (
-                <TouchableOpacity
-                    style={styles.centerButton}
-                    onPress={handleMicPress}
-                    onLongPress={toggleDockLayout}
-                    accessibilityRole="button"
-                    accessibilityLabel={t("a11y.recordVoice", "Record voice note")}
-                    accessibilityHint={t("common.holdToSwitch")}
-                    delayLongPress={500}
-                    activeOpacity={0.8}
-                >
-                    <View style={styles.centerButtonInner}>
-                        <MaterialIcons name="mic" size={28} color={colors.onPrimary} />
-                    </View>
-                </TouchableOpacity>
-            );
-        } else {
-            return (
-                <TouchableOpacity
-                    style={styles.centerButton}
-                    onPress={handleCreateNote}
-                    onLongPress={toggleDockLayout}
-                    accessibilityRole="button"
-                    accessibilityLabel={t("a11y.newNote", "New note")}
-                    accessibilityHint={t("common.holdToSwitch")}
-                    delayLongPress={500}
-                    activeOpacity={0.8}
-                >
-                    <View style={styles.centerButtonInner}>
-                        <MaterialIcons name="edit" size={26} color={colors.onPrimary} />
-                    </View>
-                </TouchableOpacity>
-            );
-        }
-    };
-
-    const SecondaryButton = () => {
-        if (isMicPrimary) {
-            return (
-                <TouchableOpacity
-                    style={styles.dockButton}
-                    onPress={handleCreateNote}
-                    onLongPress={toggleDockLayout}
-                    accessibilityRole="button"
-                    accessibilityLabel={t("a11y.newNote", "New note")}
-                    accessibilityHint={t("common.holdToSwitch")}
-                    delayLongPress={500}
-                    activeOpacity={0.7}
-                >
-                    <MaterialIcons name="edit" size={24} color={colors.text} />
-                </TouchableOpacity>
-            );
-        } else {
-            return (
-                <TouchableOpacity
-                    style={styles.dockButton}
-                    onPress={handleMicPress}
-                    onLongPress={toggleDockLayout}
-                    accessibilityRole="button"
-                    accessibilityLabel={t("a11y.recordVoice", "Record voice note")}
-                    accessibilityHint={t("common.holdToSwitch")}
-                    delayLongPress={500}
-                    activeOpacity={0.7}
-                >
-                    <MaterialIcons name="mic-none" size={24} color={colors.text} />
-                </TouchableOpacity>
-            );
-        }
-    };
-
     return (
         <ScreenContainer>
             {/* Selection mode lays the action bar over the header instead of
@@ -961,6 +857,7 @@ export const NotesListScreen = () => {
                             <TextInput
                                 ref={searchInputRef}
                                 style={styles.searchInput}
+                                maxFontSizeMultiplier={TITLE_MAX_SCALE}
                                 placeholder={t("common.search")}
                                 placeholderTextColor={colors.textTertiary}
                                 value={searchQuery}
@@ -1207,24 +1104,19 @@ export const NotesListScreen = () => {
                 >
                     <TouchableOpacity
                         style={styles.welcomeHint}
-                        onPress={isMicPrimary ? handleMicPress : handleCreateNote}
+                        onPress={handleMicPress}
                         activeOpacity={0.6}
                         hitSlop={8}
                         accessibilityRole="button"
                     >
-                        {/* The arrow is part of the text, so it stays with the last word when it wraps. */}
-                        <Text style={styles.welcomeHintText}>
-                            {isMicPrimary ? t("notes.tapMicToRecord") : t("notes.tapPencilToWrite")}
-                            {'\u00A0'}
-                            <MaterialIcons name="south" size={16} color={colors.primary} />
-                        </Text>
+                        <Text style={styles.welcomeHintText}>{t("notes.tapMicToRecord")}</Text>
                     </TouchableOpacity>
                 </View>
             )}
 
             {/* Floating dock: hidden in selection mode and while the recorder takes its place. */}
-            {!isSelectionMode && !isVoiceRecorderVisible && (
-                <View style={[styles.dockContainer, { bottom: Math.max(insets.bottom, spacing.m) + spacing.m }]} key={dockInstanceKey} pointerEvents="box-none">
+            {!isSelectionMode && (!isVoiceRecorderVisible || micHold === 'held') && (
+                <View style={[styles.dockContainer, isVoiceRecorderVisible && { opacity: 0 }, { bottom: Math.max(insets.bottom, spacing.m) + spacing.m }]} key={dockInstanceKey} pointerEvents="box-none">
                     <View style={[styles.dock, !askShown && styles.dockCompact, inkShown && (askShown ? styles.dockWithInk : styles.dockCompactWithInk)]}>
                         <View style={styles.dockButtonRow}>
                             {/* Its own glyph: the sparkle is Improve in the editor (P2-17). */}
@@ -1240,11 +1132,32 @@ export const NotesListScreen = () => {
                                 </TouchableOpacity>
                             )}
 
-                            {/* Center Primary Button */}
-                            <PrimaryButton />
+                            <TouchableOpacity
+                                style={styles.centerButton}
+                                onPress={handleMicPress}
+                                onLongPress={handleMicHold}
+                                onPressOut={handleMicRelease}
+                                delayLongPress={300}
+                                // A finger that slides while talking is still holding.
+                                pressRetentionOffset={{ top: 600, bottom: 600, left: 600, right: 600 }}
+                                accessibilityRole="button"
+                                accessibilityLabel={t("a11y.recordVoice", "Record voice note")}
+                                activeOpacity={0.8}
+                            >
+                                <View style={styles.centerButtonInner}>
+                                    <MaterialIcons name="mic" size={28} color={colors.onPrimary} />
+                                </View>
+                            </TouchableOpacity>
 
-                            {/* Right Secondary Button */}
-                            <SecondaryButton />
+                            <TouchableOpacity
+                                style={styles.dockButton}
+                                onPress={handleCreateNote}
+                                accessibilityRole="button"
+                                accessibilityLabel={t("a11y.newNote", "New note")}
+                                activeOpacity={0.7}
+                            >
+                                <MaterialIcons name="edit" size={24} color={colors.text} />
+                            </TouchableOpacity>
 
                             {inkShown && (
                                 <TouchableOpacity
@@ -1268,6 +1181,7 @@ export const NotesListScreen = () => {
                 onCancel={() => { recordTagRef.current = null; recordTitleRef.current = null; setIsVoiceRecorderVisible(false); }}
                 autoStart={true}
                 isMainScreen={true}
+                holdReleased={micHold === 'released'}
                 // A new note from the list is never protected yet.
                 routeContext={{ protectedNote: false, signedIn }}
             />
@@ -1627,9 +1541,11 @@ const styles = createStyles(() => ({
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: isDarkScheme() ? colors.borderHover : colors.border,
     },
-    // Two buttons until there is something to ask about.
+    // Two buttons until there is something to ask about; moved aside so the
+    // microphone stays where it will be with three.
     dockCompact: {
         width: 152,
+        transform: [{ translateX: 40 }],
     },
     // One more button: the handwritten note (tablet, or after a pen was used).
     dockWithInk: {
@@ -1637,6 +1553,7 @@ const styles = createStyles(() => ({
     },
     dockCompactWithInk: {
         width: 212,
+        transform: [{ translateX: 28 }],
     },
     dockButtonRow: {
         flexDirection: 'row',

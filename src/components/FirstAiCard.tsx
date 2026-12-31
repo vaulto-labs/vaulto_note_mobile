@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { createStyles } from '../theme/createStyles';
+import { useTheme } from '../theme/ThemeContext';
 import { STATUS_PILL_ENTERING, STATUS_PILL_EXITING } from './statusPill';
 import { useKeyboardUp } from './FirstTextActions';
 import type { ExtractedTask } from '../utils/taskExtraction';
@@ -46,6 +47,8 @@ interface FirstAiCardProps {
 }
 
 export const FirstAiCard = memo(({ card, hidden, reserveEnd, formatDue, onAddTask, onRemind, onContinueTomorrow, onHide }: FirstAiCardProps) => {
+    // Rendered again when the theme changes (memo).
+    useTheme();
     const { t } = useTranslation();
     const insets = useSafeAreaInsets();
     const keyboardUp = useKeyboardUp();

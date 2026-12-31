@@ -98,6 +98,8 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
   /** What the next stroke draws with; set from JS. */
   class Config(
     val enabled: Boolean = false,
+    /** Revision of the picked tool: JS gets it back with the stroke (see toolPick.ts). */
+    val rev: Double = 0.0,
     val fingers: Boolean = false,
     val tool: String = "fountain",
     val color: String = "#000000",
@@ -134,6 +136,7 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
     val pages = (map["pages"] as? List<*>)?.mapNotNull { (it as? Number)?.toDouble() }?.toDoubleArray()
     val next = Config(
       enabled = flag("enabled"),
+      rev = num("rev", 0.0),
       fingers = flag("fingers"),
       tool = map["tool"] as? String ?: "fountain",
       color = color,
@@ -569,6 +572,8 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
     val style: Style,
     val transform: DoubleArray,
     val isPen: Boolean,
+    /** When the pen came down, on the clock of the taps on the tool buttons (ms of uptime). */
+    val began: Long,
   ) {
     val points = DoubleList(512)
     val trace = InkTrace(config.size, config.spec.thinning, config.spec.streamline, config.spec.taper, config.spec.nib)
@@ -591,9 +596,14 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
   private var live: Live? = null
   private var nextId = 1
   private var predictor: MotionEventPredictor? = null
+  /** Time of the last sample the predictor took. */
+  private var predictorTime = Long.MIN_VALUE
 
   /** Starts a stroke; the event's coordinates are in [from]'s pixels. */
   fun begin(from: android.view.View, event: MotionEvent, index: Int, isPen: Boolean) {
+    // A touch still open here never got its end: what it drew is kept, on its own.
+    live?.let { finish(it) }
+    lassoLoop?.let { finishLasso(it) }
     val cfg = config
     if (cfg.lasso) {
       beginLasso(from, event, index, isPen)
@@ -611,6 +621,7 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
       Style(cfg.colorInt, cfg.opacity, cfg.grain, cfg.invert, clip, docMatrix(t), backdrop, blendFilter),
       t,
       isPen,
+      event.eventTime,
     )
     live = stroke
     val x = event.getX(index) + offsetX
@@ -626,6 +637,7 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
     stroke.stillT = time
     addSample(stroke, x, y, pressure)
     predictor = if (isPen) MotionEventPredictor.newInstance(this) else null
+    predictorTime = Long.MIN_VALUE
     record(event, index)
     render(stroke)
     if (cfg.snapShapes) {
@@ -641,7 +653,12 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
         lassoSample(loop, event.getHistoricalX(index, h) + offsetX, event.getHistoricalY(index, h) + offsetY)
       }
       lassoSample(loop, event.getX(index) + offsetX, event.getY(index) + offsetY)
-      renderLasso(loop)
+      // Input can arrive much faster than the display. Publish one immutable
+      // path per frame rather than copying the growing path on every move.
+      if (loop.pending && !lassoFramePosted) {
+        lassoFramePosted = true
+        Choreographer.getInstance().postFrameCallback(lassoFrame)
+      }
       return
     }
     val stroke = live ?: return
@@ -661,7 +678,7 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
   /** The pen or finger lifted: the stroke is finished and goes to the canvas. */
   fun end(event: MotionEvent, index: Int) {
     lassoLoop?.let { loop ->
-      lassoSample(loop, event.getX(index) + offsetX, event.getY(index) + offsetY)
+      lassoSample(loop, event.getX(index) + offsetX, event.getY(index) + offsetY, isFinal = true)
       finishLasso(loop)
       return
     }
@@ -685,6 +702,7 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
   /** The touch was cancelled (a palm, a second finger): its ink is void. */
   fun cancelStroke() {
     lassoLoop?.let { loop ->
+      cancelLassoFrame()
       lassoLoop = null
       clearShownLasso(loop.id)
       return
@@ -700,41 +718,51 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
   private fun record(event: MotionEvent, index: Int) {
     val predictor = predictor ?: return
     // The predictor wants the pen alone, as a view's own events.
-    val single = singlePointer(event, index)
+    val single = singlePointer(event, index) ?: return
     predictor.record(single)
     single.recycle()
   }
 
-  private fun singlePointer(event: MotionEvent, index: Int): MotionEvent {
+  /**
+   * The samples the predictor has not had, each later than the one before. It divides
+   * by the average time between samples with no upper limit: a pen whose first samples
+   * share a millisecond made it build two billion points, and the app froze until it
+   * was killed (lecture test, 30 December 2026).
+   */
+  private fun singlePointer(event: MotionEvent, index: Int): MotionEvent? {
+    val samples = laterSamples(predictorTime, LongArray(event.historySize + 1) { h ->
+      if (h < event.historySize) event.getHistoricalEventTime(h) else event.eventTime
+    })
+    if (samples.isEmpty()) {
+      return null
+    }
     val properties = MotionEvent.PointerProperties()
     event.getPointerProperties(index, properties)
     properties.id = 0
-    val count = event.historySize
     val action = when (event.actionMasked) {
       MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> MotionEvent.ACTION_DOWN
       MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> MotionEvent.ACTION_UP
       MotionEvent.ACTION_CANCEL -> MotionEvent.ACTION_CANCEL
       else -> MotionEvent.ACTION_MOVE
     }
+    fun timeAt(h: Int): Long = if (h < event.historySize) event.getHistoricalEventTime(h) else event.eventTime
     fun coordsAt(h: Int): Array<MotionEvent.PointerCoords> {
       val c = MotionEvent.PointerCoords()
-      if (h >= 0) event.getHistoricalPointerCoords(index, h, c) else event.getPointerCoords(index, c)
+      if (h < event.historySize) event.getHistoricalPointerCoords(index, h, c) else event.getPointerCoords(index, c)
       c.x += offsetX
       c.y += offsetY
       return arrayOf(c)
     }
-    val first = if (count > 0) 0 else -1
+    val first = samples[0]
     val out = MotionEvent.obtain(
-      event.downTime, if (first >= 0) event.getHistoricalEventTime(0) else event.eventTime, action, 1,
+      event.downTime, timeAt(first), action, 1,
       arrayOf(properties), coordsAt(first), event.metaState, event.buttonState, 1f, 1f,
       event.deviceId, 0, event.source, event.flags,
     )
-    for (h in 1 until count) {
-      out.addBatch(event.getHistoricalEventTime(h), coordsAt(h), event.metaState)
+    for (i in 1 until samples.size) {
+      out.addBatch(timeAt(samples[i]), coordsAt(samples[i]), event.metaState)
     }
-    if (count > 0) {
-      out.addBatch(event.eventTime, coordsAt(-1), event.metaState)
-    }
+    predictorTime = timeAt(samples.last())
     return out
   }
 
@@ -993,6 +1021,8 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
   /** What JS gets for a stroke: its look, its samples, and the pan and zoom it was mapped with. */
   private fun strokePayload(stroke: Live, points: DoubleArray): Map<String, Any> = mapOf(
     "id" to stroke.id,
+    "rev" to stroke.config.rev,
+    "began" to stroke.began.toDouble(),
     "tool" to stroke.config.tool,
     "color" to stroke.config.color,
     "size" to stroke.config.size,
@@ -1025,17 +1055,36 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
    * The lasso loop under the pen or finger, drawn here like ink: the canvas
    * (React Native, the gesture library, Skia) takes no part until it closes.
    */
-  private class LassoLoop(val id: Int, val transform: DoubleArray) {
+  private class LassoLoop(val id: Int, val transform: DoubleArray, val rev: Double, val began: Long) {
     /** [x, y, ...] in document units, for the selection. */
     val points = DoubleList(256)
-    /** The same in this view's pixels, drawn here. */
-    val path = Path()
+    /** Match the editor's even-odd hit test, including self-intersections. */
+    val path = Path().apply { fillType = Path.FillType.EVEN_ODD }
     val bounds = RectF()
+    /** Samples added since the last published frame. */
+    val pendingBounds = RectF()
+    var pending = false
+    var startX = 0f
+    var startY = 0f
+    var shownX = 0f
+    var shownY = 0f
     var lastX = 0f
     var lastY = 0f
   }
 
   private var lassoLoop: LassoLoop? = null
+  private var lassoFramePosted = false
+  private val lassoFrame = Choreographer.FrameCallback {
+    lassoFramePosted = false
+    lassoLoop?.takeIf { it.pending }?.let { renderLasso(it) }
+  }
+
+  private fun cancelLassoFrame() {
+    if (lassoFramePosted) {
+      Choreographer.getInstance().removeFrameCallback(lassoFrame)
+      lassoFramePosted = false
+    }
+  }
   /** What is on screen of a loop, being drawn or waiting for the canvas to show the selection. Never changed. */
   @Volatile private var lassoShown: Path? = null
   private var lassoShownId = 0
@@ -1055,7 +1104,7 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
   private fun beginLasso(from: android.view.View, event: MotionEvent, index: Int, isPen: Boolean) {
     hoverEnd()
     toLocal(from, 0f, 0f)
-    val loop = LassoLoop(nextId++, transform)
+    val loop = LassoLoop(nextId++, transform, config.rev, event.eventTime)
     lassoLoop = loop
     val x = event.getX(index) + offsetX
     val y = event.getY(index) + offsetY
@@ -1063,6 +1112,12 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
     loop.points.add(d[0], d[1])
     loop.path.moveTo(x, y)
     loop.bounds.set(x, y, x, y)
+    loop.startX = x
+    loop.startY = y
+    loop.shownX = x
+    loop.shownY = y
+    loop.pendingBounds.set(x, y, x, y)
+    loop.pending = true
     loop.lastX = x
     loop.lastY = y
     renderLasso(loop)
@@ -1070,8 +1125,9 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
   }
 
   /** A point of the loop, kept once it is a few dp from the last one. */
-  private fun lassoSample(loop: LassoLoop, x: Float, y: Float) {
-    if (hypot(x - loop.lastX, y - loop.lastY) < LASSO_STEP_DP * density) {
+  private fun lassoSample(loop: LassoLoop, x: Float, y: Float, isFinal: Boolean = false) {
+    val distance = hypot(x - loop.lastX, y - loop.lastY)
+    if (distance < (if (isFinal) 0.01f else LASSO_STEP_DP * density)) {
       return
     }
     loop.lastX = x
@@ -1080,14 +1136,28 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
     loop.points.add(d[0], d[1])
     loop.path.lineTo(x, y)
     loop.bounds.union(x, y)
+    if (loop.pending) {
+      loop.pendingBounds.union(x, y)
+    } else {
+      loop.pendingBounds.set(x, y, x, y)
+      loop.pending = true
+    }
   }
 
   private fun renderLasso(loop: LassoLoop) {
     val shown = Path(loop.path).apply { close() }
     val pad = LASSO_LINE_DP * density + DIRTY_PAD
     val bounds = RectF(loop.bounds).apply { inset(-pad, -pad) }
-    // The loop only grows, but a loop left from before goes in the same repaint.
-    val dirty = RectF(bounds)
+    // Only the new segments and the old/new closing edges can change the
+    // fill. Include the start and the previous endpoint to cover both edges.
+    val dirty = RectF(loop.pendingBounds).apply {
+      union(loop.startX, loop.startY)
+      union(loop.shownX, loop.shownY)
+      inset(-pad, -pad)
+    }
+    loop.shownX = loop.lastX
+    loop.shownY = loop.lastY
+    loop.pending = false
     if (lassoShownId != loop.id) {
       dirty.union(lassoShownBounds)
     }
@@ -1099,11 +1169,13 @@ class InkLiveView(context: Context, appContext: AppContext) : ExpoView(context, 
 
   /** The loop closed: JS selects what it encloses, and calls [clearLasso] when the selection is on screen. */
   private fun finishLasso(loop: LassoLoop) {
+    cancelLassoFrame()
     lassoLoop = null
-    renderLasso(loop)
-    onLasso(mapOf("id" to loop.id, "points" to loop.points.toArray().toList()))
+    if (loop.pending) renderLasso(loop)
+    onLasso(mapOf("id" to loop.id, "rev" to loop.rev, "began" to loop.began.toDouble(), "points" to loop.points.toArray().toList(), "transform" to loop.transform.toList()))
     // Should the canvas never answer (it went away), the loop goes anyway.
-    postDelayed({ clearShownLasso(loop.id) }, LASSO_TIMEOUT_MS)
+    val id = loop.id
+    postDelayed({ clearShownLasso(id) }, LASSO_TIMEOUT_MS)
   }
 
   /** The canvas shows the selection of loop [id]: the loop goes once that frame is surely on screen. */

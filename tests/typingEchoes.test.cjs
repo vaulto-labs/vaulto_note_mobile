@@ -20,8 +20,13 @@ const openNote = async (t, { page, render, effects, write = 200 }, content = '<p
     await screen.ready();
     await app.run(1000);
     const loads = [];
-    const { load } = screen.page();
+    const { load, inject } = screen.page();
     screen.page().load = (html) => { loads.push(plain(html)); load(html); };
+    // An Undo goes in as a change of the text (editorStep.ts).
+    screen.page().inject = (js) => {
+        inject(js);
+        if (js.includes('vaultoStep')) loads.push(plain(screen.page().html()));
+    };
     app.pageLag = page;
     app.reactLag = { render, effects };
     app.device.hook.before = async (sql) => {
@@ -112,4 +117,16 @@ test('a new note after an empty one starts empty, before the render with the las
     await settle();
     await app.run(10000);
     assert.equal(screen.text(), '', 'nothing of the note before');
+});
+
+test('typing without a pause is saved on the way: a killed app loses the last 3.5 s at most', async (t) => {
+    const { app, id, screen } = await openNote(t, { page: 20, render: 0, effects: 0 });
+    for (let i = 1; i <= 50; i += 1) {
+        await app.run(200, 10);
+        screen.page().type(`-${i}`);
+        await settle();
+        if (i < 17) continue;
+        const saved = Number(plain(await app.stored(id)).split('-').pop());
+        assert.ok(saved >= i - 17, `after key ${i} the note has ${saved}`);
+    }
 });

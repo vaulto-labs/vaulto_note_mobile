@@ -123,7 +123,7 @@ test('a new recording with cloud AI off never shows "Transcribing…" and is que
     // Kept in the queue like an offline recording (marked 'consent' afterwards).
     assert.match(flow, /if \(skippedCloudOff\) shouldTranscribe = false;/);
     assert.match(flow, /const keptForLater = skippedOffline \|\| skippedCloudOff;/);
-    assert.match(source, /transcription = skippedCloudOff\s*\? \{ success: false, text: '', error: t\('cloudAI\.offError'[^}]*errorKind: 'cloudOff' \}/);
+    assert.match(source, /transcription = skippedCloudOff\s*\? fromLiveWords\(\{ success: false, text: '', error: t\('cloudAI\.offError'[^}]*errorKind: 'cloudOff' \}\)/);
     // The retry checks it too, before decrypting the audio and saying "Transcribing…".
     const retry = source.slice(source.indexOf('const onDeviceOnly = !!options.onDevice'));
     assert.ok(retry.indexOf('cloudOffBeforeTranscribing(') < retry.indexOf("setRecordingOutcomeStatus(targetRecording.id, 'Transcribing...')"));
@@ -203,7 +203,7 @@ test('the note banner and "Transcribing…" follow only this note\'s own recordi
     assert.ok(landed > 0);
     assert.ok(landed < now.indexOf('await saveVoiceRecordingLocal(userId, {'));
     // ...and not after the note's own save either: as soon as the text is in the editor.
-    assert.match(now, /await applyPlainTextToVariant\(targetVariantId, noteText, endTranscribingHere\)/);
+    assert.match(now, /return applyPlainTextToVariant\(targetVariantId, noteText, endTranscribingHere\)/);
     const write = source.slice(source.indexOf('const setVariantContentWithOptions = useCallback('), source.indexOf('const resolvePendingInsertionContext = useCallback('));
     const shownCalls = [];
     for (let at = write.indexOf('options?.onShown?.();'); at >= 0; at = write.indexOf('options?.onShown?.();', at + 1)) shownCalls.push(at);
@@ -235,7 +235,7 @@ test('"Turn on cloud AI" with two recordings: the text comes at the answer, the 
     // No storage or database read between the server's answer and the words going in
     // for the note on screen: the account and recording checks run beside it...
     const answered = now.indexOf('if (!transcription.success) {');
-    const insert = now.indexOf('await applyPlainTextToVariant(targetVariantId, noteText, endTranscribingHere)');
+    const insert = now.indexOf("? await putIn()");
     assert.ok(answered > 0 && insert > answered);
     const between = now.slice(answered, insert);
     const tail = between.slice(between.indexOf('return false;\n            }\n\n'));
@@ -243,7 +243,7 @@ test('"Turn on cloud AI" with two recordings: the text comes at the answer, the 
     assert.match(between, /const onScreenNow = isMounted\.current && localNoteIdRef\.current === targetRecording\.note_id\s*&& voiceRecordingsRef\.current\.some\(\(item\) => item\.id === targetRecording\.id\);/);
     assert.match(between, /if \(!onScreenNow && !\(await stillOurs\)\) return false;/);
     // ...and still gate everything that is stored afterwards.
-    const gate = now.indexOf('if (!(await stillOurs)) return false;\n\n            if (userId) {');
+    const gate = now.indexOf('if (!(await stillOurs)) return false;', insert);
     assert.ok(gate > insert && gate < now.indexOf('await saveVoiceRecordingLocal(userId, {'));
 
     // Improve (canUseAI) and the first-text actions read the plain text set in the same batch as the text.
@@ -259,7 +259,7 @@ test('"Turn on cloud AI" with two recordings: the text comes at the answer, the 
 
     // Busy and the banner count only a recording of this note.
     assert.match(source, /const transcribingHereId = transcribingRecordingId && voiceRecordings\.some\(\(rec\) => rec\.id === transcribingRecordingId\)/);
-    assert.match(source, /busy=\{isTranscribing \|\| !!transcribingHereId \|\|/);
+    assert.match(source, /busy=\{!aiReady \|\| isTranscribing \|\| !!transcribingHereId \|\|/);
     assert.doesNotMatch(source, /!!transcribingRecordingId/);
 
     // The language check after the answer reads nothing from storage: read beside the request.

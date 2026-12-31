@@ -24,6 +24,51 @@ const {
     richContentToAgentMarkdown,
 } = require('../.test-build/drawing/utils/richContent');
 
+test('a selection uses measured label sizes even when the preview estimate is wider', () => {
+    const { drawingBounds } = require('../.test-build/drawing/drawing/drawingFormat');
+    const label = { x: 10, y: 30, text: 'iiiiiiii', size: 20, color: '#111111' };
+    assert.deepEqual(drawingBounds([], [label], [], [{ width: 31, height: 23 }]),
+        { minX: 10, maxX: 41, minY: 30, maxY: 53 });
+    assert.equal(drawingBounds([], [label]).maxX, 106);
+});
+
+test('an erased drawing returns to its original place after a background save', () => {
+    const { drawingHtmlAnchor, upsertDrawingInHtml } = require('../.test-build/drawing/drawing/drawingFormat');
+    const src = buildDrawingSrc({
+        id: 'middle', width: 300,
+        strokes: [{ tool: 'fountain', color: '#1D1D1F', size: 3, points: [10, 10, 0.5, 20, 20, 0.5] }],
+    });
+    const html = `<p>Before</p><img src="${src}"><p>After</p>`;
+    const anchor = drawingHtmlAnchor(html, 'middle');
+    assert.ok(anchor);
+    for (const label of ['cost $$5', 'a$`b', "$'$&"]) {
+        const priced = src.replace('charset=utf-8,', `charset=utf-8,${label}`);
+        assert.ok(upsertDrawingInHtml(html, 'middle', priced).includes(priced), 'a dollar sign stays');
+    }
+    const erased = upsertDrawingInHtml(html, 'middle', null);
+    assert.equal(erased, '<p>Before</p><p>After</p>');
+    assert.equal(upsertDrawingInHtml(erased, 'middle', src, anchor), html);
+    assert.equal(upsertDrawingInHtml(erased.replace('Before', 'Changed'), 'middle', src, anchor),
+        html.replace('Before', 'Changed'));
+    const repeated = '<p></p>'.repeat(50);
+    const full = repeated + `<img src="${src}">` + repeated;
+    assert.equal(upsertDrawingInHtml(repeated + repeated, 'middle', src, drawingHtmlAnchor(full, 'middle')), full);
+});
+
+test('removing a drawing leaves other drawings intact', () => {
+    const { drawingHtmlAnchor, upsertDrawingInHtml } = require('../.test-build/drawing/drawing/drawingFormat');
+    const make = (id) => buildDrawingSrc({
+        id, width: 300,
+        strokes: [{ tool: 'fountain', color: '#1D1D1F', size: 3, points: [10, 10, 0.5, 20, 20, 0.5] }],
+    });
+    const a = make('a');
+    const b = make('b');
+    const html = `<img src="${a}"><p>Between</p><img src="${b}">`;
+    const anchor = drawingHtmlAnchor(html, 'a');
+    const erased = upsertDrawingInHtml(html, 'a', null);
+    assert.equal(upsertDrawingInHtml(erased, 'a', a, anchor), html);
+});
+
 // A page of handwriting: 300 short strokes of ~60 samples with varying pressure.
 const handwritingPage = () => {
     const strokes = [];
@@ -403,4 +448,88 @@ test('editor dark-mode CSS swaps in the dark picture for each drawing, safely es
     // A sheet with its own colour is never inverted, so it needs no rule.
     assert.equal(darkDrawingCssRule(buildDrawingSrc(doc('drawC', { paper: { pattern: 'lines', color: '#FFF3C4', layout: 'canvas' } }))), null);
     assert.equal(darkDrawingCssRule('not a drawing'), null);
+});
+
+test('saving after one more stroke works out only that stroke', () => {
+    const { prepareStrokes, drawingIdOf } = require('../.test-build/drawing/drawing/drawingFormat.js');
+    const wave = (y) => ({ tool: 'fountain', color: '#1D1D1F', size: 3, points: Array.from({ length: 40 }, (_, i) => [i * 3, y + 8 * Math.sin(i / 4), 0.5]).flat() });
+    const doc = { id: 'draw_1-a', width: 300, strokes: [wave(20), wave(60), wave(100)], texts: [] };
+    const more = { ...doc, strokes: [...doc.strokes, wave(140)] };
+    const fresh = buildDrawingSrc({ ...more, strokes: more.strokes.map((stroke) => ({ ...stroke })) });
+    let clock = 0;
+    // The clock ticks once a look: a budget of 2 lets two strokes through.
+    const stopped = prepareStrokes(doc.strokes, 0, 2, () => clock++);
+    assert.ok(stopped > 0 && stopped < 3);
+    assert.equal(prepareStrokes(doc.strokes, stopped, 1000), 3);
+    require('../.test-build/drawing/drawing/ink').strokeBounds(doc.strokes);
+    doc.strokes.forEach((stroke) => Object.defineProperty(stroke, 'points', { get() { throw new Error('worked out again'); } }));
+    const src = buildDrawingSrc(more);
+    assert.equal(src, fresh, 'the same text as working all of it out');
+    assert.equal(parseDrawingSrc(src).strokes.length, 4);
+    assert.equal(drawingIdOf(src), 'draw_1-a');
+    assert.equal(drawingIdOf('no drawing'), null);
+});
+
+test('a thinned outline stays on the ink and is smaller', () => {
+    const { outlineToSvgPath, strokeOutlineFor } = require('../.test-build/drawing/drawing/ink');
+    const stroke = { tool: 'fountain', color: '#000', size: 3, points: Array.from({ length: 160 }, (_, i) => [20 + i * 0.7, 40 + 12 * Math.sin(i / 14), 0.5]).flat() };
+    const outline = strokeOutlineFor(stroke);
+    const points = (d) => {
+        const [, x, y, rest] = /^M(-?[\d.]+) (-?[\d.]+)q(.*)z$/.exec(d);
+        const nums = rest.match(/-?\d*\.?\d+/g).map(Number);
+        const out = [];
+        for (let i = 0, px = +x, py = +y; i + 3 < nums.length; i += 4) {
+            for (let k = 0; k < 8; k++) {
+                const t = k / 8;
+                const u = 1 - t;
+                out.push([(px + 2 * u * t * nums[i] + t * t * nums[i + 2]) / 2, (py + 2 * u * t * nums[i + 1] + t * t * nums[i + 3]) / 2]);
+            }
+            px += nums[i + 2];
+            py += nums[i + 3];
+        }
+        return out;
+    };
+    const whole = outlineToSvgPath(outline, 2);
+    const thin = outlineToSvgPath(outline, 2, 0.3);
+    assert.ok(thin.length < whole.length * 0.7, `${thin.length} of ${whole.length}`);
+    const shown = points(thin);
+    const worst = Math.max(...points(whole).map(([x, y]) => Math.min(...shown.map(([a, b]) => Math.hypot(a - x, b - y)))));
+    assert.ok(worst < 1, `${worst} px off`);
+});
+
+test('a card draws a page of writing as a few paths, and of a tall drawing only the top', () => {
+    const { firstDrawingSvg } = require('../.test-build/drawing/drawing/drawingFormat.js');
+    const at = (y, tool = 'fountain') => ({ tool, color: '#1D1D1F', size: 3, points: [10, y, 0.5, 60, y + 8, 0.5, 120, y, 0.5] });
+    const svgOf = (strokes) => firstDrawingSvg(`<p>x</p><img src="${buildDrawingSrc({ id: 'c', width: 300, strokes, texts: [] })}">`);
+    const paths = (svg) => (svg.match(/<path/g) || []).length;
+    const page = Array.from({ length: 60 }, (_, i) => at(10 + i * 5));
+    const count = paths(svgOf(page));
+    assert.ok(count <= paths(svgOf([page[0]])) + 1, `${count} paths`);
+    // Highlighters stay apart: they darken where they cross.
+    assert.ok(paths(svgOf([at(10, 'marker'), at(12, 'marker')])) > paths(svgOf([at(10, 'marker')])));
+    const tall = svgOf([at(10), at(20), at(4000)]);
+    assert.ok(tall.length < svgOf([at(10), at(20), at(30)]).length + 200, 'nothing below the shown part');
+});
+
+test('in a card a dot over a line does not cut a hole in it', () => {
+    const { firstDrawingSvg } = require('../.test-build/drawing/drawing/drawingFormat.js');
+    const strokes = [
+        { tool: 'ballpoint', color: '#000', size: 8, points: Array.from({ length: 30 }, (_, i) => [10 + i * 3, 50, 0.5]).flat() },
+        { tool: 'ballpoint', color: '#000', size: 4, points: [50, 50, 0.5] },
+    ];
+    const svg = firstDrawingSvg(`<p>x</p><img src="${buildDrawingSrc({ id: 'c', width: 300, strokes, texts: [] })}">`);
+    const contours = svg.split("<path d='").map((part) => part.slice(0, part.indexOf("'"))).filter((d) => /^M.*M/.test(d))[0].split('z').filter(Boolean);
+    assert.equal(contours.length, 2, 'both in one path');
+    const ways = contours.map((d) => {
+        let [x, y] = d.match(/-?\d*\.?\d+/g).slice(0, 2).map(Number);
+        const nums = d.slice(d.indexOf('q')).match(/-?\d*\.?\d+/g).map(Number);
+        let area = 0;
+        for (let i = 0; i + 3 < nums.length; i += 4) {
+            area += x * (y + nums[i + 3]) - (x + nums[i + 2]) * y;
+            x += nums[i + 2];
+            y += nums[i + 3];
+        }
+        return Math.sign(area);
+    });
+    assert.equal(ways[0], ways[1]);
 });

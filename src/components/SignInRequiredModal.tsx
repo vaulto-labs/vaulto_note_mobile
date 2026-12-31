@@ -47,9 +47,9 @@ export const SignInRequiredModal: React.FC<SignInRequiredModalProps> = ({
             animationType="fade"
             onRequestClose={onClose}
         >
-            <TouchableWithoutFeedback onPress={onClose}>
+            <TouchableWithoutFeedback accessible={false} onPress={onClose}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={styles.modal}>
                             <Text style={styles.title}>{displayTitle}</Text>
                             <Text style={styles.message}>{message}</Text>

@@ -17,7 +17,7 @@
     }
   },
   "vaultoAI": {
-    "modelMissing": "Vaulto AI fonctionne sur cet appareil. Téléchargez son modèle de texte une fois ({{size}}) dans Réglages → Voix et IA.",
+    "modelMissing": "Vaulto AI fonctionne directement sur cet appareil. Il faut d’abord le télécharger une fois.",
     "onDevice": "Fonctionne sur cet appareil. Rien n’est envoyé à d’autres services d’IA."
   },
   "cloudAI": {
@@ -407,7 +407,6 @@
       "offlineAIMissing": "Transcription prête · touchez pour ajouter l’IA ({{size}})",
       "offlineNoSpace": "Pas assez d’espace libre sur cet appareil",
       "offlineNoSpaceTitle": "Espace insuffisant",
-      "offlineConfirmTitle": "Télécharger les modèles ?",
       "offlineConfirmDesc": "{{size}} · téléchargement unique",
       "offlineSpeechOnly": "Transcription seule · {{size}}",
       "offlineModeOffTitle": "Supprimer les modèles téléchargés ?",
@@ -416,11 +415,6 @@
       "offlineHintSpeech": "Transcription · {{size}}",
       "offlineOffKept": "Modèles téléchargés",
       "removeModelsDesc": "Libère {{size}}. Vous pourrez les retélécharger.",
-      "commands": "Commandes vocales",
-      "commandsDesc": "Dites « fais une checklist » ou « renomme-la… »",
-      "commandsSignIn": "Connectez-vous pour les utiliser",
-      "commandsUnavailable": "Indisponible avec ces réglages d’IA",
-      "commandsNeedAI": "Nécessite l’IA sur l’appareil",
       "cleanup": "Nettoyer la dictée",
       "cleanupDesc": "Retire « euh », les tics et les lapsus ; les listes deviennent des checklists",
       "vocabulary": "Mots à reconnaître",
@@ -430,9 +424,7 @@
       "vocabularyDropped": "Ne tient pas et ne sera pas enregistré : {{words}}"
     },
     "models": {
-      "row": "Modèles",
-      "title": "Modèles sur cet appareil",
-      "subtitle": "Fonctionnent sans internet",
+      "title": "IA sur cet appareil",
       "subtitlePrivate": "La voix et l’IA fonctionnent uniquement sur cet appareil.",
       "speech": "Voix en texte",
       "ai": "Assistant IA",
@@ -462,9 +454,9 @@
       "summarySpeech": "Voix : {{tier}}",
       "summaryAI": "IA : {{tier}}",
       "aiReadyGuestOff": "Sans compte, l’IA fonctionne sur cet appareil. Les modèles téléchargés sont désactivés ; activez-les pour l’utiliser.",
-      "both": "Voix et IA",
-      "onlySpeech": "Voix seule",
-      "other": "Autres modèles"
+      "other": "Plus d’options",
+      "givesAll": "Transforme la voix en texte, le met en forme et répond aux questions sur vos notes. Fonctionne sans internet.",
+      "givesSpeech": "Transforme la voix en texte sans internet."
     },
     "privacySummary": {
       "title": "Mon enregistrement quitte-t-il le téléphone ?",
@@ -519,7 +511,8 @@
     "pages": {
       "ai": "Où fonctionne l’IA",
       "reminders": "Rappels et résumés",
-      "transfer": "Importer et exporter"
+      "transfer": "Importer et exporter",
+      "advanced": "Plus de réglages"
     }
   },
   "languages": {
@@ -536,7 +529,6 @@
   },
   "auth": {
     "welcomeBack": "Bon retour",
-    "signInToContinue": "Connectez-vous pour continuer",
     "email": "E-mail",
     "password": "Mot de passe",
     "forgotPassword": "Mot de passe oublié ?",
@@ -582,8 +574,6 @@
     "andThe": "et",
     "locallyStoredUnaffected": "Vos notes stockées localement restent intactes et totalement accessibles.",
     "signUpPerk": "30 minutes de transcription offertes",
-    "newUserTitle": "Gardez vos notes et obtenez {{minutes}} minutes gratuites",
-    "newUserSubtitle": "Un compte gratuit. Les minutes sont offertes aux nouveaux comptes.",
     "benefitAI": "L’IA met en forme le texte, trouve les tâches et répond à vos questions sur vos notes",
     "benefitSync": "Synchronisation entre vos appareils avec chiffrement de bout en bout",
     "benefitKeepNotes": "Les notes créées sans compte vous suivent",
@@ -592,7 +582,8 @@
     "sessionExpiredText": "Reconnectez-vous pour continuer à utiliser l’IA et la synchronisation. Vos notes restent sur ce téléphone.",
     "signInAgain": "Se reconnecter",
     "showPassword": "Afficher le mot de passe",
-    "hidePassword": "Masquer le mot de passe"
+    "hidePassword": "Masquer le mot de passe",
+    "benefitMinutes": "{{minutes}} minutes de transcription offertes avec un nouveau compte"
   },
   "edit": {
     "visualEditor": "Éditeur visuel",
@@ -655,13 +646,8 @@
       "addedToImproved": "Ajouté à l'amélioration",
       "savedRecording": "Enregistrement sauvegardé",
       "cancelled": "Modification annulée",
-      "commandLimit": "Limite d’IA · commande non exécutée",
-      "commandFailed": "Échec : « {{text}} »",
       "limitNotice": "Limite d’IA atteinte · ajouté en texte",
-      "insertAsText": "Insérer comme texte",
-      "guestRequestHint": "Connectez-vous pour créer des checklists à la voix",
-      "guestRequestHintTitle": "Connectez-vous pour renommer à la voix",
-      "guestRequestHintEdit": "Connectez-vous pour utiliser les commandes vocales"
+      "guestRequestHintEdit": "Connectez-vous pour réécrire vos notes à la voix"
     },
     "improvePreview": {
       "title": "Suggestion de l'IA",
@@ -691,7 +677,7 @@
       "cancelDownload": "Annuler le téléchargement",
       "downloadFailed": "Échec du téléchargement",
       "offlineTitle": "La voix sans internet",
-      "offlineDesc": "Téléchargez une fois : enregistrements et dictée sont transcrits même sans internet. Le meilleur modèle pour cet appareil, {{size}}."
+      "offlineDesc": "Téléchargez une fois ({{size}}) : enregistrements et dictée sont transcrits même sans internet."
     },
     "titlePlaceholder": "Titre",
     "charactersCount": "{{count}} caractères",
@@ -822,13 +808,14 @@
       "listen": "Écouter",
       "listenA11y": "Écouter l’endroit où cela a été dit : {{quote}}",
       "chip": "Tâches",
+      "needsModel": "Pour trouver des tâches dans ce texte, l’IA doit être téléchargée une fois.",
       "alreadyInNote": "Ces tâches sont déjà dans la note"
     },
     "protected": {
       "protectNote": "Protéger la note",
       "protect": "Protéger",
       "protectTitle": "Protéger cette note ?",
-      "protectDesc": "Le texte ne quitte jamais cet appareil en clair : les fonctions d’IA et la transcription vocale dans le cloud sont désactivées pour cette note. La voix est transcrite sur l’appareil.",
+      "protectDesc": "Le texte ne quitte jamais cet appareil en clair : pour cette note, l’IA et la transcription vocale fonctionnent uniquement sur l’appareil.",
       "protectNoE2ee": "Le chiffrement de bout en bout est désactivé : la note est supprimée du serveur et de vos autres appareils et reste sur cet appareil jusqu’à ce que vous activiez le chiffrement.",
       "unprotect": "Retirer la protection",
       "unprotectTitle": "Retirer la protection ?",
@@ -844,8 +831,6 @@
       "syncWaitsTitle": "La synchronisation attend le chiffrement",
       "syncWaitsE2ee": "Les notes protégées ne se synchronisent qu’avec le chiffrement de bout en bout. Activez-le dans Réglages → Synchronisation cloud et la note se synchronisera.",
       "syncWaitsSignIn": "Sans compte, les notes restent sur cet appareil. Connectez-vous et activez le chiffrement de bout en bout pour synchroniser.",
-      "aiBlockedTitle": "Note protégée",
-      "aiBlockedDesc": "Les fonctions d’IA envoient le texte à un serveur ; elles sont donc désactivées pour les notes protégées. Retirez la protection pour les utiliser.",
       "modelTitle": "Enregistrement sauvegardé sans texte",
       "modelDesc": "Les notes protégées sont transcrites uniquement sur l’appareil. Téléchargez une fois le modèle vocal pour obtenir le texte des enregistrements.",
       "modelDownload": "Télécharger le modèle",
@@ -936,7 +921,8 @@
       "audioLocked": "La clé de cet enregistrement n’est pas disponible pour le moment. Si le chiffrement est verrouillé, déverrouillez-le dans les Paramètres, puis réessayez.",
       "audioUnreadable": "Impossible de lire l’enregistrement : son fichier est endommagé ou chiffré avec une autre clé.",
       "audioTooLarge": "Cet enregistrement est trop volumineux pour être envoyé depuis cet appareil.",
-      "audioSkippedCount": "Enregistrements non envoyés : {{count}}. Ils sont illisibles ou trop volumineux pour être envoyés depuis cet appareil."
+      "audioSkippedCount": "Enregistrements non envoyés : {{count}}. Ils sont illisibles ou trop volumineux pour être envoyés depuis cet appareil.",
+      "more": "Autres options"
     },
     "firstActions": {
       "findTasks": "Trouver les tâches",
@@ -991,6 +977,7 @@
     "discardConfirmHint": "Touchez encore pour supprimer",
     "instructionHint": "Quand vous avez fini, l'instruction apparaît dans le champ",
     "retryingTranscription": "Pas de connexion · nouvel essai…",
+    "liveTextPartial": "Texte peut-être incomplet · enregistrement conservé",
     "savedUnreachable": "Enregistré · le texte arrivera plus tard",
     "savedConnecting": "Enregistré · connexion à Vaulto, le texte va suivre",
     "noSpeechDetected": "Aucune parole · enregistrement conservé",
@@ -1015,20 +1002,11 @@
       "later": "Sera enregistré · texte une fois en ligne",
       "modelMissing": "Sera enregistré · téléchargez le modèle vocal pour le texte",
       "dictate": "Mot pour mot",
-      "editDevice": "Commandes : checklist, liste, renommer",
       "editCloud": "Essayez : « fais une checklist », « renomme-la Voyage »"
     },
     "mode": {
-      "dictate": "Dictée",
-      "edit": "Commandes",
-      "label": "Mode du micro",
-      "dictateHint": "Mot pour mot",
-      "editHint": "Les commandes modifient la note, le reste devient du texte",
-      "micHintEdit": "Commandes actives · maintenez pour dicter",
-      "micHintDictate": "Dictée · mot pour mot",
       "dictateOnce": "Dicter une fois",
-      "stateOn": "Commandes activées pour cette note",
-      "stateOffHint": "Touchez deux fois pour dicter à nouveau"
+      "micHint": "Maintenez pour écrire mot à mot"
     },
     "routeShort": {
       "audioOnly": "Audio seul",
@@ -1064,14 +1042,13 @@
       "over": "Plus long que les {{minutes}} min cloud restantes",
       "usedUp": "Minutes cloud épuisées",
       "thenPhone": "ensuite sur le téléphone",
-      "thenSignInOrModel": "ensuite connexion ou modèle du téléphone",
-      "thenModelOrPro": "ensuite modèle du téléphone ou Pro",
-      "thenModel": "ensuite modèle du téléphone",
       "textOnPhone": "texte sur le téléphone",
       "savedNoText": "enregistré sans texte"
     },
     "tooLongForCloudTitle": "Trop long pour le cloud",
-    "tooLongForCloudDesc": "L’enregistrement est sauvegardé. La transcription dans le cloud accepte jusqu’à 30 minutes ou 25 Mo à la fois. Téléchargez le modèle vocal pour transcrire cet enregistrement sur votre téléphone."
+    "tooLongForCloudDesc": "L’enregistrement est sauvegardé. La transcription dans le cloud accepte jusqu’à 30 minutes ou 25 Mo à la fois. Téléchargez le modèle vocal pour transcrire cet enregistrement sur votre téléphone.",
+    "paused": "En pause",
+    "notDone": "Je n’ai pas compris quoi faire · vos mots sont gardés en texte"
   },
   "aux": {
     "emailVerified": "E-mail vérifié !",
@@ -1158,7 +1135,6 @@
     "connectionWorking": "La connexion fonctionne.",
     "connectionFailed": "Échec de la connexion. Vérifiez l'URL de l'API et la clé.",
     "downloadFailed": "Échec du téléchargement",
-    "unableDownloadWhisper": "Impossible de télécharger le modèle Whisper.",
     "purchaseProRequired": "Créez un compte pour acheter Pro.",
     "unlimitedCloudSync": "Synchronisation cloud illimitée",
     "minsMonthTranscription": "{{minutes}} minutes de transcription vocale par mois",
@@ -1312,7 +1288,7 @@
   },
   "ask": {
     "title": "Interroger vos notes",
-    "askAbout": "Demander à l’IA : « {{query}} »",
+    "askAbout": "Interroger vos notes : « {{query}} »",
     "privacyNote": "La recherche se fait sur cet appareil ; seuls les extraits pertinents sont envoyés à l’IA.",
     "emptyTitle": "Posez n’importe quelle question sur vos notes",
     "example1": "Qu’avais-je prévu cette semaine ?",
@@ -1323,17 +1299,12 @@
     "thinking": "Recherche dans vos notes…",
     "noNotes": "Aucune note à rechercher pour l’instant.",
     "emptyAnswer": "Aucune réponse reçue. Essayez de reformuler la question.",
-    "failed": "Impossible d’obtenir une réponse. Vérifiez votre connexion et réessayez.",
     "untitled": "Sans titre",
     "signInRequired": "Connectez-vous pour interroger l’IA sur vos notes.",
     "signIn": "Se connecter",
     "privacyNoteLocal": "Fonctionne entièrement sur cet appareil, hors ligne — rien n’est envoyé.",
-    "offlineHint": "L’IA sur l’appareil fonctionne sans internet.",
-    "setUpOnDevice": "Configurer",
     "subtitle": "Des réponses tirées de tout ce que vous avez noté, avec des liens vers les notes.",
     "examplesLabel": "Essayez de demander",
-    "gateText": "« Interroger vos notes » fonctionne avec un compte gratuit ou avec une IA sur cet appareil — hors ligne et en toute confidentialité.",
-    "lockedPlaceholder": "Connectez-vous ou configurez l’IA pour poser une question",
     "limitGeneric": "Une limite d’utilisation a été atteinte, cette question est donc restée sans réponse. Réessayez plus tard.",
     "aiLimitDate": "Le quota d’IA de ce mois est épuisé, cette question est donc restée sans réponse. Il sera renouvelé le {{date}}.",
     "aiLimit": "Le quota d’IA de ce mois est épuisé, cette question est donc restée sans réponse. Il sera renouvelé au début de la prochaine période.",
@@ -1343,16 +1314,22 @@
     "stopped": "Arrêté",
     "stop": "Arrêter",
     "readingOnDevice": "Lecture de ces notes sur l’appareil…",
-    "fragmentsIntro": "Voici ce que disent vos notes. Le modèle sur l’appareil est trop petit pour rédiger des réponses ; un modèle plus grand le peut."
+    "mentions": "Ces notes en parlent :",
+    "latestNotes": "Vos dernières notes :",
+    "subtitleSearch": "Trouve les notes qui parlent de ce que vous demandez.",
+    "offerSignIn": "Connectez-vous gratuitement et l’IA rédigera la réponse à partir de vos notes.",
+    "offerDownload": "Téléchargez l’IA une fois : elle rédigera la réponse à partir de vos notes, directement sur cet appareil.",
+    "noAnswerNow": "L’IA n’a pas pu répondre pour le moment."
   },
   "localAI": {
-    "modelMissingTitle": "Téléchargez le modèle d’IA",
-    "modelMissingDesc": "L’IA sur l’appareil a besoin de son modèle ({{model}}, {{size}}). Activez « IA sans internet » dans Réglages → Voix et IA ; ensuite tout fonctionne hors ligne.",
+    "modelMissingTitle": "Téléchargez l’IA",
+    "modelMissingDesc": "L’IA sur l’appareil demande un seul téléchargement. Ensuite, elle fonctionne sans internet.",
     "openSettings": "Ouvrir les réglages",
     "downloadTitle": "Télécharger {{model}} ?",
     "downloadDesc": "Le modèle fait {{size}}. Il est téléchargé une seule fois ; ensuite l’IA fonctionne sur cet appareil sans internet et rien n’est envoyé.",
     "downloadCellular": "Vous êtes en données mobiles — le Wi-Fi est recommandé.",
-    "download": "Télécharger"
+    "download": "Télécharger",
+    "downloadStopped": "Le téléchargement s’est arrêté. Vérifiez la connexion et l’espace libre, puis réessayez."
   },
   "localModels": {
     "gb": "{{value}} Go",
@@ -1381,7 +1358,6 @@
     "llm2": "Rapide, idéale pour les notes courtes",
     "llm4": "Meilleures réponses, nécessite 8 Go+ de RAM",
     "runtimeMissing": "Cette version de l’app ne peut pas exécuter l’IA sur l’appareil. Mettez l’app à jour.",
-    "useModel": "Utiliser ce modèle",
     "downloadSize": "Télécharger · {{size}}",
     "progressShort": "{{loaded}} sur {{total}}",
     "downloadInterrupted": "Le téléchargement a été interrompu. Ce qui est téléchargé est conservé : relancez-le pour continuer.",
@@ -1390,7 +1366,7 @@
   "welcome": {
     "title": "Vos notes vivront ici",
     "simpleTitle": "Enregistrez votre première pensée",
-    "simpleBody": "Obtenez du texte, des tâches et des notes avec recherche. Commencez par le microphone en bas.",
+    "simpleBody": "Parlez, tout simplement. Vos mots deviennent une note, une liste ou un rappel.",
     "voiceTitle": "Parlez, obtenez du texte",
     "voiceText": "Les enregistrements deviennent du texte, même sans internet.",
     "aiTitle": "L’IA met de l’ordre",
@@ -1405,7 +1381,7 @@
     "transcriptionProvider": "Impossible de transcrire l’audio. Veuillez réessayer.",
     "serverUnavailable": "Le serveur est momentanément indisponible. Vos notes sont en sécurité ; réessayez dans une minute.",
     "timeout": "La requête a pris trop de temps. Vérifiez votre connexion et réessayez.",
-    "localAIMemory": "Mémoire insuffisante pour cette IA. Choisissez un modèle plus léger ou l’IA cloud dans les réglages.",
+    "localAIMemory": "Mémoire insuffisante pour ce modèle d’IA. Choisissez-en un plus léger dans les réglages.",
     "unreachable": "Impossible de joindre le serveur. Réessayez dans un instant.",
     "guestSessionUnavailable": "Connexion à Vaulto pas encore établie. L’audio est enregistré ; réessayez dans un instant.",
     "sessionExpired": "Votre session a expiré. Reconnectez-vous pour continuer.",
@@ -1506,25 +1482,19 @@
     "importNothing": "Aucune note trouvée dans ces fichiers. Formats : .md, .txt, .zip et Google Keep (Takeout).",
     "importDone": "Notes importées : {{count}}",
     "importFailed": "Impossible d’importer les notes.",
-    "exportDesc": "Fichiers Markdown dans un ZIP",
-    "importDesc": ".md, .txt, .zip ou Google Keep (Takeout)",
-    "exportSummaryCount": "Notes dans le ZIP : {{count}}, en texte Markdown de la version affichée dans l'app.",
-    "exportSummaryExcluded": "Non inclus : enregistrements et autres versions des notes. Ils restent dans l'app.",
+    "exportDesc": "Toutes les notes dans un fichier, à garder ou à envoyer",
+    "importDesc": "Fichiers texte (.txt, .md), .zip ou Google Keep",
     "exportSkippedProtectedCount": "Notes protégées ignorées : {{count}}. Elles ne quittent jamais l'appareil sans chiffrement.",
     "exportSkippedLockedCount": "Notes non déverrouillées sur cet appareil ignorées : {{count}}.",
     "exportNothingReadable": "Rien ne peut être exporté : toutes les notes sont protégées ou non déverrouillées sur cet appareil.",
-    "exportAudioOption": "Enregistrements sur cet appareil : {{count}}, environ {{size}}. Ils ne sont ajoutés qu’avec « Avec enregistrements ». Les autres versions des notes restent dans l’app.",
     "exportWithAudio": "Avec enregistrements ({{size}})",
-    "exportDrawingsCount": "Dessins : {{count}}, en images PNG dans le dossier drawings.",
-    "exportVoiceOnlyCount": "Notes vocales sans texte : {{count}}. Elles n’ont pas de texte à écrire : seuls leurs enregistrements peuvent être exportés, avec « Avec enregistrements ».",
+    "exportVoiceOnlyCount": "Notes vocales sans texte : {{count}}. Seuls leurs enregistrements peuvent être exportés.",
     "exportSkippedNoContentCount": "Notes ignorées sans texte, dessin ni enregistrement sur cet appareil : {{count}}.",
     "exportNothingWritable": "Rien à exporter pour l’instant.",
     "vaultTitle": "Exporter pour Obsidian",
-    "vaultDesc": "Toutes les notes en fichiers Markdown : pour Obsidian ou vos propres outils d’IA",
-    "vaultIntro": "Chaque note devient un fichier Markdown avec des propriétés (titre, dates, tags) dans un dossier d’un ZIP. Décompressez-le et ouvrez le dossier comme coffre dans Obsidian, ou confiez-le à une app ou une IA sur votre appareil. Rien n’est envoyé à un serveur.",
-    "vaultSummaryCount": "Notes : {{count}}, avec transcriptions. Les dessins sont liés comme images du dossier attachments.",
+    "vaultDesc": "Un dossier avec un fichier texte par note",
+    "vaultIntro": "Un dossier avec un fichier texte par note. Décompressez-le et ouvrez-le dans Obsidian.",
     "vaultWithVersions": "Avec versions IA",
-    "vaultAudioAsk": "Enregistrements sur cet appareil : {{count}}, environ {{size}}. Les copier dans le dossier attachments, liés depuis leurs notes ?",
     "vaultWithoutAudio": "Sans enregistrements",
     "vaultRecording": "Enregistrement",
     "vaultDrawing": "Dessin",
@@ -1550,7 +1520,8 @@
     "exportPicturesSkippedCount": "Dessins et images non inclus dans l’export : {{count}}. Ils restent dans Vaulto sur cet appareil.",
     "exportPicturesSkippedNoteCount": "« {{note}} » (images : {{count}})",
     "importUnreadable": "Impossible de lire « {{name}} ».",
-    "importNotImported": "Notes ou fichiers non importés : {{count}}."
+    "importNotImported": "Notes ou fichiers non importés : {{count}}.",
+    "exportAudioAsk": "Ajouter aussi les enregistrements ?"
   },
   "notify": {
     "remindersChannel": "Rappels de tâches",
@@ -1659,6 +1630,9 @@
     "restoreFailed": "Impossible de restaurer les achats. Vérifiez votre connexion et votre compte de la boutique, puis réessayez."
   },
   "drawing": {
+    "saveFailedTitle": "Dessin non enregistré",
+    "ownerChanged": "Le compte a changé pendant que ce dessin était ouvert. Connectez-vous au compte dans lequel vous l’avez commencé, puis touchez à nouveau Terminé.",
+    "recordInterrupted": "Enregistrement interrompu. Rouvrez l’application pour vérifier si l’audio peut être récupéré.",
     "done": "Terminé",
     "eraser": "Gomme",
     "erasePartial": "Effacer en partie",
@@ -1683,6 +1657,8 @@
     "paste": "Coller",
     "copied": "Copié. Collez-le ici ou dans un autre dessin avec le lasso.",
     "share": "Partager le dessin",
+    "pngResolutionTitle": "Grand dessin",
+    "pngResolutionBody": "Une image unique sera réduite pour tenir. Un PDF garde les pages séparées et plus lisibles.",
     "sharePdf": "Document PDF",
     "sharePng": "Image (PNG)",
     "shareFailedTitle": "Impossible de partager le dessin",
@@ -1702,6 +1678,7 @@
     "recordFailed": "Autorisez l’accès au micro pour Vaulto Note et réessayez.",
     "recognizeUnavailableTitle": "Écriture illisible",
     "recognizeUnavailable": "Le modèle d’écriture manuscrite pour votre langue n’a pas pu être téléchargé. Vérifiez la connexion et réessayez.",
+    "recognizeUnsupported": "Cet appareil ne sait pas encore lire l’écriture dans cette langue : {{language}}. Choisissez-en une autre dans « Papier » → « Langue de l’écriture ».",
     "recognizeNothing": "Aucun texte trouvé dans la sélection",
     "handwriting": {
       "language": "Langue de l’écriture",
@@ -1753,6 +1730,9 @@
       "dark": "{{color}} foncé"
     },
     "paper": {
+      "fitTitle": "Faire tenir le dessin sur une page ?",
+      "fitBody": "Une partie du dessin serait coupée. Ajustez le dessin à une seule page ou gardez la toile. Cette modification est réversible.",
+      "fitAction": "Ajuster",
       "title": "Papier",
       "pattern": "Motif",
       "color": "Couleur du papier",
@@ -2078,8 +2058,7 @@
     "body": "L’essentiel et les tâches en cours d’aujourd’hui.",
     "settingTitle": "Résumé du jour",
     "settingDesc": "Le soir, seulement les jours avec des notes",
-    "signInTitle": "Connectez-vous pour le résumé de la journée",
-    "signInText": "Le résumé de la journée est rédigé par Vaulto AI avec un compte gratuit ; connectez-vous et il est rédigé aussitôt. Ou configurez l’IA sur l’appareil — hors ligne et privée.",
-    "settingNeedsAccount": "Arrive après connexion (gratuite) ou avec l’IA sur l’appareil"
+    "settingNeedsSignIn": "Rédigé par l’IA · connexion gratuite",
+    "settingNeedsDownload": "Rédigé par l’IA sur cet appareil · télécharger {{size}}"
   }
 }

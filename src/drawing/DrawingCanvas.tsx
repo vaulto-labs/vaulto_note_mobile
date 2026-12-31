@@ -11,6 +11,7 @@ import {
     ColorMatrix,
     DashPathEffect,
     Fill,
+    FillType,
     FilterMode,
     ColorType,
     Group,
@@ -22,11 +23,13 @@ import {
     Path,
     Picture,
     Skia,
+    SkCanvas,
     SkImage,
     SkPaint,
     SkPath,
     SkPathBuilder,
     SkPicture,
+    SkPictureRecorder,
     SkSurface,
     Paragraph,
     Rect,
@@ -50,6 +53,7 @@ import { Synchronizable, createSynchronizable, runOnUISync } from 'react-native-
 import * as Haptics from 'expo-haptics';
 import { createNativeLayerSync, NativeLayerSync } from './nativeLayerSync';
 import { penErases, touchAction } from './penTool';
+import { ToolPick, ToolTouch, addPick, eraserPath, loopFrom, pickMissedBy, samplesFrom } from './toolPick';
 import { ERASER_PRESSURE, InkLassoEvent, InkLiveHandle, InkLiveView, InkStrokeEvent, NATIVE_INK, takeUnfinishedInk } from '../../modules/ink-input';
 import {
     INK_TOOLS,
@@ -62,6 +66,8 @@ import {
     inkBlend,
     inkOpacity,
     invertsInDark,
+    boundsOf,
+    isShifted,
     liveTailStart,
     nextFrozenPiece,
     recognizeShape,
@@ -69,15 +75,18 @@ import {
     shapeWidth,
     strokeBounds,
     strokeOutlineFor,
+    takeShift,
     traceAppend,
     traceOutline,
     traceTail,
 } from './ink';
 import type { InkImage } from './ink';
 import {
-    IDENTITY_TRANSFORM, MAX_SELECTION_SCALE, MIN_SELECTION_SCALE, Selection, SelectionTransform, TextBox,
+    HANDLE_HIT, ROTATE_STEM, SELECTION_BOX_PAD, SELECTION_HANDLE_PAD, remapNativePoints, selectionActionAt, selectionHandles,
+    IDENTITY_TRANSFORM, Selection, SelectionTransform, TextBox, openingCanvasView, selectionDragAt,
 } from './drawingModel';
-import { InkChunk, updateInkChunks } from './inkChunks';
+import { INK_CHUNK_SIZE, InkChunk, StrokeCommit, readyStrokeCommits, updateInkChunks } from './inkChunks';
+import { PaintedScene, SceneChange, SceneView, listChange, openingGroups, planScene, snapPan, zoomRepaintDue } from './sceneCache';
 import { drawingBounds } from './drawingFormat';
 import { GRAIN_PER_UNIT, GRAIN_SIZE, GRAIN_UNITS } from './grain';
 import { GRAIN_TILE_BASE64 } from './grainTile';
@@ -108,7 +117,14 @@ type ToolConfig = {
     snapShapes: boolean;
     /** A backdrop over the canvas takes touches (it closes a popover): nothing draws. */
     blocked: boolean;
+    /** Grows with every change; tells a touch that did not know of a newer pick (see toolPick.ts). */
+    rev: number;
 };
+/**
+ * What a tap on a tool, colour, size or eraser setting changes. `inkBlocked`: the
+ * prop as it will be once the tap is rendered.
+ */
+export type ToolChange = Partial<Omit<ToolConfig, 'rev'>> & { inkBlocked?: boolean };
 
 /** Where a tap in text mode landed, in document and screen coordinates. */
 export type TextTap = {
@@ -126,18 +142,36 @@ export type TextTap = {
 export type CanvasView = { zoom: number; tx: number; ty: number };
 
 export type DrawingCanvasHandle = {
+    /** Samples on the UI or native layer not yet in the editor at save time. */
+    getUncommittedInk: () => InkStroke[];
     /** Scrolls the page by `dy` screen pixels (negative = content up); returns the distance applied. */
     panBy: (dy: number) => number;
     /** The scroll and zoom now, to come back to them in a new canvas (see initialView). */
     getView: () => CanvasView;
+    restoreView: (view: CanvasView) => void;
     /** What is on screen now, in document coordinates. */
     getVisibleArea: () => { x: number; y: number; width: number; height: number };
+    /** A confirmed canvas-to-pages fit moves the content to the first sheet. */
+    showFirstPage: () => void;
     /**
      * Takes a newly picked tool at once, from the button's handler, so a touch
      * that follows quickly uses it even while the editor is still re-rendering.
+     * `at`: when the finger lifted from the button (see pressTime). The handler
+     * itself runs late on a busy JS thread; a stroke begun after `at` with the
+     * old tool is still given this one.
      */
-    applyTool: (next: { mode: CanvasMode; tool: InkTool; color: string; size: number }) => void;
+    applyTool: (next: ToolChange, at?: number) => void;
 };
+
+/** How a touch that drew no ink ended, for settleTouch; 'nothing' did nothing by itself. */
+type TouchEnd =
+    | { type: 'erase' }
+    | { type: 'text'; tap: TextTap }
+    | { type: 'textMove'; index: number; dx: number; dy: number }
+    | { type: 'listen'; x: number; y: number; radius: number }
+    | { type: 'select'; loop: number[] }
+    | { type: 'move'; transform: SelectionTransform }
+    | { type: 'nothing' };
 
 type Props = {
     /** Extra room to scroll past the content, e.g. the keyboard over a label being typed. */
@@ -174,13 +208,15 @@ type Props = {
     themePaperColor: string;
     themeLineColor: string;
     deskColor: string;
-    onCommit: (stroke: InkStroke) => void;
+    /** Last stroke included in this snapshot, even if since undone or erased. */
+    strokeRevision: number;
+    onCommit: (stroke: InkStroke) => number;
     /** Eraser at (x, y), then along `path` [x, y, ...] (document coordinates). */
     onErase: (x: number, y: number, radius: number, path?: number[]) => void;
     /** Strokes and labels picked with the lasso: drawn on top, movable as one. */
     selection: Selection;
     /** A lasso loop was drawn: [x, y, ...] in document coordinates. */
-    onLasso: (polygon: number[]) => void;
+    onLasso: (polygon: number[]) => Selection;
     /** The selection was dragged, scaled with the corner handle or turned with the top one. */
     onSelectionTransform: (transform: SelectionTransform) => void;
     /** Strokes shown faded (written later than the recording now playing). */
@@ -218,49 +254,26 @@ const DRAG_SLOP = 6;
 const LISTEN_REACH = 18;
 /** Opacity of ink not yet written at the moment being played. */
 const FADED_INK_OPACITY = 0.18;
-/** Selection handles: drawn radius and touch reach, in screen points. */
+/** Selection handle radius in screen points. */
 const HANDLE_RADIUS = 9;
-const HANDLE_HIT = 26;
-/** How far around the selection's box a touch still moves it, in screen points. */
-const SELECTION_BOX_PAD = 12;
-/** How far out from the box's corner the handles sit, in screen points. */
-const SELECTION_HANDLE_PAD = 6;
-/** How far above the selection the turn handle sits, in screen points. */
-const ROTATE_STEM = 30;
-/** Turning snaps to a multiple of 45° within this many radians (3°). */
-const ROTATE_SNAP = (3 * Math.PI) / 180;
 
 /**
- * Where the selection's handles are, in document units: the corner one scales
- * about the opposite (top-left) corner, the one on a stem above turns about the
- * centre. `scale` is document→screen, so handles keep their screen size.
- */
-const selectionHandles = (box: { minX: number; minY: number; maxX: number; maxY: number }, scale: number) => {
-    'worklet';
-    const pad = SELECTION_HANDLE_PAD / scale;
-    const left = box.minX - pad;
-    const top = box.minY - pad;
-    const right = box.maxX + pad;
-    const bottom = box.maxY + pad;
-    const centreX = (left + right) / 2;
-    return {
-        left, top, centreX, centreY: (top + bottom) / 2,
-        scaleX: right, scaleY: bottom,
-        rotateX: centreX, rotateY: top - ROTATE_STEM / scale,
-    };
-};
-/**
  * Desk, paper and finished ink are drawn into an offscreen image (see
- * sceneImage). Android only for now: it is where it was measured.
+ * sceneImage). Without it (false) every frame replays all the ink on screen,
+ * also while the pen moves.
  */
-const SCENE_CACHE = Platform.OS === 'android';
+const SCENE_CACHE = Platform.OS === 'android' || Platform.OS === 'ios';
+/** The iOS canvas is a Display P3 one: ink has to blend in the same colours offscreen. */
+const SCENE_SURFACE = Platform.OS === 'ios' ? { colorSpace: 'display-p3' as const } : undefined;
 /** Changes to the scene remembered for the UI thread; one it missed redraws everything. */
 const SCENE_CHANGES_KEPT = 16;
 
-/** What the scene cache draws, and its recent changes as [version, minX, minY, maxX, maxY] ([version] for none). */
+/** Strokes added on top of the scene; `invert` as the scene's. */
+type AddedInk = { picture: SkPicture; invert: boolean };
+/** What the scene cache draws, and its recent changes. */
 type SceneSource = {
     version: number;
-    changes: number[][];
+    changes: SceneChange<AddedInk>[];
     sheet: SkPicture;
     pattern: SkPicture | null;
     ink: SkPicture;
@@ -277,24 +290,69 @@ type SceneSource = {
 /** The offscreen scene on the UI thread, mutated in place there. */
 type SceneCache = {
     surface: SkSurface | null;
+    /** A second one of the same size, to shift the picture into (it cannot be drawn into itself). */
+    spare: SkSurface | null;
     image: SkImage | null;
-    width: number;
-    height: number;
-    tx: number;
-    ty: number;
-    s: number;
-    fade: number;
-    version: number;
-    generation: number;
+    /** How `image` was drawn; null when it has to be drawn anew. */
+    painted: PaintedScene | null;
+    /** The screen shows `image` stretched (see planScene). */
+    stretched: boolean;
 };
 
-/** Box (document units) around the strokes in one list and not the other: what an edit changed on the page. */
-const changedBounds = (before: InkStroke[], after: InkStroke[]) => {
-    const kept = new Set(after);
-    const old = new Set(before);
-    const changed = [...before.filter((stroke) => !kept.has(stroke)), ...after.filter((stroke) => !old.has(stroke))];
-    return changed.length ? strokeBounds(changed) : null;
+/** The finished ink, inverted as a whole on dark paper. */
+const drawSceneInk = (canvas: SkCanvas, ink: SkPicture, invert: boolean): void => {
+    'worklet';
+    if (!invert) {
+        canvas.drawPicture(ink);
+        return;
+    }
+    const paint = Skia.Paint();
+    paint.setColorFilter(Skia.ColorFilter.MakeMatrix(SMART_INVERT_MATRIX));
+    canvas.saveLayer(paint);
+    canvas.drawPicture(ink);
+    canvas.restore();
 };
+
+/** The scene at a pan and zoom; `ink` false for the paper alone. */
+const drawScene = (canvas: SkCanvas, scene: SceneSource, at: SceneView, pixelRatio: number, ink: boolean): void => {
+    'worklet';
+    canvas.save();
+    canvas.clear(Skia.Color(scene.desk));
+    canvas.scale(pixelRatio, pixelRatio);
+    canvas.translate(at.tx, at.ty);
+    canvas.scale(at.s, at.s);
+    canvas.drawPicture(scene.sheet);
+    if (scene.pattern && at.fade > 0) {
+        const paint = Skia.Paint();
+        paint.setAlphaf(at.fade);
+        canvas.saveLayer(paint);
+        canvas.drawPicture(scene.pattern);
+        canvas.restore();
+    }
+    if (ink) {
+        if (scene.clip) {
+            canvas.clipPath(scene.clip, ClipOp.Intersect, true);
+        }
+        if (scene.images) {
+            // Under the ink and outside the dark-mode inversion: a photo keeps its colours.
+            canvas.drawPicture(scene.images);
+        }
+        drawSceneInk(canvas, scene.ink, scene.invert);
+        if (scene.marks) {
+            canvas.drawPicture(scene.marks);
+        }
+    }
+    canvas.restore();
+};
+
+/** Ms of system uptime on the UI thread: the clock of native touch events, taps on buttons included. */
+const uptimeNow = (): number => {
+    'worklet';
+    return (globalThis as unknown as { _getAnimationTimestamp: () => number })._getAnimationTimestamp();
+};
+
+/** Pressure of a stroke without any: a finger's first sample, a lasso loop kept as ink. */
+const PLAIN_PRESSURE = 0.55;
 
 /** Ids of strokes drawn by the native ink layer start here, apart from the canvas's own. */
 const NATIVE_ID_BASE = 1 << 24;
@@ -592,7 +650,12 @@ const inkSkPath = (stroke: InkStroke): SkPath => {
 const pathFor = (stroke: InkStroke): SkPath => {
     let path = pathCache.get(stroke);
     if (!path) {
-        path = inkSkPath(stroke);
+        // A stroke that was only moved: the path it had, moved.
+        const shift = takeShift(stroke);
+        const before = shift && pathCache.get(shift.from);
+        path = shift && before
+            ? Skia.PathBuilder.MakeFromPath(before).offset(shift.dx, shift.dy).build()
+            : inkSkPath(stroke);
         pathCache.set(stroke, path);
     }
     return path;
@@ -641,12 +704,23 @@ const paintFor = (stroke: InkStroke, darkSheet: boolean): SkPaint => {
 };
 
 /** A finished stroke the UI thread draws until the committed picture has it. */
-type PendingStroke = { id: number; stroke: InkStroke };
+type PendingStroke = { id: number; stroke: InkStroke; touch?: ToolTouch };
+type InkFrame = { ink: SkPicture | null; marks: SkPicture | null; pending: PendingStroke[] };
 
 type InkCache = { chunks: InkChunk<InkStroke, SkPicture>[]; picture: SkPicture | null };
 
+// One recorder for all ink pictures: each new one counts as a megabyte for the
+// garbage collector, which then ran again and again while a page was written.
+let inkRecorder: SkPictureRecorder | null = null;
+const getInkRecorder = (): SkPictureRecorder => {
+    inkRecorder = inkRecorder || Skia.PictureRecorder();
+    return inkRecorder;
+};
+
 const buildInkChunk = (strokes: InkStroke[], darkSheet: boolean): SkPicture => {
-    const recorder = Skia.PictureRecorder();
+    // Before recording: a path may have to be built.
+    strokes.forEach(pathFor);
+    const recorder = getInkRecorder();
     const box = strokeBounds(strokes);
     // Bounded pictures let Skia skip groups outside the erased region, before
     // replaying their paths (a clip on one giant picture still visits them all).
@@ -665,13 +739,31 @@ const buildInkChunk = (strokes: InkStroke[], darkSheet: boolean): SkPicture => {
  * the rest retain their pictures, including when cuts shift the stroke indices.
  */
 const buildInkPicture = (cache: InkCache, strokes: InkStroke[], darkSheet = false): InkCache => {
-    const recorder = Skia.PictureRecorder();
-    const canvas = recorder.beginRecording(pictureBounds);
+    // First the chunks: they record with the same recorder.
     const chunks = updateInkChunks(cache.chunks, strokes, (group) => buildInkChunk(group, darkSheet));
+    const recorder = getInkRecorder();
+    const canvas = recorder.beginRecording(pictureBounds);
     for (const chunk of chunks) {
         canvas.drawPicture(chunk.picture);
     }
     return { chunks, picture: recorder.finishRecordingAsPicture() };
+};
+
+/** More new strokes at once than this (a large drawing opened) are prepared piece by piece. */
+const OPENING_STROKES = 256;
+/** How long one piece may take (ms); touches and the header work in between. */
+const OPENING_STEP_MS = 40;
+type Opening = { seen: InkStroke[]; waiting: Set<InkStroke>; groups: InkStroke[][] };
+
+/** Builds the paths of the next strokes of a large drawing; from then on they are drawn. */
+const openMore = (opening: Opening): void => {
+    const until = Date.now() + OPENING_STEP_MS;
+    do {
+        (opening.groups.shift() || []).forEach((stroke) => {
+            pathFor(stroke);
+            opening.waiting.delete(stroke);
+        });
+    } while (opening.groups.length && Date.now() < until);
 };
 
 const Label: React.FC<{ item: InkText }> = ({ item }) => (
@@ -681,7 +773,7 @@ const Label: React.FC<{ item: InkText }> = ({ item }) => (
 export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     bottomInset, strokes, texts, images: imagesProp, textBoxes, paper, docWidth: docWidthProp, initialView, onMeasure, mode: canvasMode, tool, color, size, stylusOnly, eraserRadius, snapShapes,
     editingText, inkBlocked = false, touchesBlocked = false, onBlockedTouch, dark, themePaperColor, themeLineColor, deskColor,
-    onCommit, onErase, onEraseEnd, onTextTap, onTextMove, onStylus, onUndo, onRedo,
+    strokeRevision, onCommit, onErase, onEraseEnd, onTextTap, onTextMove, onStylus, onUndo, onRedo,
     selection, onLasso, onSelectionTransform, fadedStrokes, onListenTap,
 }, ref) => {
     const [view, setView] = useState({ width: 0, height: 0 });
@@ -749,16 +841,21 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     // drawn from there until React has rendered it into the ink picture. With
     // the stroke only in `live`, the next stroke replaced it on screen before
     // the JS thread caught up, and fast handwriting flickered.
-    const pending = useSharedValue<PendingStroke[]>([]);
+    const inkFrame = useSharedValue<InkFrame>({ ink: null, marks: null, pending: [] });
     const sceneSource = useSharedValue<SceneSource | null>(null);
     /** The scene version the cached image last drew: what frames on screen now show. */
     const sceneShown = useSharedValue(0);
-    const sceneCache = useSharedValue<SceneCache>({ surface: null, image: null, width: 0, height: 0, tx: 0, ty: 0, s: 0, fade: 0, version: -1, generation: -1 });
+    const sceneCache = useSharedValue<SceneCache>({ surface: null, spare: null, image: null, painted: null, stretched: false });
+    /** Two fingers are zooming: a heavy page may be shown stretched (see planScene). */
+    const zooming = useSharedValue(false);
+    /** Bumped to draw a stretched page exactly while the fingers rest on it. */
+    const sceneRefresh = useSharedValue(0);
+    const pixelRatio = PixelRatio.get();
     /** Where and since when the pen has rested; whether the stroke became a shape. */
     const still = useSharedValue({ x: 0, y: 0, t: 0 });
     const snapped = useSharedValue(false);
     const lastSample = useSharedValue({ x: 0, y: 0, t: 0, p: 0.5 });
-    const gestureMode = useSharedValue<'draw' | 'erase' | 'scroll' | 'text' | 'listen' | 'lasso' | 'move' | 'scale' | 'rotate' | 'none'>('none');
+    const gestureMode = useSharedValue<'draw' | 'erase' | 'scroll' | 'text' | 'listen' | 'lasso' | 'move' | 'scale' | 'rotate' | 'blocked' | 'none'>('none');
     /** The lasso loop being drawn, in document coordinates. */
     const lasso = useSharedValue<number[]>([]);
     /** How many lasso coordinates were last drawn. */
@@ -807,13 +904,22 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     // A synchronizable is written from JS at once, under a short lock, and
     // read by the gesture when a touch begins.
     const toolSyncRef = useRef<Synchronizable<ToolConfig> | null>(null);
-    const toolNow = useRef<ToolConfig>({ mode: canvasMode, tool, color, size, stylusOnly, eraserRadius, snapShapes, blocked: touchesBlocked });
+    const toolNow = useRef<ToolConfig>({ mode: canvasMode, tool, color, size, stylusOnly, eraserRadius, snapShapes, blocked: touchesBlocked, rev: 0 });
     if (!toolSyncRef.current) {
         toolSyncRef.current = createSynchronizable<ToolConfig>(toolNow.current);
     }
     const toolSync = toolSyncRef.current;
     /** The same, for what is drawn (eraser ring, hover dot); may trail by a frame. */
     const toolSV = useSharedValue<ToolConfig>(toolNow.current);
+
+    // Even so, the handler runs only when the JS thread is free, and a stroke may
+    // begin before that. These are the taps with their real times: a touch that
+    // began after one of them without knowing of it is given its tool when it
+    // arrives (see toolPick.ts, commitLive and settleTouch).
+    const picks = useRef<ToolPick<ToolConfig>[]>([]);
+    const missedPick = (touch: ToolTouch | undefined) => pickMissedBy(picks.current, touch);
+    /** The lasso loop the native layer still shows, waiting for its selection to be drawn here. */
+    const nativeLassoId = useRef<number | null>(null);
 
     // On Android the stroke under the pen is drawn by a native layer over the
     // canvas (InkLiveView): touches meant for ink go there directly and never
@@ -838,6 +944,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
         return Promise.all([handle.setConfig({
             // The select tool's lasso loop is drawn there too, under the pen.
             enabled: (cfg.mode === 'ink' || cfg.mode === 'select') && !extras.blocked,
+            rev: cfg.rev,
             lasso: cfg.mode === 'select',
             keep: extras.keep,
             fingers: !cfg.stylusOnly,
@@ -871,17 +978,32 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
             nativeSync.push();
         }
     }, [nativeSync]);
-    const setTool = useCallback((next: ToolConfig) => {
+    const setTool = useCallback(({ inkBlocked: coveredNext, ...change }: ToolChange) => {
+        if (coveredNext !== undefined) {
+            nativeExtras.current.blocked = coveredNext;
+        }
+        const next = { ...toolNow.current, ...change, rev: toolNow.current.rev + 1 };
         toolNow.current = next;
         toolSync.setBlocking(next);
         toolSV.value = next;
         pushNativeConfig();
+        if (next.mode !== 'select' && nativeLassoId.current !== null) {
+            // The selection was dropped with the lasso, maybe before it was ever
+            // rendered: nothing else would take the loop off the screen.
+            nativeInk.current?.clearLasso?.(nativeLassoId.current).catch(() => undefined);
+            nativeLassoId.current = null;
+        }
     }, [toolSync, toolSV, pushNativeConfig]);
     useLayoutEffect(() => {
         setTool({ mode: canvasMode, tool, color, size, stylusOnly, eraserRadius, snapShapes, blocked: touchesBlocked });
     }, [canvasMode, tool, color, size, stylusOnly, eraserRadius, snapShapes, touchesBlocked, setTool]);
     /** The tool a touch started with: it keeps it to the end, whatever is picked meanwhile. */
-    const strokeCfg = useSharedValue({ tool, color, size, eraserRadius, snapShapes });
+    const strokeCfg = useSharedValue({ tool, color, size, eraserRadius, snapShapes, rev: 0, began: 0 });
+    /**
+     * Samples [x, y, pressure, ...] of a touch that draws no ink (eraser, lasso, text):
+     * a pen picked before it began still gets its line. Read once, when it lifts.
+     */
+    const touchPoints = useSharedValue<number[]>([]);
 
     useEffect(() => {
         textBoxesSV.value = texts.flatMap((item, index) => {
@@ -907,7 +1029,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
 
     const zoomLimits = () => {
         'worklet';
-        return pagesHeight.value > 0 ? PAGES_ZOOM : CANVAS_ZOOM;
+        if (pagesHeight.value <= 0) return CANVAS_ZOOM;
+        // A landscape tablet can need less than 50% to show a whole sheet.
+        const sheet = (pitchSV.value - PAGE_GAP) * scaleSV.value;
+        const fit = (viewH.value - 2 * PAGE_MARGIN) / Math.max(1, sheet);
+        return [Math.max(CANVAS_ZOOM[0], Math.min(PAGES_ZOOM[0], fit)), PAGES_ZOOM[1]];
     };
 
     const clampPan = () => {
@@ -917,7 +1043,17 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
         ty.value = Math.min(limits.maxY, Math.max(limits.minY, ty.value));
     };
 
+    const openedView = useRef(!!initialView);
     useEffect(() => {
+        if (!openedView.current && view.width > 0 && view.height > 0) {
+            openedView.current = true;
+            const overview = !isPages && bounds && openingCanvasView(bounds, view, baseScale, PAGE_MARGIN, CANVAS_ZOOM[0]);
+            if (overview) {
+                zoom.value = overview.zoom;
+                tx.value = overview.tx;
+                ty.value = overview.ty;
+            }
+        }
         scaleSV.value = baseScale;
         viewW.value = view.width;
         viewH.value = view.height;
@@ -941,6 +1077,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     }, [bottomInset]);
 
     useImperativeHandle(ref, () => ({
+        getUncommittedInk: () => collectUnfinished(false).flatMap((entry) => inkOf(entry) ?? []),
         panBy: (dy: number) => {
             // Applied on the JS thread so the caller gets the clamped distance back
             // at once; the shared values carry it to the UI thread.
@@ -950,8 +1087,42 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
             ty.value = next;
             return next - before;
         },
-        applyTool: (next) => setTool({ ...toolNow.current, ...next }),
+        applyTool: (next, at) => {
+            setTool(next);
+            const picked = toolNow.current;
+            if (at === undefined) {
+                return;
+            }
+            picks.current = addPick(picks.current, { rev: picked.rev, at, tool: picked });
+            if (picked.mode === 'ink') {
+                // The line already under the pen turns into the picked pen's at once.
+                runOnUI((pen: ToolConfig, pickedAt: number) => {
+                    'worklet';
+                    const cfg = strokeCfg.value;
+                    if (gestureMode.value !== 'draw' || snapped.value || cfg.rev >= pen.rev || pickedAt > cfg.began) {
+                        return;
+                    }
+                    // Each pen shapes the line its own way: traced anew from its samples.
+                    liveInk.value.ink = null;
+                    strokeCfg.value = { ...cfg, tool: pen.tool, color: pen.color, size: pen.size, rev: pen.rev };
+                })(picked, at);
+            }
+        },
         getView: () => ({ zoom: zoom.value, tx: tx.value, ty: ty.value }),
+        restoreView: (saved) => {
+            zoom.value = saved.zoom;
+            tx.value = saved.tx;
+            ty.value = saved.ty;
+        },
+        showFirstPage: () => {
+            const { width, height } = viewSizeRef.current;
+            if (!width || !height) return;
+            const sheet = pageHeight(docW.value) * scaleSV.value;
+            const fit = Math.max(CANVAS_ZOOM[0], Math.min(1, (height - 2 * PAGE_MARGIN) / Math.max(1, sheet)));
+            zoom.value = fit;
+            tx.value = (width - docW.value * scaleSV.value * fit) / 2;
+            ty.value = PAGE_MARGIN;
+        },
         getVisibleArea: () => {
             const s = scaleSV.value * zoom.value;
             const w = viewSizeRef.current.width;
@@ -978,114 +1149,125 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
         }
     );
 
-    /** Pending stroke of each stroke committed from here, and those not yet seen rendered. */
-    const pendingIds = useRef(new WeakMap<InkStroke, number>());
-    const awaiting = useRef<{ id: number; checked: boolean }[]>([]);
-    /** Ids of the strokes handed to onCommit (only the most recent matter). */
+    // Audio recording adds metadata to a copy. Object identity cannot tell us
+    // whether the picture includes a lifted stroke.
+    const awaiting = useRef<StrokeCommit[]>([]);
+    // Retain the numeric ids for this canvas's lifetime. A delayed frame can
+    // still contain more than 64 accepted strokes when saving or unmounting.
     const committedIds = useRef(new Set<number>());
     const unmounted = useRef(false);
-    const commitLive = useCallback((stroke: InkStroke, id: number) => {
+    const commitLive = (stroke: InkStroke, id: number, touch?: ToolTouch) => {
         // Anything still on its way when the canvas went was handed over then (see below).
         if (unmounted.current || committedIds.current.has(id)) {
             return;
         }
         committedIds.current.add(id);
-        if (committedIds.current.size > 64) {
-            committedIds.current.delete(committedIds.current.values().next().value as number);
+        const ink = inkOf({ id, stroke, touch });
+        if (ink) {
+            awaiting.current.push({ id, revision: onCommit(ink) });
+            return;
         }
-        pendingIds.current.set(stroke, id);
-        awaiting.current.push({ id, checked: false });
-        onCommit(stroke);
-    }, [onCommit]);
+        // Never ink: a lasso, the eraser or text had been picked before the pen came down.
+        if (id >= NATIVE_ID_BASE) {
+            nativeInk.current?.release([id - NATIVE_ID_BASE]).catch(() => undefined);
+        } else {
+            runOnUI((gone: number) => {
+                'worklet';
+                const frame = inkFrame.value;
+                inkFrame.value = { ...frame, pending: frame.pending.filter((entry) => entry.id !== gone) };
+            })(id);
+        }
+        routeTouch(missedPick(touch) as ToolConfig, stroke.points);
+    };
+    /** A drawn stroke with the tool it belongs to; null when that tool draws no ink. */
+    const inkOf = ({ stroke, touch }: PendingStroke): InkStroke | null => {
+        const picked = missedPick(touch);
+        if (!picked) {
+            return stroke;
+        }
+        return picked.mode === 'ink' && !picked.blocked ? { ...stroke, tool: picked.tool, color: picked.color, size: picked.size } : null;
+    };
+    /** Does with a finished touch, `points` [x, y, pressure, ...], what `picked` does with one. */
+    const routeTouch = (picked: ToolConfig, points: number[]) => {
+        // No points: the touch was cancelled, or a second finger joined.
+        if (picked.blocked || points.length < 3) {
+            return;
+        }
+        const scale = scaleSV.value * zoom.value;
+        const [x, y] = points;
+        const n = points.length;
+        const moved = loopFrom(points).some((value, i) => Math.abs(value - (i % 2 ? y : x)) * scale >= DRAG_SLOP);
+        if (picked.mode === 'ink') {
+            onCommit({ tool: picked.tool, color: picked.color, size: picked.size, points });
+        } else if (picked.mode === 'select') {
+            onLasso(loopFrom(points));
+        } else if (picked.mode === 'erase') {
+            const path = eraserPath(points, Math.max(ERASE_STEP, picked.eraserRadius / 2) / scale);
+            onErase(path[0], path[1], picked.eraserRadius / scale, path.slice(2));
+            onEraseEnd();
+        } else if (picked.mode === 'text') {
+            const index = hitTextAt(x, y, 8 / scale);
+            if (index >= 0 && moved) {
+                onTextMove(index, points[n - 3] - x, points[n - 2] - y);
+            } else {
+                onTextTap({ x, y, index, screenX: x * scale + tx.value, screenY: y * scale + ty.value, scale });
+            }
+        } else if (!moved) {
+            onListenTap?.(x, y, LISTEN_REACH / scale);
+        }
+    };
     const onCommitRef = useRef(onCommit);
     onCommitRef.current = onCommit;
-    // The canvas can go while a stroke is being drawn or just lifted: a theme
-    // switch remounts the whole app, the editor included. The stroke under the
-    // pen and the lifted strokes whose commit has not reached JS yet are handed
-    // to onCommit right here, before anything else of this canvas is gone, so
-    // the editor holds them when it parks the drawing. Read synchronously from
-    // the UI thread, once: the stroke lives only there.
+    // Done can run before a lift reaches JS. Take a non-destructive snapshot
+    // for saving. Only unmounting ends an in-progress gesture.
+    const collectUnfinished = (unmounting: boolean): PendingStroke[] => {
+        let unfinished: PendingStroke[] = [];
+        try {
+            unfinished = runOnUISync(() => {
+                'worklet';
+                const out: PendingStroke[] = inkFrame.value.pending.map((entry) => ({ id: entry.id, stroke: entry.stroke, touch: entry.touch }));
+                const points = live.value;
+                if (gestureMode.value === 'draw' && points.length >= 3 && !multiTouch.value) {
+                    const cfg = strokeCfg.value;
+                    out.push({
+                        id: liveId.value,
+                        touch: { rev: cfg.rev, began: cfg.began },
+                        stroke: snapped.value
+                            ? { tool: cfg.tool, color: cfg.color, size: cfg.size, points: points.slice(), cut: true, shape: true }
+                            : { tool: cfg.tool, color: cfg.color, size: cfg.size, points: points.slice() },
+                    });
+                }
+                if (unmounting) {
+                    // A late finalize after cleanup should find no ink to commit.
+                    gestureMode.value = 'none';
+                    live.value = [];
+                }
+                return out;
+            });
+        } catch {
+            // The UI runtime is already gone: nothing can be read from it.
+        }
+        // Strokes the native layer drew (Android) that have not reached here yet.
+        takeUnfinishedInk().forEach((event) => {
+            unfinished.push({ id: NATIVE_ID_BASE + event.id, stroke: nativeStroke(event), touch: nativeTouch(event) });
+        });
+        return unfinished.filter(({ id }) => !committedIds.current.has(id));
+    };
     useLayoutEffect(() => {
         unmounted.current = false;
         return () => {
             unmounted.current = true;
-            let unfinished: { id: number; stroke: InkStroke }[] = [];
-            try {
-                unfinished = runOnUISync(() => {
-                    'worklet';
-                    const out = pending.value.map((entry) => ({ id: entry.id, stroke: entry.stroke }));
-                    const points = live.value;
-                    if (gestureMode.value === 'draw' && points.length >= 3 && !multiTouch.value) {
-                        const cfg = strokeCfg.value;
-                        out.push({
-                            id: liveId.value,
-                            stroke: snapped.value
-                                ? { tool: cfg.tool, color: cfg.color, size: cfg.size, points: points.slice(), cut: true, shape: true }
-                                : { tool: cfg.tool, color: cfg.color, size: cfg.size, points: points.slice() },
-                        });
-                    }
-                    // The gesture may still end on the UI thread: it finds nothing to commit.
-                    gestureMode.value = 'none';
-                    live.value = [];
-                    return out;
-                });
-            } catch {
-                // The UI runtime is already gone: nothing can be read from it.
-            }
-            // Strokes the native layer drew (Android) that have not reached here yet.
-            takeUnfinishedInk().forEach((event) => {
-                unfinished.push({ id: NATIVE_ID_BASE + event.id, stroke: nativeStroke(event) });
-            });
-            unfinished.forEach(({ id, stroke }) => {
-                if (!committedIds.current.has(id)) {
-                    committedIds.current.add(id);
-                    onCommitRef.current(stroke);
+            // A theme switch parks the editor after its child has unmounted.
+            collectUnfinished(true).forEach((entry) => {
+                committedIds.current.add(entry.id);
+                const ink = inkOf(entry);
+                if (ink) {
+                    onCommitRef.current(ink);
                 }
             });
         };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-    // After each render: strokes now in the ink picture stop being drawn as
-    // pending. Skia sent the new picture to the UI thread in the layout effect
-    // of this commit, so this removal lands after it: never a frame without
-    // the stroke, and no frame with it twice (a highlighter would darken).
-    // A stroke that never shows up (undone at once) is dropped one render later.
-    useEffect(() => {
-        if (!awaiting.current.length) {
-            return;
-        }
-        const rendered = new Set<number>();
-        for (let i = strokes.length - 1; i >= 0 && rendered.size < awaiting.current.length; i--) {
-            const id = pendingIds.current.get(strokes[i]);
-            if (id !== undefined) {
-                rendered.add(id);
-            }
-        }
-        const done: number[] = [];
-        awaiting.current = awaiting.current.filter((entry) => {
-            if (rendered.has(entry.id) || entry.checked) {
-                done.push(entry.id);
-                return false;
-            }
-            entry.checked = true;
-            return true;
-        });
-        const native = done.filter((id) => id >= NATIVE_ID_BASE);
-        const own = done.filter((id) => id < NATIVE_ID_BASE);
-        if (native.length) {
-            // Shown natively until the frame that draws them here is on screen
-            // (see sceneShown): let go at once, a fast hand's last strokes blinked out.
-            nativeWaiting.current.push({ ids: native.map((id) => id - NATIVE_ID_BASE), version: sceneVersion.current });
-            releaseNative(SCENE_CACHE ? sceneShownJs.current : Number.MAX_SAFE_INTEGER);
-        }
-        if (own.length) {
-            runOnUI((ids: number[]) => {
-                'worklet';
-                pending.value = pending.value.filter((entry) => !ids.includes(entry.id));
-            })(own);
-        }
-    });
-
     // The dragged selection keeps its offset until the moved strokes are rendered.
     const movePending = useRef(false);
     const finishMove = useCallback((transform: SelectionTransform) => {
@@ -1101,7 +1283,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 selectionDrag.value = selectionDragTarget.value;
             })();
         }
-    }, [strokes, texts, selectionDrag, selectionDragTarget]);
+    }, [strokes, texts, images, selectionDrag, selectionDragTarget]);
 
     const finishTextDrag = useCallback((index: number, dx: number, dy: number) => {
         onTextMove(index, dx, dy);
@@ -1112,23 +1294,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
         });
     }, [onTextMove, dragOffset, dragOffsetTarget]);
 
-    // A stroke from the native layer, in this drawing's coordinates. The layer
-    // maps the pen with the pan and zoom it last heard of, which trails the
-    // page while it still glides or right after a pan: the samples are mapped
-    // back to the screen with that transform and into the drawing with the one
-    // the page has now, so the stroke stays where it was written on the page.
+    /** (A build of the app from before `began` was sent knows only its own tool.) */
+    const nativeTouch = (e: { rev?: number; began?: number }): ToolTouch | undefined => (
+        e.rev === undefined || e.began === undefined ? undefined : { rev: e.rev, began: e.began }
+    );
     const nativeStroke = (e: InkStrokeEvent): InkStroke => {
-        let points = e.points;
-        const used = e.transform;
-        const [x1, y1, s1] = lastTransform.current;
-        if (used && used.length === 3 && s1 > 0 && (used[0] !== x1 || used[1] !== y1 || used[2] !== s1)) {
-            const [x0, y0, s0] = used;
-            points = points.slice();
-            for (let i = 0; i + 1 < points.length; i += 3) {
-                points[i] = (points[i] * s0 + x0 - x1) / s1;
-                points[i + 1] = (points[i + 1] * s0 + y0 - y1) / s1;
-            }
-        }
+        const points = remapNativePoints(e.points, 3, e.transform, lastTransform.current);
         return e.shape
             ? { tool: e.tool as InkTool, color: e.color, size: e.size, points, cut: true, shape: true }
             : { tool: e.tool as InkTool, color: e.color, size: e.size, points };
@@ -1151,16 +1322,28 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     const handleInkStroke = useCallback((event: NativeSyntheticEvent<InkStrokeEvent>) => {
-        jsHandlersRef.current.commitLive(nativeStroke(event.nativeEvent), NATIVE_ID_BASE + event.nativeEvent.id);
+        jsHandlersRef.current.commitLive(nativeStroke(event.nativeEvent), NATIVE_ID_BASE + event.nativeEvent.id, nativeTouch(event.nativeEvent));
     }, []);
     // The native layer closed a lasso loop: select what it encloses, then let the
     // layer stop showing the loop once the selection is drawn here.
     const handleNativeLasso = useCallback((event: NativeSyntheticEvent<InkLassoEvent>) => {
-        const { id, points } = event.nativeEvent;
-        jsHandlersRef.current.onLasso(points);
-        requestAnimationFrame(() => {
+        const { id, points, transform } = event.nativeEvent;
+        const loop = remapNativePoints(points, 2, transform, lastTransform.current);
+        const late = missedPick(nativeTouch(event.nativeEvent));
+        if (late && late.mode !== 'select') {
+            // Not a loop: another tool had been picked before the pen came down.
             nativeInk.current?.clearLasso?.(id).catch(() => undefined);
-        });
+            jsHandlersRef.current.routeTouch(late, samplesFrom(loop, PLAIN_PRESSURE));
+            return;
+        }
+        nativeLassoId.current = id;
+        const picked = jsHandlersRef.current.onLasso(loop);
+        // An empty or degenerate loop can leave state unchanged. No layout
+        // effect will run in that case, and there is no box to wait for.
+        if (!picked.strokes.length && !picked.texts.length && !picked.images?.length) {
+            nativeLassoId.current = null;
+            nativeInk.current?.clearLasso?.(id).catch(() => undefined);
+        }
     }, []);
     /** Native strokes the canvas has rendered, waiting for a frame to show them. */
     const nativeWaiting = useRef<{ ids: number[]; version: number }[]>([]);
@@ -1188,7 +1371,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
         nativeInk.current?.setTransform(x, y, s).catch(() => undefined);
     }, []);
     useAnimatedReaction(
-        () => (NATIVE_INK ? [tx.value, ty.value, scaleSV.value * zoom.value] : null),
+        () => (NATIVE_INK ? [snapPan(tx.value, pixelRatio), snapPan(ty.value, pixelRatio), scaleSV.value * zoom.value] : null),
         (next, previous) => {
             if (next && (!previous || next[0] !== previous[0] || next[1] !== previous[1] || next[2] !== previous[2])) {
                 runOnJS(sendTransform)(next[0], next[1], next[2]);
@@ -1243,6 +1426,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     }, [gestureMode, eraserTarget, eraser]);
     const publishInputFrame = useCallback(() => {
         'worklet';
+        if (zooming.value) {
+            const { painted, stretched } = sceneCache.value;
+            if (stretched && painted && zoomRepaintDue(painted, Date.now())) {
+                sceneRefresh.value += 1;
+            }
+        }
         if (gestureMode.value === 'draw') {
             publishStroke();
         } else if (gestureMode.value === 'erase') {
@@ -1264,7 +1453,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 dragOffset.value = target;
             }
         }
-    }, [gestureMode, publishStroke, publishEraserCursor, lasso, lassoShown, selectionDrag, selectionDragTarget, dragOffset, dragOffsetTarget]);
+    }, [gestureMode, publishStroke, publishEraserCursor, lasso, lassoShown, selectionDrag, selectionDragTarget, dragOffset, dragOffsetTarget, zooming, sceneCache, sceneRefresh]);
     useFrameCallback(publishInputFrame);
 
     // Gestures are built once (below): rebuilding them on every render made
@@ -1272,9 +1461,50 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     // began during that re-attach was dropped. Worklets call back into JS
     // through one stable function that reads the latest handlers.
     const jsHandlers = {
-        onStylus, onErase, onEraseEnd, onTextTap, onUndo, onRedo, commitLive, finishTextDrag, setDragIndex,
-        onLasso, finishMove, onBlockedTouch: () => onBlockedTouch?.(),
-        onListenTap: (x: number, y: number, radius: number) => onListenTap?.(x, y, radius),
+        onStylus, onUndo, onRedo, commitLive, routeTouch, setDragIndex, onLasso,
+        onBlockedTouch: (touch: ToolTouch) => {
+            // (The tool just picked may have closed the popover the touch would close.)
+            if (missedPick(touch)?.blocked !== false) {
+                onBlockedTouch?.();
+            }
+        },
+        onErase: (touch: ToolTouch & { radius: number }, x: number, y: number, radius: number, path?: number[]) => {
+            const picked = missedPick(touch);
+            if (!picked) {
+                onErase(x, y, radius, path);
+            } else if (picked.mode === 'erase') {
+                onErase(x, y, radius * (picked.eraserRadius / touch.radius), path);
+            }
+        },
+        // The end of a touch that drew no ink: what its gesture does, unless
+        // another tool had been picked before it began.
+        settleTouch: (touch: ToolTouch, points: number[], end: TouchEnd) => {
+            const picked = missedPick(touch);
+            if (end.type === 'erase') {
+                onEraseEnd();
+            }
+            if (picked && picked.mode !== (end.type === 'textMove' ? 'text' : end.type)) {
+                setDragIndex(null);
+                runOnUI(() => {
+                    'worklet';
+                    selectionDragTarget.value = { ...IDENTITY_TRANSFORM, startX: 0, startY: 0, startAngle: 0 };
+                    selectionDrag.value = selectionDragTarget.value;
+                    dragOffsetTarget.value = { dx: 0, dy: 0 };
+                    dragOffset.value = dragOffsetTarget.value;
+                })();
+                routeTouch(picked, points);
+            } else if (end.type === 'text') {
+                onTextTap(end.tap);
+            } else if (end.type === 'textMove') {
+                finishTextDrag(end.index, end.dx, end.dy);
+            } else if (end.type === 'listen') {
+                onListenTap?.(end.x, end.y, end.radius);
+            } else if (end.type === 'select') {
+                onLasso(end.loop);
+            } else if (end.type === 'move') {
+                finishMove(end.transform);
+            }
+        },
         onInkFallthrough: () => {
             inkFallthroughs.current += 1;
             if (inkFallthroughs.current === 3) {
@@ -1292,7 +1522,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     const toDoc = (x: number, y: number) => {
         'worklet';
         const s = scaleSV.value * zoom.value;
-        return { x: (x - tx.value) / s, y: (y - ty.value) / s };
+        return { x: (x - snapPan(tx.value, pixelRatio)) / s, y: (y - snapPan(ty.value, pixelRatio)) / s };
     };
 
     const hitTextAt = (x: number, y: number, slop: number) => {
@@ -1326,6 +1556,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
         }
     };
 
+    const settle = (end: TouchEnd) => {
+        'worklet';
+        const { rev, began } = strokeCfg.value;
+        const points = multiTouch.value ? [] : touchPoints.value;
+        touchPoints.value = [];
+        runOnJS(callJs)('settleTouch', { rev, began }, points, end);
+    };
+
     const pinchStart = useSharedValue({ zoom: 1, tx: 0, ty: 0 });
     // Shared values and callJs are stable, so the gestures never need rebuilding.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1345,14 +1583,20 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                     runOnJS(callJs)('onStylus');
                 }
                 const cfg = toolSync.getBlocking();
-                if (cfg.blocked) {
-                    gestureMode.value = 'none';
-                    runOnJS(callJs)('onBlockedTouch');
-                    return;
-                }
-                strokeCfg.value = { tool: cfg.tool, color: cfg.color, size: cfg.size, eraserRadius: cfg.eraserRadius, snapShapes: cfg.snapShapes };
                 // The pen's eraser end or side button (see InkInputView) erases with any tool.
                 const penErasesNow = penErases(isStylus, e.stylusData?.pressure, ERASER_PRESSURE);
+                // (No pick changes what the pen's own eraser does: it is newer than any.)
+                const touch = { rev: penErasesNow ? Number.MAX_SAFE_INTEGER : cfg.rev, began: uptimeNow() };
+                strokeCfg.value = { tool: cfg.tool, color: cfg.color, size: cfg.size, eraserRadius: cfg.eraserRadius, snapShapes: cfg.snapShapes, ...touch };
+                const pressure = isStylus && e.stylusData && e.stylusData.pressure >= 0 ? e.stylusData.pressure : PLAIN_PRESSURE;
+                const landed = toDoc(e.x, e.y);
+                touchPoints.value = [landed.x, landed.y, pressure];
+                if (cfg.blocked) {
+                    gestureMode.value = 'blocked';
+                    multiTouch.value = false;
+                    runOnJS(callJs)('onBlockedTouch', touch);
+                    return;
+                }
                 const action = touchAction({ mode: cfg.mode, stylusOnly: cfg.stylusOnly, isStylus, erasing: penErasesNow, nativeInk: NATIVE_INK });
                 if (action === 'scroll') {
                     gestureMode.value = 'scroll';
@@ -1368,7 +1612,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 }
                 hover.value = { x: -100, y: -100, visible: false };
                 multiTouch.value = false;
-                const pt = toDoc(e.x, e.y);
+                const pt = landed;
                 const scale = scaleSV.value * zoom.value;
                 if (action === 'text') {
                     gestureMode.value = 'text';
@@ -1389,24 +1633,23 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 }
                 if (action === 'select') {
                     const box = selectionBox.value;
-                    const pad = SELECTION_BOX_PAD / scale;
+                    const action = box && selectionActionAt(box, scale, pt.x, pt.y);
                     const handles = box ? selectionHandles(box, scale) : null;
-                    const reach = HANDLE_HIT / scale;
-                    if (handles && Math.hypot(pt.x - handles.scaleX, pt.y - handles.scaleY) <= reach) {
+                    if (handles && action === 'scale') {
                         // Corner handle: scale about the opposite corner.
                         gestureMode.value = 'scale';
                         selectionDragTarget.value = {
                             ...IDENTITY_TRANSFORM, px: handles.left, py: handles.top,
-                            startX: handles.scaleX, startY: handles.scaleY, startAngle: 0,
+                            startX: pt.x, startY: pt.y, startAngle: 0,
                         };
-                    } else if (handles && Math.hypot(pt.x - handles.rotateX, pt.y - handles.rotateY) <= reach) {
+                    } else if (handles && action === 'rotate') {
                         // Top handle: turn about the centre.
                         gestureMode.value = 'rotate';
                         selectionDragTarget.value = {
                             ...IDENTITY_TRANSFORM, px: handles.centreX, py: handles.centreY,
                             startX: pt.x, startY: pt.y, startAngle: Math.atan2(pt.y - handles.centreY, pt.x - handles.centreX),
                         };
-                    } else if (box && pt.x >= box.minX - pad && pt.x <= box.maxX + pad && pt.y >= box.minY - pad && pt.y <= box.maxY + pad) {
+                    } else if (action === 'move') {
                         gestureMode.value = 'move';
                         selectionDragTarget.value = { ...IDENTITY_TRANSFORM, startX: pt.x, startY: pt.y, startAngle: 0 };
                     } else if (NATIVE_INK) {
@@ -1426,11 +1669,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                     eraserTarget.value = { x: e.x, y: e.y };
                     eraser.value = { x: e.x, y: e.y, visible: true };
                     lastErase.value = { x: e.x, y: e.y, t: Date.now() };
-                    runOnJS(callJs)('onErase', pt.x, pt.y, cfg.eraserRadius / scale);
+                    runOnJS(callJs)('onErase', { ...touch, radius: cfg.eraserRadius }, pt.x, pt.y, cfg.eraserRadius / scale);
                     return;
                 }
                 gestureMode.value = 'draw';
-                const pressure = isStylus && e.stylusData && e.stylusData.pressure >= 0 ? e.stylusData.pressure : 0.55;
                 lastSample.value = { x: e.x, y: e.y, t: Date.now(), p: pressure };
                 liveId.value += 1;
                 live.value = [pt.x, pt.y, pressure];
@@ -1451,6 +1693,17 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                     return;
                 }
                 const pt = toDoc(e.x, e.y);
+                if (current !== 'draw') {
+                    const pressure = e.pointerType === PointerType.STYLUS && e.stylusData && e.stylusData.pressure >= 0 ? e.stylusData.pressure : PLAIN_PRESSURE;
+                    touchPoints.modify((points) => {
+                        'worklet';
+                        points.push(pt.x, pt.y, pressure);
+                        return points;
+                    }, false);
+                }
+                if (current === 'blocked') {
+                    return;
+                }
                 if (current === 'text') {
                     const g = textGesture.value;
                     if (g.index < 0) {
@@ -1487,31 +1740,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                     }
                     return;
                 }
-                if (current === 'move') {
-                    const drag = selectionDragTarget.value;
-                    selectionDragTarget.value = { ...drag, dx: pt.x - drag.startX, dy: pt.y - drag.startY };
-                    return;
-                }
-                if (current === 'scale') {
-                    // Uniform: the pen's progress along the pivot→handle diagonal.
-                    const drag = selectionDragTarget.value;
-                    const hx = drag.startX - drag.px;
-                    const hy = drag.startY - drag.py;
-                    const length2 = hx * hx + hy * hy;
-                    const along = length2 > 0 ? ((pt.x - drag.px) * hx + (pt.y - drag.py) * hy) / length2 : 1;
-                    selectionDragTarget.value = { ...drag, scale: Math.min(MAX_SELECTION_SCALE, Math.max(MIN_SELECTION_SCALE, along)) };
-                    return;
-                }
-                if (current === 'rotate') {
-                    const drag = selectionDragTarget.value;
-                    let angle = Math.atan2(pt.y - drag.py, pt.x - drag.px) - drag.startAngle;
-                    // Snaps to right angles (and 45°) when close, so text lines can be put back level.
-                    const step = Math.PI / 4;
-                    const nearest = Math.round(angle / step) * step;
-                    if (Math.abs(angle - nearest) < ROTATE_SNAP) {
-                        angle = nearest;
-                    }
-                    selectionDragTarget.value = { ...drag, angle };
+                if (current === 'move' || current === 'scale' || current === 'rotate') {
+                    selectionDragTarget.value = selectionDragAt(current, selectionDragTarget.value, pt.x, pt.y);
                     return;
                 }
                 if (current === 'erase') {
@@ -1522,7 +1752,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                     // filled in, so the ink between them is erased too.
                     const distance = Math.hypot(e.x - at.x, e.y - at.y);
                     if (distance >= ERASE_STEP && Date.now() - at.t >= ERASE_INTERVAL_MS) {
-                        const radius = strokeCfg.value.eraserRadius;
+                        const { eraserRadius: radius, rev, began } = strokeCfg.value;
                         const steps = Math.ceil(distance / Math.max(ERASE_STEP, radius / 2));
                         const path: number[] = [];
                         for (let i = 1; i < steps; i++) {
@@ -1531,7 +1761,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                         }
                         path.push(pt.x, pt.y);
                         lastErase.value = { x: e.x, y: e.y, t: Date.now() };
-                        runOnJS(callJs)('onErase', path[0], path[1], radius / (scaleSV.value * zoom.value), path.slice(2));
+                        runOnJS(callJs)('onErase', { rev, began, radius }, path[0], path[1], radius / (scaleSV.value * zoom.value), path.slice(2));
                     }
                     return;
                 }
@@ -1583,6 +1813,30 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 if (gestureMode.value === 'draw' && !success) {
                     multiTouch.value = true;
                 }
+                if (!success) {
+                    touchPoints.value = [];
+                }
+                const mode = gestureMode.value;
+                if (mode === 'move' || mode === 'scale' || mode === 'rotate') {
+                    if (!success) multiTouch.value = true;
+                    if (!multiTouch.value) {
+                        const end = toDoc(e.x, e.y);
+                        selectionDragTarget.value = selectionDragAt(mode, selectionDragTarget.value, end.x, end.y);
+                    }
+                }
+                if (gestureMode.value === 'lasso') {
+                    if (!success) {
+                        multiTouch.value = true;
+                    } else {
+                        const end = toDoc(e.x, e.y);
+                        lasso.modify((points) => {
+                            'worklet';
+                            const n = points.length;
+                            if (n >= 2 && (end.x !== points[n - 2] || end.y !== points[n - 1])) points.push(end.x, end.y);
+                            return points;
+                        }, false);
+                    }
+                }
                 // The lift-off point ends the line, even when no move reported it.
                 // Only on a real lift: a stroke cut short by a second finger ends
                 // where it was, not at that finger.
@@ -1609,15 +1863,18 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                         // The last samples may not have been shown yet.
                         const offset = dragOffsetTarget.value;
                         dragOffset.value = offset;
-                        runOnJS(callJs)('finishTextDrag', g.index, offset.dx, offset.dy);
+                        settle({ type: 'textMove', index: g.index, dx: offset.dx, dy: offset.dy });
                     } else if (!multiTouch.value) {
-                        runOnJS(callJs)('onTextTap', {
-                            x: g.startX,
-                            y: g.startY,
-                            index: g.index,
-                            screenX: g.screenX,
-                            screenY: g.screenY,
-                            scale: scaleSV.value * zoom.value,
+                        settle({
+                            type: 'text',
+                            tap: {
+                                x: g.startX,
+                                y: g.startY,
+                                index: g.index,
+                                screenX: g.screenX,
+                                screenY: g.screenY,
+                                scale: scaleSV.value * zoom.value,
+                            },
                         });
                     }
                     return;
@@ -1625,20 +1882,26 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 if (current === 'listen') {
                     const g = textGesture.value;
                     if (!g.moved && !multiTouch.value) {
-                        runOnJS(callJs)('onListenTap', g.startX, g.startY, LISTEN_REACH / (scaleSV.value * zoom.value));
+                        settle({ type: 'listen', x: g.startX, y: g.startY, radius: LISTEN_REACH / (scaleSV.value * zoom.value) });
+                    } else {
+                        settle({ type: 'nothing' });
                     }
+                    return;
+                }
+                if (current === 'blocked') {
+                    settle({ type: 'nothing' });
                     return;
                 }
                 if (current === 'erase') {
                     eraser.value = { x: -100, y: -100, visible: false };
-                    runOnJS(callJs)('onEraseEnd');
+                    settle({ type: 'erase' });
                     return;
                 }
                 if (current === 'lasso') {
                     const loop = lasso.value.slice();
                     lasso.value = [];
                     if (!multiTouch.value) {
-                        runOnJS(callJs)('onLasso', loop);
+                        settle({ type: 'select', loop });
                     }
                     return;
                 }
@@ -1649,11 +1912,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                     if (multiTouch.value || (!transform.dx && !transform.dy && transform.scale === 1 && !transform.angle)) {
                         selectionDragTarget.value = { ...IDENTITY_TRANSFORM, startX: 0, startY: 0, startAngle: 0 };
                         selectionDrag.value = selectionDragTarget.value;
+                        settle({ type: 'nothing' });
                         return;
                     }
                     // Where the pen lifted, which the last frame may not have shown yet.
                     selectionDrag.value = drag;
-                    runOnJS(callJs)('finishMove', transform);
+                    settle({ type: 'move', transform });
                     return;
                 }
                 if (current !== 'draw') {
@@ -1670,10 +1934,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 const stroke: InkStroke = snapped.value
                     ? { tool: cfg.tool, color: cfg.color, size: cfg.size, points, cut: true, shape: true }
                     : { tool: cfg.tool, color: cfg.color, size: cfg.size, points };
-                pending.value = [...pending.value, { id, stroke }];
+                const touch = { rev: cfg.rev, began: cfg.began };
+                const frame = inkFrame.value;
+                inkFrame.value = { ...frame, pending: [...frame.pending, { id, stroke, touch }] };
                 snapped.value = false;
                 live.value = [];
-                runOnJS(callJs)('commitLive', stroke, id);
+                runOnJS(callJs)('commitLive', stroke, id, touch);
             });
 
         const pinch = Gesture.Pinch()
@@ -1681,6 +1947,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 // Active only once two fingers are down (onBegin fires on the first).
                 multiTouch.value = true;
                 stopFling();
+                zooming.value = true;
                 pinchStart.value = { zoom: zoom.value, tx: tx.value, ty: ty.value };
             })
             .onUpdate((e) => {
@@ -1692,6 +1959,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 tx.value = e.focalX - (e.focalX - start.tx) * ratio;
                 ty.value = e.focalY - (e.focalY - start.ty) * ratio;
                 clampPan();
+            })
+            .onFinalize(() => {
+                zooming.value = false;
             });
 
         const scroll = Gesture.Pan()
@@ -1737,8 +2007,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     }, []);
 
     const transform = useDerivedValue(() => [
-        { translateX: tx.value },
-        { translateY: ty.value },
+        { translateX: snapPan(tx.value, pixelRatio) },
+        { translateY: snapPan(ty.value, pixelRatio) },
         { scale: scaleSV.value * zoom.value },
     ]);
     const dragTransform = useDerivedValue(() => [
@@ -1795,22 +2065,27 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     // sheet with its own colour keeps true colours, as it will in the note.
     const invertInk = dark && !paper.color;
 
-    // Strokes are pending only for a frame or two, so rebuilding this on each
-    // change costs little; with none pending it is an empty picture. In dark
-    // mode highlighters go apart, over the inverted ink (see invertsInDark).
-    const pendingPictureOf = (marks: boolean) => {
+    // Direct rendering (iOS) presents the page and any newer pen lifts as
+    // one picture. A delayed Skia tree update can no longer show either a
+    // blank frame or a second copy of a translucent stroke.
+    const framePictureOf = (frame: InkFrame, marks: boolean) => {
         'worklet';
+        const base = marks ? frame.marks : frame.ink;
+        if (base && !frame.pending.length) return base;
         const recorder = Skia.PictureRecorder();
         const canvas = recorder.beginRecording(Skia.XYWHRect(-CANVAS_EXTENT, -CANVAS_EXTENT, CANVAS_EXTENT * 2, CANVAS_EXTENT * 2));
-        pending.value.forEach(({ stroke }) => {
+        if (base) canvas.drawPicture(base);
+        frame.pending.forEach(({ stroke }) => {
             if ((invertInk && !invertsInDark(stroke.tool)) === marks) {
                 canvas.drawPath(inkSkPath(stroke), makeInkPaint(stroke, marks));
             }
         });
         return recorder.finishRecordingAsPicture();
     };
-    const pendingPicture = useDerivedValue(() => pendingPictureOf(false), [invertInk]);
-    const pendingMarks = useDerivedValue(() => pendingPictureOf(true), [invertInk]);
+    // Read the shared value directly in each mapper. Reanimated does not
+    // subscribe to values captured only inside a nested worklet.
+    const frameInk = useDerivedValue(() => framePictureOf(inkFrame.value, false), [invertInk]);
+    const frameMarks = useDerivedValue(() => framePictureOf(inkFrame.value, true), [invertInk]);
 
     const eraserX = useDerivedValue(() => eraser.value.x);
     const eraserY = useDerivedValue(() => eraser.value.y);
@@ -1865,18 +2140,62 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     // Selected strokes are drawn apart from the rest, on top, so they can move together.
     const selectedStrokes = useMemo(() => new Set(selection.strokes.filter((index) => index < strokes.length)), [selection.strokes, strokes.length]);
     const selectedTexts = useMemo(() => new Set(selection.texts.filter((index) => index < texts.length)), [selection.texts, texts.length]);
-    const baseStrokes = useMemo(
-        () => (selectedStrokes.size ? strokes.filter((_stroke, index) => !selectedStrokes.has(index)) : strokes),
-        [strokes, selectedStrokes]
-    );
+    // Working out the outlines of thousands of strokes takes seconds: a large
+    // drawing opens with what is on screen, and the rest follows in pieces.
+    const openingRef = useRef<Opening>({ seen: [], waiting: new Set(), groups: [] });
+    const [openingStep, setOpeningStep] = useState(0);
+    const baseStrokes = useMemo(() => {
+        const opening = openingRef.current;
+        if (opening.seen !== strokes) {
+            const { changed } = listChange(opening.seen, strokes);
+            opening.seen = strokes;
+            if (changed.length > OPENING_STROKES) {
+                const here = new Set(strokes);
+                const fresh = changed.filter((stroke) => here.has(stroke) && !pathCache.has(stroke) && !isShifted(stroke));
+                opening.waiting = new Set(fresh.length > OPENING_STROKES ? fresh : []);
+                const top = initialView ? -initialView.ty / (initialView.zoom * baseScale) : 0;
+                const first = fresh.findIndex((stroke) => (boundsOf(stroke)?.maxY ?? -Infinity) >= top);
+                opening.groups = opening.waiting.size ? openingGroups(fresh, first, INK_CHUNK_SIZE) : [];
+                if (opening.waiting.size) {
+                    openMore(opening);
+                }
+            }
+        }
+        const { waiting } = opening;
+        return selectedStrokes.size || waiting.size
+            ? strokes.filter((stroke, index) => !selectedStrokes.has(index) && !waiting.has(stroke))
+            : strokes;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [strokes, selectedStrokes, openingStep]);
+    useEffect(() => {
+        if (!openingRef.current.waiting.size) {
+            return;
+        }
+        const timer = setTimeout(() => {
+            openMore(openingRef.current);
+            setOpeningStep((step) => step + 1);
+        }, 0);
+        return () => clearTimeout(timer);
+    }, [strokes, openingStep]);
     const selectedImages = useMemo(() => new Set((selection.images || []).filter((index) => index < images.length)), [selection.images, images.length]);
     const imagesPicture = useMemo(
         () => buildImagesPicture(selectedImages.size ? images.filter((_item, index) => !selectedImages.has(index)) : images),
         [images, selectedImages]
     );
-    const selectionImagesPicture = useMemo(
-        () => (selectedImages.size ? buildImagesPicture(images.filter((_item, index) => selectedImages.has(index))) : null),
-        [images, selectedImages]
+    // The model rotates a label's or photo's centre, keeping the item itself
+    // upright. Counter-rotate each item during the drag so it doesn't jump on lift.
+    const upright = useDerivedValue(() => [{ rotate: -selectionDrag.value.angle }]);
+    const selectionImages = useMemo(
+        () => [...selectedImages].map((index) => {
+            const item = images[index];
+            const origin = { x: item.x + item.width / 2, y: item.y + item.height / 2 };
+            return (
+                <Group key={index} origin={origin} transform={upright}>
+                    <Picture picture={buildImagesPicture([item])!} />
+                </Group>
+            );
+        }),
+        [images, selectedImages, upright]
     );
     // Ink not yet written at the playing moment stays in the scene (the cached
     // scene is not rebuilt while audio plays) and is veiled with the paper's
@@ -1912,7 +2231,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     // The scene (desk, paper, finished ink) as it was last drawn into the cache,
     // and what changed since: the UI thread redraws only the changed part.
     const sceneVersion = useRef(0);
-    const sceneChanges = useRef<number[][]>([]);
+    const sceneChanges = useRef<SceneChange<AddedInk>[]>([]);
     const sceneStrokes = useRef<InkStroke[]>([]);
     const sceneLook = useRef<unknown[]>([]);
     useLayoutEffect(() => {
@@ -1927,9 +2246,18 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
             // A new look: the whole scene is drawn again.
             sceneChanges.current = [];
         } else {
-            const box = changedBounds(sceneStrokes.current, baseStrokes);
-            // Nothing in the scene changed (e.g. only the selection outline did): an empty change.
-            sceneChanges.current = [...sceneChanges.current, box ? [version, box.minX, box.minY, box.maxX, box.maxY] : [version]].slice(-SCENE_CHANGES_KEPT);
+            // (No box: nothing in the scene changed, e.g. only the selection outline did.)
+            const { changed, added } = listChange(sceneStrokes.current, baseStrokes);
+            // New strokes are drawn on top of the picture as it is. In dark mode
+            // the highlighters are above all ink, so new ink goes under them:
+            // then the place is drawn again instead.
+            const marks = invertInk && changed.length > 0 && changed.every((stroke) => !invertsInDark(stroke.tool));
+            const onTop = added && (!invertInk || marks || !markPicture);
+            sceneChanges.current = [...sceneChanges.current, {
+                version,
+                box: strokeBounds(changed),
+                added: onTop ? { picture: buildInkChunk(changed, marks), invert: invertInk && !marks } : null,
+            }].slice(-SCENE_CHANGES_KEPT);
         }
         sceneLook.current = look;
         sceneStrokes.current = baseStrokes;
@@ -1949,11 +2277,28 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [inkPicture, markPicture, paperPictures, pageClip, invertInk, deskColor, surfaceKey, imagesPicture]);
 
+    // Publish after the Android scene version has been assigned. On iOS
+    // replace the base pictures and retire their previews in ONE UI write.
+    // Keep strokes lifted while this render was in flight.
+    useLayoutEffect(() => {
+        const { waiting, native, previews } = readyStrokeCommits(awaiting.current, strokeRevision, NATIVE_ID_BASE);
+        awaiting.current = waiting;
+        if (native.length) {
+            nativeWaiting.current.push({ ids: native, version: sceneVersion.current });
+            releaseNative(sceneShownJs.current);
+        }
+        if (SCENE_CACHE && !previews.length) return;
+        runOnUI((ink: SkPicture | null, marks: SkPicture | null, ids: number[]) => {
+            'worklet';
+            const pending = inkFrame.value.pending.filter((entry) => !ids.includes(entry.id));
+            inkFrame.value = { ink, marks, pending };
+        })(SCENE_CACHE ? null : inkPicture, SCENE_CACHE ? null : markPicture, previews);
+    }, [strokeRevision, inkPicture, markPicture, inkFrame, releaseNative]);
+
     // Desk, paper and finished ink drawn once into an offscreen image, which is
     // all a frame then draws of them. Without it every frame replayed every
     // stroke: the eraser ring moving, each erase pass and each new stroke cost
     // as much as the whole page, and a full page fell far behind the pen.
-    const pixelRatio = PixelRatio.get();
     const sceneImage = useDerivedValue(() => {
         const scene = sceneSource.value;
         // (Also runs once on the JS thread at mount, where there is no surface to draw in.)
@@ -1965,126 +2310,137 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
         if (width <= 0 || height <= 0) {
             return null;
         }
-        const s = scaleSV.value * zoom.value;
-        const x = tx.value;
-        const y = ty.value;
-        const fade = patternOpacity.value;
+        const next: SceneView = {
+            width,
+            height,
+            tx: snapPan(tx.value, pixelRatio),
+            ty: snapPan(ty.value, pixelRatio),
+            s: scaleSV.value * zoom.value,
+            fade: patternOpacity.value,
+            version: scene.version,
+            generation: scene.generation,
+        };
+        const isZooming = zooming.value;
+        // Only read, to run again when it is bumped (see publishInputFrame).
+        void sceneRefresh.value;
         const cache = sceneCache.value;
-        let full = !cache.surface || cache.width !== width || cache.height !== height || cache.generation !== scene.generation
-            || cache.tx !== x || cache.ty !== y || cache.s !== s || cache.fade !== fade;
-        let box: number[] | null = null;
-        if (!full) {
-            if (cache.version === scene.version) {
-                return cache.image;
-            }
-            // Every change since the last draw must be known, or all is drawn again.
-            for (let v = cache.version + 1; v <= scene.version && !full; v++) {
-                const change = scene.changes.find((entry) => entry[0] === v);
-                if (!change) {
-                    full = true;
-                } else if (change.length === 5) {
-                    box = box
-                        ? [Math.min(box[0], change[1]), Math.min(box[1], change[2]), Math.max(box[2], change[3]), Math.max(box[3], change[4])]
-                        : [change[1], change[2], change[3], change[4]];
-                }
-            }
-            if (!full && !box) {
-                cache.version = scene.version;
-                sceneShown.value = scene.version;
-                return cache.image;
+        let plan = planScene(cache.image ? cache.painted : null, next, scene.changes, pixelRatio, isZooming, Date.now());
+        const shifted = plan.kind === 'paint' && (plan.dx !== 0 || plan.dy !== 0);
+        if ((plan.kind === 'stretch' || shifted) && !cache.spare) {
+            cache.spare = Skia.Surface.MakeOffscreen(width, height, SCENE_SURFACE);
+            if (!cache.spare) {
+                plan = { kind: 'full' };
             }
         }
-        if (!cache.surface || cache.width !== width || cache.height !== height || cache.generation !== scene.generation) {
-            // A GPU context lost in the background would leave the old surface unusable.
-            cache.surface = Skia.Surface.MakeOffscreen(width, height);
-            cache.width = width;
-            cache.height = height;
-            cache.generation = scene.generation;
-            if (!cache.surface) {
-                return null;
+        const before = cache.painted;
+        if (plan.kind === 'stretch' && before && cache.image && cache.spare) {
+            // The paper as it is now, for the edges the old picture does not reach, and that picture over it.
+            const canvas = cache.spare.getCanvas();
+            drawScene(canvas, scene, next, pixelRatio, false);
+            const k = next.s / before.s;
+            canvas.drawImageRectOptions(
+                cache.image,
+                Skia.XYWHRect(0, 0, width, height),
+                Skia.XYWHRect((next.tx - before.tx * k) * pixelRatio, (next.ty - before.ty * k) * pixelRatio, width * k, height * k),
+                FilterMode.Linear,
+                MipmapMode.None,
+                null,
+            );
+            cache.spare.flush();
+            cache.stretched = true;
+            // Same strokes as in `before`, but a change of nothing may have come.
+            before.version = scene.version;
+            sceneShown.value = scene.version;
+            return cache.spare.makeImageSnapshot();
+        }
+        cache.stretched = false;
+        if (plan.kind === 'keep' && before) {
+            before.version = scene.version;
+            sceneShown.value = scene.version;
+            return cache.image;
+        }
+        const started = Date.now();
+        if (plan.kind === 'paint' && before) {
+            if (shifted && cache.image && cache.spare) {
+                const target = cache.spare;
+                cache.spare = cache.surface;
+                cache.surface = target;
+                target.getCanvas().drawImageOptions(cache.image, plan.dx, plan.dy, FilterMode.Nearest, MipmapMode.None, null);
             }
-        }
-        const canvas = cache.surface.getCanvas();
-        canvas.save();
-        if (!full && box) {
-            // The changed part on screen, out to whole pixels and the edge of antialiasing.
-            const k = s * pixelRatio;
-            const left = Math.floor((box[0] * s + x) * pixelRatio) - 2;
-            const top = Math.floor((box[1] * s + y) * pixelRatio) - 2;
-            canvas.clipRect(Skia.XYWHRect(left, top, Math.ceil((box[2] - box[0]) * k) + 5, Math.ceil((box[3] - box[1]) * k) + 5), ClipOp.Intersect, false);
-        }
-        canvas.clear(Skia.Color(scene.desk));
-        canvas.scale(pixelRatio, pixelRatio);
-        canvas.translate(x, y);
-        canvas.scale(s, s);
-        canvas.drawPicture(scene.sheet);
-        if (scene.pattern && fade > 0) {
-            const paint = Skia.Paint();
-            paint.setAlphaf(fade);
-            canvas.saveLayer(paint);
-            canvas.drawPicture(scene.pattern);
-            canvas.restore();
-        }
-        canvas.save();
-        if (scene.clip) {
-            canvas.clipPath(scene.clip, ClipOp.Intersect, true);
-        }
-        if (scene.images) {
-            // Under the ink and outside the dark-mode inversion: a photo keeps its colours.
-            canvas.drawPicture(scene.images);
-        }
-        if (scene.invert) {
-            const paint = Skia.Paint();
-            paint.setColorFilter(Skia.ColorFilter.MakeMatrix(SMART_INVERT_MATRIX));
-            canvas.saveLayer(paint);
-            canvas.drawPicture(scene.ink);
+            const canvas = cache.surface!.getCanvas();
+            for (const [left, top, w, h] of plan.rects) {
+                canvas.save();
+                canvas.clipRect(Skia.XYWHRect(left, top, w, h), ClipOp.Intersect, false);
+                drawScene(canvas, scene, next, pixelRatio, true);
+                canvas.restore();
+            }
+        } else if (plan.kind === 'add' && before) {
+            const canvas = cache.surface!.getCanvas();
+            canvas.save();
+            canvas.scale(pixelRatio, pixelRatio);
+            canvas.translate(next.tx, next.ty);
+            canvas.scale(next.s, next.s);
+            if (scene.clip) {
+                canvas.clipPath(scene.clip, ClipOp.Intersect, true);
+            }
+            for (const { picture, invert } of plan.added) {
+                drawSceneInk(canvas, picture, invert);
+            }
             canvas.restore();
         } else {
-            canvas.drawPicture(scene.ink);
+            if (!cache.surface || !before || before.width !== width || before.height !== height || before.generation !== scene.generation) {
+                // A GPU context lost in the background would leave the old surfaces unusable.
+                cache.surface = Skia.Surface.MakeOffscreen(width, height, SCENE_SURFACE);
+                cache.spare = null;
+                cache.painted = null;
+                cache.image = null;
+                if (!cache.surface) {
+                    return null;
+                }
+            }
+            drawScene(cache.surface.getCanvas(), scene, next, pixelRatio, true);
         }
-        if (scene.marks) {
-            canvas.drawPicture(scene.marks);
-        }
-        canvas.restore();
-        canvas.restore();
-        cache.surface.flush();
-        cache.image = cache.surface.makeImageSnapshot();
-        cache.version = scene.version;
+        cache.surface!.flush();
+        cache.image = cache.surface!.makeImageSnapshot();
+        const now = Date.now();
+        // What a full draw takes, and when the last one was: a shift says nothing of either.
+        const whole = plan.kind === 'full' || !before;
+        cache.painted = { ...next, cost: whole ? now - started : before.cost, at: whole ? now : before.at };
         sceneShown.value = scene.version;
-        cache.tx = x;
-        cache.ty = y;
-        cache.s = s;
-        cache.fade = fade;
         return cache.image;
     });
-    useEffect(() => {
-        const picked = strokes.filter((_stroke, index) => selectedStrokes.has(index));
-        const box = picked.length || selectedTexts.size || selectedImages.size
-            ? drawingBounds(picked, texts.filter((_item, index) => selectedTexts.has(index)), images.filter((_item, index) => selectedImages.has(index)))
+    useLayoutEffect(() => {
+        const picked = [...selectedStrokes].map((index) => strokes[index]);
+        const captionIndices = [...selectedTexts];
+        const box = picked.length || captionIndices.length || selectedImages.size
+            ? drawingBounds(picked, captionIndices.map((index) => texts[index]),
+                images.filter((_item, index) => selectedImages.has(index)), captionIndices.map((index) => textBoxes[index]))
             : null;
-        // Labels are measured: their real box, not the estimate drawingBounds makes.
-        if (box) {
-            selectedTexts.forEach((index) => {
-                const item = texts[index];
-                const measured = textBoxes[index];
-                if (item && measured) {
-                    box.maxX = Math.max(box.maxX, item.x + measured.width);
-                    box.maxY = Math.max(box.maxY, item.y + measured.height);
-                }
-            });
-        }
         selectionBox.value = box;
         // A lasso touch on the box or a handle is the canvas's (move, scale, turn).
         nativeExtras.current.keep = box ? [box.minX, box.minY, box.maxX, box.maxY, SELECTION_BOX_PAD, SELECTION_HANDLE_PAD, ROTATE_STEM, HANDLE_HIT] : null;
         pushNativeConfig();
+        if (nativeLassoId.current !== null) {
+            nativeInk.current?.clearLasso?.(nativeLassoId.current).catch(() => undefined);
+            nativeLassoId.current = null;
+        }
     }, [strokes, texts, textBoxes, images, selectedStrokes, selectedTexts, selectedImages, selectionBox, pushNativeConfig]);
 
     const labels = useMemo(() => texts.map((item, index) => (
         index === editingText || index === dragIndex || selectedTexts.has(index) ? null : <Label key={index} item={item} />
     )), [texts, editingText, dragIndex, selectedTexts]);
     const selectedLabels = useMemo(
-        () => [...selectedTexts].map((index) => <Label key={index} item={texts[index]} />),
-        [texts, selectedTexts]
+        () => [...selectedTexts].map((index) => {
+            const item = texts[index];
+            const box = textBoxes[index];
+            const origin = { x: item.x + (box?.width ?? 0) / 2, y: item.y + (box?.height ?? 0) / 2 };
+            return (
+                <Group key={index} origin={origin} transform={upright}>
+                    <Label item={item} />
+                </Group>
+            );
+        }),
+        [texts, textBoxes, selectedTexts, upright]
     );
     const selectionTransform = useDerivedValue(() => {
         const d = selectionDrag.value;
@@ -2148,6 +2504,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
     const lassoPath = useDerivedValue(() => {
         const loop = lasso.value;
         const builder = Skia.PathBuilder.Make();
+        builder.setFillType(FillType.EvenOdd);
         if (loop.length >= 4) {
             builder.moveTo(loop[0], loop[1]);
             for (let i = 2; i + 1 < loop.length; i += 2) {
@@ -2173,17 +2530,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
         </Paint>
     ) : undefined, [invertInk]);
 
-    // Finished ink on Android updates sceneSource, not this React tree. Keeping
-    // the element stable avoids rebuilding Skia's recorder and synchronously
-    // reading all UI shared values on every eraser edit.
-    const directInkPicture = SCENE_CACHE ? null : inkPicture;
     // What the page shows under the ink: the sheet's own colour, or the theme's.
     const fadedVeil = useMemo(() => (
         <Paint opacity={1 - FADED_INK_OPACITY}>
             <BlendColor color={paper.color && !invertInk ? paper.color : themePaperColor} mode="srcIn" />
         </Paint>
     ), [paper.color, invertInk, themePaperColor]);
-    const directMarkPicture = SCENE_CACHE ? null : markPicture;
     const canvasElement = useMemo(() => view.width > 0 ? (
         <Canvas key={surfaceKey} style={styles.fill} opaque>
             {SCENE_CACHE ? (
@@ -2199,14 +2551,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                         <Picture picture={imagesPicture} />
                     </Group>
                 )}
-                {selectionImagesPicture && (
+                {selectionImages.length > 0 && (
                     <Group clip={pageClip} transform={selectionTransform}>
-                        <Picture picture={selectionImagesPicture} />
+                        {selectionImages}
                     </Group>
                 )}
                 <Group layer={inkLayer} clip={pageClip}>
-                    {!SCENE_CACHE && <Picture picture={directInkPicture!} />}
-                    <Picture picture={pendingPicture} />
+                    <Picture picture={frameInk} />
                     <Path path={livePath} color={liveColor} opacity={liveOpacity} blendMode={liveBlend}>
                         {liveGrain && <PencilGrain color={liveColor} />}
                     </Path>
@@ -2225,8 +2576,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                 </Group>
                 {invertInk && (
                     <Group clip={pageClip}>
-                        {directMarkPicture && <Picture picture={directMarkPicture} />}
-                        <Picture picture={pendingMarks} />
+                        <Picture picture={frameMarks} />
                         <Path path={livePath} color={liveColor} opacity={liveMarkOpacity} blendMode="screen" />
                         {selectionMarks && (
                             <Group transform={selectionTransform}>
@@ -2240,7 +2590,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                         <Picture picture={fadedPicture} />
                     </Group>
                 )}
-                {(selectionPicture || selectedLabels.length > 0 || selectionImagesPicture) && (
+                {(selectionPicture || selectedLabels.length > 0 || selectionImages.length > 0) && (
                     <Group transform={selectionTransform}>
                         <Rect rect={selectionRect} color="rgba(30,136,229,0.06)" />
                         <Rect rect={selectionRect} color="#1E88E5" style="stroke" strokeWidth={selectionStroke}>
@@ -2248,7 +2598,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
                         </Rect>
                     </Group>
                 )}
-                {(selectionPicture || selectedLabels.length > 0 || selectionImagesPicture) && (
+                {(selectionPicture || selectedLabels.length > 0 || selectionImages.length > 0) && (
                     <Group>
                         <Path path={handleStem} color="#1E88E5" style="stroke" strokeWidth={selectionStroke} />
                         <Circle cx={scaleHandleX} cy={scaleHandleY} r={handleRadius} color="#FFFFFF" />
@@ -2267,12 +2617,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(({
         </Canvas>
     ) : null, [
         surfaceKey, view.width, view.height, sceneImage, deskColor, transform,
-        paperPictures, patternOpacity, inkLayer, pageClip, directInkPicture,
-        pendingPicture, livePath, liveColor, liveOpacity, liveBlend, liveGrain,
-        directMarkPicture, pendingMarks, liveMarkOpacity, selectionMarks,
+        paperPictures, patternOpacity, inkLayer, pageClip,
+        frameInk, livePath, liveColor, liveOpacity, liveBlend, liveGrain,
+        frameMarks, liveMarkOpacity, selectionMarks,
         labels, dragIndex, texts, dragTransform, selectionPicture,
         selectedLabels, selectionTransform, selectionRect, selectionStroke, dash,
-        fadedPicture, fadedVeil, imagesPicture, selectionImagesPicture,
+        fadedPicture, fadedVeil, imagesPicture, selectionImages,
         handleStem, scaleHandleX, scaleHandleY, rotateHandleX, rotateHandleY, handleRadius,
         lassoPath, eraserX, eraserY, eraserR, lineColor, eraserOpacity,
         hoverX, hoverY, hoverRadius, invertInk, tool, color, hoverOpacity,

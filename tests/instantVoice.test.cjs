@@ -31,7 +31,7 @@ test('"я купил помидоры" ticks the item in place', () => {
 test('a dictated shopping list goes in as a checklist; the agent gets the words', () => {
     const result = instantVoicePass('Ну, список покупок: молоко, хлеб, яйца.', '', ON);
     assert.equal(result.kind, 'text');
-    assert.equal(result.noteText, 'Список покупок:\n- [ ] молоко\n- [ ] хлеб\n- [ ] яйца');
+    assert.equal(result.noteText, 'Список покупок:\n- [ ] Молоко\n- [ ] Хлеб\n- [ ] Яйца');
     assert.equal(result.agentText, 'Список покупок: молоко, хлеб, яйца.');
     assert.equal(result.list.kind, 'todo');
 });
@@ -63,4 +63,76 @@ test('a tick with a hesitation or an amount said as words is still instant', () 
         kind: 'tick',
         content: 'Покупки:\n- [x] Купить помидоры\n- [ ] хлеб',
     });
+});
+
+const LIST = '- [ ] Молоко\n- [x] Хлеб\n\nконец';
+const { instantNoteChange } = require('../.test-build/checklistCommand/utils/instantVoice');
+const { parseSpokenReminder, spokenReminderLine } = require('../.test-build/checklistCommand/utils/spokenReminder');
+const { markdownToTiptapHtml } = require('../.test-build/checklistCommand/utils/tiptapMarkdownAdapter');
+
+test('"add" and "remove" change the list where it is, without any AI', () => {
+    const add = instantVoicePass('Добавь сыр.', LIST, ON);
+    assert.equal(add.kind, 'edit');
+    assert.equal(add.content, '- [ ] Молоко\n- [x] Хлеб\n- [ ] Сыр\n\nконец');
+    assert.equal(instantVoicePass('Убери хлеб', LIST, ON).content, '- [ ] Молоко\n\nконец');
+    const html = instantVoicePass('Добавь в список сыр и кефир', markdownToTiptapHtml(LIST), ON).content;
+    assert.equal((html.match(/data-type="taskItem"/g) || []).length, 4);
+    assert.equal((html.match(/<ul/g) || []).length, 1, 'the same list, not a second one');
+});
+
+test('what only sounds like a list edit stays text', () => {
+    for (const phrase of ['Добавь соль в суп', 'Добавь заголовок', 'Убери молоко в холодильник', 'Убери мусор', 'Add salt to the soup', 'Add more details', 'Удали всё', 'Добавь молоко']) {
+        assert.equal(instantVoicePass(phrase, LIST, ON).kind, 'text', phrase);
+    }
+    assert.equal(instantVoicePass('Добавь сыр', 'Просто текст', ON).kind, 'text', 'no list to add to');
+});
+
+test('renaming needs the note to be named, and something to rename', () => {
+    assert.deepEqual(instantVoicePass('Переименуй заметку в Дача.', LIST, ON), { kind: 'rename', title: 'Дача' });
+    assert.deepEqual(instantVoicePass('Rename it to Trip', LIST, ON), { kind: 'rename', title: 'Trip' });
+    assert.equal(instantVoicePass('Назови три причины', LIST, ON).kind, 'text');
+    assert.equal(instantVoicePass('Переименуй заметку в Дача', '', ON).kind, 'text');
+    assert.notEqual(instantVoicePass('Переименуй заметку в Дача и добавь молоко', LIST, ON).kind, 'rename');
+    assert.deepEqual(instantVoicePass('Переименуй заметку в Дом и сад', LIST, ON), { kind: 'rename', title: 'Дом и сад' });
+    assert.deepEqual(instantNoteChange({ content: LIST }, 'Переименуй заметку в Дача', 'Дача'), { title: 'Дача' });
+});
+
+test('a spoken reminder: the task and its moment, counted from when it was said', () => {
+    const now = new Date(2026, 11, 30, 15, 0); // Wednesday
+    const said = (phrase) => parseSpokenReminder(phrase, now);
+    assert.deepEqual(said('Напомни завтра в девять позвонить стоматологу'), { task: 'Позвонить стоматологу', date: '2026-12-31', time: '09:00' });
+    assert.deepEqual(said('Напомни мне позвонить маме в семь'), { task: 'Позвонить маме', date: '2026-12-30', time: '19:00' });
+    assert.deepEqual(said('Напомни через 20 минут снять бельё'), { task: 'Снять бельё', date: '2026-12-30', time: '15:20' });
+    assert.deepEqual(said('Напомни в пятницу сдать отчёт'), { task: 'Сдать отчёт', date: '2027-01-01', time: null });
+    assert.deepEqual(said('Remind me tomorrow at nine to call the dentist'), { task: 'Call the dentist', date: '2026-12-31', time: '09:00' });
+    assert.deepEqual(said('Remind me to call mom at 9 pm'), { task: 'Call mom', date: '2026-12-30', time: '21:00' });
+    assert.deepEqual(said('Напомни купить молоко'), { task: 'Купить молоко', date: null, time: null }, 'a task, no reminder');
+    for (const phrase of ['Напомни сегодня в девять утра купить хлеб', 'Напомнил ему завтра прийти', 'Напомни послезавтра', 'Напомни, как это работает']) {
+        assert.equal(said(phrase), null, phrase);
+    }
+    const result = instantVoicePass('Напомни завтра в девять позвонить маме', '', { ...ON, saidAt: now, formatReminder: (r) => spokenReminderLine(r, 'en') });
+    assert.equal(result.noteText, '- [ ] Позвонить маме — Thu, Dec 31, 09:00');
+    assert.equal(result.reminder.task, 'Позвонить маме');
+    assert.equal(instantVoicePass('Напомни купить молоко', '', ON).reminder, undefined);
+});
+
+test('held mic, meetings: no command is carried out', () => {
+    const plain = { cleanup: true, structure: false };
+    for (const phrase of ['Добавь сыр', 'Переименуй заметку в Дача', 'Напомни завтра в девять позвонить маме']) {
+        assert.equal(instantVoicePass(phrase, LIST, plain).list ?? null, null, phrase);
+        assert.equal(instantVoicePass(phrase, LIST, plain).kind, 'text', phrase);
+    }
+});
+
+test('an item taken back in the same breath is not written down', () => {
+    const items = (phrase) => instantVoicePass(phrase, '', ON).noteText.split('\n').slice(1).map((line) => line.replace('- [ ] ', ''));
+    assert.deepEqual(items('Список продуктов молоко, яйца, масло. Убери яйца'), ['Молоко', 'Масло']);
+    assert.deepEqual(items('Shopping list: milk, eggs, butter. Remove eggs'), ['Milk', 'Butter']);
+    assert.deepEqual(items('Список продуктов: молоко, яйца и сыр. Убери яйца'), ['Молоко', 'Сыр']);
+    assert.deepEqual(items('Список продуктов: молоко, яйца, сыр. Ой, убери молоко'), ['Яйца', 'Сыр']);
+    assert.deepEqual(items('Список продуктов: молоко, яйца, сыр. Нет, яйца не надо'), ['Молоко', 'Сыр']);
+    // A task of its own, not a word about the list.
+    assert.deepEqual(items('Список дел: помыть машину, купить обои в комнату, убрать комнату'), ['Помыть машину', 'Купить обои в комнату', 'Убрать комнату']);
+    assert.deepEqual(items('To do list: buy paint, call mom, remove old wallpaper'), ['Buy paint', 'Call mom', 'Remove old wallpaper']);
+    assert.deepEqual(items('Shopping list: milk, eggs, butter and cheese'), ['Milk', 'Eggs', 'Butter', 'Cheese']);
 });

@@ -3,6 +3,7 @@ import { askInkAssistant } from '../services/AIService';
 import { renderDrawingForExport, DrawingCanvasHandle } from './DrawingCanvas';
 import { DrawingAction, DrawingContent, DrawingState, Selection, TextBox } from './drawingModel';
 import { groupIntoLines } from './handwriting';
+import { hasInkResult, hasInkText, inkHistory } from './inkAnswer';
 import {
     InkArea,
     InkFrame,
@@ -45,7 +46,7 @@ type Options = {
     /** The note may not leave the phone (protected note, "only on this device"). */
     onDeviceOnly?: boolean;
     /** Text for an answer with no words of its own. */
-    labels: { done: string; noted: string; nothing: string; failed: (error: unknown) => string };
+    labels: { done: string; noted: string; failed: (error: unknown) => string };
 };
 
 /** Recognition of the area's writing waits at most this long; the picture carries it anyway. */
@@ -75,7 +76,7 @@ const requestArea = (
     return { area: { x: 0, y: 0, width: docWidth, height: docWidth * 1.4 }, scope: 'view' };
 };
 
-/** The words of the area's writing with their boxes, read on the device (Android). */
+/** The words of the area's writing with their boxes, read on the device. */
 const readWords = async (content: DrawingContent, indices: number[], frame: InkFrame): Promise<InkWordInfo[]> => {
     if (!recognitionAvailable() || !indices.length) return [];
     const lines = groupIntoLines(content.strokes, indices);
@@ -110,6 +111,8 @@ export const useInkAssistant = (options: Options) => {
     const nextId = useRef(1);
     /** The request in flight; a newer one or a cancel makes its answer void. */
     const requestSeq = useRef(0);
+    /** Stops that request: on the phone the model would go on for a minute and hold up the next one. */
+    const running = useRef<AbortController | null>(null);
     /** The page the last answer produced, so it can be taken back while it is still the page. */
     const lastEdit = useRef<{ turnId: number; content: DrawingContent } | null>(null);
     const [, setEditVersion] = useState(0);
@@ -125,10 +128,10 @@ export const useInkAssistant = (options: Options) => {
         const o = optionsRef.current;
         if (!request) return;
         const seq = ++requestSeq.current;
-        const history = turns
-            .filter((turn) => !turn.error && turn.text)
-            .slice(-8)
-            .map((turn) => ({ role: turn.role, content: turn.noteText ? `${turn.text}\n${turn.noteText}` : turn.text }));
+        running.current?.abort();
+        const controller = new AbortController();
+        running.current = controller;
+        const history = inkHistory(turns);
         push({ role: 'user', text: request });
         setBusy(true);
         try {
@@ -162,14 +165,21 @@ export const useInkAssistant = (options: Options) => {
                 noteText: noteText.slice(0, 6000),
                 history,
                 onDeviceOnly: o.onDeviceOnly,
+                signal: controller.signal,
             });
             if (seq !== requestSeq.current) return;
 
             const actions = parseInkActions(answer.actions);
             const pageInk = [...refs.strokes.values()];
             const color = dominantColor(pageInk.length ? pageInk : content.strokes, o.fallbackColor);
-            const result = applyInkActions(o.stateRef.current.content, actions, frame, refs, color);
-            const noteMarkdown = result.notes.map((note) => note.markdown).join('\n\n');
+            const result = applyInkActions(o.stateRef.current.content, actions, frame, refs, color, {
+                docWidth: o.docWidth,
+                textBoxes: o.textBoxesRef.current,
+            });
+            const noteMarkdown = o.onWriteNote ? result.notes.map((note) => note.markdown).join('\n\n') : '';
+            if (!hasInkResult(answer.reply, result.changed, !!noteMarkdown)) {
+                throw new Error('LLM returned empty response');
+            }
             if (result.changed) {
                 o.clearSelection();
                 o.dispatch({ type: 'replaceContent', content: result.content });
@@ -177,8 +187,8 @@ export const useInkAssistant = (options: Options) => {
             if (noteMarkdown && o.onWriteNote) {
                 o.onWriteNote(noteMarkdown);
             }
-            const text = answer.reply.trim()
-                || (result.changed ? o.labels.done : noteMarkdown ? o.labels.noted : o.labels.nothing);
+            const text = (hasInkText(answer.reply) ? answer.reply.trim() : '')
+                || (result.changed ? o.labels.done : o.labels.noted);
             const turnId = push({
                 role: 'assistant',
                 text,
@@ -198,6 +208,7 @@ export const useInkAssistant = (options: Options) => {
 
     const cancel = useCallback(() => {
         requestSeq.current++;
+        running.current?.abort();
         setBusy(false);
     }, []);
 
@@ -218,13 +229,17 @@ export const useInkAssistant = (options: Options) => {
 
     const reset = useCallback(() => {
         requestSeq.current++;
+        running.current?.abort();
         lastEdit.current = null;
         setTurns([]);
         setBusy(false);
     }, []);
 
     // A drawing closed with a request in flight must not apply it to the next one.
-    useEffect(() => () => { requestSeq.current++; }, []);
+    useEffect(() => () => {
+        requestSeq.current++;
+        running.current?.abort();
+    }, []);
 
     return { turns, busy, ask, cancel, canTakeBack, takeBack, reset };
 };

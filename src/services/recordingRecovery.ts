@@ -21,17 +21,22 @@ import { AudioService } from './AudioService';
 import { Sound } from './audioPlayback';
 import { loadRecoveryState, updateRecoveryState } from './recordingJournal';
 import { journaledIntakeSources } from './recordingIntake';
+import { currentLocalOwner } from '../utils/localOwner';
+import { listDrawingCheckpoints } from './drawingCheckpointStore';
+import { restoreInkDrawings, storeRecoveredRecording, unfinishedInkLinks, type RestoreContext } from './inkRecovery';
+import { sweepInkRecoveryLinks } from './inkRecoveryLink';
 
 /**
  * At start-up: a recording cut off by the app being killed (the system, a
- * crash, a swipe from recents) is offered back - "Save as a note" or "Delete" -
- * instead of being swept away unseen a day later. Only the parts that play are
- * saved: a meeting keeps every finished part; the part being written when the
- * app died (and a plain note, which is one file) has no index and cannot be
- * played. See utils/recordingRecovery for the rules.
+ * crash, a swipe from recents) becomes a note by itself. The user is asked -
+ * "Save as a note" or "Delete" - only if that fails. Only the parts that play are
+ * saved. Android drawing audio can be remuxed up to its last complete frame.
+ * An unfinished drawing goes back into its note first, with its sound and
+ * without a question (services/inkRecovery).
  */
 
 const recorderDir = (): string | null => (FileSystem.cacheDirectory ? `${FileSystem.cacheDirectory}${recorderFolder(Platform.OS)}` : null);
+const launchedAt = Date.now();
 
 const listRecorderFiles = async (dir: string): Promise<RawAudioFile[]> => {
     const info = await FileSystem.getInfoAsync(dir).catch(() => null);
@@ -113,8 +118,12 @@ const saveAsNote = async (uris: string[], sources: string[], seconds: number) =>
         try {
             uri = await AudioService.concatSegments(uris);
         } catch (error) {
-            // Every part is still transcribed; the card plays the first.
+            // Don't consume the other originals for a note that can only play
+            // the first. Offer each of them separately on the next launch.
             console.warn('[RecordingRecovery] Could not join the parts', error);
+            const duration = await playableMs(uris[0]);
+            if (duration) await saveAsNote([uris[0]], [uris[0]], Math.round(duration / 1000));
+            return;
         }
     }
     navigationRef.dispatch(StackActions.push('NoteEdit', {
@@ -131,18 +140,61 @@ const saveAsNote = async (uris: string[], sources: string[], seconds: number) =>
     }));
 };
 
-const recoverInterruptedRecordings = async () => {
+type RecoveryContext = { userId: string | null } & Omit<RestoreContext, 'owner'>;
+
+/** Shorter leftovers are a slip of the finger, as in the recorder (VoiceRecorder's QUIET_KEEP_MIN_SECONDS). */
+const MIN_RECOVERED_SECONDS = 3;
+
+const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
     const dir = recorderDir();
     if (!dir) return;
+    const owner = ctx?.userId ? currentLocalOwner(ctx.userId) : null;
+    // The sound of a drawing that has to wait comes back with it, not as a note of its own.
+    const withDrawing = new Set<string>();
+    if (ctx && owner) {
+        await restoreInkDrawings({ ...ctx, owner });
+        for (const checkpoint of await listDrawingCheckpoints(owner)) {
+            for (const link of await unfinishedInkLinks(checkpoint)) withDrawing.add(link.source);
+        }
+    }
     const now = Date.now();
-    const files = await listRecorderFiles(dir);
+    const activeAtStart = AudioService.getFilesRecordedThisRun();
+    const raw = await listRecorderFiles(dir);
+    const closed = new Set<string>();
+    const streams = new Map<string, RawAudioFile>();
+    for (const file of raw) {
+        if (Platform.OS !== 'android' || !/^recording-[\w-]+\.aac$/.test(file.name)) continue;
+        const output = file.name.replace(/\.aac$/, '.m4a');
+        if (withDrawing.has(output)) continue;
+        streams.set(output, file);
+        if (activeAtStart.has(file.name) || AudioService.getFilesRecordedThisRun().has(file.name)) continue;
+        try {
+            await AudioService.closeInkStream(dir + file.name, false);
+            closed.add(output);
+        } catch (error) {
+            // A failed remux keeps the original. Never send an unfinished ADTS
+            // stream to the ordinary M4A intake or delete it as a broken part.
+            console.warn('[RecordingRecovery] Could not recover drawing audio', error);
+        }
+    }
+    const files = (streams.size ? await listRecorderFiles(dir) : raw)
+        .filter((f) => !streams.has(f.name.replace(/\.aac$/, '.m4a')) || !f.name.endsWith('.aac'))
+        .map((f) => ({ ...f, modifiedMs: streams.get(f.name)?.modifiedMs || f.modifiedMs }));
     const existing = new Set(files.map((f) => f.name));
     await updateRecoveryState((state) => pruneRecoveryState(state, existing, now));
     const state = await loadRecoveryState();
+    // A journal entry from a previous process is closed even when restarted
+    // immediately. A cold-start-only scan used to skip it for 2 min (and on iOS
+    // to split a meeting: its older parts were taken, the newest left out).
+    for (const s of state.sessions) {
+        if (s.startedAt < launchedAt) s.files.forEach(name => closed.add(name));
+    }
+    await sweepInkRecoveryLinks(new Set(raw.map((file) => file.name))).catch(() => undefined);
     const groups = withoutJournaledGroups(
-        findRecoveryGroups(files, state, now, AudioService.getFilesRecordedThisRun()),
+        findRecoveryGroups(files, state, now, AudioService.getFilesRecordedThisRun(), closed),
         await journaledIntakeSources().catch(() => []),
-    );
+    ).filter((group) => !group.files.some((name) => withDrawing.has(name.replace(/\.aac$/, '.m4a'))));
+
     if (!groups.length) return;
 
     for (let attempt = 0; attempt < 50 && !navigationRef.isReady(); attempt += 1) {
@@ -152,7 +204,7 @@ const recoverInterruptedRecordings = async () => {
         const uris = group.files.map((name) => `${dir}${name}`);
         const durations: Array<number | null> = [];
         for (const uri of uris) durations.push(await playableMs(uri));
-        const { playable, broken, seconds } = playableParts(group.files, durations);
+        const { playable, seconds } = playableParts(group.files, durations);
         // Nothing plays: nothing to offer (kept until the weekly limit, then swept).
         if (!playable.length) continue;
         // Recorded again in the meantime: these could be in use now.
@@ -163,33 +215,53 @@ const recoverInterruptedRecordings = async () => {
         if (!withoutJournaledGroups([group], await journaledIntakeSources().catch(() => [])).length) continue;
         if (!(await filesExist(uris))) continue;
 
+        if (seconds < MIN_RECOVERED_SECONDS) {
+            await updateRecoveryState((s) => withHandled(s, group.files, Date.now()));
+            continue;
+        }
+        const parts = playable.map((name) => `${dir}${name}`);
+        // Where it was recorded is not known (an older version): asked, as before.
+        if (group.note) try {
+            if (!ctx || !owner) throw new Error('No account yet');
+            const uri = parts.length > 1 ? await AudioService.concatSegments(parts) : parts[0];
+            const whole = await storeRecoveredRecording({ ...ctx, owner }, { source: playable[0], uri, duration: seconds, parts, note: group.note });
+            if (!whole) continue;
+            // Parts that did not play may play next time (a failed probe can be transient).
+            await updateRecoveryState((s) => withHandled(s, playable, Date.now()));
+            continue;
+        } catch (error) {
+            console.warn('[RecordingRecovery] Could not save the recording by itself', error);
+            // Never offered as an ordinary note: tried again at the next start.
+            if (group.note.protected || group.note.scope === 'local_only' || group.note.privacy === 'hidden') continue;
+        }
+
         const choice = await ask(group, seconds);
         if (choice === 'later') continue;
-        const brokenUris = broken.map((name) => `${dir}${name}`);
         if (choice === 'delete') {
             await deleteFiles(uris);
             await updateRecoveryState((s) => withHandled(s, group.files, Date.now()));
             continue;
         }
-        // The part cut off mid-write cannot be played or repaired here.
-        await deleteFiles(brokenUris);
-        await updateRecoveryState((s) => withHandled(s, broken, Date.now()));
+        // A failed probe can be transient. Keep unplayed parts eligible for a retry.
         // Every file of the group (and the join) is marked as handled when the
         // note stores the recording (NoteEditScreen, AudioService.saveAudioFile):
         // if the app dies before that, they are offered again next time.
-        await saveAsNote(playable.map((name) => `${dir}${name}`), uris, seconds);
+        const playableUris = playable.map((name) => `${dir}${name}`);
+        await saveAsNote(playableUris, playableUris, seconds);
     }
 };
 
 let started = false;
 
 /** Runs once per app start, after the notes are loaded and the app is unlocked. */
-export const useRecordingRecovery = (ready: boolean) => {
+export const useRecordingRecovery = (ready: boolean, ctx: RecoveryContext) => {
     useEffect(() => {
         if (!ready || started || Platform.OS === 'web') return;
         started = true;
-        void recoverInterruptedRecordings().catch((error) => {
+        void recoverInterruptedRecordings(ctx).catch((error) => {
             console.warn('[RecordingRecovery] Could not check for interrupted recordings', error);
         });
+        // The functions are read when it runs, once.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [ready]);
 };

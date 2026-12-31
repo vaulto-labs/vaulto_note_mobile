@@ -1,24 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { NativeModules, Platform } from 'react-native';
+import { NativeModules } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { AudioRecording, AudioService, MAX_MEETING_DURATION_MS, MEETING_SEGMENT_MS } from '../services/AudioService';
 import { Sound } from '../services/audioPlayback';
 import { openRecording } from '../services/openRecording';
+import { voiceCapture } from '../services/temporaryVoiceRecording';
 
 // Recording while drawing, and playing it back, for the drawing editor.
 // A drawing session can be a whole lecture, so it records like a meeting:
-// long, mono, in parts of a few minutes that are joined at the end (each
-// part can be transcribed on its own).
+// one continuous mono stream on current Android, split only after Stop.
 
 export type InkRecorderState = 'idle' | 'starting' | 'recording' | 'stopping';
 
 /**
- * Parts can be joined into one file only where the native joiner exists
- * (Android). Elsewhere a drawing records one long file: a later part could
- * not be played from the drawing.
+ * Parts can be joined into one file only where the native joiner exists (not
+ * in an old build). Elsewhere a drawing records one long file: a later part
+ * could not be played from the drawing.
  */
-const CAN_JOIN_PARTS = Platform.OS === 'android'
-    && typeof (NativeModules.AudioConcat as { concatM4a?: unknown } | undefined)?.concatM4a === 'function';
+const CAN_JOIN_PARTS = typeof (NativeModules.AudioConcat as { concatM4a?: unknown } | undefined)?.concatM4a === 'function';
 
 const waitWhile = async (busy: () => boolean, limitMs = 5000) => {
     const started = Date.now();
@@ -36,9 +35,15 @@ export const useInkRecorder = ({ onStoppedByItself }: { onStoppedByItself?: (rec
     const [state, setState] = useState<InkRecorderState>('idle');
     const [elapsedMs, setElapsedMs] = useState(0);
     const stateRef = useRef<InkRecorderState>('idle');
+    const starting = useRef<Promise<boolean> | null>(null);
+    const stopping = useRef<Promise<AudioRecording | null> | null>(null);
+    const cancelling = useRef<Promise<void> | null>(null);
+    const microphoneOwner = useRef({});
     const segments = useRef<string[]>([]);
     const segmentStart = useRef(0);
     const rolling = useRef(false);
+    const checking = useRef(false);
+    const session = useRef(0);
     /** The last position read while the recorder answered, and when (see positionMs). */
     const lastPosition = useRef({ ms: 0, at: 0 });
     const onStoppedRef = useRef(onStoppedByItself);
@@ -66,69 +71,114 @@ export const useInkRecorder = ({ onStoppedByItself }: { onStoppedByItself?: (rec
         return lastPosition.current.ms + (now - lastPosition.current.at);
     }, []);
 
-    const start = useCallback(async (): Promise<boolean> => {
-        if (stateRef.current !== 'idle') return false;
+    const start = useCallback((): Promise<boolean> => {
+        if (stateRef.current !== 'idle') return Promise.resolve(false);
         set('starting');
-        try {
-            if (!(await AudioService.requestPermissions())) {
+        const pending = (async (): Promise<boolean> => {
+            try {
+                if (!(await AudioService.requestPermissions())) {
+                    set('idle');
+                    return false;
+                }
+                segments.current = [];
+                session.current++;
+                segmentStart.current = 0;
+                lastPosition.current = { ms: 0, at: Date.now() };
+                await voiceCapture.acquire(microphoneOwner.current, () =>
+                    AudioService.startRecording(undefined, 'meeting', { permissionGranted: true, ink: true }));
+                setElapsedMs(0);
+                set('recording');
+                return true;
+            } catch (error) {
+                console.warn('[InkRecorder] Could not start recording', error);
                 set('idle');
                 return false;
             }
-            segments.current = [];
-            segmentStart.current = 0;
-            lastPosition.current = { ms: 0, at: Date.now() };
-            await AudioService.startRecording(undefined, 'meeting', { permissionGranted: true });
-            setElapsedMs(0);
-            set('recording');
-            return true;
-        } catch (error) {
-            console.warn('[InkRecorder] Could not start recording', error);
-            set('idle');
-            return false;
-        }
+        })();
+        starting.current = pending;
+        void pending.then(() => {
+            if (starting.current === pending) starting.current = null;
+        });
+        return pending;
     }, []);
 
     /** Stops and hands back the whole recording (parts joined), or null if nothing was recorded. */
-    const stop = useCallback(async (): Promise<AudioRecording | null> => {
-        if (stateRef.current !== 'recording') return null;
+    const stop = useCallback((): Promise<AudioRecording | null> => {
+        if (stopping.current) return stopping.current;
+        if (stateRef.current !== 'recording') return Promise.resolve(null);
         set('stopping');
-        try {
-            // A part being closed and the next one started must finish first,
-            // or the new recorder would be left running with nobody to stop it.
-            await waitWhile(() => rolling.current);
-            const shownMs = AudioService.getRecordedMs();
-            const last = await AudioService.stopRecording();
-            const parts = [...segments.current, ...(last?.uri ? [last.uri] : [])];
-            segments.current = [];
-            if (!parts.length) return null;
-            let uri = parts[0];
+        const pending = (async (): Promise<AudioRecording | null> => {
             try {
-                uri = parts.length > 1 ? await AudioService.concatSegments(parts) : parts[0];
+                // A part being closed and the next one started must finish first,
+                // or the new recorder would be left running with nobody to stop it.
+                const stopped = await voiceCapture.release(microphoneOwner.current, async () => {
+                    await waitWhile(() => rolling.current);
+                    const shownMs = AudioService.getRecordedMs();
+                    const last = await AudioService.stopRecording().catch((error) => {
+                        if (!segments.current.length) throw error;
+                        console.warn('[InkRecorder] Last part unavailable', error);
+                        return null;
+                    });
+                    return { shownMs, last };
+                });
+                if (!stopped) return null;
+                const { shownMs, last } = stopped;
+                if (last && !segments.current.length) return { ...last, meeting: true };
+                const parts = [...segments.current, ...(last?.segments ?? (last?.uri ? [last.uri] : []))];
+                segments.current = [];
+                if (!parts.length) return null;
+                // Never acknowledge a partial file as a whole lecture. On failure
+                // the originals stay in the journal for the recovery screen.
+                const uri = parts.length > 1 ? await AudioService.concatSegments(parts) : parts[0];
+                const duration = last?.duration || Math.round(shownMs / 100) / 10;
+                return { uri, duration, mimeType: 'audio/m4a', meeting: true, ...(parts.length > 1 ? { segments: parts } : {}) };
             } catch (error) {
-                console.warn('[InkRecorder] Could not join the parts', error);
+                console.warn('[InkRecorder] Could not stop recording', error);
+                return null;
+            } finally {
+                set('idle');
             }
-            const duration = last?.duration || Math.round(shownMs / 100) / 10;
-            return { uri, duration, mimeType: 'audio/m4a', meeting: true, ...(parts.length > 1 ? { segments: parts } : {}) };
-        } catch (error) {
-            console.warn('[InkRecorder] Could not stop recording', error);
-            return null;
-        } finally {
-            set('idle');
-        }
+        })();
+        stopping.current = pending;
+        void pending.then(() => {
+            if (stopping.current === pending) stopping.current = null;
+        });
+        return pending;
     }, []);
     const stopRef = useRef(stop);
     stopRef.current = stop;
 
     /** Drops the recording in progress and its finished parts. */
-    const cancel = useCallback(async () => {
-        if (stateRef.current === 'idle') return;
-        set('stopping');
-        await waitWhile(() => rolling.current);
-        const parts = segments.current;
-        segments.current = [];
-        await AudioService.cancelRecording().catch(() => undefined);
-        for (const uri of parts) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
-        set('idle');
+    const cancel = useCallback((): Promise<void> => {
+        if (cancelling.current) return cancelling.current;
+        const pending = (async () => {
+            // Permission prompts and native preparation may still be in progress.
+            if (starting.current) await starting.current;
+            if (stopping.current) {
+                // A close during an automatic stop discards its completed file.
+                const recording = await stopping.current;
+                if (recording) {
+                    const files = new Set([recording.uri, ...(recording.segments ?? [])]);
+                    for (const uri of files) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+                }
+                return;
+            }
+            if (stateRef.current === 'idle') return;
+            set('stopping');
+            let parts: string[] = [];
+            await voiceCapture.release(microphoneOwner.current, async () => {
+                await waitWhile(() => rolling.current);
+                parts = segments.current;
+                segments.current = [];
+                await AudioService.cancelRecording();
+            }).catch(() => undefined);
+            for (const uri of parts) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+            set('idle');
+        })();
+        cancelling.current = pending;
+        const clear = () => { if (cancelling.current === pending) cancelling.current = null; };
+        void pending.then(clear, clear);
+        return pending;
     }, []);
 
     const stopByItself = useCallback(() => {
@@ -138,6 +188,8 @@ export const useInkRecorder = ({ onStoppedByItself }: { onStoppedByItself?: (rec
     // The clock, a new part every few minutes (where parts can be joined), and the hard limit.
     useEffect(() => {
         if (state !== 'recording') return;
+        let failures = 0;
+        const generation = session.current;
         const timer = setInterval(() => {
             if (stateRef.current !== 'recording') return;
             const ms = AudioService.getRecordedMs();
@@ -146,10 +198,22 @@ export const useInkRecorder = ({ onStoppedByItself }: { onStoppedByItself?: (rec
                 stopByItself();
                 return;
             }
-            if (!CAN_JOIN_PARTS || rolling.current || ms - segmentStart.current < MEETING_SEGMENT_MS) return;
+            if (rolling.current) return;
+            if (AudioService.capturesContinuousInk || !CAN_JOIN_PARTS || ms - segmentStart.current < MEETING_SEGMENT_MS) {
+                if (!checking.current && ms > 1200 && AudioService.getRecordingStatus) {
+                    checking.current = true;
+                    void AudioService.getRecordingStatus().then((status) => {
+                        if (stateRef.current !== 'recording' || session.current !== generation || rolling.current) return;
+                        // iOS: a call has the microphone; the recording goes on after it.
+                        failures = status?.isRecording || status?.interrupted ? 0 : failures + 1;
+                        if (failures >= 2) stopByItself();
+                    }).catch(() => undefined).finally(() => { checking.current = false; });
+                }
+                return;
+            }
             rolling.current = true;
-            AudioService.rollSegment().then(({ uri, restarted }) => {
-                if (uri) segments.current.push(uri);
+            AudioService.rollSegment().then(({ uri, restarted, earlier }) => {
+                if (uri) segments.current.push(...(earlier ?? []), uri);
                 segmentStart.current = ms;
                 rolling.current = false;
                 if (!restarted) stopByItself();
@@ -164,8 +228,8 @@ export const useInkRecorder = ({ onStoppedByItself }: { onStoppedByItself?: (rec
     // The editor going away (e.g. remounted for a theme switch) keeps what was recorded.
     useEffect(() => () => {
         if (stateRef.current === 'recording') stopByItself();
-        else if (stateRef.current === 'starting') void AudioService.cancelRecording();
-    }, [stopByItself]);
+        else if (stateRef.current === 'starting') void cancel();
+    }, [stopByItself, cancel]);
 
     return { state, elapsedMs, positionMs, start, stop, cancel };
 };
@@ -177,6 +241,7 @@ export const useInkPlayer = () => {
     const [playback, setPlayback] = useState<InkPlayback | null>(null);
     const current = useRef<{ rec: number; path: string; sound: Sound | null; temp: string | null } | null>(null);
     const token = useRef(0);
+    const seek = useRef(0);
 
     const release = useCallback(async () => {
         token.current += 1;
@@ -191,14 +256,26 @@ export const useInkPlayer = () => {
      * needed. False when it cannot be played (e.g. the file is on another device).
      */
     const playAt = useCallback(async (rec: number, path: string, fromMs: number): Promise<boolean> => {
+        const tap = ++seek.current;
         const loaded = current.current;
         if (loaded && loaded.rec === rec && loaded.path === path && loaded.sound) {
-            await loaded.sound.setPositionAsync(fromMs).catch(() => undefined);
-            await loaded.sound.playAsync().catch(() => undefined);
-            return true;
+            try {
+                await loaded.sound.setPositionAsync(fromMs);
+                if (tap === seek.current && current.current === loaded) await loaded.sound.playAsync();
+                return true;
+            } catch {
+                if (tap !== seek.current || current.current !== loaded) return true;
+                setPlayback(null);
+                await release();
+                return false;
+            }
         }
-        await release();
+        // Reserve the token before awaiting native cleanup. A later close or
+        // tap must win even if unloading the old sound takes several frames.
+        const unloading = release();
         const mine = token.current;
+        await unloading;
+        if (mine !== token.current) return true;
         current.current = { rec, path, sound: null, temp: null };
         setPlayback({ rec, positionMs: fromMs, durationMs: 0, playing: false, loading: true });
         try {
@@ -224,11 +301,14 @@ export const useInkPlayer = () => {
             current.current = { rec, path, sound, temp: uri !== path ? uri : null };
             setPlayback({ rec, positionMs: fromMs, durationMs: status.durationMillis ?? 0, playing: true, loading: false });
             await sound.setPositionAsync(fromMs);
+            if (mine !== token.current || tap !== seek.current) return true;
             await sound.playAsync();
             return true;
         } catch (error) {
+            if (mine !== token.current || tap !== seek.current) return true;
             console.warn('[InkPlayer] Could not play the recording', error);
-            if (mine === token.current) setPlayback(null);
+            setPlayback(null);
+            await release();
             return false;
         }
     }, [release]);
@@ -245,8 +325,8 @@ export const useInkPlayer = () => {
     }, []);
 
     const close = useCallback(async () => {
-        await release();
         setPlayback(null);
+        await release();
     }, [release]);
 
     useEffect(() => () => {

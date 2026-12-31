@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 
 const build = '../.test-build/errorPaths';
 const { getErrorMessage, describeServerStatus, isWrongSecretError } = require(`${build}/errorMessage.js`);
+const { setErrorMessageTranslator } = require(`${build}/errorMessage.js`);
 const { createSessionFetch } = require(`${build}/sessionRetry.js`);
 const { SessionExpiredError, isSessionExpiredError, isServerUnreachableError, isAccountRequiredError, isAccountRequiredAnswer, isAccountRequiredResponse } = require(`${build}/sessionErrors.js`);
 const { accessTokenExpiresAt, expiresWithin, createFreshTokenGetter } = require(`${build}/tokenExpiry.js`);
@@ -24,6 +25,15 @@ const { estimateSecondsLeft, roundTimeLeft } = require(`${build}/progressEstimat
 const { waitForSyncSettled } = require(`${build}/syncSettled.js`);
 
 // --- plain words instead of server text ------------------------------------------
+
+test('empty AI results use the localized retry message', () => {
+    setErrorMessageTranslator((key, fallback) => key === 'errors.aiEmpty' ? 'Попробуйте ещё раз.' : fallback);
+    try {
+        assert.equal(getErrorMessage(new Error('LLM returned empty response')), 'Попробуйте ещё раз.');
+    } finally {
+        setErrorMessageTranslator((_key, fallback) => fallback);
+    }
+});
 
 test('the AI endpoint\'s "Invalid credentials" never reaches the user', () => {
     const raw = 'LLM API error: 401 - {"detail":"Invalid credentials"}';

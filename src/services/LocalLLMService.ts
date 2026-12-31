@@ -3,6 +3,7 @@ import { AppState, NativeModules, Platform, TurboModuleRegistry } from 'react-na
 import { getLocalLLMModelKey, setLocalLLMModelKey } from '../utils/storage';
 import { canDeviceRunModel, describeDeviceMemory, getDeviceCapabilities, getInferenceThreadCount } from './DeviceCapabilities';
 import { hasLocalAIMemoryBudget } from './offlineModelPolicy';
+import { SMALL_MODEL_CONTEXT, SMALL_MODEL_RULES, SmallModelCut } from '../utils/smallModelText';
 import { holdLocalWhisperForForeground, releaseLocalWhisperContext } from './LocalWhisperService';
 import {
     createMutex,
@@ -42,6 +43,11 @@ export interface LocalLLMModelStatus {
 type LlamaCompletionResult = {
     text?: string;
     content?: string;
+    /** The answer reached n_predict. */
+    stopped_limit?: number | boolean;
+    /** The window filled up: the beginning of the prompt was dropped, or the answer ended there. */
+    truncated?: boolean;
+    context_full?: boolean;
 };
 
 type LlamaContext = {
@@ -158,8 +164,10 @@ const getReadyContext = async (modelUri: string): Promise<LlamaContext> => {
         model: modelUri,
         use_mmap: true,
         use_mlock: false,
-        // Room for a note (or the chat's excerpts) plus a full rewrite of it.
-        n_ctx: 4096,
+        // Room for a note (or the chat's excerpts) plus a full rewrite of it. A longer
+        // note goes in parts (utils/smallModelText): a larger window would cost memory
+        // and minutes of reading before the first word, with nothing to show meanwhile.
+        n_ctx: SMALL_MODEL_CONTEXT,
         n_batch: Platform.OS === 'ios' ? 512 : 256,
         n_threads: await getInferenceThreadCount(),
         n_parallel: 1,
@@ -371,6 +379,8 @@ export interface LocalLLMGenerateOptions {
     systemPrompt?: string;
     /** The text generated so far, after each token. */
     onPartial?: (text: string) => void;
+    /** An answer that did not fit throws SmallModelCut (with what there is) instead of passing for a whole one. */
+    rejectCut?: boolean;
     /**
      * Stops the generation; the text so far is returned. Aborted while waiting for
      * another generation, it never starts, so Improve or Find tasks waiting behind
@@ -419,14 +429,7 @@ export const generateWithLocalLLM = async (
         await context.clearCache?.(true).catch(() => undefined);
         if (signal?.aborted) throw new Error(LOCAL_LLM_STOPPED);
 
-        // Small models translate and embellish unless told not to, so the rules
-        // that larger cloud models follow implicitly are spelled out here.
-        const systemInstruction = options?.systemPrompt ?? [
-            'You are a careful writing assistant working on the user\'s private notes.',
-            'Follow the instruction exactly and return only the requested output, without commentary.',
-            'Write in the same language as the note; keep words in other languages as they are. Never translate unless asked.',
-            'Never add facts, names, numbers, events or details that are not in the note.',
-        ].join(' ');
+        const systemInstruction = options?.systemPrompt ?? SMALL_MODEL_RULES;
 
         // Small local models do not reliably follow a "return JSON" instruction, so the
         // schema is enforced by constrained sampling instead of trusting the prompt.
@@ -490,6 +493,9 @@ export const generateWithLocalLLM = async (
         const text = (result.content || result.text || '').trim();
         if (!text) {
             throw new Error(signal?.aborted ? LOCAL_LLM_STOPPED : 'Local LLM returned empty response');
+        }
+        if (options?.rejectCut && !signal?.aborted && (result.stopped_limit || result.truncated || result.context_full)) {
+            throw new SmallModelCut(text);
         }
 
         return text;

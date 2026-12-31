@@ -1,7 +1,7 @@
 import { InkStroke, InkText } from './ink';
 
 // What handwriting recognition is given and what it gives back. Recognition
-// itself runs on the device (ML Kit, see recognizer.ts); this file is pure so
+// itself runs on the device (see recognizer.ts); this file is pure so
 // the grouping into lines and the bookkeeping are unit-tested.
 
 /** One line of writing: indices of its strokes in drawing order, and its box. */
@@ -28,7 +28,14 @@ export const isCurrentReading = (read: RecognizedInk | undefined, sig: string, l
 export const isWritingStroke = (stroke: InkStroke): boolean =>
     !stroke.shape && stroke.tool !== 'marker' && stroke.points.length >= 3;
 
-const boxOf = (stroke: InkStroke) => {
+type Box = { minX: number; minY: number; maxX: number; maxY: number };
+const boxes = new WeakMap<InkStroke, Box>();
+/** Box of the samples; kept, as strokes are never mutated. */
+const boxOf = (stroke: InkStroke): Box => {
+    const known = boxes.get(stroke);
+    if (known) {
+        return known;
+    }
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -40,8 +47,13 @@ const boxOf = (stroke: InkStroke) => {
         minY = Math.min(minY, pts[i + 1]);
         maxY = Math.max(maxY, pts[i + 1]);
     }
-    return { minX, minY, maxX, maxY };
+    const box = { minX, minY, maxX, maxY };
+    boxes.set(stroke, box);
+    return box;
 };
+
+/** Height of the bands lines are looked up by (document units). */
+const BAND = 64;
 
 /**
  * Splits writing into lines, top to bottom. A stroke joins a line when its
@@ -56,18 +68,46 @@ export const groupIntoLines = (strokes: InkStroke[], indices?: number[]): InkLin
         .map((index) => ({ index, box: boxOf(strokes[index]) }))
         .sort((a, b) => (b.box.maxY - b.box.minY) - (a.box.maxY - a.box.minY));
     const lines: InkLine[] = [];
+    // Lines (their numbers) by the bands of the page they take strokes from: on
+    // a full page a stroke is compared with the lines near it, not with all.
+    const bands = new Map<number, number[]>();
+    const reach: { from: number; to: number }[] = [];
+    const place = (number: number) => {
+        const line = lines[number];
+        const height = Math.max(8, line.maxY - line.minY);
+        const from = Math.floor((line.minY - height * 0.35) / BAND);
+        const to = Math.floor((line.maxY + height * 0.15) / BAND);
+        const known = reach[number];
+        for (let band = from; band <= to; band++) {
+            if (known && band >= known.from && band <= known.to) {
+                continue;
+            }
+            const there = bands.get(band);
+            if (there) {
+                there.push(number);
+            } else {
+                bands.set(band, [number]);
+            }
+        }
+        reach[number] = known ? { from: Math.min(from, known.from), to: Math.max(to, known.to) } : { from, to };
+    };
     for (const { index, box } of order) {
         const midY = (box.minY + box.maxY) / 2;
-        let home: InkLine | null = null;
-        for (const line of lines) {
+        // The first line, in the order they were started, that takes the stroke.
+        let found = -1;
+        for (const number of bands.get(Math.floor(midY / BAND)) || []) {
+            if (found >= 0 && number > found) {
+                continue;
+            }
+            const line = lines[number];
             const height = Math.max(8, line.maxY - line.minY);
             const inBand = midY >= line.minY - height * 0.35 && midY <= line.maxY + height * 0.15;
             const gap = Math.max(line.minX - box.maxX, box.minX - line.maxX, 0);
             if (inBand && gap <= height * 4) {
-                home = line;
-                break;
+                found = number;
             }
         }
+        const home = found >= 0 ? lines[found] : null;
         if (home) {
             home.strokes.push(index);
             home.minX = Math.min(home.minX, box.minX);
@@ -76,9 +116,11 @@ export const groupIntoLines = (strokes: InkStroke[], indices?: number[]): InkLin
             if (box.maxY - box.minY >= (home.maxY - home.minY) * 0.3) {
                 home.minY = Math.min(home.minY, box.minY);
                 home.maxY = Math.max(home.maxY, box.maxY);
+                place(found);
             }
         } else {
             lines.push({ strokes: [index], ...box });
+            place(lines.length - 1);
         }
     }
     lines.forEach((line) => line.strokes.sort((a, b) => a - b));
@@ -108,25 +150,88 @@ export const toRecognizerLine = (strokes: InkStroke[], line: InkLine): Recognize
     };
 };
 
+// The fingerprint runs on from stroke to stroke, so with the value a stroke
+// started from it is known where it ends: after one more stroke only that
+// stroke's samples are read.
+const signatureSteps = new WeakMap<InkStroke, { from: number; to: number }>();
+
 /** A short fingerprint of the writing (positions rounded), to tell whether it changed. */
 export const inkSignature = (strokes: InkStroke[]): string => {
     let hash = 0x811c9dc5;
     let count = 0;
-    const mix = (value: number) => {
-        hash ^= value & 0xffff;
-        hash = Math.imul(hash, 0x01000193) >>> 0;
-    };
     for (const stroke of strokes) {
         if (!isWritingStroke(stroke)) continue;
         count += 1;
-        const pts = stroke.points;
-        mix(pts.length);
-        for (let i = 0; i + 1 < pts.length; i += 3) {
-            mix(Math.round(pts[i]));
-            mix(Math.round(pts[i + 1]));
+        const known = signatureSteps.get(stroke);
+        if (known && known.from === hash) {
+            hash = known.to;
+            continue;
         }
+        const from = hash;
+        const pts = stroke.points;
+        hash = Math.imul(hash ^ (pts.length & 0xffff), 0x01000193) >>> 0;
+        for (let i = 0; i + 1 < pts.length; i += 3) {
+            hash = Math.imul(hash ^ (Math.round(pts[i]) & 0xffff), 0x01000193) >>> 0;
+            hash = Math.imul(hash ^ (Math.round(pts[i + 1]) & 0xffff), 0x01000193) >>> 0;
+        }
+        signatureSteps.set(stroke, { from, to: hash });
     }
     return `${count}:${hash.toString(36)}`;
+};
+
+/** Lines given to the recognizer at once: the app gets a breath in between. */
+export const LINES_AT_ONCE = 8;
+/** A "line" of more strokes than this is a sketch: reading it takes long and yields noise. */
+export const LINE_MAX_STROKES = 500;
+
+/**
+ * What was read in each line, kept for as long as its strokes are: after one
+ * more word only its line is read again, not the whole drawing.
+ */
+export const createLineReadings = () => {
+    const readings = new WeakMap<InkStroke, { strokes: InkStroke[]; lang: string; text: string; reads: number }>();
+    const find = (strokes: InkStroke[], line: InkLine, lang: string) => {
+        const kept = readings.get(strokes[line.strokes[0]]);
+        return kept && kept.lang === lang && kept.strokes.length === line.strokes.length
+            && line.strokes.every((index, i) => strokes[index] === kept.strokes[i]) ? kept : null;
+    };
+    return {
+        /** The line's text; null when it has to be read. */
+        known: (strokes: InkStroke[], line: InkLine, lang: string): string | null => {
+            if (line.strokes.length > LINE_MAX_STROKES) {
+                return '';
+            }
+            const kept = find(strokes, line, lang);
+            // Nothing read can also mean the recognizer failed: it gets a second try.
+            return kept && (kept.text || kept.reads > 1) ? kept.text : null;
+        },
+        keep: (strokes: InkStroke[], line: InkLine, lang: string, text: string): void => {
+            const reads = (find(strokes, line, lang)?.reads ?? 0) + 1;
+            readings.set(strokes[line.strokes[0]], { strokes: line.strokes.map((index) => strokes[index]), lang, text, reads });
+        },
+    };
+};
+
+/**
+ * The lines still to read (`texts` null) as runs [from, to) of at most
+ * LINES_AT_ONCE. The recognizer takes the line before as context, so a run
+ * starts with the last one already read, if it follows one.
+ */
+export const readingRuns = (texts: (string | null)[]): { from: number; to: number; context: boolean }[] => {
+    const runs: { from: number; to: number; context: boolean }[] = [];
+    for (let i = 0; i < texts.length;) {
+        if (texts[i] !== null) {
+            i += 1;
+            continue;
+        }
+        let to = i + 1;
+        while (to < texts.length && to - i < LINES_AT_ONCE && texts[to] === null) {
+            to += 1;
+        }
+        runs.push({ from: i > 0 ? i - 1 : 0, to, context: i > 0 });
+        i = to;
+    }
+    return runs;
 };
 
 /** Joins recognized lines: blank results are dropped. */

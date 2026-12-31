@@ -12,6 +12,7 @@ const normalize = (tag: string) => tag.toLocaleLowerCase();
 
 /** Unique tags of a text, lower-cased, in order of first appearance. */
 export const extractTags = (plainText: string): string[] => {
+    if (!plainText || !plainText.includes('#')) return [];
     const seen = new Set<string>();
     const tags: string[] = [];
     for (const match of (plainText || '').matchAll(TAG_REGEX)) {
@@ -28,15 +29,21 @@ export const extractTags = (plainText: string): string[] => {
 };
 
 /** Tag -> number of notes, most used first, then alphabetically. */
-export const countTags = (texts: string[]): Array<{ tag: string; count: number }> => {
+export const countTags = (texts: string[]): Array<{ tag: string; count: number }> =>
+    countTagLists(texts.map(extractTags));
+
+/** The same from the tags of each note, already read out of its text. */
+export const countTagLists = (lists: string[][]): Array<{ tag: string; count: number }> => {
     const counts = new Map<string, number>();
-    texts.forEach((text) => extractTags(text).forEach((tag) => counts.set(tag, (counts.get(tag) || 0) + 1)));
+    lists.forEach((tags) => tags.forEach((tag) => counts.set(tag, (counts.get(tag) || 0) + 1)));
     return Array.from(counts, ([tag, count]) => ({ tag, count }))
         .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 };
 
 export const hasTag = (plainText: string, tag: string): boolean =>
-    extractTags(plainText).includes(normalize(tag));
+    includesTag(extractTags(plainText), tag);
+
+export const includesTag = (tags: string[], tag: string): boolean => tags.includes(normalize(tag));
 
 /** Splits text into plain and #tag pieces, for highlighting tags in place. */
 export const splitTags = (text: string): Array<{ text: string; tag: boolean }> => {

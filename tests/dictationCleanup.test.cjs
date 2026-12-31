@@ -173,9 +173,9 @@ test('prose stays prose', () => {
 test('the list is written as note markdown', () => {
     assert.equal(
         dictatedListToMarkdown({ kind: 'todo', heading: 'Список покупок', items: ['молоко', 'хлеб'] }),
-        'Список покупок:\n- [ ] молоко\n- [ ] хлеб',
+        'Список покупок:\n- [ ] Молоко\n- [ ] Хлеб',
     );
-    assert.equal(dictatedListToMarkdown({ kind: 'list', heading: null, items: ['книга'] }), '- книга');
+    assert.equal(dictatedListToMarkdown({ kind: 'list', heading: null, items: ['книга', 'iPhone'] }), '- Книга\n- iPhone');
 });
 
 test('a lead-in followed by a comma, as speech recognition often writes it, still starts a list', () => {
@@ -219,4 +219,71 @@ test('a request to make the list is not its heading', () => {
     // Said as a name, it stays one.
     assert.equal(heading('Чек-лист: паспорт, билеты.'), 'Чек-лист');
     assert.equal(heading('Нужно сделать: отчёт, звонок.'), 'Нужно сделать');
+});
+
+const items = (phrase) => detectDictatedList(phrase)?.items ?? null;
+
+test('lists said without punctuation, right after their name, or in two items', () => {
+    for (const phrase of ['Список продуктов молоко хлеб яйца', 'Сделай список продуктов молоко, хлеб, яйца', 'купить молоко хлеб яйца', 'продукты молоко хлеб яйца']) {
+        assert.deepEqual(items(phrase), ['молоко', 'хлеб', 'яйца'], phrase);
+    }
+    assert.equal(detectDictatedList('Сделай список продуктов молоко, хлеб, яйца').heading, 'Список продуктов');
+    assert.deepEqual(items('Надо купить молока и хлеба'), ['молока', 'хлеба']);
+    assert.deepEqual(items('список покупок молоко два литра хлеб и зелёный чай'), ['молоко два литра', 'хлеб', 'зелёный чай']);
+    assert.deepEqual(items('shopping list orange juice milk peanut butter eggs'), ['orange juice', 'milk', 'peanut butter', 'eggs']);
+    assert.deepEqual(items('Завтра купить молоко, хлеб и яйца'), ['молоко', 'хлеб', 'яйца']);
+    assert.deepEqual(items('We need milk, bread and eggs'), ['milk', 'bread', 'eggs']);
+    assert.equal(detectDictatedList('To do: call mom, pay rent, book flight').kind, 'todo');
+});
+
+test('several things to do in a row are a checklist', () => {
+    assert.deepEqual(detectDictatedList('Завтра позвонить маме, оплатить интернет и забрать посылку'), {
+        kind: 'todo', heading: 'Завтра', items: ['позвонить маме', 'оплатить интернет', 'забрать посылку'],
+    });
+    assert.deepEqual(items('Call mom, pay the rent and pick up the parcel'), ['Call mom', 'pay the rent', 'pick up the parcel']);
+    assert.deepEqual(items('Купить молоко, позвонить маме и оплатить интернет'), ['Купить молоко', 'позвонить маме', 'оплатить интернет']);
+});
+
+test('sentences that mention a list or shopping stay whole', () => {
+    for (const phrase of [
+        'Get up, have breakfast and go to work', 'Купить дом сложно, дорого и долго', 'Купить молоко, хлеб, а яйца не надо',
+        'Переведи на английский: молоко, хлеб, яйца', 'Список покупок лежит на столе', 'Список дел растёт, задачи копятся',
+        'Купить билеты маме вечером', 'купить молоко и хлеб в магазине у дома', 'We need to talk, plan and decide',
+        'Хочу поехать на море, купаться и загорать', 'Продукты закончились вчера вечером', 'Не купить ли молоко хлеб яйца',
+        'Красный, синий, зелёный', 'buy new running shoes', 'Часть команды уехала, есть проблемы, опять ждём всех',
+    ]) assert.equal(items(phrase), null, phrase);
+});
+
+test('German, Spanish, French, Portuguese: hesitations and asides go, words stay', () => {
+    for (const [said, clean] of [
+        ['Ähm, ich komme morgen.', 'Ich komme morgen.'], ['Euh, je viens demain.', 'Je viens demain.'], ['Pues, mañana vamos al médico.', 'Mañana vamos al médico.'],
+        ['Es ist, sozusagen, fertig.', 'Es ist fertig.'], ['Il vient, tu vois, demain.', 'Il vient demain.'], ['É caro, né, demais.', 'É caro demais.'],
+        ['Este coche es bueno, bueno para mí.', 'Este coche es bueno, bueno para mí.'], ['Nombre, tipo, precio.', 'Nombre, tipo, precio.'], ['Norte, este, sur.', 'Norte, este, sur.'],
+        ['Anna, Ben, Paul.', 'Anna, Ben, Paul.'],
+    ]) assert.equal(cleanDictation(said), clean);
+});
+
+test('a list by its name in German, Spanish, French and Portuguese', () => {
+    const list = (heading, ...items) => ({ kind: 'todo', heading, items });
+    assert.deepEqual(detectDictatedList('Einkaufsliste: Milch, Brot und Eier'), list('Einkaufsliste', 'Milch', 'Brot', 'Eier'));
+    assert.deepEqual(detectDictatedList('Haz una lista de la compra: leche, pan y huevos.'), list('Lista de la compra', 'leche', 'pan', 'huevos'));
+    assert.deepEqual(detectDictatedList('Liste de courses : lait, pain et œufs'), list('Liste de courses', 'lait', 'pain', 'œufs'));
+    assert.deepEqual(detectDictatedList('Lista de compras. Leite, pão e ovos'), list('Lista de compras', 'Leite', 'pão', 'ovos'));
+    for (const phrase of [
+        'Die Einkaufsliste ist lang, ich gehe morgen', 'Einkaufsliste, die ich gestern schrieb, ist weg', 'Lista de la compra, que es muy larga, no la encuentro',
+        'La liste de courses est sur la table, prends-la', 'A lista de compras ficou em casa, que pena',
+    ]) assert.equal(items(phrase), null, phrase);
+});
+
+test('things to do said without a pause after the name of a list', () => {
+    const list = (heading, ...items) => ({ kind: 'todo', heading, items });
+    assert.deepEqual(detectDictatedList('Список дел помыть машину купить билеты и позвонить в банк'), list('Список дел', 'помыть машину', 'купить билеты', 'позвонить в банк'));
+    assert.deepEqual(detectDictatedList('Список дел: помыть машину купить билеты и позвонить в банк'), list('Список дел', 'помыть машину', 'купить билеты', 'позвонить в банк'));
+    assert.deepEqual(detectDictatedList('Список задач написать отчёт отправить письмо Анне потом позвонить клиенту'), list('Список задач', 'написать отчёт', 'отправить письмо Анне', 'позвонить клиенту'));
+    assert.deepEqual(detectDictatedList('To do list wash the car buy tickets and call the bank'), list('To do list', 'wash the car', 'buy tickets', 'call the bank'));
+    for (const phrase of [
+        'Список дел попросить маму купить хлеб', 'Список дел сходить в магазин купить хлеб', 'Список дел растёт и мне надо успеть закончить отчёт',
+        'Список дел чтобы не забыть купить билеты', 'Список дел помыть машину', 'Список дел большая часть уже сделана осталось помыть окна',
+        'To-do list is getting longer call me', 'To do list pay the call center bill',
+    ]) assert.equal(items(phrase), null, phrase);
 });

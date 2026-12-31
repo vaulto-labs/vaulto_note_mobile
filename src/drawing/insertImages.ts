@@ -4,6 +4,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { SaveFormat, manipulateAsync } from 'expo-image-manipulator';
 import { pdfPages } from '../../modules/ink-input';
 import { InkImage } from './ink';
+import { pdfThumbnailSize } from './pdfImageSize';
 
 // Photos and PDF pages for a drawing. They live inside the drawing (and so
 // inside the note's encrypted content), so they are shrunk to what a page
@@ -63,19 +64,23 @@ export const pickPdf = async (): Promise<PdfImport | null> => {
     if (!asset) {
         return null;
     }
+    let pageUris: string[] = [];
     try {
         const rendered = await pdfPages.renderPdfPages(asset.uri, PDF_PAGE_PIXELS, PDF_MAX_PAGES, 70);
+        pageUris = rendered.pages.map((page) => page.uri);
         const pages: PdfImport['pages'] = [];
         for (const page of rendered.pages) {
             // Already JPEG at the right size: only the small copy is made.
             const data = await FileSystem.readAsStringAsync(page.uri, { encoding: FileSystem.EncodingType.Base64 });
-            const thumb = await manipulateAsync(page.uri, [{ resize: { width: THUMB_WIDTH } }], { compress: 0.55, format: SaveFormat.JPEG, base64: true });
+            const thumb = await manipulateAsync(page.uri, [{ resize: pdfThumbnailSize(page.width, page.height) }], { compress: 0.55, format: SaveFormat.JPEG, base64: true });
             await FileSystem.deleteAsync(thumb.uri, { idempotent: true }).catch(() => undefined);
-            await FileSystem.deleteAsync(page.uri, { idempotent: true }).catch(() => undefined);
             pages.push({ data, thumb: thumb.base64 || '', width: page.width, height: page.height });
         }
         return { pages, total: rendered.total };
     } finally {
+        for (const uri of pageUris) {
+            await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+        }
         await FileSystem.deleteAsync(asset.uri, { idempotent: true }).catch(() => undefined);
     }
 };

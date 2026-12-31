@@ -17,7 +17,7 @@
         "NSCameraUsageDescription": "Vaulto Note uses your camera to scan a recovery key QR code when you restore access to your encrypted notes.",
         "NSPhotoLibraryUsageDescription": "Vaulto Note lets you choose photos to add to drawings or import an image of your recovery key QR code to unlock encrypted notes.",
         "NSMicrophoneUsageDescription": "This app needs access to the microphone to record voice notes.",
-        "NSSpeechRecognitionUsageDescription": "Vaulto Note shows your words as you speak. Speech is recognized on this device only.",
+        "NSSpeechRecognitionUsageDescription": "Vaulto Note turns your words into text as you speak. Speech is recognized on this device only.",
         "CFBundleURLTypes": [
           {
             "CFBundleURLSchemes": [
@@ -25,6 +25,37 @@
             ]
           }
         ],
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "Audio",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "public.audio",
+              "org.xiph.ogg-audio"
+            ]
+          }
+        ],
+        "UTImportedTypeDeclarations": [
+          {
+            "UTTypeIdentifier": "org.xiph.ogg-audio",
+            "UTTypeDescription": "Ogg Audio",
+            "UTTypeConformsTo": [
+              "public.audio"
+            ],
+            "UTTypeTagSpecification": {
+              "public.filename-extension": [
+                "ogg",
+                "oga",
+                "opus"
+              ],
+              "public.mime-type": [
+                "audio/ogg"
+              ]
+            }
+          }
+        ],
+        "LSSupportsOpeningDocumentsInPlace": false,
         "UISupportedInterfaceOrientations": [
           "UIInterfaceOrientationPortrait",
           "UIInterfaceOrientationPortraitUpsideDown"

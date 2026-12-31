@@ -259,9 +259,9 @@ export const LimitModal: React.FC = () => {
             animationType="fade"
             onRequestClose={handleClose}
         >
-            <TouchableWithoutFeedback onPress={handleClose}>
+            <TouchableWithoutFeedback accessible={false} onPress={handleClose}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={styles.modal}>
                             <View style={styles.iconContainer}>
                                 <MaterialIcons

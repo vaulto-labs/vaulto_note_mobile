@@ -6,6 +6,7 @@ import { SettingsScreen } from '../screens/SettingsScreen';
 import { AskNotesScreen } from '../screens/AskNotesScreen';
 import { PaywallScreen } from '../screens/PaywallScreen';
 import { colors } from '../theme/colors';
+import { ThemeRemount } from '../theme/ThemeContext';
 import { afterFirstScreen } from '../utils/firstScreen';
 
 import { SignInScreen } from '../screens/SignInScreen';
@@ -21,7 +22,29 @@ import { WidgetBuilderScreen } from '../screens/WidgetBuilderScreen';
 const Stack = createNativeStackNavigator();
 
 /**
- * Screens other than the list load when first opened (getComponent: with
+ * A screen mounted anew when the theme changes, for its cached styles; the
+ * stack and the note being written stay (NoteEdit follows the theme itself).
+ * `load` runs at the first render: the screen's module loads when it is opened.
+ */
+const themed = (load: () => React.ComponentType<any>) => (props: object) => {
+    const Screen = load();
+    return <ThemeRemount><Screen {...props} /></ThemeRemount>;
+};
+const ThemedSignInScreen = themed(() => SignInScreen);
+const ThemedSignUpScreen = themed(() => SignUpScreen);
+const ThemedEmailVerificationScreen = themed(() => EmailVerificationScreen);
+const ThemedForgotPasswordScreen = themed(() => ForgotPasswordScreen);
+const ThemedResetPasswordScreen = themed(() => ResetPasswordScreen);
+const ThemedLegalAcceptanceScreen = themed(() => LegalAcceptanceScreen);
+const ThemedSettingsScreen = themed(() => SettingsScreen);
+const ThemedTrashScreen = themed(() => TrashScreen);
+const ThemedWidgetBuilderScreen = themed(() => WidgetBuilderScreen);
+const ThemedAskNotesScreen = themed(() => AskNotesScreen);
+const ThemedPaywallScreen = themed(() => PaywallScreen);
+const ThemedNotesListScreen = themed(() => NotesListScreen);
+
+/**
+ * Screens other than the list load when first opened (`themed`, getComponent: with
  * inline requires, see metro.config.js, a module loads where it is first
  * used), so a cold start does not run their code before the notes appear.
  * The note screen, opened most, is loaded this long after the list is on
@@ -51,38 +74,38 @@ export const AppNavigator = ({ initialRouteName }: { initialRouteName?: string }
         >
             <Stack.Screen
                 name="SignIn"
-                getComponent={() => SignInScreen}
+                component={ThemedSignInScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="SignUp"
-                getComponent={() => SignUpScreen}
+                component={ThemedSignUpScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="EmailVerification"
-                getComponent={() => EmailVerificationScreen}
+                component={ThemedEmailVerificationScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="ForgotPassword"
-                getComponent={() => ForgotPasswordScreen}
+                component={ThemedForgotPasswordScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="ResetPassword"
-                getComponent={() => ResetPasswordScreen}
+                component={ThemedResetPasswordScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="LegalAcceptance"
-                getComponent={() => LegalAcceptanceScreen}
+                component={ThemedLegalAcceptanceScreen}
                 options={{ headerShown: false }}
             />
 
             <Stack.Screen
                 name="NotesList"
-                component={NotesListScreen}
+                component={ThemedNotesListScreen}
                 options={{
                     headerShown: false,
                     animation: 'none', // Disable animation for the initial screen
@@ -97,31 +120,31 @@ export const AppNavigator = ({ initialRouteName }: { initialRouteName?: string }
             />
             <Stack.Screen
                 name="Settings"
-                getComponent={() => SettingsScreen}
+                component={ThemedSettingsScreen}
                 options={{
                     headerShown: false,
                 }}
             />
             <Stack.Screen
                 name="Trash"
-                getComponent={() => TrashScreen}
+                component={ThemedTrashScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="Widgets"
-                getComponent={() => WidgetBuilderScreen}
+                component={ThemedWidgetBuilderScreen}
                 options={{ headerShown: false }}
             />
             <Stack.Screen
                 name="AskNotes"
-                getComponent={() => AskNotesScreen}
+                component={ThemedAskNotesScreen}
                 options={{
                     headerShown: false,
                 }}
             />
             <Stack.Screen
                 name="Paywall"
-                getComponent={() => PaywallScreen}
+                component={ThemedPaywallScreen}
                 options={{
                     headerShown: false,
                     presentation: 'modal',

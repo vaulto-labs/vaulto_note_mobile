@@ -1,5 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, Switch, Linking, Modal, Pressable, Platform, Image, StyleSheet, useWindowDimensions, KeyboardAvoidingView } from 'react-native';
+import { View, ScrollView, TouchableOpacity, ActivityIndicator, Switch, Linking, Modal, Pressable, Platform, Image, StyleSheet, useWindowDimensions, KeyboardAvoidingView } from 'react-native';
+import { Text } from '../components/AppText';
+import { TITLE_MAX_SCALE } from '../utils/textScale';
 import NetInfo from '@react-native-community/netinfo';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -34,12 +36,9 @@ import {
     setOnDeviceTranscription,
     getLocalModelsEnabled,
     setLocalModelsEnabled,
-    getAgentModeEnabled,
-    setAgentModeEnabled,
     getDictationCleanupEnabled,
     setDictationCleanupEnabled,
 } from '../utils/storage';
-import { resolveVoiceAgentRoute } from '../services/voiceAgent';
 import { formatModelSize } from '../components/OnDeviceModelSection';
 import { attachOfflineDownload, cancelOfflineDownload, downloadOfflineModels, getModelChoices, getOfflineDownloadProgress, getOfflineStatus, ModelTier, OfflinePlan, OfflineStatus, planModelSwitch, planOfflineModels, removeOfflineModels } from '../services/offlineMode';
 import { offersSpeechOnly } from '../utils/offlineChoice';
@@ -332,7 +331,7 @@ const SubscriptionRows: React.FC<SubscriptionRowsProps> = ({
 };
 
 
-// A theme switch remounts the whole tree (see ThemeProvider): without this the
+// A theme switch mounts this screen anew (see AppNavigator): without this the
 // person who tapped Dark near the bottom would land at the top of Settings.
 let lastSettingsScroll: ScrollMemory | null = null;
 
@@ -408,10 +407,33 @@ export const SettingsScreen = () => {
             await reloadDaily();
         }
     };
-    const toggleDayRecap = async (value: boolean) => {
+    const toggleDayRecap = async (value: boolean): Promise<boolean> => {
         const permission = await setDayRecapEnabled(value).catch(() => 'declined' as const);
         if (permission === 'denied') notificationsOff();
         await reloadDaily();
+        return permission === 'granted';
+    };
+    // The summary is written by AI. Until there is one here the switch stays off, and
+    // turning it on leads to the one step missing; the wish is kept, so the summary
+    // starts by itself once the person has signed in or downloaded the AI.
+    const recapOn = !!daily?.recapEnabled && daily.recapAvailable;
+    const switchDayRecap = async (value: boolean) => {
+        if (!value || !daily || daily.recapAvailable) {
+            await toggleDayRecap(value);
+            return;
+        }
+        if (offlineDownloading || !(await toggleDayRecap(true))) return;
+        if (recapNeedsSignIn) {
+            navigation.navigate('SignIn');
+            return;
+        }
+        if (offlineOffKept && offlineStatus?.aiReady) {
+            // Downloaded before and switched off: no second download.
+            await handleToggleOffline(true);
+            return;
+        }
+        setModelPickerForAI(true);
+        setShowModelPicker(true);
     };
     const dailyActive = !!daily?.nudgeEnabled && !daily.nudgePaused;
 
@@ -478,33 +500,32 @@ export const SettingsScreen = () => {
             return;
         }
         const audioSize = formatApproxSize(audio.bytes);
-        appAlert(
-            t('data.exportTitle', 'Export notes'),
-            [
-                ...(plan.exportable > 0
-                    ? [t('data.exportSummaryCount', 'Notes in the ZIP: {{count}}, as Markdown text of the version shown in the app.', { count: plan.exportable })]
-                    : []),
-                ...(plan.drawings > 0
-                    ? [t('data.exportDrawingsCount', 'Drawings: {{count}}, as PNG pictures in the drawings folder.', { count: plan.drawings })]
-                    : []),
-                ...(plan.voiceOnly > 0
-                    ? [t('data.exportVoiceOnlyCount', 'Voice notes without text: {{count}}. They have no text to write, so only their recordings can be exported, with “With recordings”.', { count: plan.voiceOnly })]
-                    : []),
-                audio.files > 0
-                    ? t('data.exportAudioOption', 'Recordings on this device: {{count}}, about {{size}}. They are added only with “With recordings”. Other versions of notes stay in the app.', { count: audio.files, size: audioSize })
-                    : t('data.exportSummaryExcluded', 'Not included: recordings and other versions of notes. They stay in the app.'),
-                ...skipped,
-            ].join('\n\n'),
-            [
-                { text: t('common.cancel', 'Cancel'), style: 'cancel' },
-                ...(choice.withAudio
-                    ? [{ text: t('data.exportWithAudio', 'With recordings ({{size}})', { size: audioSize }), onPress: () => { void runExport(true); } }]
-                    : []),
-                ...(choice.plain
-                    ? [{ text: t('data.export', 'Export'), onPress: () => { void runExport(false); } }]
-                    : []),
-            ],
-        );
+        const lines = [
+            ...(choice.plain && choice.withAudio ? [t('data.exportAudioAsk', 'Add the recordings too?')] : []),
+            ...(plan.voiceOnly > 0
+                ? [t('data.exportVoiceOnlyCount', 'Voice notes without text: {{count}}. Only their recordings can be exported.', { count: plan.voiceOnly })]
+                : []),
+            ...skipped,
+        ];
+        // Recordings that are not on this device are named after the export.
+        const missingOnly = !choice.withAudio && audio.missing > 0;
+        // Nothing to choose and nothing left out: no question.
+        if (lines.length === 0) {
+            void runExport(!choice.plain || missingOnly);
+            return;
+        }
+        appAlert(t('data.exportTitle', 'Export notes'), lines.join('\n\n'), [
+            { text: t('common.cancel', 'Cancel'), style: 'cancel' },
+            ...(choice.withAudio
+                ? [{ text: t('data.exportWithAudio', 'With recordings ({{size}})', { size: audioSize }), onPress: () => { void runExport(true); } }]
+                : []),
+            ...(choice.plain
+                ? [{
+                    text: choice.withAudio ? t('data.vaultWithoutAudio', 'Without recordings') : t('data.export', 'Export'),
+                    onPress: () => { void runExport(missingOnly); },
+                }]
+                : []),
+        ]);
     };
 
     /** Notes the export leaves out, and why. */
@@ -572,7 +593,7 @@ export const SettingsScreen = () => {
             }
             appAlert(
                 title,
-                t('data.vaultAudioAsk', 'Recordings on this device: {{count}}, about {{size}}. Copy them into the attachments folder, linked from their notes?', { count: audio.files, size: audioSize }),
+                t('data.exportAudioAsk', 'Add the recordings too?'),
                 [
                     { text: t('data.vaultWithoutAudio', 'Without recordings'), onPress: () => { void runVaultExport(includeVersions, false); } },
                     { text: t('data.exportWithAudio', 'With recordings ({{size}})', { size: audioSize }), onPress: () => { void runVaultExport(includeVersions, true); } },
@@ -582,8 +603,7 @@ export const SettingsScreen = () => {
         appAlert(
             title,
             [
-                t('data.vaultIntro', 'Each note becomes a Markdown file with properties (title, dates, tags) in one folder of a ZIP. Unpack it and open the folder as a vault in Obsidian, or give it to any app or AI on your own device. Nothing is sent to a server.'),
-                t('data.vaultSummaryCount', 'Notes: {{count}}, with transcripts. Drawings are linked as pictures from the attachments folder.', { count: noteCount }),
+                t('data.vaultIntro', 'A folder with a text file for each note. Unzip it and open the folder in Obsidian.'),
                 ...skipped,
             ].join('\n\n'),
             [
@@ -816,37 +836,8 @@ export const SettingsScreen = () => {
     const isGuestOrAnonymous = !isAuthenticated || isGuest;
     const isSubscriptionActive = !!subscriptionStatus?.isActive && !proTrial.active;
 
-    // Voice commands ("make a checklist", "rename the note"): the mic's starting
-    // mode in every note. Shown as unavailable when no agent can act on requests
-    // (a guest without an on-device AI model, Custom AI, voice-only privacy).
     // Past the large title, the bar shows a small one and a hairline, as iOS does.
     const [titleScrolledAway, setTitleScrolledAway] = useState(false);
-    const [voiceCommands, setVoiceCommands] = useState(true);
-    const [voiceCommandsAvailable, setVoiceCommandsAvailable] = useState<boolean | null>(null);
-    // For a guest: would signing in make them available (not with voice-only privacy)?
-    const [voiceCommandsAfterSignIn, setVoiceCommandsAfterSignIn] = useState(false);
-    useEffect(() => {
-        void getAgentModeEnabled().then(setVoiceCommands).catch(() => undefined);
-    }, []);
-    useEffect(() => {
-        let active = true;
-        void Promise.all([
-            resolveVoiceAgentRoute({ signedIn: !isGuestOrAnonymous, assumeOnline: true }),
-            resolveVoiceAgentRoute({ signedIn: true, assumeOnline: true }),
-        ])
-            .then(([route, signedInRoute]) => {
-                if (!active) return;
-                setVoiceCommandsAvailable(route !== null);
-                setVoiceCommandsAfterSignIn(signedInRoute !== null);
-            })
-            .catch(() => { if (active) setVoiceCommandsAvailable(false); });
-        return () => { active = false; };
-    }, [isGuestOrAnonymous, aiProvider, onDeviceTranscription, localModelsEnabled, offlineStatus?.aiReady, modelSummary]);
-    const toggleVoiceCommands = (value: boolean) => {
-        haptics.selection();
-        setVoiceCommands(value);
-        void setAgentModeEnabled(value);
-    };
     // Clean up dictation works everywhere (no AI needed), so it is always a switch.
     const [dictationCleanup, setDictationCleanup] = useState(true);
     // "Words to recognize": the saved list, and the draft while the editor is open.
@@ -871,6 +862,7 @@ export const SettingsScreen = () => {
     const offlineAIMissing = offlineOn && !!offlineStatus?.aiSupported && !offlineStatus?.aiReady
         && !!offlinePlan?.llmKey && offlinePlan.downloadBytes > 0;
     const privateMode = usingLocalWhisper || onDeviceTranscription;
+    const onlyOnDevice = privateMode || !cloudAIEnabled;
     const tierName = (kind: 'speech' | 'ai', tier: ModelTier): string => (
         tier === 'fast' ? t('settings.models.fast', 'Fast')
             : tier === 'balanced' ? t('settings.models.balanced', 'Balanced')
@@ -881,6 +873,8 @@ export const SettingsScreen = () => {
         modelTiers.ai ? t('settings.models.summaryAI', 'AI: {{tier}}', { tier: tierName('ai', modelTiers.ai) }) : '',
     ].filter(Boolean).join(' · ');
     const privateVoiceOnly = !offlineStatus?.aiReady;
+    // With the cloud, an account is what AI needs; otherwise it is the download.
+    const recapNeedsSignIn = isGuestOrAnonymous && !isOnDeviceAIOnly() && !onlyOnDevice;
     const offlineDescription = offlineDownloading
         ? [
             t('settings.voice.downloading', 'Downloading · {{percent}}%', {
@@ -1033,6 +1027,8 @@ export const SettingsScreen = () => {
             console.warn('Failed to read offline mode state', error);
         } finally {
             setOfflineChecked(true);
+            // The AI may have just arrived: the summary of the day can be written now.
+            void getDailyNudgeSettings().then(setDaily).catch(() => undefined);
         }
     }, []);
 
@@ -1240,7 +1236,7 @@ export const SettingsScreen = () => {
                 const speechOnlyOffered = offersSpeechOnly(fullPlan, speechOnly);
                 const proceed = await new Promise<boolean | 'speech'>((resolve) => {
                     appAlert(
-                        t('settings.voice.offlineConfirmTitle', 'Download models?'),
+                        t('settings.voice.offlineMode', 'Work without internet'),
                         [
                             t('settings.voice.offlineConfirmDesc', '{{size}} · one-time download', {
                                 size: formatModelSize(fullPlan.downloadBytes, t),
@@ -1275,7 +1271,8 @@ export const SettingsScreen = () => {
                 }
             } catch (error: any) {
                 if (!String(error?.message ?? '').toLowerCase().includes('cancel')) {
-                    appAlert(t('alerts.downloadFailed', 'Download failed'), getErrorMessage(error, t('aux.unableDownloadWhisper')));
+                    console.warn('[Settings] Download stopped', getErrorMessage(error, ''));
+                    appAlert(t('alerts.downloadFailed', 'Download failed'), t('localAI.downloadStopped', 'The download stopped. Check your connection and free space, then try again.'));
                 }
             } finally {
                 setOfflineProgress(null);
@@ -1340,7 +1337,9 @@ export const SettingsScreen = () => {
 
     // "Where AI works" is one choice. "Only on this device" means it for speech and
     // text alike, so the cloud goes off too; without the models it offers them at once.
-    const onlyOnDevice = privateMode || !cloudAIEnabled;
+    // Closing that offer without choosing a model takes the choice back: with the cloud
+    // off and no model on the phone, recordings would silently stay without text.
+    const revertToCloudRef = useRef(false);
     const chooseWhereAIWorks = async (onDevice: boolean) => {
         if (onDevice === onlyOnDevice) return;
         haptics.selection();
@@ -1352,8 +1351,19 @@ export const SettingsScreen = () => {
         if (offlineOffKept) await handleToggleOffline(true);
         await toggleCloudAI(false);
         await handleTogglePrivateMode(true);
-        if (!offlineStatus?.speechReady && !offlineDownloading) setShowModelPicker(true);
+        const status = offlineStatus ?? await getOfflineStatus().catch(() => null);
+        if (!status?.speechReady && !offlineDownloading) {
+            revertToCloudRef.current = true;
+            setShowModelPicker(true);
+        }
     };
+    const useCloudAgain = async () => {
+        revertToCloudRef.current = false;
+        await handleTogglePrivateMode(false);
+        await toggleCloudAI(true);
+    };
+    const useCloudAgainRef = useRef(useCloudAgain);
+    useCloudAgainRef.current = useCloudAgain;
 
     // After "set up AI on this device": a guest has no cloud AI, so the downloaded
     // model is only used with "Only on this device" on. Offer that switch once.
@@ -1394,6 +1404,9 @@ export const SettingsScreen = () => {
     // The user's own pick from the Models sheet: same download path as offline mode.
     const handleApplyModels = useCallback(async (plan: OfflinePlan) => {
         modelApplyingRef.current = false;
+        // Cancelled or failed: the choice is taken back as if no model had been picked.
+        const revertWithoutModel = revertToCloudRef.current;
+        revertToCloudRef.current = false;
         if (offlineProgress !== null) return;
         setOfflineProgress({ loaded: 0, total: plan.downloadBytes });
         try {
@@ -1406,11 +1419,14 @@ export const SettingsScreen = () => {
             await offerOnDeviceAIForGuest();
         } catch (error: any) {
             if (!String(error?.message ?? '').toLowerCase().includes('cancel')) {
-                appAlert(t('alerts.downloadFailed', 'Download failed'), getErrorMessage(error, t('aux.unableDownloadWhisper')));
+                console.warn('[Settings] Download stopped', getErrorMessage(error, ''));
+                appAlert(t('alerts.downloadFailed', 'Download failed'), t('localAI.downloadStopped', 'The download stopped. Check your connection and free space, then try again.'));
             }
         } finally {
             setOfflineProgress(null);
             await refreshOffline();
+            const now = revertWithoutModel ? await getOfflineStatus().catch(() => null) : null;
+            if (now && !now.speechReady) await useCloudAgainRef.current();
         }
     }, [offlineProgress, onDeviceTranscription, usingLocalWhisper, refreshOffline, offerOnDeviceAIForGuest, t]);
 
@@ -1550,6 +1566,7 @@ export const SettingsScreen = () => {
         sync: t('settings.ui.cloudSync', 'Cloud Sync'),
         reminders: t('settings.pages.reminders', 'Reminders and summaries'),
         transfer: t('settings.pages.transfer', 'Import and export'),
+        advanced: t('settings.pages.advanced', 'More settings'),
     };
     const vaultLocked = hasConfiguredKey && encryptionStatus === 'locked';
     // What needs the person on the sync page shows on its link too.
@@ -1611,7 +1628,7 @@ export const SettingsScreen = () => {
                     if (away !== titleScrolledAway) setTitleScrolledAway(away);
                 }}
             >
-                <Text style={styles.title} accessibilityRole="header">{pageTitle[page]}</Text>
+                <Text style={styles.title} maxFontSizeMultiplier={TITLE_MAX_SCALE} accessibilityRole="header">{pageTitle[page]}</Text>
 
                 {/* Account */}
                 {page === 'main' && <Section>
@@ -1668,36 +1685,21 @@ export const SettingsScreen = () => {
                     {(!isPro || proTrial.active) && subscriptionRows}
                 </Section>}
 
-                {/* Widgets: near the top, not after Trash (UX audit 2026-12-19). */}
-                {page === 'main' && Platform.OS === 'android' && (
-                    <Section>
-                        <Row
-                            title={t('widgets.title', 'Home-screen widgets')}
-                            detail={t('widgets.settingDetail', 'Describe any widget in words')}
-                            onPress={() => navigation.navigate('Widgets')}
-                        />
-                    </Section>
-                )}
-
                 {page === 'main' && (
                     <Section>
-                        <Row title={pageTitle.voice} onPress={() => openPage('voice')} />
                         {/* Guests have nothing to sync yet; the account card above offers sign-in. */}
                         {!isGuestOrAnonymous && (
                             <>
-                                <Divider />
                                 <Row
                                     title={pageTitle.sync}
                                     detail={syncSummary}
                                     attention={syncNeedsAttention}
                                     onPress={() => openPage('sync')}
                                 />
+                                <Divider />
                             </>
                         )}
-                        <Divider />
                         <Row title={pageTitle.reminders} onPress={() => openPage('reminders')} />
-                        <Divider />
-                        <Row title={pageTitle.transfer} onPress={() => openPage('transfer')} />
                         <Divider />
                         <Row title={t('trash.title', 'Trash')} onPress={() => navigation.navigate('Trash')} />
                     </Section>
@@ -1705,36 +1707,6 @@ export const SettingsScreen = () => {
 
                 {page === 'voice' && (
                 <Section>
-                    <Row
-                        title={t('settings.voice.commands', 'Voice commands')}
-                        detail={voiceCommandsAvailable === false
-                            ? (isGuestOrAnonymous && voiceCommandsAfterSignIn
-                                ? t('settings.voice.commandsSignIn', 'Sign in to use')
-                                // On-device only: commands need the AI model on this device.
-                                : privateMode && LOCAL_WHISPER_ENABLED
-                                    ? t('settings.voice.commandsNeedAI', 'Needs AI on this device')
-                                    : t('settings.voice.commandsUnavailable', 'Not available with this AI setup'))
-                            : t('settings.voice.commandsDesc', 'Say “make a checklist” or “rename it…”')}
-                        // A guest's row leads to sign-in rather than sitting dead.
-                        onPress={voiceCommandsAvailable === false
-                            ? (isGuestOrAnonymous && voiceCommandsAfterSignIn
-                                ? () => navigation.navigate('SignIn')
-                                : privateMode && LOCAL_WHISPER_ENABLED
-                                    ? () => { setModelPickerForAI(true); setShowModelPicker(true); }
-                                    : undefined)
-                            : voiceCommandsAvailable === null ? undefined : () => toggleVoiceCommands(!voiceCommands)}
-                        // Nothing until availability is known, so a guest never sees a switch flash.
-                        accessory={voiceCommandsAvailable === false
-                            ? ((isGuestOrAnonymous && voiceCommandsAfterSignIn) || (privateMode && LOCAL_WHISPER_ENABLED) ? undefined : null)
-                            : voiceCommandsAvailable === null ? null : (
-                            <Toggle
-                                value={voiceCommands}
-                                onChange={toggleVoiceCommands}
-                                label={t('settings.voice.commands', 'Voice commands')}
-                            />
-                        )}
-                    />
-                    <Divider />
                     <Row
                         title={t('settings.voice.cleanup', 'Clean up dictation')}
                         detail={t('settings.voice.cleanupDesc', 'Drops “um”, “like” and slips; spoken lists become checklists')}
@@ -1890,7 +1862,7 @@ export const SettingsScreen = () => {
                             {!offlineDownloading && !isOnDeviceAIOnly() && (
                                 <>
                                     <Row
-                                        title={t("settings.models.row", "Models")}
+                                        title={t('settings.models.title', 'AI on this device')}
                                         detail={modelSummaryText || (offlineChecked && !offlineStatus?.speechReady
                                             ? t('settings.voice.offlineMode', 'Work without internet')
                                             : null)}
@@ -2219,26 +2191,43 @@ export const SettingsScreen = () => {
                             />
                         )}
                     />
-                    <Divider />
-                    <Row
-                        title={t('dayRecap.settingTitle', 'Summary of the day')}
-                        detail={daily && !daily.recapAvailable
-                            ? (isOnDeviceAIOnly() ? t('settings.voice.commandsNeedAI', 'Needs AI on this device') : t('dayRecap.settingNeedsAccount', 'Comes after you sign in (free) or set up AI on this device'))
-                            : t('dayRecap.settingDesc', 'In the evening, only on days with notes')}
-                        onPress={() => { void toggleDayRecap(!daily?.recapEnabled); }}
-                        accessory={(
-                            <Toggle
-                                value={!!daily?.recapEnabled}
-                                onChange={(value) => { void toggleDayRecap(value); }}
-                                label={t('dayRecap.settingTitle', 'Summary of the day')}
+                    {/* Not on a device that can never write it. */}
+                    {!(daily && !daily.recapAvailable && !recapNeedsSignIn && !offlineDownloading && offlineChecked && !offlineStatus?.aiReady
+                        && (!offlineStatus?.aiSupported || (!!offlinePlan && !offlinePlan.llmKey))) && (
+                        <>
+                            <Divider />
+                            <Row
+                                title={t('dayRecap.settingTitle', 'Summary of the day')}
+                                detail={!daily || daily.recapAvailable
+                                    ? t('dayRecap.settingDesc', 'In the evening, only on days with notes')
+                                    : recapNeedsSignIn
+                                        ? t('dayRecap.settingNeedsSignIn', 'Written by AI · sign in for free')
+                                        : offlineDownloading
+                                            ? offlineDescription
+                                            : offlinePlan?.llmKey && offlinePlan.downloadBytes
+                                                ? t('dayRecap.settingNeedsDownload', 'Written by AI on this device · download {{size}}', {
+                                                    size: formatModelSize(offlinePlan.downloadBytes, t),
+                                                })
+                                                : offlineChecked && !offlinePlan
+                                                    ? t('settings.voice.offlineNoSpace', 'Not enough free space on this device')
+                                                    : t('dayRecap.settingDesc', 'In the evening, only on days with notes')}
+                                onPress={() => { void switchDayRecap(!recapOn); }}
+                                accessory={(
+                                    <Toggle
+                                        value={recapOn}
+                                        onChange={(value) => { void switchDayRecap(value); }}
+                                        label={t('dayRecap.settingTitle', 'Summary of the day')}
+                                    />
+                                )}
                             />
-                        )}
-                    />
+                        </>
+                    )}
                 </Section>}
 
                 {page === 'transfer' && <Section>
                     <Row
                         title={t('data.exportTitle', 'Export notes')}
+                        detail={t('data.exportDesc', 'All notes in one file, to keep or to send')}
                         onPress={handleExport}
                         disabled={transferBusy !== null}
                         accessory={transferBusy === 'export' ? <ActivityIndicator size="small" color={colors.textSecondary} /> : undefined}
@@ -2246,7 +2235,7 @@ export const SettingsScreen = () => {
                     <Divider />
                     <Row
                         title={t('data.vaultTitle', 'Export for Obsidian')}
-                        detail={t('data.vaultDesc', 'All notes as Markdown files: for Obsidian or your own AI tools')}
+                        detail={t('data.vaultDesc', 'A folder with a text file for each note')}
                         onPress={() => { void handleVaultExport(); }}
                         disabled={transferBusy !== null}
                         accessory={transferBusy === 'vault' ? <ActivityIndicator size="small" color={colors.textSecondary} /> : undefined}
@@ -2254,20 +2243,15 @@ export const SettingsScreen = () => {
                     <Divider />
                     <Row
                         title={t('data.importTitle', 'Import notes')}
+                        detail={t('data.importDesc', 'Text files (.txt, .md), .zip or Google Keep')}
                         onPress={() => { void handleImport(); }}
                         disabled={transferBusy !== null}
                         accessory={transferBusy === 'import' ? <ActivityIndicator size="small" color={colors.textSecondary} /> : undefined}
                     />
                 </Section>}
 
-                {/* General */}
-                {page === 'main' && <Section label={t('settings.ui.general', 'General')}>
-                    <Row
-                        title={t('settings.languageSelection', 'App Language')}
-                        value={currentAppLanguage}
-                        onPress={() => setShowAppLanguageModal(true)}
-                    />
-                    <Divider />
+                {/* Only what most people touch; everything else is one tap away. */}
+                {page === 'main' && <Section>
                     <View style={styles.themeRow}>
                         <Text style={styles.rowTitle}>{t('settings.theme.title', 'Theme')}</Text>
                         <View style={styles.themeSegments} accessibilityRole="radiogroup" accessibilityLabel={t('settings.theme.title', 'Theme')}>
@@ -2312,6 +2296,30 @@ export const SettingsScreen = () => {
                         onPress={() => { void openFeedback(); }}
                         external
                     />
+                    <Divider />
+                    <Row title={pageTitle.advanced} onPress={() => openPage('advanced')} />
+                </Section>}
+
+                {page === 'advanced' && <Section>
+                    <Row title={pageTitle.voice} onPress={() => openPage('voice')} />
+                    <Divider />
+                    <Row
+                        title={t('settings.languageSelection', 'App Language')}
+                        value={currentAppLanguage}
+                        onPress={() => setShowAppLanguageModal(true)}
+                    />
+                    <Divider />
+                    {Platform.OS === 'android' && (
+                        <>
+                            <Row
+                                title={t('widgets.title', 'Home-screen widgets')}
+                                detail={t('widgets.settingDetail', 'Describe any widget in words')}
+                                onPress={() => navigation.navigate('Widgets')}
+                            />
+                            <Divider />
+                        </>
+                    )}
+                    <Row title={pageTitle.transfer} onPress={() => openPage('transfer')} />
                     <Divider />
                     <Row
                         title={t('settings.ui.rate', 'Rate Vaulto')}
@@ -2481,12 +2489,13 @@ export const SettingsScreen = () => {
                     setTimeout(() => {
                         if (modelApplyingRef.current) {
                             modelApplyingRef.current = false;
-                            void offerOnDeviceAIForGuest();
+                            if (revertToCloudRef.current) void useCloudAgain();
+                            else void offerOnDeviceAIForGuest();
                         }
                     }, 0);
                 }}
                 onApply={(plan) => { void handleApplyModels(plan); }}
-                onUseCloud={isOnDeviceAIOnly() ? undefined : () => { void handleTogglePrivateMode(false); }}
+                onUseCloud={isOnDeviceAIOnly() ? undefined : () => { modelApplyingRef.current = false; void useCloudAgain(); }}
                 removableBytes={(isOnDeviceAIOnly() ? offlineOn : offlineOffKept) && !offlineDownloading ? offlineStatus?.bytesOnPhone ?? 0 : 0}
                 onRemove={() => setShowRemoveModelsConfirm(true)}
             />
@@ -2648,7 +2657,9 @@ export const SettingsScreen = () => {
                 >
                     <View style={styles.languageModalContent}>
                         <Text style={styles.languageModalTitle}>{t('settings.languageSelection', 'App Language')}</Text>
-                        <ScrollView showsVerticalScrollIndicator={false} bounces={false} style={{ maxHeight: 400 }}>
+                        {/* As tall as the window allows; where it still scrolls, the bar stays
+                            visible, so the last languages do not look missing. */}
+                        <ScrollView persistentScrollbar bounces={false} style={styles.languageModalList}>
                             {appLanguages.map((lang) => (
                                 <TouchableOpacity
                                     key={lang.key}
@@ -3078,7 +3089,7 @@ const styles = createStyles(() => ({
         backgroundColor: colors.surface,
         borderRadius: 20,
         paddingVertical: spacing.s,
-        maxHeight: '80%',
+        maxHeight: '90%',
         ...Platform.select({
             ios: {
                 shadowColor: '#000',
@@ -3099,6 +3110,9 @@ const styles = createStyles(() => ({
         paddingHorizontal: spacing.l,
         paddingTop: spacing.m,
         paddingBottom: spacing.s,
+    },
+    languageModalList: {
+        flexShrink: 1,
     },
     languageModalItem: {
         flexDirection: 'row',

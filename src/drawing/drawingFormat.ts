@@ -1,4 +1,4 @@
-import { DARK_MARKER_OPACITY, INK_TEXT_LINE_HEIGHT, INK_TOOLS, INK_TOOL_ORDER, InkBounds, InkImage, InkStroke, InkText, InkTool, invertedInkColor, outlineToSvgPath, shapeIsClosed, shapeWidth, strokeBounds, strokeOutlineFor } from './ink';
+import { DARK_MARKER_OPACITY, INK_TEXT_LINE_HEIGHT, INK_TOOLS, INK_TOOL_ORDER, InkBounds, InkImage, InkStroke, InkText, InkTool, boundsOf, invertedInkColor, outlineToSvgPath, shapeIsClosed, shapeWidth, strokeBounds, strokeOutlineFor } from './ink';
 import {
     DEFAULT_PAPER,
     LEGACY_PAPER,
@@ -53,10 +53,13 @@ const escapeXml = (text: string): string =>
     text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&apos;');
 
 /**
- * Extent of everything drawn or typed. Label widths are estimated (the font is
- * not known here): good enough to frame a preview, not to hit-test.
+ * Extent of everything drawn or typed. Use actual layout sizes when the
+ * editor has them. Previews without a font can only estimate label widths.
  */
-export const drawingBounds = (strokes: InkStroke[], texts: InkText[] = [], images: InkImage[] = []): InkBounds | null => {
+export const drawingBounds = (
+    strokes: InkStroke[], texts: InkText[] = [], images: InkImage[] = [],
+    boxes?: { width: number; height: number }[],
+): InkBounds | null => {
     const box = strokeBounds(strokes) || { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
     images.forEach((item) => {
         box.minX = Math.min(box.minX, item.x);
@@ -64,13 +67,17 @@ export const drawingBounds = (strokes: InkStroke[], texts: InkText[] = [], image
         box.maxX = Math.max(box.maxX, item.x + item.width);
         box.maxY = Math.max(box.maxY, item.y + item.height);
     });
-    texts.forEach((item) => {
-        const lines = item.text.split('\n');
-        const longest = lines.reduce((max, line) => Math.max(max, line.length), 1);
+    texts.forEach((item, index) => {
+        let size = boxes?.[index];
+        if (!size) {
+            const lines = item.text.split('\n');
+            const longest = lines.reduce((max, line) => Math.max(max, line.length), 1);
+            size = { width: longest * item.size * 0.6, height: Math.max(1, lines.length) * item.size * INK_TEXT_LINE_HEIGHT };
+        }
         box.minX = Math.min(box.minX, item.x);
-        box.maxX = Math.max(box.maxX, item.x + longest * item.size * 0.6);
+        box.maxX = Math.max(box.maxX, item.x + size.width);
         box.minY = Math.min(box.minY, item.y);
-        box.maxY = Math.max(box.maxY, item.y + Math.max(1, lines.length) * item.size * INK_TEXT_LINE_HEIGHT);
+        box.maxY = Math.max(box.maxY, item.y + size.height);
     });
     return Number.isFinite(box.minY) ? box : null;
 };
@@ -289,8 +296,66 @@ const shapeSvg = (stroke: InkStroke): string => {
     return `<path d='${d}${shapeIsClosed(pts) ? 'z' : ''}' fill='none' stroke='${stroke.color}' stroke-width='${Math.round(shapeWidth(stroke) * S * 10) / 10}' stroke-linejoin='round' stroke-linecap='round'${opacity < 1 ? ` stroke-opacity='${opacity}'` : ''}${stroke.tool === 'marker' ? " style='mix-blend-mode:multiply'" : ''}/>`;
 };
 
+/** How far (px) the preview's outline may leave the ink to do with fewer points: less than its rounding does. */
+const PREVIEW_TOLERANCE = 0.3;
+
+/** One stroke of the preview; `tolerance` as in outlineToSvgPath. */
+const strokeSvg = (stroke: InkStroke, tolerance: number): string => {
+    if (stroke.shape) {
+        return shapeSvg(stroke);
+    }
+    const d = outlineToSvgPath(strokeOutlineFor(stroke), SVG_SCALE, tolerance);
+    if (!d) {
+        return '';
+    }
+    const spec = INK_TOOLS[stroke.tool];
+    const opacity = spec?.opacity ?? 1;
+    return `<path d='${d}' fill='${stroke.color}'${opacity < 1 ? ` fill-opacity='${opacity}'` : ''}${spec?.grain ? " filter='url(#g)'" : ''}${stroke.tool === 'marker' ? " style='mix-blend-mode:multiply'" : ''}/>`;
+};
+
+// A stroke as it stands in the src: its picture and its samples. Strokes are never mutated, so
+// it is worked out once: a save after one more stroke only does that stroke,
+// not the whole drawing again.
+type StoredStroke = { svg: string; data: string };
+const storedStrokes = new WeakMap<InkStroke, StoredStroke>();
+const storedStroke = (stroke: InkStroke): StoredStroke => {
+    let stored = storedStrokes.get(stroke);
+    if (!stored) {
+        stored = { svg: escapeForSrc(strokeSvg(stroke, PREVIEW_TOLERANCE)), data: escapePayload(JSON.stringify(encodeStroke(stroke))) };
+        storedStrokes.set(stroke, stored);
+    }
+    return stored;
+};
+
+/**
+ * Works out ahead what saving will need for the strokes from index `from`, for
+ * at most `budgetMs`. Returns where to go on from; strokes.length when done.
+ */
+export const prepareStrokes = (strokes: InkStroke[], from: number, budgetMs: number, now: () => number = Date.now): number => {
+    const until = now() + budgetMs;
+    let index = from;
+    while (index < strokes.length) {
+        if (storedStrokes.has(strokes[index])) {
+            index += 1;
+            continue;
+        }
+        if (now() >= until) {
+            break;
+        }
+        storedStroke(strokes[index]);
+        index += 1;
+    }
+    return index;
+};
+
 /** `whole`: for a file of its own, not the note's light preview: never cut off, pictures in full size. */
 export const buildDrawingSvg = (doc: DrawingDocument, whole = false): string => {
+    const { head, tail } = drawingSvgFrame(doc, whole);
+    return head + doc.strokes.map((stroke) => strokeSvg(stroke, PREVIEW_TOLERANCE)).join('') + tail;
+};
+
+/** Everything of the drawing's SVG that goes before and after its strokes. */
+const drawingSvgFrame = (doc: DrawingDocument, whole: boolean): { head: string; tail: string; top: number; width: number; height: number } => {
     const texts = doc.texts || [];
     const paper = doc.paper || DEFAULT_PAPER;
     const hasSheet = !!paper.color || paper.pattern !== 'blank';
@@ -355,18 +420,6 @@ export const buildDrawingSvg = (doc: DrawingDocument, whole = false): string => 
         const baseline = item.y + item.size * (0.82 + index * INK_TEXT_LINE_HEIGHT);
         return `<text x='${Math.round(item.x * S)}' y='${Math.round(baseline * S)}' font-size='${Math.round(item.size * S)}' font-family='Roboto,Helvetica,Arial,sans-serif' fill='${item.color}'>${escapeXml(lineText)}</text>`;
     }).join('')).join('');
-    const paths = doc.strokes.map((stroke) => {
-        if (stroke.shape) {
-            return shapeSvg(stroke);
-        }
-        const d = outlineToSvgPath(strokeOutlineFor(stroke), SVG_SCALE);
-        if (!d) {
-            return '';
-        }
-        const spec = INK_TOOLS[stroke.tool];
-        const opacity = spec?.opacity ?? 1;
-        return `<path d='${d}' fill='${stroke.color}'${opacity < 1 ? ` fill-opacity='${opacity}'` : ''}${spec?.grain ? " filter='url(#g)'" : ''}${stroke.tool === 'marker' ? " style='mix-blend-mode:multiply'" : ''}/>`;
-    }).join('');
     // Same graphite grain as the canvas: noise as an alpha mask over the ink.
     const grain = doc.strokes.some((stroke) => INK_TOOLS[stroke.tool]?.grain)
         ? `<filter id='g'><feTurbulence type='fractalNoise' baseFrequency='${0.9 / SVG_SCALE}' numOctaves='2' seed='3'/>`
@@ -384,7 +437,13 @@ export const buildDrawingSvg = (doc: DrawingDocument, whole = false): string => 
     // Pictures as their small copy: the preview stays light; the canvas uses the full one.
     const imageNodes = images.filter((item) => item.y < top + height && item.y + item.height > top).map((item) => `<image x='${Math.round(item.x * S)}' y='${Math.round(item.y * S)}' width='${Math.round(item.width * S)}' height='${Math.round(item.height * S)}' preserveAspectRatio='none' href='data:image/jpeg;base64,${(whole ? item.data : item.thumb) || item.data}'/>`).join('');
     // class='vp': a sheet with its own colour must not be inverted in dark mode (see drawingEmbeds).
-    return `<svg xmlns='http://www.w3.org/2000/svg'${paper.color ? " class='vp'" : ''} width='${width}' height='${height}' viewBox='${left * S} ${top * S} ${width * S} ${height * S}'>${defs}${sheet}${imageNodes}${paths}${textNodes}${fade}</svg>`;
+    return {
+        head: `<svg xmlns='http://www.w3.org/2000/svg'${paper.color ? " class='vp'" : ''} width='${width}' height='${height}' viewBox='${left * S} ${top * S} ${width * S} ${height * S}'>${defs}${sheet}${imageNodes}`,
+        tail: `${textNodes}${fade}</svg>`,
+        top,
+        width,
+        height,
+    };
 };
 
 /**
@@ -425,11 +484,9 @@ export const drawingHasContent = (doc: Pick<DrawingDocument, 'strokes' | 'texts'
     doc.strokes.length > 0 || (doc.texts?.length ?? 0) > 0 || (doc.images?.length ?? 0) > 0;
 
 export const buildDrawingSrc = (doc: DrawingDocument): string => {
-    const payload = {
-        v: 1,
-        id: doc.id,
-        w: Math.round(doc.width),
-        s: doc.strokes.map(encodeStroke),
+    // The strokes (`s`, right after these) are joined from their stored text.
+    const start = JSON.stringify({ v: 1, id: doc.id, w: Math.round(doc.width) }).slice(0, -1);
+    const rest = {
         // Strokes the eraser cut (indices into s); older versions ignore it and taper them.
         ...(doc.strokes.some((stroke) => stroke.cut)
             ? { c: doc.strokes.flatMap((stroke, index) => (stroke.cut ? [index] : [])) }
@@ -460,7 +517,88 @@ export const buildDrawingSrc = (doc: DrawingDocument): string => {
             PAPER_LAYOUTS.indexOf((doc.paper || DEFAULT_PAPER).layout),
         ],
     };
-    return `data:image/svg+xml;charset=utf-8,${escapeForSrc(buildDrawingSvg(doc))}${DRAWING_MARKER}${escapePayload(JSON.stringify(payload))}`;
+    const stored = doc.strokes.map(storedStroke);
+    const { head, tail } = drawingSvgFrame(doc, false);
+    const svg = escapeForSrc(head) + stored.map((stroke) => stroke.svg).join('') + escapeForSrc(tail);
+    // `rest` always has the paper, so there is a comma to put.
+    const payload = `${escapePayload(`${start},"s":[`)}${stored.map((stroke) => stroke.data).join(',')}${escapePayload(`],${JSON.stringify(rest).slice(1)}`)}`;
+    return `data:image/svg+xml;charset=utf-8,${svg}${DRAWING_MARKER}${payload}`;
+};
+
+/**
+ * The id of the drawing in a src, read off the start of its payload: a large
+ * drawing takes long to decode, and the id is all that is needed to find it.
+ */
+export const drawingIdOf = (src: string): string | null => {
+    const markerAt = src.indexOf(DRAWING_MARKER);
+    if (markerAt === -1) {
+        return null;
+    }
+    const start = src.slice(markerAt + DRAWING_MARKER.length, markerAt + DRAWING_MARKER.length + 200);
+    const match = /^\{%22v%22:1,%22id%22:%22([A-Za-z0-9_-]+)%22,/.exec(start);
+    return match ? match[1] : parseDrawingSrc(src)?.id ?? null;
+};
+
+/** In a thumbnail strokes are simplified to this share of its width (it is some 400 pixels wide). */
+const THUMBNAIL_DETAIL = 1 / 800;
+/** A thumbnail this many widths tall shows only its top (DrawingThumbnail); of the rest nothing is drawn. */
+const THUMBNAIL_TALL = 3;
+const THUMBNAIL_SHOWN = 2;
+
+/**
+ * The outline going round one way whatever the stroke (a dot goes the other
+ * way): in a path they share, strokes that cross then add up, not cut out.
+ */
+const oneWayOutline = (stroke: InkStroke): number[] => {
+    const outline = strokeOutlineFor(stroke);
+    const count = outline.length / 2;
+    let area = 0;
+    for (let i = 0; i < count; i++) {
+        const j = (i + 1) % count;
+        area += outline[i * 2] * outline[j * 2 + 1] - outline[j * 2] * outline[i * 2 + 1];
+    }
+    if (area <= 0) {
+        return outline;
+    }
+    const turned: number[] = [];
+    for (let i = count - 1; i >= 0; i--) {
+        turned.push(outline[i * 2], outline[i * 2 + 1]);
+    }
+    return turned;
+};
+
+/** Strokes as few paths of little detail: a card draws every path as a view of its own. */
+const thumbnailStrokes = (strokes: InkStroke[], tolerance: number): string => {
+    let out = '';
+    let open = '';
+    let look = '';
+    const close = () => {
+        if (open) {
+            out += `<path d='${open}'${look}/>`;
+        }
+        open = '';
+    };
+    strokes.forEach((stroke) => {
+        if (stroke.shape || stroke.tool === 'marker') {
+            // A highlighter darkens where strokes cross, so each stays a path of its own.
+            close();
+            out += strokeSvg(stroke, tolerance);
+            return;
+        }
+        const d = outlineToSvgPath(oneWayOutline(stroke), SVG_SCALE, tolerance);
+        if (!d) {
+            return;
+        }
+        const opacity = INK_TOOLS[stroke.tool]?.opacity ?? 1;
+        const next = ` fill='${stroke.color}'${opacity < 1 ? ` fill-opacity='${opacity}'` : ''}`;
+        if (next !== look || open.length > 20000) {
+            close();
+            look = next;
+        }
+        open += d;
+    });
+    close();
+    return out;
 };
 
 /**
@@ -480,33 +618,85 @@ export const firstDrawingSvg = (html: string): string | null => {
     if (!doc || !drawingHasContent(doc)) {
         return null;
     }
-    return buildDrawingSvg({ ...doc, paper: { ...(doc.paper || DEFAULT_PAPER), layout: 'canvas' } });
+    const { head, tail, top, width, height } = drawingSvgFrame({ ...doc, paper: { ...(doc.paper || DEFAULT_PAPER), layout: 'canvas' } }, false);
+    const bottom = height > width * THUMBNAIL_TALL ? top + width * THUMBNAIL_SHOWN : Infinity;
+    const shown = doc.strokes.filter((stroke) => (boundsOf(stroke)?.minY ?? Infinity) <= bottom);
+    return head + thumbnailStrokes(shown, Math.max(PREVIEW_TOLERANCE, width * THUMBNAIL_DETAIL)) + tail;
 };
 
-/**
- * Puts a drawing into note HTML without the editor: replaces the <img> of the
- * drawing with this id, or appends it. Used to save a drawing straight to the
- * note when the app goes to the background, where the editor WebView may not
- * answer in time. `src` null removes the drawing.
- */
-export const upsertDrawingInHtml = (html: string, id: string, src: string | null): string => {
+export type DrawingHtmlAnchor = { before: string; after: string; offset: number };
+
+/** Remember the surrounding HTML before removing an image, so it can be restored in place. */
+export const drawingHtmlAnchor = (html: string, id: string): DrawingHtmlAnchor | null => {
+    const tags = /<img\b[^>]*>/gi;
+    let tag: RegExpExecArray | null;
+    while ((tag = tags.exec(html))) {
+        const src = /\ssrc=(["'])(.*?)\1/i.exec(tag[0])?.[2];
+        if (src && parseDrawingSrc(src)?.id === id) {
+            return {
+                before: html.slice(Math.max(0, tag.index - 160), tag.index),
+                after: html.slice(tags.lastIndex, tags.lastIndex + 160),
+                offset: tag.index,
+            };
+        }
+    }
+    return null;
+};
+
+const drawingAnchorOffset = (html: string, anchor: DrawingHtmlAnchor): number | null => {
+    const original = anchor.offset - anchor.before.length;
+    if (html.startsWith(anchor.before + anchor.after, original)) return anchor.offset;
+    // A neighbour may have changed. Only consider gaps between tags, never
+    // the body of another image's data URI. Repeated paragraphs are common.
+    let best: number | null = null;
+    let bestScore = 0;
+    let next = 0;
+    while (next >= 0) {
+        const at = next;
+        const end = html.indexOf('>', at);
+        next = end < 0 ? -1 : end + 1;
+        if (at > 0 && at !== html.length && html[at] !== '<') continue;
+        let before = 0;
+        let after = 0;
+        while (before < anchor.before.length && at > before && html[at - before - 1] === anchor.before[anchor.before.length - before - 1]) before += 1;
+        while (after < anchor.after.length && at + after < html.length && html[at + after] === anchor.after[after]) after += 1;
+        const score = before + after;
+        if (score > bestScore || (score === bestScore && best !== null && Math.abs(at - anchor.offset) < Math.abs(best - anchor.offset))) {
+            best = at;
+            bestScore = score;
+        }
+    }
+    return bestScore >= Math.min(8, anchor.before.length + anchor.after.length) && bestScore > 0 ? best : null;
+};
+
+/** Update a drawing without waiting for the backgrounded editor. Null removes it. */
+export const upsertDrawingInHtml = (html: string, id: string, src: string | null, anchor?: DrawingHtmlAnchor | null): string => {
     let replaced = false;
     const next = html.replace(/<img\b[^>]*>/gi, (tag) => {
         if (replaced) {
             return tag;
         }
         const match = /\ssrc=(["'])(.*?)\1/i.exec(tag);
-        if (!match || !match[2].includes(DRAWING_MARKER) || parseDrawingSrc(match[2])?.id !== id) {
+        if (!match || !match[2].includes(DRAWING_MARKER) || drawingIdOf(match[2]) !== id) {
             return tag;
         }
         replaced = true;
-        return src ? tag.replace(match[0], ` src="${src}"`) : '';
+        // As a function: "$" in a label is a "$", not a pattern of replace().
+        return src ? tag.replace(match[0], () => ` src="${src}"`) : '';
     });
     if (replaced || !src) {
         return next;
     }
+    const at = anchor ? drawingAnchorOffset(html, anchor) : null;
+    if (at !== null) {
+        return `${html.slice(0, at)}<img src="${src}">${html.slice(at)}`;
+    }
     return `${html}<img src="${src}"><p></p>`;
 };
+
+/** Whether the note's HTML holds the drawing with this id. */
+export const hasDrawing = (html: string, id: string): boolean =>
+    drawingSrcsIn(html).some((src) => drawingIdOf(src) === id);
 
 /** Every drawing `src` in note HTML (data URIs carrying DRAWING_MARKER). */
 export const drawingSrcsIn = (html: string): string[] => {
@@ -524,6 +714,18 @@ export const drawingSrcsIn = (html: string): string[] => {
     return srcs;
 };
 
+/** The picture a src carries, as it was saved: no need to build it again from the strokes. */
+const previewSvgOf = (src: string): string | null => {
+    const start = src.indexOf(',');
+    const markerAt = src.indexOf(DRAWING_MARKER);
+    try {
+        const svg = start === -1 || markerAt < start ? '' : decodeURIComponent(src.slice(start + 1, markerAt));
+        return svg.startsWith('<svg') ? svg : null;
+    } catch {
+        return null;
+    }
+};
+
 /**
  * Dark-mode CSS for one drawing in the note editor. The editor shows a drawing
  * as an <img> that CSS inverts as a whole, which turns a yellow highlighter
@@ -532,11 +734,12 @@ export const drawingSrcsIn = (html: string): string[] => {
  * Null for a sheet with its own colour (never inverted) or an unreadable src.
  */
 export const darkDrawingCssRule = (src: string): string | null => {
-    const doc = parseDrawingSrc(src);
-    if (!doc || !/^[A-Za-z0-9_-]+$/.test(doc.id) || (doc.paper && doc.paper.color)) return null;
+    const id = drawingIdOf(src);
+    const svg = id && /^[A-Za-z0-9_-]+$/.test(id) ? previewSvgOf(src) : null;
+    if (!id || !svg || svg.includes("class='vp'")) return null;
     // Also safe inside a JS template literal (tentap's injectCSS) and a CSS string.
-    const data = escapeForSrc(darkDrawingSvg(buildDrawingSvg(doc)))
+    const data = escapeForSrc(darkDrawingSvg(svg))
         .replace(/\\/g, '%5C').replace(/`/g, '%60').replace(/\$/g, '%24').replace(/[\r\n]/g, ' ');
-    return `img[src*="${DRAWING_MARKER}"][src*="${doc.id}"]:not([src*="class='vp'"]) { filter: none; content: url("data:image/svg+xml;charset=utf-8,${data}"); }`;
+    return `img[src*="${DRAWING_MARKER}"][src*="${id}"]:not([src*="class='vp'"]) { filter: none; content: url("data:image/svg+xml;charset=utf-8,${data}"); }`;
 };
 

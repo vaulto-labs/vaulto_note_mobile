@@ -39,9 +39,9 @@ export const ErrorModal: React.FC<ErrorModalProps> = ({
             animationType="fade"
             onRequestClose={onClose}
         >
-            <TouchableWithoutFeedback onPress={onClose}>
+            <TouchableWithoutFeedback accessible={false} onPress={onClose}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={styles.modal}>
                             <View style={styles.iconContainer}>
                                 <MaterialIcons

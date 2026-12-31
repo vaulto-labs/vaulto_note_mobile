@@ -17,15 +17,19 @@ import {
 } from '../utils/aiLimitState';
 import { fetchWithSession } from '../api/sessionFetch';
 import { generateWithLocalLLM } from './LocalLLMService';
+import { cloudOrDevice, stoppedError } from './aiFallback';
+import { collectJsonItems, estimateTokens, runOverParts, SMALL_MODEL_RULES, type SmallModelRun } from '../utils/smallModelText';
 import {
     AskLanguage,
     buildLocalAskPromptFor,
     buildLocalAskSystemPrompt,
     LOCAL_ASK_MAX_TOKENS,
+    LANGUAGE_NAMES,
     questionLanguage,
 } from '../utils/localAsk';
 import { getEffectiveAIProvider } from './effectiveProvider';
 import { authorizeVaultoAIRequest, forgetCloudAIProvider, requireCloudAI } from './cloudAIConsent';
+import { isInkEmptyResponse, parseDeviceInkAnswer } from '../drawing/inkAnswer';
 
 const BACKEND_IMPROVE_URL = `${API_URL}/ai/improve`;
 const AI_PROMPTS_STORAGE_KEY = 'vaulto_ai_prompts_v1';
@@ -231,53 +235,110 @@ const LOCAL_GRAMMAR_INSTRUCTION = [
     'Reply with the corrected text only, without quotes or comments.',
 ].join(' ');
 
-/**
- * Output budget for the on-device model: enough to rewrite the whole note (about
- * three characters per token), within the 4096-token context shared with the input.
- */
-const localOutputTokens = (input: string): number =>
-    Math.max(384, Math.min(1792, Math.ceil(input.length / 3) + 192));
+/** The notes of the parts of a long meeting, put together. */
+const mergeMeetingPrompt = (notes: string): string => [
+    'The text below holds notes made from consecutive parts of one long meeting.',
+    'Merge them into one set of meeting notes in Markdown: one short summary (2-4 sentences), then key points, decisions, action items ("- [ ] task — owner, due date") and open questions, each section once and only if it has something.',
+    'Keep every name, amount, date, decision and responsible person exactly; say repeated things once. Never attach an amount, owner or deadline to another task. Do not add anything.',
+    `\n<<<TEXT\n${notes}\nTEXT>>>\n`,
+].join(' ');
+
+const squash = (value: string) => value.replace(/\s+/g, ' ').trim();
+
+/** A correction is about as long as the text: a much shorter answer lost some of it. */
+const isWholeCorrection = (part: string, answer: string): boolean =>
+    answer.length >= part.length * 0.6 && answer.length <= part.length * 1.6 + 40;
+
+/** One improvement by a small model (on the phone, or Vaulto's own on the server), in parts when the text is long. */
+async function improveWithSmallModel(
+    text: string,
+    option: AIImprovementOption,
+    run: SmallModelRun,
+    { onProgress, signal }: ImproveOptions,
+): Promise<string> {
+    if (optionExpectsJson(option)) {
+        // The hosted grammar prompt asks for {"is_correct", "fixed_text"} with an
+        // empty text when "correct"; a small model takes that exit and copies
+        // the note. Ask it for the corrected text only and judge the change
+        // here; the caller still receives the usual JSON shape.
+        const fixed = await runOverParts(text, {
+            mode: 'rewrite',
+            promptFor: (part) => `${LOCAL_GRAMMAR_INSTRUCTION}\n\n${part}`,
+            accept: isWholeCorrection,
+            run, onProgress, signal,
+        });
+        const unchanged = !fixed || squash(fixed) === squash(text);
+        return JSON.stringify({ is_correct: unchanged, fixed_text: unchanged ? text : fixed });
+    }
+    const condenses = !option.isCustom && (option.id === 'summarize' || option.id === 'meeting');
+    // Asked in English to sum up a Russian meeting, a small model answers in English
+    // unless the language is named, best as the last thing it reads.
+    const language = condenses ? `\n\nWrite everything, headings included, in ${LANGUAGE_NAMES[questionLanguage(text)]}.` : '';
+    // "A brief summary" of a long part came back as the part itself, until it was told how brief.
+    const brief = (part: string): string => {
+        // Japanese and Chinese have no spaces to count words by.
+        const words = Math.max(part.trim().split(/\s+/).length, estimateTokens(part) / 3);
+        return option.id === 'summarize' && condenses && words > 200
+            ? `\n\nUse short bullets of your own, about ${Math.round(words * 0.035) * 10} words in all, and keep every name, amount and date that differs. Do not copy the text.`
+            : '';
+    };
+    return runOverParts(text, {
+        mode: condenses ? 'condense' : DEFAULT_OPTION_IDS.has(option.id) && !option.isCustom ? 'rewrite' : 'auto',
+        promptFor: (part) => buildPromptForRequest(option.prompt, part) + brief(part) + language,
+        mergePromptFor: condenses && option.id === 'meeting' ? (notes) => mergeMeetingPrompt(notes) + language : undefined,
+        run, onProgress, signal,
+    });
+}
+
+/** The model on the phone. Nothing here can reach the network. */
+const deviceModel = (signal?: AbortSignal, jsonSchema?: object): SmallModelRun => async (prompt, { maxTokens }) => {
+    const answer = await generateWithLocalLLM(prompt, { maxTokens, signal, jsonSchema, rejectCut: true });
+    // Stopped half way: what was written so far is not an answer.
+    if (signal?.aborted) throw stoppedError();
+    return answer;
+};
+
+const isDeviceProvider = (provider: unknown): boolean => provider === 'local_llm' || provider === 'local';
+
+export interface ImproveOptions {
+    /** The text may not leave the phone (a protected note): the network is never used, whatever the settings say. */
+    onDeviceOnly?: boolean;
+    /** Stops the request: the promise rejects and nothing else is started. */
+    signal?: AbortSignal;
+    /** A long note on a small model: which part is being worked on. */
+    onProgress?: (part: number, parts: number) => void;
+}
 
 /**
  * Built-in Checklist answers are made from the note, so repeats and items the
  * note never mentions are removed (checklistCleanup), whichever model answered.
  */
-export async function improveText(text: string, option: AIImprovementOption): Promise<string> {
-    const answer = await requestImprovement(text, option);
+export async function improveText(text: string, option: AIImprovementOption, options: ImproveOptions = {}): Promise<string> {
+    const answer = await requestImprovement(text, option, options);
     if (option?.id === 'checklist' && !option.isCustom) {
         return cleanChecklistMarkdown(answer, { mode: 'fromText', source: text });
     }
     return answer;
 }
 
-async function requestImprovement(text: string, option: AIImprovementOption): Promise<string> {
+async function requestImprovement(text: string, option: AIImprovementOption, options: ImproveOptions): Promise<string> {
     if (!option) throw new Error('Invalid option');
 
+    const onDevice = () => improveWithSmallModel(text, option, deviceModel(options.signal), options);
+    if (options.onDeviceOnly) return onDevice();
     const provider = await getEffectiveAIProvider();
-    if (provider === 'vaulto_ai') {
-        return improveViaBackend(text, option);
-    }
-    
-    if (provider === 'local_llm' || provider === 'local') {
-        const promptForModel = buildPromptForRequest(option.prompt, text);
-        if (optionExpectsJson(option)) {
-            // The hosted grammar prompt asks for {"is_correct", "fixed_text"} with an
-            // empty text when "correct"; a small model takes that exit and copies
-            // the note. Ask it for the corrected text only and judge the change
-            // here; the caller still receives the usual JSON shape.
-            const raw = await generateWithLocalLLM(`${LOCAL_GRAMMAR_INSTRUCTION}\n\n${text}`, {
-                maxTokens: localOutputTokens(text),
-            });
-            const fixed = raw.replace(/^```\w*\n?|```$/g, '').trim();
-            const squash = (value: string) => value.replace(/\s+/g, ' ').trim();
-            const unchanged = !fixed || squash(fixed) === squash(text);
-            return JSON.stringify({ is_correct: unchanged, fixed_text: unchanged ? text : fixed });
-        }
-        return generateWithLocalLLM(promptForModel, {
-            maxTokens: localOutputTokens(text),
-        });
-    }
+    if (isDeviceProvider(provider)) return onDevice();
+    return cloudOrDevice(
+        (request) => (provider === 'vaulto_ai'
+            ? improveViaBackend(text, option, { ...request, onProgress: options.onProgress })
+            : improveViaOwnServer(text, option, request.signal)),
+        onDevice,
+        { signal: options.signal },
+    );
+}
 
+/** The person's own OpenAI-compatible server. */
+async function improveViaOwnServer(text: string, option: AIImprovementOption, signal: AbortSignal): Promise<string> {
     const apiKey = await getOpenAIApiKey();
     if (!apiKey) throw new Error('API key not found');
 
@@ -321,6 +382,7 @@ async function requestImprovement(text: string, option: AIImprovementOption): Pr
                 'Authorization': `Bearer ${apiKey}`,
             },
             body: JSON.stringify(requestBody),
+            signal,
         });
 
         if (!response.ok) {
@@ -366,10 +428,60 @@ async function refuseKnownLimit(announce: boolean): Promise<void> {
 /** `status` lets callers tell "sign in first" (401, e.g. a guest without an account) from other failures. */
 const aiRequestFailed = (status: number): Error => Object.assign(new Error(`LLM API error: ${status}`), { status });
 
-async function improveViaBackend(text: string, option: AIImprovementOption): Promise<string> {
-    const baseUrl = BACKEND_IMPROVE_URL;
+type CloudRequest = { signal?: AbortSignal; announceLimit: boolean };
+
+/** Vaulto's server answers with Vaulto's own models (always on iOS): small ones, like those on the phone. */
+const usesVaultoModels = (headers: () => Record<string, string>): boolean => Object.values(headers()).includes('vaulto_local');
+
+/** One request to /ai/improve. An access token that expired is renewed and the request sent again; the same idempotency key keeps that from billing twice. */
+async function sendToBackend(
+    body: string,
+    providerHeaders: () => Record<string, string>,
+    { signal, announceLimit }: CloudRequest,
+): Promise<string> {
     const idempotencyKey = await generateUUID();
-    await refuseKnownLimit(true);
+    const response = await fetchWithSession(BACKEND_IMPROVE_URL, (token) => {
+        return {
+            method: 'POST',
+            headers: {
+                ...providerHeaders(),
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`,
+                'Idempotency-Key': idempotencyKey,
+            },
+            body,
+            signal,
+        };
+    });
+    // The server switched AI providers since we asked: ask again next time.
+    if (response.status === 412) forgetCloudAIProvider();
+    if (response.status === 403) {
+        throw await refuseForLimit(response, announceLimit);
+    }
+    if (!response.ok) {
+        console.warn('[AI] request failed', response.status, await response.text().catch(() => ''));
+        throw aiRequestFailed(response.status);
+    }
+    const data = await response.json();
+    if (!data.text) throw new Error('LLM returned empty response');
+    clearAiLimit();
+    return data.text as string;
+}
+
+/** Vaulto's own model on the server, asked with the prompts of the model on the phone. */
+const vaultoServerModel = (providerHeaders: () => Record<string, string>, request: CloudRequest): SmallModelRun =>
+    (prompt) => sendToBackend(buildInstructionBody(prompt, SMALL_MODEL_RULES, false), providerHeaders, request);
+
+async function improveViaBackend(
+    text: string,
+    option: AIImprovementOption,
+    request: CloudRequest & Pick<ImproveOptions, 'onProgress'>,
+): Promise<string> {
+    await refuseKnownLimit(request.announceLimit);
+    const providerHeaders = await authorizeVaultoAIRequest();
+    if (usesVaultoModels(providerHeaders)) {
+        return improveWithSmallModel(text, option, vaultoServerModel(providerHeaders, request), request);
+    }
 
     // JSON options carry their own output contract. Prefixing the plain-text
     // instruction here made the two contradict each other and broke the parse.
@@ -379,46 +491,7 @@ async function improveViaBackend(text: string, option: AIImprovementOption): Pro
         ? `You are a precise writing assistant. Return ONLY valid JSON, no prose, no code fences. ${instruction}`.trim()
         : `You are a helpful writing assistant. Return ONLY the improved output, without any conversational filler, explanations, or echoing the original text. ${instruction}`.trim();
 
-    const body = {
-        text,
-        prompt: promptToSend,
-        json_mode: wantsJson,
-    };
-
-    // An access token that expired since the last request is renewed and the
-    // request sent again; the same idempotency key keeps that from billing twice.
-    const providerHeaders = await authorizeVaultoAIRequest();
-    const response = await fetchWithSession(baseUrl, (token) => {
-        return {
-            method: 'POST',
-            headers: {
-                ...providerHeaders(),
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`,
-                'Idempotency-Key': idempotencyKey,
-            },
-            body: JSON.stringify(body),
-        };
-    });
-    // The server switched AI providers since we asked: ask again next time.
-    if (response.status === 412) forgetCloudAIProvider();
-
-    if (response.status === 403) {
-        throw await refuseForLimit(response, true);
-    }
-
-    if (!response.ok) {
-        console.warn('[AI] improve failed', response.status, await response.text().catch(() => ''));
-        throw aiRequestFailed(response.status);
-    }
-
-    const data = await response.json();
-    if (!data.text) {
-        throw new Error('LLM returned empty response');
-    }
-
-    clearAiLimit();
-    return data.text as string;
+    return sendToBackend(buildInstructionBody(text, promptToSend, wantsJson), providerHeaders, request);
 }
 
 const ASK_NOTES_INSTRUCTION = [
@@ -434,67 +507,93 @@ const ASK_NOTES_INSTRUCTION = [
  * One instruction over one text, routed to the configured provider. Used by the
  * note-level helpers below (Ask your notes, Find tasks).
  */
-async function runInstruction(
+async function runInstruction(instruction: string, text: string, options: InstructionOptions = {}): Promise<string> {
+    // onDeviceOnly: the caller already decided this text may not leave the phone.
+    const provider = options.onDeviceOnly ? 'local' : await getEffectiveAIProvider();
+    const onDevice = () => runInstructionOnDevice(instruction, text, options);
+    if (isDeviceProvider(provider)) return onDevice();
+    return cloudOrDevice(
+        (request) => (provider === 'vaulto_ai'
+            ? runInstructionViaBackend(instruction, text, options, request)
+            : runInstructionViaOwnServer(instruction, text, request.signal)),
+        options.fallback === false ? null : onDevice,
+        { signal: options.signal, announceLimit: options.announceLimit },
+    );
+}
+
+interface InstructionOptions {
+    json?: boolean;
+    jsonSchema?: object;
+    /** The answer is {[key]: [...]}: a long text goes to a small model in parts and the lists are joined. */
+    itemsKey?: string;
+    maxTokens?: number;
+    onDeviceOnly?: boolean;
+    /**
+     * Vaulto AI only: a model the gateway allows (it ignores names it does not know and
+     * picks by length). Ignored for the person's own key and on the device.
+     */
+    model?: string;
+    /** On the device: the instruction as the system prompt instead of the writing-assistant one. */
+    localSystemPrompt?: boolean;
+    /** Another instruction and text for a small model (Ask your notes). */
+    smallModel?: { instruction: string; text: string };
+    /** False when the caller shows the limit itself (Ask your notes answers inline). */
+    announceLimit?: boolean;
+    /** False: a cloud failure is the caller's to handle (utils of aiFallback), the phone's model does not start here. */
+    fallback?: boolean;
+    signal?: AbortSignal;
+}
+
+async function runInstructionOnDevice(instruction: string, text: string, options: InstructionOptions): Promise<string> {
+    const { json, jsonSchema, itemsKey, localSystemPrompt, signal } = options;
+    const maxTokens = options.maxTokens ?? 512;
+    if (itemsKey) {
+        return collectJsonItems(text, {
+            key: itemsKey,
+            maxTokens,
+            promptFor: (part) => `${instruction}\n\n${part}`,
+            run: deviceModel(signal, jsonSchema),
+            signal,
+        });
+    }
+    // Small models are kept to the shape by constrained sampling, not by asking.
+    const answer = await generateWithLocalLLM(localSystemPrompt ? text : `${instruction}\n\n${text}`, {
+        ...(localSystemPrompt ? { systemPrompt: instruction } : {}),
+        jsonSchema: json ? jsonSchema : undefined,
+        maxTokens,
+        signal,
+    });
+    if (signal?.aborted) throw stoppedError();
+    return answer.trim();
+}
+
+async function runInstructionViaBackend(
     instruction: string,
     text: string,
-    { json = false, jsonSchema, maxTokens, onDeviceOnly = false, announceLimit = true, model: cloudModel, localSystemPrompt }: {
-        json?: boolean;
-        jsonSchema?: object;
-        maxTokens?: number;
-        onDeviceOnly?: boolean;
-        /**
-         * Vaulto AI only: a model the gateway allows (it ignores names it does not know and
-         * picks by length). Ignored for the person's own key and on the device.
-         */
-        model?: string;
-        /** On the device: the instruction as the system prompt instead of the writing-assistant one. */
-        localSystemPrompt?: boolean;
-        /** False when the caller shows the limit itself (Ask your notes answers inline). */
-        announceLimit?: boolean;
-    } = {},
+    { json = false, itemsKey, maxTokens, model, smallModel, signal }: InstructionOptions,
+    request: CloudRequest,
 ): Promise<string> {
-    // onDeviceOnly: the caller already decided this text may not leave the phone.
-    const provider = onDeviceOnly ? 'local' : await getEffectiveAIProvider();
-
-    if (provider === 'local_llm' || provider === 'local') {
-        // Small models are kept to the shape by constrained sampling, not by asking.
-        return (await generateWithLocalLLM(localSystemPrompt ? text : `${instruction}\n\n${text}`, {
-            ...(localSystemPrompt ? { systemPrompt: instruction } : {}),
-            jsonSchema: json ? jsonSchema : undefined,
-            maxTokens: maxTokens ?? 512,
-        })).trim();
-    }
-
-    if (provider === 'vaulto_ai') {
-        await refuseKnownLimit(announceLimit);
-        const idempotencyKey = await generateUUID();
-        const providerHeaders = await authorizeVaultoAIRequest();
-        const response = await fetchWithSession(BACKEND_IMPROVE_URL, (token) => {
-            return {
-                method: 'POST',
-                headers: {
-                    ...providerHeaders(),
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${token}`,
-                    'Idempotency-Key': idempotencyKey,
-                },
-                body: buildInstructionBody(text, instruction, json, cloudModel),
-            };
-        });
-        if (response.status === 412) forgetCloudAIProvider();
-        if (response.status === 403) {
-            throw await refuseForLimit(response, announceLimit);
+    await refuseKnownLimit(request.announceLimit);
+    const providerHeaders = await authorizeVaultoAIRequest();
+    if (usesVaultoModels(providerHeaders)) {
+        if (itemsKey) {
+            return collectJsonItems(text, {
+                key: itemsKey,
+                maxTokens: maxTokens ?? 512,
+                promptFor: (part) => `${instruction}\n\n${part}`,
+                run: (prompt) => sendToBackend(buildInstructionBody(prompt, SMALL_MODEL_RULES, true), providerHeaders, request),
+                signal,
+            });
         }
-        if (!response.ok) {
-            console.warn('[AI] request failed', response.status, await response.text().catch(() => ''));
-            throw aiRequestFailed(response.status);
+        if (smallModel) {
+            return (await sendToBackend(buildInstructionBody(smallModel.text, smallModel.instruction, json), providerHeaders, request)).trim();
         }
-        const data = await response.json();
-        if (!data.text) throw new Error('LLM returned empty response');
-        clearAiLimit();
-        return (data.text as string).trim();
     }
+    return (await sendToBackend(buildInstructionBody(text, instruction, json, model), providerHeaders, request)).trim();
+}
 
+/** The person's own OpenAI-compatible server. */
+async function runInstructionViaOwnServer(instruction: string, text: string, signal: AbortSignal): Promise<string> {
     const apiKey = await getOpenAIApiKey();
     if (!apiKey) throw new Error('API key not found');
     const baseUrl = await getOpenAIBaseUrl();
@@ -513,6 +612,7 @@ async function runInstruction(
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
         body: JSON.stringify(body),
+        signal,
     });
     if (!response.ok) {
         throw new Error(`API Error: ${response.status} - ${await response.text()}`);
@@ -523,17 +623,23 @@ async function runInstruction(
 
 /**
  * Answers a question from note excerpts retrieved on the device. Only the given
- * excerpts leave the device; routing follows the configured AI provider.
+ * excerpts leave the device; routing follows the configured AI provider. When the
+ * cloud cannot answer it throws: the screen then asks the phone's model itself
+ * (answerFromNotesOnDevice, with every note and the text as it is written).
+ * Vaulto's own model may reply NOT_FOUND, like the one on the phone (parseLocalAskAnswer).
  */
 export async function answerFromNotes(
     question: string,
     sourcesText: string,
     options: { onDeviceOnly?: boolean } = {},
 ): Promise<string> {
+    const language = questionLanguage(question);
     // The screen answers a refusal in the chat itself, without the limit sheet on top.
     return runInstruction(`${ASK_NOTES_INSTRUCTION}\n\nQuestion: ${question.trim()}`, `Notes:\n${sourcesText}`, {
         onDeviceOnly: options.onDeviceOnly,
         announceLimit: false,
+        fallback: false,
+        smallModel: { instruction: buildLocalAskSystemPrompt(language), text: buildLocalAskPromptFor(question, sourcesText, language) },
     });
 }
 
@@ -595,22 +701,30 @@ export async function generateWidgetJson(
         onDeviceOnly: options.onDeviceOnly,
         model: WIDGET_CLOUD_MODEL,
         localSystemPrompt: true,
+        // The widget screen goes over to the phone itself (widgetGeneration): it says who answered.
+        fallback: false,
     });
 }
 
 /** Whether AI runs on this phone (nothing is sent anywhere). */
 export async function isOnDeviceAI(): Promise<boolean> {
-    const provider = await getEffectiveAIProvider();
-    return provider === 'local_llm' || provider === 'local';
+    return isDeviceProvider(await getEffectiveAIProvider());
 }
 
 /** Action items of one note, with dates resolved against the device's today. */
-export async function extractTasks(noteMarkdown: string, now: Date = new Date()): Promise<ExtractedTask[]> {
+export async function extractTasks(
+    noteMarkdown: string,
+    now: Date = new Date(),
+    options: Pick<ImproveOptions, 'onDeviceOnly' | 'signal'> = {},
+): Promise<ExtractedTask[]> {
     const raw = await runInstruction(buildTaskExtractionPrompt(now), noteMarkdown, {
         json: true,
         jsonSchema: TASKS_RESPONSE_SCHEMA,
+        itemsKey: 'tasks',
         // Each task also quotes its source words.
         maxTokens: 1200,
+        onDeviceOnly: options.onDeviceOnly,
+        signal: options.signal,
     });
     return parseExtractedTasks(raw, noteMarkdown, now);
 }
@@ -638,6 +752,8 @@ export async function extractGistAndTasks(
         jsonSchema: FIRST_AI_CARD_SCHEMA,
         maxTokens: 1200,
         announceLimit: false,
+        // Nobody asked for it: no reason to load gigabytes of model on the phone.
+        fallback: false,
     });
     return { gist: parseFirstAiGist(raw), tasks: parseExtractedTasks(raw, noteMarkdown, now) };
 }
@@ -658,6 +774,8 @@ export type InkAssistRequest = {
     history: { role: 'user' | 'assistant'; content: string }[];
     /** The protected note or "only on this phone": the request may not leave the device. */
     onDeviceOnly?: boolean;
+    /** Closed or cancelled: the request stops, on the phone too. */
+    signal?: AbortSignal;
 };
 
 export type InkAssistAnswer = {
@@ -670,6 +788,7 @@ export type InkAssistAnswer = {
 const INK_DEVICE_INSTRUCTION = [
     'You help with a handwritten page. You get the words read from the handwriting, the note text and a request.',
     'Answer the request briefly in the language of the request.',
+    'You cannot draw on the page or change it: if the request needs that, say so in one short sentence and leave "note" empty.',
     'If the request asks for notes, a summary, tasks or a transcription, write them as Markdown.',
     'Return JSON: {"reply": "short answer", "note": "Markdown for the note, or empty"}.',
 ].join(' ');
@@ -681,60 +800,76 @@ const INK_DEVICE_INSTRUCTION = [
  */
 export async function askInkAssistant(input: InkAssistRequest): Promise<InkAssistAnswer> {
     const provider = input.onDeviceOnly ? 'local' : await getEffectiveAIProvider();
-    if (provider === 'vaulto_ai') {
-        await refuseKnownLimit(true);
-        // Cloud AI off: refused before anything is sent. Names the provider, as every AI request does.
-        const providerHeaders = await authorizeVaultoAIRequest();
-        const idempotencyKey = await generateUUID();
-        const body = {
-            request: input.request,
-            width: input.width,
-            height: input.height,
-            scope: input.scope,
-            image: input.image,
-            strokes: input.strokes,
-            words: input.words,
-            note_text: input.noteText,
-            history: input.history.slice(-8),
-        };
-        const response = await fetchWithSession(BACKEND_INK_URL, (token) => ({
-            method: 'POST',
-            headers: {
-                ...providerHeaders(),
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`,
-                'Idempotency-Key': idempotencyKey,
-            },
-            body: JSON.stringify(body),
-        }));
-        if (response.status === 403) {
-            throw await refuseForLimit(response, true);
-        }
-        if (!response.ok) {
-            if (response.status === 412) forgetCloudAIProvider();
-            console.warn('[AI] ink failed', response.status, await response.text().catch(() => ''));
+    // In words: from the phone's model, except for a person's own server chosen in Settings.
+    const inWords = () => askInkInWords(input, isDeviceProvider(provider) || provider === 'vaulto_ai');
+    if (provider !== 'vaulto_ai') return inWords();
+    return cloudOrDevice((request) => askInkViaBackend(input, request), inWords, { signal: input.signal });
+}
+
+async function askInkViaBackend(input: InkAssistRequest, request: CloudRequest): Promise<InkAssistAnswer> {
+    await refuseKnownLimit(request.announceLimit);
+    // Cloud AI off: refused before anything is sent. Names the provider, as every AI request does.
+    const providerHeaders = await authorizeVaultoAIRequest();
+    const idempotencyKey = await generateUUID();
+    const body = {
+        request: input.request,
+        width: input.width,
+        height: input.height,
+        scope: input.scope,
+        image: input.image,
+        strokes: input.strokes,
+        words: input.words,
+        note_text: input.noteText,
+        history: input.history.slice(-8),
+    };
+    const response = await fetchWithSession(BACKEND_INK_URL, (token) => ({
+        method: 'POST',
+        headers: {
+            ...providerHeaders(),
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`,
+            'Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify(body),
+        signal: request.signal,
+    }));
+    if (response.status === 403) {
+        throw await refuseForLimit(response, request.announceLimit);
+    }
+    if (!response.ok) {
+        if (response.status === 412) forgetCloudAIProvider();
+        if (response.status === 502) {
+            const body: unknown = await response.json().catch(() => null);
+            if (isInkEmptyResponse(body)) throw new Error('LLM returned empty response');
             throw aiRequestFailed(response.status);
         }
-        const data = await response.json();
-        clearAiLimit();
-        return {
-            reply: typeof data.reply === 'string' ? data.reply : '',
-            actions: Array.isArray(data.actions) ? data.actions : [],
-            onDevice: false,
-        };
+        console.warn('[AI] ink failed', response.status, await response.text().catch(() => ''));
+        throw aiRequestFailed(response.status);
     }
+    const data = await response.json();
+    clearAiLimit();
+    return {
+        reply: typeof data.reply === 'string' ? data.reply : '',
+        actions: Array.isArray(data.actions) ? data.actions : [],
+        onDevice: false,
+    };
+}
 
-    // On the phone (or a custom provider): text in, text out, nothing drawn.
+/** On the phone (or a custom provider): text in, text out, nothing drawn. */
+async function askInkInWords(input: InkAssistRequest, onDeviceOnly: boolean): Promise<InkAssistAnswer> {
     const words = (input.words as { text?: unknown }[])
         .map((word) => (typeof word?.text === 'string' ? word.text : ''))
         .filter(Boolean)
-        .join('\n');
-    const history = input.history.slice(-4).map((m) => `${m.role}: ${m.content}`).join('\n');
+        .join('\n')
+        // The request comes last and must fit whatever is on the page.
+        .slice(0, 4000);
+    const history = input.history.slice(-4).map((m) => `${m.role}: ${m.content.slice(0, 600)}`).join('\n');
     const text = [
         `Handwriting:\n${words || '(nothing could be read)'}`,
         input.noteText ? `Note:\n${input.noteText.slice(0, 3000)}` : '',
         history ? `Conversation:\n${history}` : '',
         `Request: ${input.request}`,
+        `Write the reply in ${LANGUAGE_NAMES[questionLanguage(input.request)]}.`,
     ].filter(Boolean).join('\n\n');
     const raw = await runInstruction(INK_DEVICE_INSTRUCTION, text, {
         json: true,
@@ -744,17 +879,10 @@ export async function askInkAssistant(input: InkAssistRequest): Promise<InkAssis
             required: ['reply', 'note'],
         },
         maxTokens: 900,
-        onDeviceOnly: provider === 'local' || provider === 'local_llm',
+        onDeviceOnly,
+        signal: input.signal,
     });
-    let reply = raw;
-    let note = '';
-    try {
-        const parsed = JSON.parse(raw.replace(/^```[a-z]*\s*|\s*```$/g, ''));
-        reply = typeof parsed.reply === 'string' ? parsed.reply : '';
-        note = typeof parsed.note === 'string' ? parsed.note : '';
-    } catch {
-        // A plain-text answer is still an answer.
-    }
+    const { reply, note } = parseDeviceInkAnswer(raw);
     return {
         reply,
         actions: note.trim() ? [{ type: 'write_note', markdown: note, mode: 'append' }] : [],

@@ -39,9 +39,9 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
             animationType="fade"
             onRequestClose={onClose}
         >
-            <TouchableWithoutFeedback onPress={onClose}>
+            <TouchableWithoutFeedback accessible={false} onPress={onClose}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={styles.modal}>
                             <View style={[styles.iconContainer, { backgroundColor: `${iconColor}15` }]}>
                                 <MaterialIcons

@@ -428,6 +428,7 @@ for (const pageLag of [300, 700, 1200]) {
             await app.run(500);
         }
         await app.run(20000, 100);
+        // Typing without a pause is saved every 2 s, so even at 300 ms a command a save meets a busy page.
         assert.ok(app.logs.some((line) => line.includes('did not answer in time')), 'the page is too slow for a save');
         assert.equal(screen.text(), 'start one two three four five six');
         assert.equal(plain(await app.stored(id)).trim(), 'start one two three four five six');
@@ -545,7 +546,7 @@ test('letters that reach the page while Done is saving are saved too', async (t)
     const { app, id, screen } = await openNote(t, 'buy bread');
     await screen.type(' E');
     const release = holdNoteWrites(app);
-    screen.button('Done editing').onPress();
+    await screen.done();
     await app.run(100);
     screen.page().type('DORG');
     release();
@@ -555,3 +556,32 @@ test('letters that reach the page while Done is saving are saved too', async (t)
     assert.ok(screen.left);
     assert.equal(plain(await app.stored(id)).trim(), 'buy bread EDORG');
 });
+
+for (const page of ['never ready', 'ready late', 'ready', 'never ready and Back at once']) {
+    test(`a handwritten note started from the home screen keeps its drawing on Done, the page ${page}`, async (t) => {
+        const app = await openApp(t);
+        const screen = await app.open({ initialDrawing: true });
+        if (page === 'ready') await screen.ready();
+        await app.run(500);
+        const { DrawingEditor } = app.device.load('src/drawing/DrawingEditor.tsx');
+        const { hasDrawing } = app.device.load('src/drawing/drawingFormat.ts');
+        const canvas = screen.find(DrawingEditor);
+        assert.ok(canvas?.props.document, 'the canvas is open');
+        const { id } = canvas.props.document;
+        canvas.props.onSave({
+            id, width: 400,
+            strokes: [{ tool: 'pen', color: '#1E88E5', size: 4, points: [[10, 10, 0.5], [40, 60, 0.5], [90, 20, 0.5]] }],
+        });
+        if (page.endsWith('Back at once')) await screen.back(); else await app.run(300);
+        if (page === 'ready late') await screen.ready();
+        await app.run(4000);
+        assert.equal(app.list().length, 1, `the note is in the list (${app.logs.filter((line) => /drawing/i.test(line)).join('; ')})`);
+        const saved = await app.stored(app.list()[0].id);
+        assert.ok(hasDrawing(saved, id), 'the note holds the drawing');
+        assert.equal(saved.split('vaulto-drawing=').length - 1, 1, 'once');
+        if (!screen.left) await screen.back();
+        await app.run(2000);
+        assert.ok(screen.left);
+        assert.equal(app.list().length, 1, 'and is still there after Back');
+    });
+}

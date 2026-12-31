@@ -477,11 +477,16 @@ test('phone-only voice never selects the cloud command agent, even with only spe
     '../utils/storage': { getAIProvider: async () => 'vaulto_ai', getOnDeviceTranscription: async () => state.privateMode },
     '../utils/connectivity': { isDeviceOffline: async () => state.offline },
     './effectiveProvider': { isLocalLLMReady: async () => state.ready },
+    './cloudAIConsent': { getCloudAIEnabled: async () => !state.cloudOff },
+    '../utils/spokenRequest': {},
     './LocalLLMService': { getSelectedLocalLLMModel: async () => ({ key: state.model }) },
     '../utils/voiceCommand': load('src/utils/voiceCommand.ts'),
     '../utils/checklistCleanup': load('src/utils/checklistCleanup.ts'),
   });
   assert.equal(await resolveVoiceAgentRoute({ signedIn: true }), 'cloud');
+  state.cloudOff = true;
+  assert.equal(await resolveVoiceAgentRoute({ signedIn: true }), 'device', '"Cloud AI" off never asks the server');
+  state.cloudOff = false;
   state.privateMode = true;
   assert.equal(await resolveVoiceAgentRoute({ signedIn: true }), 'device');
   state.model = 'qwen3.5-0.8b';
@@ -1115,4 +1120,24 @@ test('content is sent when discovery confirms the Vaulto server provider', async
   const own = cloudAIHarness();
   const headers = await own.cloud.authorizeVaultoAIRequest();
   assert.equal(headers()['X-Vaulto-AI-Provider'], 'vaulto_local');
+});
+
+test('plain words go in at once; anything that may ask for something waits for the voice agent', () => {
+  const { mayBeRequest } = load('src/utils/voiceCommand.ts');
+  const note = '<p>Some text</p>';
+  for (const said of [
+    'Слушай, а можешь это всё на английский перевести', 'Хочу чтобы это было как письмо начальнику', 'А теперь то же самое, но официальным тоном',
+    'Последнее предложение лишнее, выкинь его', 'И по-немецки', 'Придумай план тренировок на неделю', 'Теперь весело и с эмодзи',
+    'Could you translate it to German', 'This should sound more formal', 'Get rid of the last sentence', 'I need a packing plan for Italy',
+    // No word lists for these: the agent decides.
+    'Wir haben heute mit dem Kunden gesprochen und er war zufrieden', 'Зустрілися з клієнтом і обговорили бюджет на рік',
+  ]) assert.equal(mayBeRequest(said, note), true, said);
+  for (const said of [
+    'Сегодня встретились с Андреем и обсудили бюджет на следующий квартал.', 'Погода была отличная, мы гуляли по набережной до вечера.',
+    'We met with the client today and they liked the second option.', 'The weather was great so we walked along the river until late.',
+  ]) assert.equal(mayBeRequest(said, note), false, said);
+  // In a list "the milk is sorted" may be a tick.
+  assert.equal(mayBeRequest('Погода была отличная, мы гуляли до вечера', '<ul data-type="taskList"><li data-type="taskItem"><p>Молоко</p></li></ul>'), true);
+  // A long dictation that ends with a request.
+  assert.equal(mayBeRequest(`${'Мы долго говорили о работе и о погоде. '.repeat(8)} И сделай из этого письмо.`, note), true);
 });

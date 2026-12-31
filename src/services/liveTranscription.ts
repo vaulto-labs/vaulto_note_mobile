@@ -101,13 +101,22 @@ let permissionAsked = false;
 // Offline models live text is missing. Android asks before downloading with a
 // system dialog, so it is offered after the recording, not over it, and once.
 const ASKED_KEY = 'vaulto_speech_models_offered_v1';
+/** Android's own download dialog waits until live words have been worth something to this person. */
+const OFFER_FROM_RECORDING = 5;
+const RECORDINGS_KEY = 'vaulto_live_recordings_without_model_v1';
 const missingModels = new Set<string>();
 const wantModel = (locale: string) => { missingModels.add(locale); };
 
-/** After a recording: offer the missing offline speech models, each once ever. */
+/** After a recording: offer the missing offline speech models, each once ever, never after the first few. */
 export const offerMissingSpeechModels = async (): Promise<void> => {
     const module = speechModule();
     if (!module || Platform.OS !== 'android' || !missingModels.size) return;
+    const recordings = (Number(await AsyncStorage.getItem(RECORDINGS_KEY).catch(() => null)) || 0) + 1;
+    await AsyncStorage.setItem(RECORDINGS_KEY, String(recordings)).catch(() => undefined);
+    if (recordings < OFFER_FROM_RECORDING) {
+        missingModels.clear();
+        return;
+    }
     let asked: string[] = [];
     try { asked = JSON.parse((await AsyncStorage.getItem(ASKED_KEY)) || '[]'); } catch { /* none */ }
     const locale = [...missingModels].find((tag) => !asked.includes(tag));

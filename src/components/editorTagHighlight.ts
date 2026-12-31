@@ -1,3 +1,6 @@
+/** The tags' colour for a page already open whose theme has changed. */
+export const getTagColorCss = (color: string): string => `::highlight(vaulto-tag) { color: ${color}; }`;
+
 /**
  * #tags coloured inside the editor, as they already are on the note cards.
  *
@@ -19,7 +22,10 @@ export const getTagHighlightJs = (color: string): string => String.raw`
   (document.head || document.documentElement).appendChild(style);
   var pattern = /(^|[\s(])#([\p{L}\p{N}_][\p{L}\p{N}_-]{0,39})/gu;
   var numberOnly = /^\p{N}+$/u;
-  var scan = function () {
+  var shown = 0;
+  // Also called when the first paint gives way to the editor (editorFirstPaint.ts):
+  // the tags keep their colour in between.
+  var scan = window.__vaultoScanTags = function () {
     var root = document.querySelector('.ProseMirror');
     if (!root) return;
     var ranges = [];
@@ -40,6 +46,8 @@ export const getTagHighlightJs = (color: string): string => String.raw`
         ranges.push(range);
       }
     }
+    if (!ranges.length && !shown) return;
+    shown = ranges.length;
     var highlight = new Highlight();
     ranges.forEach(function (item) { highlight.add(item); });
     CSS.highlights.set('vaulto-tag', highlight);

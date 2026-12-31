@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { colors } from '../theme/colors';
 import { createStyles } from '../theme/createStyles';
 import { AudioService } from '../services/AudioService';
+import { TemporaryVoiceRecording } from '../services/temporaryVoiceRecording';
 import { transcribeAudio } from '../services/TranscriptionService';
 import { prepareLiveTranscription } from '../services/liveTranscription';
 import { useLiveTranscript } from '../hooks/useLiveTranscript';
@@ -21,6 +22,8 @@ import {
 import type { InkTurn } from './useInkAssistant';
 
 type Props = {
+    /** Wide canvas only. Keep the lasso and the correction visible on the other side. */
+    side?: 'left' | 'right';
     turns: InkTurn[];
     busy: boolean;
     /** The request is about the lasso selection (else about what is on screen). */
@@ -38,6 +41,7 @@ type Props = {
     autoListen?: boolean;
     /** Answered by the model on the phone: it reads the handwriting but cannot change the page. */
     onDevice?: boolean;
+    unavailable?: string;
 };
 
 type MicState = 'idle' | 'recording' | 'transcribing';
@@ -69,7 +73,7 @@ const levelOf = (db: number) => Math.min(1, Math.max(0, (db + 55) / 55));
  * in view above it. Say or type anything; ready-made requests for a start.
  */
 export const InkAssistantSheet: React.FC<Props> = ({
-    turns, busy, hasSelection, micBusy, keyboardInset, onAsk, onCancel, onClose, canTakeBack, onTakeBack, autoListen, onDevice,
+    turns, busy, hasSelection, micBusy, keyboardInset, onAsk, onCancel, onClose, canTakeBack, onTakeBack, autoListen, onDevice, side, unavailable,
 }) => {
     const { t } = useTranslation();
     const [text, setText] = useState('');
@@ -78,6 +82,12 @@ export const InkAssistantSheet: React.FC<Props> = ({
     const scrollRef = useRef<ScrollView>(null);
     const micRef = useRef<MicState>('idle');
     micRef.current = mic;
+    const micRequest = useRef(0);
+    const temporaryMic = useRef(new TemporaryVoiceRecording({
+        startRecording: (meter) => AudioService.startRecording(meter),
+        stopRecording: () => AudioService.stopRecording(),
+        discardTemporaryRecording: (recording) => AudioService.discardTemporaryRecording(recording),
+    }));
     // The phone's own recognizer shows the words while they are said (iOS 17+,
     // Android 13+, on the device only). It listens in the language the person is
     // known to speak; once that is certain, its words are the request at once.
@@ -134,9 +144,11 @@ export const InkAssistantSheet: React.FC<Props> = ({
     // A recording still running when the panel goes away is stopped and dropped.
     useEffect(() => () => {
         mountedRef.current = false;
+        micRequest.current += 1;
         if (watcher.current) clearInterval(watcher.current);
         if (micRef.current === 'recording') {
-            void AudioService.stopRecording().catch(() => undefined);
+            micRef.current = 'idle';
+            void temporaryMic.current.discard().catch(() => undefined);
         }
     }, []);
 
@@ -152,14 +164,15 @@ export const InkAssistantSheet: React.FC<Props> = ({
     const actions = useRef<{ stop: () => void; drop: () => void }>({ stop: () => undefined, drop: () => undefined });
 
     const startMic = async () => {
-        if (micBusy || busy || micRef.current !== 'idle') return;
+        if (micBusy || busy || micRef.current !== 'idle' || temporaryMic.current.active) return;
+        const request = ++micRequest.current;
         Keyboard.dismiss();
         // Listening from the tap on; the steps below only get it ready.
         micRef.current = 'recording';
         setMic('recording');
         setLiveKey((key) => key + 1);
         detectedRef.current = null;
-        const stillWanted = () => micRef.current === 'recording' && mountedRef.current;
+        const stillWanted = () => request === micRequest.current && micRef.current === 'recording' && mountedRef.current;
 
         const [setting, history] = await Promise.all([
             getTranscriptionLanguage().catch(() => 'auto'),
@@ -201,7 +214,8 @@ export const InkAssistantSheet: React.FC<Props> = ({
                     actions.current.stop();
                 }
             }, 200);
-            await AudioService.startRecording((db) => {
+            await temporaryMic.current.start((db) => {
+                if (!stillWanted()) return;
                 setLevel(levelOf(db));
                 // The room's noise: the quietest level heard, slowly following a louder room.
                 // Speech is what stands out above it, so a noisy room still ends on a pause.
@@ -214,8 +228,10 @@ export const InkAssistantSheet: React.FC<Props> = ({
                     v.lastLoudAt = Date.now();
                 }
             });
-            if (micRef.current === 'recording') setMicOpen(true);
+            if (stillWanted()) setMicOpen(true);
         } catch (error) {
+            void temporaryMic.current.finish().catch(() => undefined);
+            if (!stillWanted()) return;
             console.warn('[InkAI] mic failed', error);
             stopWatching();
             micRef.current = 'idle';
@@ -228,16 +244,18 @@ export const InkAssistantSheet: React.FC<Props> = ({
     const dropMic = useCallback(async () => {
         stopWatching();
         if (micRef.current !== 'recording') return;
+        micRequest.current += 1;
         micRef.current = 'idle';
         setMic('idle');
         setMicOpen(false);
         setLevel(0);
-        await AudioService.stopRecording().catch(() => undefined);
+        await temporaryMic.current.discard().catch(() => undefined);
     }, []);
 
     const stopMic = async () => {
         stopWatching();
         if (micRef.current !== 'recording') return;
+        micRequest.current += 1;
         // The phone already heard the request in the right language: send it at
         // once, no upload and no wait for Whisper.
         const heardLive = liveTextRef.current;
@@ -262,15 +280,16 @@ export const InkAssistantSheet: React.FC<Props> = ({
             setMicOpen(false);
             setLevel(0);
             send(heardLive);
-            await AudioService.stopRecording().catch(() => undefined);
+            await temporaryMic.current.discard().catch(() => undefined);
             return;
         }
         micRef.current = 'transcribing';
         setMic('transcribing');
         setMicOpen(false);
         setLevel(0);
+        let recording: Awaited<ReturnType<typeof AudioService.stopRecording>> = null;
         try {
-            const recording = await AudioService.stopRecording();
+            recording = await temporaryMic.current.finish();
             if (!recording || recording.duration < 0.4) {
                 setMic('idle');
                 return;
@@ -290,6 +309,8 @@ export const InkAssistantSheet: React.FC<Props> = ({
             console.warn('[InkAI] transcription failed', error);
             setMic('idle');
             if (heardLive) send(heardLive);
+        } finally {
+            await AudioService.discardTemporaryRecording(recording).catch(() => undefined);
         }
     };
 
@@ -297,7 +318,7 @@ export const InkAssistantSheet: React.FC<Props> = ({
 
     // Open the panel and it listens: no second tap.
     useEffect(() => {
-        if (autoListen) void startMic();
+        if (autoListen && !unavailable) void startMic();
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
@@ -316,7 +337,11 @@ export const InkAssistantSheet: React.FC<Props> = ({
         : t('drawing.ai.scopeView', 'About what is on screen');
 
     return (
-        <View style={[styles.sheet, { backgroundColor: colors.surface ?? colors.background, borderColor: colors.border, bottom: keyboardInset }]}>
+        <View style={[
+            styles.sheet,
+            side === 'right' ? styles.rightPanel : side === 'left' ? styles.leftPanel : styles.fullPanel,
+            { backgroundColor: colors.surface ?? colors.background, borderColor: colors.border, bottom: keyboardInset },
+        ]}>
             <View style={styles.header}>
                 <MaterialCommunityIcons name="creation" size={18} color={colors.primary} />
                 <Text style={[styles.scope, { color: colors.textSecondary }]} numberOfLines={1}>{scopeLabel}</Text>
@@ -328,12 +353,12 @@ export const InkAssistantSheet: React.FC<Props> = ({
                 <View style={styles.deviceRow}>
                     <MaterialCommunityIcons name="cellphone-lock" size={16} color={colors.textSecondary} />
                     <Text style={[styles.deviceText, { color: colors.textSecondary }]}>
-                        {t('drawing.ai.onDevice', 'On the device: I read the handwriting but cannot draw.')}
+                        {unavailable || t('drawing.ai.onDevice', 'On the device: I read the handwriting but cannot draw.')}
                     </Text>
                 </View>
             )}
 
-            <ScrollView ref={scrollRef} style={styles.turns} contentContainerStyle={styles.turnsContent} keyboardShouldPersistTaps="handled">
+            <ScrollView ref={scrollRef} style={[styles.turns, !!unavailable && styles.hidden]} contentContainerStyle={styles.turnsContent} keyboardShouldPersistTaps="handled">
                 {turns.length === 0 && !busy && (
                     <View style={styles.chips}>
                         {suggestions.map((label) => (
@@ -394,7 +419,7 @@ export const InkAssistantSheet: React.FC<Props> = ({
                 )}
             </ScrollView>
 
-            <View style={[styles.inputRow, { borderColor: colors.border }]}>
+            <View style={[styles.inputRow, { borderColor: colors.border }, !!unavailable && styles.hidden]}>
                 {recording ? (
                     <TouchableOpacity
                         onPress={() => {
@@ -469,8 +494,6 @@ export const InkAssistantSheet: React.FC<Props> = ({
 const styles = createStyles(() => ({
     sheet: {
         position: 'absolute',
-        left: 8,
-        right: 8,
         maxHeight: '40%',
         borderRadius: 18,
         borderWidth: StyleSheet.hairlineWidth,
@@ -482,9 +505,11 @@ const styles = createStyles(() => ({
         shadowOpacity: 0.15,
         shadowRadius: 12,
         shadowOffset: { width: 0, height: 4 },
-        alignSelf: 'center',
-        maxWidth: 720,
     },
+    fullPanel: { left: 8, right: 8 },
+    hidden: { display: 'none' },
+    leftPanel: { left: 8, width: '44%', maxWidth: 520, maxHeight: '55%' },
+    rightPanel: { right: 8, width: '44%', maxWidth: 520, maxHeight: '55%' },
     header: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 4 },
     scope: { flex: 1, fontSize: 13 },
     deviceRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingStart: 4, paddingBottom: 4 },

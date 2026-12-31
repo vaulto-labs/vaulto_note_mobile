@@ -109,8 +109,9 @@ export type QuickAccessSupport = {
 };
 
 /**
- * At most one prompt at a time. Right after the first real note (typed or
- * transcribed) back on the list: "Want a nudge tomorrow?"; closed without an
+ * At most one prompt at a time, and none on the first day: the first notes are
+ * for looking at. After a note on a later day, back on the list: "Want a nudge
+ * tomorrow?"; closed without an
  * answer, again after a note on a later day, DAILY_NUDGE_MAX_SHOWS in all. The record
  * button follows after the first transcription, once, on a later visit to the
  * list than any other prompt. A rating is asked for later still, never on the
@@ -130,6 +131,8 @@ export const pickReturnPrompt = (
 ): ReturnPrompt | null => {
     const recent = (at: number | null) => at !== null && now - at >= 0 && now - at < PROMPT_GAP_MS;
     const sameDay = (at: number | null) => at !== null && localDay(new Date(at)) === localDay(new Date(now));
+    // The first day is for the app itself: no card asks for anything until the person is back.
+    if (!state.days.some((day) => day !== localDay(new Date(now)))) return null;
     if (support.canNudge && dailyNudgeStillOpen(state) && !sameDay(state.dailyNudgeOfferedAt)
         && !recent(state.quickAccessOfferedAt) && !recent(state.reviewAskedAt)) {
         return 'dailyNudge';

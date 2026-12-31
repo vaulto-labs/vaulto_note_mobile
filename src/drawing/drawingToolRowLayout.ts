@@ -40,10 +40,22 @@ export interface DrawingToolRowInput {
  * The tool row needs ~855dp. A tablet narrower than that (600–850dp portrait)
  * cut the palette off at the edge, and nothing showed the row scrolls: there it
  * splits into the tools and, under them, the active tool's options, both always
- * whole. Phones keep the one scrolling row: two rows would take canvas height
- * they do not have, and they would not fit either row at 360dp anyway. Depends
+ * whole. Phones have a shorter row of their own (phoneSwatchCount). Depends
  * only on the window, never on the tool in hand, so the bar does not jump.
  */
 export const drawingToolRowLayout = ({ width, tablet }: DrawingToolRowInput): { twoRows: boolean } => ({
     twoRows: tablet && width < SINGLE_ROW_WIDTH,
 });
+
+/** Pen, Eraser, Lasso, Text; then, after a divider, the swatches and the Palette button. */
+const PHONE_TOOLS = 4;
+
+/** Swatches a phone's row has room for next to its tools and the Palette, so nothing is cut off. */
+export const phoneSwatchCount = (width: number): number => {
+    for (let count = COLORS - 1; count > 2; count -= 1) {
+        if (rowWidth(PHONE_TOOLS, count + 1, 1) <= width) return count;
+    }
+    return 2;
+};
+
+export const phoneRowWidth = (swatches: number): number => rowWidth(PHONE_TOOLS, swatches + 1, 1);

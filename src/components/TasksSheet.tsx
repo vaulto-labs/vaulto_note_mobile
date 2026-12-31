@@ -114,9 +114,9 @@ export const TasksSheet = ({
 
     return (
         <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-            <TouchableWithoutFeedback onPress={onClose}>
+            <TouchableWithoutFeedback accessible={false} onPress={onClose}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.m) }]}>
                             <View style={styles.header}>
                                 <Text style={styles.title}>{t('edit.tasks.title', 'Tasks in this note')}</Text>

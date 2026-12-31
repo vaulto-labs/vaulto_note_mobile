@@ -261,3 +261,58 @@ test('the picker is translated into every app language, with the language name i
         if (file !== 'en.json') assert.notEqual(texts.language, english.language, file);
     }
 });
+
+test('after one more word only its line goes to the recognizer; a reading no longer wanted stops', async () => {
+    const d = device();
+    await settle();
+    const sent = [];
+    d.native.recognizeInk = async (_tag, lines) => { sent.push(lines.length); return lines.map((line) => `line of ${line.strokes.length}`); };
+    const row = (y) => ({ tool: 'ballpoint', color: '#111111', size: 2, points: [10, y, 0.5, 20, y - 30, 0.5, 30, y, 0.5] });
+    const rows = Array.from({ length: 20 }, (_, i) => row(100 + i * 100));
+    assert.equal((await d.r.recognizeDrawing(rows, undefined, false, () => false)), null);
+    assert.deepEqual(sent, [8], 'stopped after the first lines');
+    const all = await d.r.recognizeDrawing(rows);
+    assert.deepEqual(sent.splice(0), [8, 9, 5], 'goes on where it stopped, the line before given as context');
+    assert.equal(all.text.split('\n').length, 20);
+    const word = { ...row(100 + 19 * 100), points: row(100 + 19 * 100).points.map((v, i) => (i % 3 === 0 ? v + 25 : v)) };
+    const more = await d.r.recognizeDrawing([...rows, word], all);
+    assert.deepEqual(sent, [2]);
+    assert.ok(more.text.endsWith('line of 1\nline of 2'));
+});
+
+test('iOS: only the languages the system reads are offered, and nothing is downloaded', async () => {
+    const d = device({ appLanguage: 'hi', ready: ['en-US', 'ru'] });
+    assert.equal(d.r.languagesAreDownloaded, true);
+    assert.equal((await d.r.readableLanguages()).length, languages.HANDWRITING_LANGUAGES.length, 'Android offers them all');
+    assert.equal(await d.r.languageUnsupported(), false, 'a model that is not there yet can be downloaded');
+
+    const vision = { ...d.native, inkLanguages: async (tags) => tags.filter((tag) => d.ready.has(tag)),
+        inkModelStatus: async (tag) => (d.ready.has(tag) ? 'ready' : 'unsupported'),
+        downloadInkModel: async (tag) => { d.downloads.push(tag); return d.ready.has(tag); } };
+    const phone = load('src/drawing/recognizer.ts', {
+        '@react-native-async-storage/async-storage': { default: { getItem: async () => null, setItem: async () => {} }, __esModule: true },
+        i18next: { default: d.i18n, __esModule: true },
+        '../../modules/ink-input': { inkRecognizer: vision },
+        '../utils/connectivity': { isDeviceOffline: async () => true },
+        './handwriting': handwriting,
+        './handwritingLanguages': languages,
+    });
+    assert.equal(phone.languagesAreDownloaded, false);
+    assert.deepEqual(plain((await phone.readableLanguages()).map((item) => item.key)).sort(), ['en-US', 'ru']);
+    assert.equal(await phone.languageUnsupported(), true);
+    assert.equal(await phone.ensureModel(true), false);
+    assert.equal(await phone.chooseHandwritingLanguage('ru'), true, 'works without a network');
+    assert.equal(await phone.languageUnsupported(), false);
+    assert.equal((await phone.recognizeDrawing(ink)).text, 'read as ru');
+});
+
+test('the message about a language this device cannot read is in every app language', () => {
+    const dir = path.join(root, 'src/i18n/locales');
+    for (const file of fs.readdirSync(dir).filter((name) => name.endsWith('.json'))) {
+        const { drawing } = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        assert.match(drawing.recognizeUnsupported, /\{\{language\}\}/, file);
+        // It names the way there by the words on the screen.
+        assert.ok(drawing.recognizeUnsupported.includes(drawing.paper.title), file);
+        assert.ok(drawing.recognizeUnsupported.includes(drawing.handwriting.language), file);
+    }
+});

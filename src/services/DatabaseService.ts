@@ -169,6 +169,9 @@ const getUniqueAudioPaths = (paths: Array<string | null | undefined>): string[] 
     );
 };
 
+// Recovery copies of unfinished drawings; loaded only when notes are erased or moved.
+const inkCleanup = async () => require('./inkRecoveryCleanup') as typeof import('./inkRecoveryCleanup');
+
 const purgeAudioFiles = async (paths: Array<string | null | undefined>, reason: string): Promise<void> => {
     const uniquePaths = getUniqueAudioPaths(paths);
     for (const path of uniquePaths) {
@@ -2112,7 +2115,10 @@ export const wipeLocalDatabase = async (userId?: string): Promise<void> => {
  * its locked trash may name them.
  */
 const eraseLeftoverFiles = async (userId?: string): Promise<void> => {
-    const intakes = await eraseIntakes(userId ? [userId, currentLocalOwner(userId), ...localOwnerAliases(userId)] : undefined);
+    const owners = userId ? [userId, currentLocalOwner(userId), ...localOwnerAliases(userId)] : undefined;
+    // Unfinished drawings of this account go with its notes.
+    await inkCleanup().then((ink) => ink.eraseInkRecovery(owners)).catch((error) => console.warn('[DatabaseService] Could not erase drawing checkpoints', error));
+    const intakes = await eraseIntakes(owners);
     const others = await withDbRetry('wipe (other accounts)', (database) => database.getFirstAsync<{ found: number }>(
         `SELECT 1 AS found FROM notes UNION ALL SELECT 1 AS found FROM voice_recordings
          UNION ALL SELECT 1 AS found FROM trash LIMIT 1`,
@@ -2754,6 +2760,7 @@ export const migrateGuestData = async (fromUserId: string, toUserId: string): Pr
             await database.runAsync("UPDATE voice_recordings SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
             await database.runAsync("UPDATE trash SET user_id = ? WHERE user_id = ?", [toUserId, fromUserId]);
         });
+        await inkCleanup().then((ink) => ink.moveInkRecovery(fromUserId, toUserId)).catch((error) => console.warn('[DatabaseService] Notes moved, but a drawing checkpoint did not', error));
         await movePendingTranscriptions(fromUserId, toUserId).catch((error) => console.warn('[DatabaseService] Notes moved, but recording retries need migration', error));
         return true;
     } catch (e) {
@@ -2986,6 +2993,8 @@ export const purgeTrash = async (
     }
     // Recordings that waited for text in those notes are gone for good: so are their queue entries.
     if (purged.length) {
+        await inkCleanup().then((ink) => ink.eraseInkRecoveryForNotes(currentLocalOwner(userId), purged))
+            .catch((error) => console.warn('[DatabaseService] Could not erase drawing checkpoints', error));
         const parts = await removePendingTranscriptionsForNotes(userId, purged).catch(() => [] as string[]);
         for (const path of parts) await AudioService.deleteAudioFile(path).catch(() => undefined);
     }

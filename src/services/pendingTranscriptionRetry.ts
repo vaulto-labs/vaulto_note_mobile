@@ -59,6 +59,10 @@ import { AudioService } from './AudioService';
 import { getNoteById, getVoiceRecordingsLocal, saveVoiceRecordingLocal } from './DatabaseService';
 import type { NoteUpdateBuilder } from '../hooks/useNotes';
 import { keepTranscriptForNote } from './handedOffTranscripts';
+import { scheduleSpokenReminder } from './notifications';
+import i18n from 'i18next';
+import { instantVoicePass } from '../utils/instantVoice';
+import { spokenReminderLine } from '../utils/spokenReminder';
 import { markRecordingSilent } from './silentRecordings';
 import {
     beginTranscription,
@@ -80,7 +84,7 @@ import { abortBackgroundLocalWhisper, isLocalWhisperBusy, LOCAL_WHISPER_YIELDED,
 import { subscribeCloudAIEnabled } from './cloudAIConsent';
 import { holdTranscriptionKeepAlive, shouldKeepAliveForRecording } from './transcriptionForeground';
 import { watchTranscriptionForResume } from './transcriptionResume';
-import { resolveVoiceAgentRoute } from './voiceAgent';
+import { isDeviceAgentCandidate, resolveVoiceAgentRoute } from './voiceAgent';
 import { currentLocalOwner } from '../utils/localOwner';
 import { isDeviceOffline } from '../utils/connectivity';
 import { isNetworkError } from '../utils/errorMessage';
@@ -89,7 +93,7 @@ import { isAudioRejected } from '../utils/audioRejected';
 import { getAIProvider, getDictationCleanupEnabled, getOnDeviceTranscription, storage } from '../utils/storage';
 import { cleanDictation } from '../utils/dictationCleanup';
 import { contentWithDictation } from '../utils/dictationInsert';
-import { deriveTitleFromTranscript, richContentToPlainText } from '../utils/richContent';
+import { deriveTitleFromTranscript, richContentToPlainText, titleBesideText } from '../utils/richContent';
 import { sanitizeDisplayLabel } from '../utils/markdownUtils';
 import { timingsFromTranscription } from '../utils/phraseTiming';
 import { looksLikeVoiceCommand } from '../utils/voiceCommand';
@@ -377,37 +381,64 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
         const agentRoute = job.micMode === 'force_text'
             ? null
             : await resolveVoiceAgentRoute({ signedIn: ctx.signedIn, protectedNote: !!note?.is_protected }).catch(() => null);
-        if (isNoteOpen(job.noteId) || !backgroundInsertsDirectly(job) || (agentRoute && looksLikeVoiceCommand(raw))) {
+        // A list, a tick, "добавь сыр" or a reminder needs no AI: done here as the note does it.
+        const cleanup = await getDictationCleanupEnabled();
+        const read = (content: string) => instantVoicePass(raw, content, {
+            cleanup,
+            structure: job.micMode !== 'force_text' && !job.segments?.length,
+            saidAt: new Date(stillThere.created_at),
+            formatReminder: (reminder) => spokenReminderLine(reminder, i18n.language),
+        });
+        const first = read(note?.content || '');
+        const settledHere = first.kind !== 'text' || !!first.list;
+        if (isNoteOpen(job.noteId) || !backgroundInsertsDirectly(job) || (agentRoute && !settledHere && (looksLikeVoiceCommand(raw) || (agentRoute === 'device' && isDeviceAgentCandidate(raw, note?.content || ''))))) {
             await keepForNote();
             return 'done';
         }
 
-        const words = (await getDictationCleanupEnabled()) ? cleanDictation(raw) : raw;
+        const words = cleanup ? cleanDictation(raw) : raw;
         const timings = timingsFromTranscription(raw, result);
         // Runs inside the note's write queue on the copy about to be replaced:
         // every check from the start again, the text built from that copy.
+        let privateNote = !!note?.is_protected || note?.privacy === 'hidden';
         const build: NoteUpdateBuilder = async (latest) => {
+            privateNote = !!latest.is_protected || latest.privacy === 'hidden';
             if (!(await sameAccount(ctx)) || isNoteOpen(job.noteId) || !(await mayWriteNote(latest, route))) return null;
+            const instant = read(latest.content || '');
+            if (instant.kind !== 'text') {
+                return {
+                    ...(instant.kind === 'rename' ? { title: instant.title } : { content: instant.content }),
+                    encrypted_transcription: raw,
+                };
+            }
+            const noteWords = instant.list ? instant.noteText : words;
             const untitled = !(latest.title || '').trim();
-            const title = untitled ? sanitizeDisplayLabel(deriveTitleFromTranscript(words)) : '';
+            const title = untitled
+                ? titleBesideText(sanitizeDisplayLabel(instant.list?.heading || deriveTitleFromTranscript(instant.reminder?.task ?? words)), noteWords)
+                : '';
             // Already in its text: a new note shows its words at the server's answer,
             // before the recording's row and queue entry are written; killed in
             // between, the recording is sent again (same Idempotency-Key, no second
             // charge) and must not add the same words twice.
-            const inBody = bodyHasTranscript(richContentToPlainText(latest.content || ''), words);
+            const body = richContentToPlainText(latest.content || '');
+            const inBody = bodyHasTranscript(body, words) || bodyHasTranscript(body, noteWords);
             return {
-                ...(inBody ? {} : { content: contentWithDictation(latest.content || '', words) }),
+                ...(inBody ? {} : { content: contentWithDictation(latest.content || '', noteWords) }),
                 encrypted_transcription: raw,
                 ...(title ? { title } : {}),
             };
         };
-        await commitTranscript({
+        const written = await commitTranscript({
             markTranscribed: () => saveVoiceRecordingLocal(owner, { ...stillThere, transcription: raw, timings }),
             insert: async () => !!(await ctx.updateNoteWith(job.noteId, build)),
             keepForNote,
             unmarkTranscribed: () => saveVoiceRecordingLocal(owner, { ...stillThere, transcription: undefined, timings: undefined }),
             dequeue: () => removePendingTranscription(owner, job.noteId, job.recordingId),
         });
+        // Only with its task in the note: one deleted, locked or opened meanwhile sets its own.
+        if (written === 'inserted' && (first.kind === 'text' || first.kind === 'edit') && first.reminder) {
+            void scheduleSpokenReminder(first.reminder, { noteId: job.noteId, userId: owner, protectedNote: privateNote });
+        }
         if (route === 'cloud') void ctx.refreshProfile().catch(() => undefined);
         return 'done';
     } catch (error) {

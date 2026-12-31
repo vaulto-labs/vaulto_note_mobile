@@ -1,19 +1,19 @@
-import { NativeModules, Platform } from 'react-native';
+import { NativeModules } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Crypto from 'expo-crypto';
 import { bytesToHex } from '@noble/hashes/utils';
 import { currentEncryptionKey, decrypt, encrypt, v3DecryptionKey } from './encryption';
 
 /**
- * Audio files encrypted and decrypted natively, from file to file (Android
- * `VaultoAudioFileCrypto`, AudioFileGcm.java), in the formats the JS code
+ * Audio files encrypted and decrypted natively, from file to file
+ * (`VaultoAudioFileCrypto`: AudioFileGcm.java, on iOS AudioFileGcm.swift), in the formats the JS code
  * writes: the phone's `v3m./v3d.` text of the file's base64 and the synced VAE1
  * bytes. In JS a whole recording was read as base64 and encrypted as one string,
  * about five times the file in memory: a 29 MB WAV ran out of memory. Natively a
  * file of any length takes a few hundred kilobytes and none of the JS thread.
  *
  * Checked against the JS code once per launch on a small file (both
- * directions); missing (iOS, old dev builds) or disagreeing, it is not used and
+ * directions); missing (old builds) or disagreeing, it is not used and
  * the callers fall back to the JS code for files small enough for it
  * (utils/audioSizeLimit).
  */
@@ -34,7 +34,6 @@ type NativeModule = {
 };
 
 const nativeModule = (): NativeModule | null => {
-    if (Platform.OS !== 'android') return null;
     const candidate = NativeModules.VaultoAudioFileCrypto as Partial<NativeModule> | undefined;
     return candidate?.encryptFile && candidate.decryptFile && candidate.toUpload && candidate.fromDownload && candidate.reencryptFile
         ? candidate as NativeModule

@@ -62,9 +62,9 @@ export const TextAppearanceModal: React.FC<TextAppearanceModalProps> = ({
             animationType="fade"
             onRequestClose={onClose}
         >
-            <TouchableWithoutFeedback onPress={onClose}>
+            <TouchableWithoutFeedback accessible={false} onPress={onClose}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={styles.contentContainer}>
                             <View style={styles.handle} />
                             <View style={styles.header}>

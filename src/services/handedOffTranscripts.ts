@@ -65,6 +65,8 @@ export const deliverTranscriptAfterLeaving = async (args: {
     result: TranscriptionResult;
     forNoteAI: boolean;
     updateNoteWith: (id: string, build: NoteUpdateBuilder) => Promise<Note | null>;
+    /** The words only change the note (tick, add or remove an item, rename): what to write; null puts them in as text. */
+    change?: (note: Note) => { content: string } | { title: string } | null;
 }): Promise<'inBody' | 'written' | 'keptForNote'> => {
     const { owner, job, noteText, result } = args;
     if (transcriptDeliveryAfterLeaving({ variantId: job.variantId, forNoteAI: args.forNoteAI, textInBody: false }) === 'write') {
@@ -83,6 +85,8 @@ export const deliverTranscriptAfterLeaving = async (args: {
                     inBody = true;
                     return null;
                 }
+                const change = args.change?.(latest);
+                if (change) return change;
                 return { content: contentWithDictation(latest.content || '', noteText) };
             });
             if (saved || inBody) {

@@ -1,5 +1,5 @@
-import { InkImage, InkStroke, InkText, eraseStroke, strokeHit } from './ink';
-import { DEFAULT_PAPER, PaperStyle } from './paper';
+import { INK_TEXT_LINE_HEIGHT, InkBounds, InkImage, InkStroke, InkText, boundsOf, eraseStroke, rememberShift, strokeBounds, strokeHit } from './ink';
+import { DEFAULT_PAPER, PaperStyle, pageHeight, pagePitch } from './paper';
 
 // The editable content of a drawing and its undo history, as a pure reducer.
 // The canvas and the editor only dispatch actions; every rule about what an
@@ -13,6 +13,24 @@ export type DrawingContent = {
     images?: InkImage[];
 };
 
+/** Reopening a panned canvas at (0,0) can leave all the work off screen.
+ * Keep the usual zoom when possible and never move the actual objects. */
+export const openingCanvasView = (
+    box: InkBounds, view: { width: number; height: number }, baseScale: number, margin: number, minZoom: number,
+) => {
+    if (box.minX >= 0 && box.minY >= 0 && box.maxX * baseScale <= view.width
+        && box.maxY * baseScale + margin <= view.height) return null;
+    const w = Math.max(1, box.maxX - box.minX);
+    const h = Math.max(1, box.maxY - box.minY);
+    const scale = Math.max(minZoom * baseScale, Math.min(baseScale,
+        (view.width - 2 * margin) / w, (view.height - 2 * margin) / h));
+    return {
+        zoom: scale / baseScale,
+        tx: (view.width - (box.minX + box.maxX) * scale) / 2,
+        ty: (view.height - (box.minY + box.maxY) * scale) / 2,
+    };
+};
+
 export type DrawingState = {
     content: DrawingContent;
     undo: DrawingContent[];
@@ -23,6 +41,80 @@ export type DrawingState = {
 
 /** Measured size of a label, needed to erase it (text width depends on the font). */
 export type TextBox = { width: number; height: number };
+
+/** Bounds of each visible object, in document coordinates. Text boxes come from
+ * the canvas's font measurement when available. The fallback allows extra room
+ * for wide characters and multiline labels. */
+const objectBounds = (content: DrawingContent, boxes: TextBox[]): InkBounds[] => {
+    const bounds: InkBounds[] = [];
+    content.strokes.forEach((stroke) => {
+        const box = strokeBounds([stroke]);
+        if (box) bounds.push(box);
+    });
+    content.texts.forEach((item, index) => {
+        if (!item.text.trim()) return;
+        const lines = item.text.split('\n');
+        const measured = boxes[index];
+        const width = measured && Number.isFinite(measured.width) && measured.width > 0
+            ? measured.width : lines.reduce((longest, line) => Math.max(longest, Array.from(line).length), 1) * item.size * 1.2;
+        const height = measured && Number.isFinite(measured.height) && measured.height > 0
+            ? measured.height : lines.length * item.size * INK_TEXT_LINE_HEIGHT;
+        bounds.push({ minX: item.x, minY: item.y, maxX: item.x + width, maxY: item.y + height });
+    });
+    (content.images || []).forEach((item) => {
+        if (item.width > 0 && item.height > 0) {
+            bounds.push({ minX: item.x, minY: item.y, maxX: item.x + item.width, maxY: item.y + item.height });
+        }
+    });
+    return bounds;
+};
+
+/** Pages clip to their own rectangles, including the gaps between sheets. An
+ * object crossing a gap or either side of a page would become partly hidden. */
+export const layoutNeedsFit = (content: DrawingContent, docWidth: number, boxes: TextBox[] = []): boolean => {
+    if (!Number.isFinite(docWidth) || docWidth <= 0 || pageHeight(docWidth) <= 0) return false;
+    const height = pageHeight(docWidth);
+    const pitch = pagePitch(docWidth);
+    return objectBounds(content, boxes).some(({ minX, minY, maxX, maxY }) => {
+        if (minX < 0 || minY < 0 || maxX > docWidth) return true;
+        const pageTop = Math.floor(minY / pitch) * pitch;
+        return maxY > pageTop + height;
+    });
+};
+
+/** Fit all objects together on the first page. Keep pressure, recording times,
+ * image data and label text intact. Never enlarge a small drawing. */
+const fitContentToPage = (content: DrawingContent, docWidth: number, boxes: TextBox[]): DrawingContent => {
+    const bounds = objectBounds(content, boxes);
+    if (!bounds.length) return content;
+    const extent = bounds.reduce((a, b) => ({
+        minX: Math.min(a.minX, b.minX), minY: Math.min(a.minY, b.minY),
+        maxX: Math.max(a.maxX, b.maxX), maxY: Math.max(a.maxY, b.maxY),
+    }));
+    const height = pageHeight(docWidth);
+    const padding = Math.min(16, docWidth / 20, height / 20);
+    const w = extent.maxX - extent.minX;
+    const h = extent.maxY - extent.minY;
+    const scale = Math.min(1, (docWidth - 2 * padding) / Math.max(w, 1), (height - 2 * padding) / Math.max(h, 1));
+    const dx = (docWidth - w * scale) / 2 - extent.minX * scale;
+    const dy = (height - h * scale) / 2 - extent.minY * scale;
+    return {
+        ...content,
+        strokes: content.strokes.map((stroke) => {
+            const points = stroke.points.slice();
+            for (let i = 0; i + 1 < points.length; i += 3) {
+                points[i] = points[i] * scale + dx;
+                points[i + 1] = points[i + 1] * scale + dy;
+            }
+            return { ...stroke, points, size: stroke.size * scale };
+        }),
+        texts: content.texts.map((item) => ({ ...item, x: item.x * scale + dx, y: item.y * scale + dy, size: item.size * scale })),
+        ...(content.images ? { images: content.images.map((item) => ({
+            ...item, x: item.x * scale + dx, y: item.y * scale + dy,
+            width: item.width * scale, height: item.height * scale,
+        })) } : {}),
+    };
+};
 
 /** The eraser rubs out the ink under it, or takes whole strokes it touches. */
 export type EraseMode = 'partial' | 'stroke';
@@ -47,6 +139,27 @@ export const IDENTITY_TRANSFORM: SelectionTransform = { dx: 0, dy: 0, scale: 1, 
 export const MIN_SELECTION_SCALE = 0.1;
 export const MAX_SELECTION_SCALE = 10;
 
+export type SelectionDrag = SelectionTransform & { startX: number; startY: number; startAngle: number };
+
+/** Use the same transform for intermediate samples and the actual lift-off.
+ * All deltas start at the contact point, including off-centre handle grabs. */
+export const selectionDragAt = (mode: 'move' | 'scale' | 'rotate', drag: SelectionDrag, x: number, y: number): SelectionDrag => {
+    'worklet';
+    if (mode === 'move') return { ...drag, dx: x - drag.startX, dy: y - drag.startY };
+    if (mode === 'scale') {
+        const hx = drag.startX - drag.px;
+        const hy = drag.startY - drag.py;
+        const length2 = hx * hx + hy * hy;
+        const along = length2 > 0 ? ((x - drag.px) * hx + (y - drag.py) * hy) / length2 : 1;
+        return { ...drag, scale: Math.min(MAX_SELECTION_SCALE, Math.max(MIN_SELECTION_SCALE, along)) };
+    }
+    const angle = Math.atan2(y - drag.py, x - drag.px) - drag.startAngle;
+    // Snap within three degrees of a multiple of 45 degrees.
+    const step = Math.PI / 4;
+    const nearest = Math.round(angle / step) * step;
+    return { ...drag, angle: Math.abs(angle - nearest) < Math.PI / 60 ? nearest : angle };
+};
+
 export const isIdentityTransform = (t: SelectionTransform): boolean =>
     !t.dx && !t.dy && t.scale === 1 && !t.angle;
 
@@ -59,86 +172,150 @@ export const transformPoint = (t: SelectionTransform, x: number, y: number): { x
     return { x: t.px + rx * cos - ry * sin + t.dx, y: t.py + rx * sin + ry * cos + t.dy };
 };
 
-const pointInPolygon = (x: number, y: number, polygon: number[]): boolean => {
-    let inside = false;
+/** The native view can start a loop or stroke with an older viewport while
+ * the page is gliding. Carry the same screen points into the stopped page. */
+export const remapNativePoints = (
+    points: number[], stride: 2 | 3, from: number[] | undefined, [tx, ty, scale]: number[],
+) => {
+    if (!from || from.length !== 3 || !(scale > 0)) return points;
+    const [x, y, s] = from;
+    if (x === tx && y === ty && s === scale) return points;
+    const result = points.slice();
+    for (let i = 0; i + 1 < points.length; i += stride) {
+        result[i] = (points[i] * s + x - tx) / scale;
+        result[i + 1] = (points[i + 1] * s + y - ty) / scale;
+    }
+    return result;
+};
+
+/** Touch reach in screen points. */
+export const HANDLE_HIT = 26;
+/** How far around the selection's box a touch still moves it, in screen points. */
+export const SELECTION_BOX_PAD = 12;
+/** How far out from the box's corner the handles sit, in screen points. */
+export const SELECTION_HANDLE_PAD = 6;
+/** How far above the selection the turn handle sits, in screen points. */
+export const ROTATE_STEM = 30;
+/**
+ * Where the selection's handles are, in document units: the corner one scales
+ * about the opposite (top-left) corner, the one on a stem above turns about the
+ * centre. `scale` is document→screen, so handles keep their screen size.
+ */
+export const selectionHandles = (box: InkBounds, scale: number) => {
+    'worklet';
+    const pad = SELECTION_HANDLE_PAD / scale;
+    const left = box.minX - pad;
+    const top = box.minY - pad;
+    const right = box.maxX + pad;
+    const bottom = box.maxY + pad;
+    const centreX = (left + right) / 2;
+    return {
+        left, top, centreX, centreY: (top + bottom) / 2,
+        scaleX: right, scaleY: bottom,
+        rotateX: centreX, rotateY: top - ROTATE_STEM / scale,
+    };
+};
+/** A tiny letter can fit entirely inside a handle's enlarged touch target.
+ * Touching the ink always moves it. The handles sit outside the content. */
+export const selectionActionAt = (box: InkBounds, scale: number, x: number, y: number) => {
+    'worklet';
+    if (x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY) return 'move';
+    const h = selectionHandles(box, scale);
+    const reach = HANDLE_HIT / scale;
+    if (Math.hypot(x - h.scaleX, y - h.scaleY) <= reach) return 'scale';
+    if (Math.hypot(x - h.rotateX, y - h.rotateY) <= reach) return 'rotate';
+    const pad = SELECTION_BOX_PAD / scale;
+    return x >= box.minX - pad && x <= box.maxX + pad && y >= box.minY - pad && y <= box.maxY + pad ? 'move' : null;
+};
+
+/** Index non-horizontal edges by height. This keeps the original loop shape
+ * even when its samples are unevenly spaced. Long edges are stored separately
+ * to bound the amount of indexing work for crossing loops. */
+const lassoHitTest = (polygon: number[]) => {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < polygon.length; i += 2) {
+        const x = polygon[i];
+        const y = polygon[i + 1];
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+    }
+    const height = maxY - minY;
+    if (!(height > 0) || !Number.isFinite(height) || !(maxX > minX)) return null;
+    const binCount = 64;
+    const bins: number[][] = Array.from({ length: binCount }, () => []);
+    const longEdges: number[] = [];
+    const binAt = (y: number) => Math.min(binCount - 1, Math.floor((y - minY) / height * binCount));
     for (let i = 0, j = polygon.length - 2; i < polygon.length; j = i, i += 2) {
-        const [xi, yi, xj, yj] = [polygon[i], polygon[i + 1], polygon[j], polygon[j + 1]];
-        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
-            inside = !inside;
+        const yi = polygon[i + 1];
+        const yj = polygon[j + 1];
+        if (yi === yj) continue;
+        const first = binAt(Math.min(yi, yj));
+        const last = binAt(Math.max(yi, yj));
+        if (last - first > 8) {
+            longEdges.push(i, j);
+        } else {
+            for (let bin = first; bin <= last; bin++) bins[bin].push(i, j);
         }
     }
-    return inside;
+    const crosses = (edges: number[], x: number, y: number): boolean => {
+        let hit = false;
+        for (let k = 0; k < edges.length; k += 2) {
+            const i = edges[k];
+            const j = edges[k + 1];
+            const yi = polygon[i + 1];
+            const yj = polygon[j + 1];
+            if ((yi > y) !== (yj > y)
+                && x < (polygon[j] - polygon[i]) * (y - yi) / (yj - yi) + polygon[i]) hit = !hit;
+        }
+        return hit;
+    };
+    const inside = (x: number, y: number): boolean => {
+        if (x < minX || x > maxX || y < minY || y > maxY || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+        return crosses(bins[binAt(y)], x, y) !== crosses(longEdges, x, y);
+    };
+    return { minX, minY, maxX, maxY, inside };
 };
-
-/** A loop thinned to at most `max` vertices (every k-th point), for fast hit tests. */
-const thinLoop = (polygon: number[], max: number): number[] => {
-    const count = polygon.length / 2;
-    if (count <= max) {
-        return polygon;
-    }
-    const step = Math.ceil(count / max);
-    const out: number[] = [];
-    for (let i = 0; i < count; i += step) {
-        out.push(polygon[i * 2], polygon[i * 2 + 1]);
-    }
-    return out;
-};
-
-/** Vertices kept from a lasso loop; finer than a finger can aim. */
-const LASSO_MAX_VERTICES = 256;
-/** Samples of one stroke that vote on whether it is inside. */
-const LASSO_MAX_VOTES = 48;
 
 /**
  * What a lasso loop [x, y, ...] encloses: strokes with most of their samples
  * inside (a stroke only grazed by the loop stays out) and labels whose centre is.
  * Runs on the JS thread as the pen lifts, so a full page must take milliseconds:
- * strokes outside the loop's bounds are skipped and long ones vote by a sample.
+ * the loop edges are indexed and each stroke stops once its majority is decided.
  */
 export const selectInLasso = (content: DrawingContent, boxes: TextBox[], polygon: number[]): Selection => {
-    if (polygon.length < 6) {
+    if (polygon.length < 6 || polygon.length % 2 || polygon.some((value) => !Number.isFinite(value))) {
         return EMPTY_SELECTION;
     }
-    const loop = thinLoop(polygon, LASSO_MAX_VERTICES);
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i + 1 < loop.length; i += 2) {
-        minX = Math.min(minX, loop[i]);
-        maxX = Math.max(maxX, loop[i]);
-        minY = Math.min(minY, loop[i + 1]);
-        maxY = Math.max(maxY, loop[i + 1]);
-    }
-    const inside = (x: number, y: number) => x >= minX && x <= maxX && y >= minY && y <= maxY && pointInPolygon(x, y, loop);
+    const loop = lassoHitTest(polygon);
+    if (!loop) return EMPTY_SELECTION;
+    const { inside } = loop;
     const strokes: number[] = [];
     content.strokes.forEach((stroke, index) => {
+        // The renderer already cached these extents. Skip distant pages
+        // without visiting any samples in their strokes.
+        const box = boundsOf(stroke);
+        if (!box || box.minX > loop.maxX || box.minY > loop.maxY || box.maxX < loop.minX || box.maxY < loop.minY) return;
         const pts = stroke.points;
         const count = Math.floor(pts.length / 3);
         if (!count) {
             return;
         }
-        // Most samples must be inside the loop, so most must be inside its bounds.
-        let near = 0;
-        for (let i = 0; i + 1 < pts.length; i += 3) {
-            if (pts[i] >= minX && pts[i] <= maxX && pts[i + 1] >= minY && pts[i + 1] <= maxY) {
-                near += 1;
-            }
-        }
-        if (near * 2 <= count) {
-            return;
-        }
-        const step = Math.max(1, Math.ceil(count / LASSO_MAX_VOTES));
-        let votes = 0;
+        // Each recorded point votes once. Stop as soon as the majority is
+        // decided, including for strokes entirely outside the loop.
+        const needed = Math.floor(count / 2) + 1;
         let ayes = 0;
-        for (let k = 0; k < count; k += step) {
-            votes += 1;
-            if (inside(pts[k * 3], pts[k * 3 + 1])) {
-                ayes += 1;
+        for (let k = 0; k < count; k++) {
+            if (inside(pts[k * 3], pts[k * 3 + 1])) ayes++;
+            if (ayes >= needed) {
+                strokes.push(index);
+                return;
             }
-        }
-        if (ayes / votes > 0.5) {
-            strokes.push(index);
+            if (ayes + count - k - 1 < needed) return;
         }
     });
     const texts: number[] = [];
@@ -168,7 +345,7 @@ export type DrawingAction =
     | { type: 'addText'; text: InkText }
     | { type: 'updateText'; index: number; patch: Partial<InkText> }
     | { type: 'removeText'; index: number }
-    | { type: 'setPaper'; paper: PaperStyle }
+    | { type: 'setPaper'; paper: PaperStyle; docWidth?: number; boxes?: TextBox[] }
     /** Moves the selected strokes and labels by (dx, dy). */
     | { type: 'moveSelection'; selection: Selection; dx: number; dy: number }
     /**
@@ -224,10 +401,15 @@ const shiftStroke = (stroke: InkStroke, dx: number, dy: number): InkStroke => {
         points[i] += dx;
         points[i + 1] += dy;
     }
-    return { ...stroke, points };
+    const shifted = { ...stroke, points };
+    rememberShift(shifted, stroke, dx, dy);
+    return shifted;
 };
 
 const transformStroke = (stroke: InkStroke, t: SelectionTransform): InkStroke => {
+    if (t.scale === 1 && !t.angle) {
+        return shiftStroke(stroke, t.dx, t.dy);
+    }
     const points = stroke.points.slice();
     for (let i = 0; i + 1 < points.length; i += 3) {
         const p = transformPoint(t, points[i], points[i + 1]);
@@ -272,12 +454,28 @@ export const drawingReducer = (state: DrawingState, action: DrawingAction): Draw
         case 'eraseAt': {
             const { strokes, texts } = state.content;
             const centres = [action.x, action.y, ...(action.path || [])];
+            // Box of the whole pass: most of a page is nowhere near it.
+            let left = Infinity;
+            let top = Infinity;
+            let right = -Infinity;
+            let bottom = -Infinity;
+            for (let c = 0; c + 1 < centres.length; c += 2) {
+                left = Math.min(left, centres[c] - action.radius);
+                right = Math.max(right, centres[c] + action.radius);
+                top = Math.min(top, centres[c + 1] - action.radius);
+                bottom = Math.max(bottom, centres[c + 1] + action.radius);
+            }
             let strokesChanged = false;
             const keptStrokes: InkStroke[] = [];
             for (const stroke of strokes) {
                 // Most strokes are untouched. Don't allocate an array per stroke
                 // per eraser sample, or repeatedly copy the whole page's list.
                 let pieces: InkStroke[] | null = null;
+                const box = boundsOf(stroke);
+                if (!box || box.minX > right || box.maxX < left || box.minY > bottom || box.maxY < top) {
+                    keptStrokes.push(stroke);
+                    continue;
+                }
                 for (let c = 0; c + 1 < centres.length; c += 2) {
                     const x = centres[c];
                     const y = centres[c + 1];
@@ -368,7 +566,10 @@ export const drawingReducer = (state: DrawingState, action: DrawingAction): Draw
             if (pattern === action.paper.pattern && color === action.paper.color && layout === action.paper.layout) {
                 return state;
             }
-            return commit(state, { ...state.content, paper: action.paper });
+            const fit = layout === 'canvas' && action.paper.layout === 'pages'
+                && action.docWidth !== undefined && layoutNeedsFit(state.content, action.docWidth, action.boxes);
+            const content = fit ? fitContentToPage(state.content, action.docWidth!, action.boxes || []) : state.content;
+            return commit(state, { ...content, paper: action.paper });
         case 'moveSelection': {
             const { selection, dx, dy } = action;
             if ((!dx && !dy) || isEmptySelection(selection)) {

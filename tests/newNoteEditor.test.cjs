@@ -6,6 +6,72 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { openNewNote } = require('./editorComponent.cjs');
 
+test('the theme changes in the middle of a word: the page stays, with its text, focus and undo, and gets the new colours', async (t) => {
+    const app = await openNewNote(t);
+    await app.type('one ');
+    await app.ready();
+    app.ref.current.handleFormat('bold');
+    await app.type('two ');
+    await app.run(3000);
+    const page = app.page;
+    const scripts = page.scripts;
+    await app.type('thr');
+    await app.setTheme('dark');
+    await app.type('ee');
+    await app.run(2000);
+    assert.equal(app.page, page, 'the same page');
+    assert.equal(app.focused(), 'page');
+    assert.equal(app.page.text(), 'one two three');
+    assert.equal(plain(app.saved()), 'one two three');
+    assert.equal(page.scripts, scripts, 'nothing is loaded into it');
+    assert.match(app.css['vaulto-editor-minimal-css'], /color: #eeeeee/);
+    assert.match(app.css.vaultoDrawingBridge, /invert\(1\)/);
+    await app.setTheme('light');
+    assert.match(app.css['vaulto-editor-minimal-css'], /color: #000000/);
+    assert.match(app.css.vaultoDrawingBridge, /filter: none/);
+});
+
+test('the theme changes while the field still has the words: they go to the page, which has the colours, and typing goes on', async (t) => {
+    for (const ready of [true, false]) {
+        const app = await openNewNote(t, { os: 'ios' });
+        await app.type('one ');
+        if (ready) await app.ready();
+        await app.type('tw');
+        await app.setTheme('dark');
+        await app.type('o th');
+        if (!ready) await app.ready();
+        await app.run(2000);
+        await app.type('ree');
+        await app.run(3000);
+        assert.equal(app.primerShown(), false);
+        assert.equal(app.focused(), 'page');
+        assert.equal(app.page.text(), 'one two three');
+        assert.equal(plain(app.saved()), 'one two three');
+        app.unmount();
+        t.mock.timers.reset();
+    }
+});
+
+test('iOS: what is typed before the page is up is kept, in order, and goes on', async (t) => {
+    for (const readyAt of [0, 3, 40]) {
+        const app = await openNewNote(t, { os: 'ios', saves: true });
+        assert.equal(app.focused(), app.primer, 'a field has the keyboard at once');
+        const text = 'The quick brown fox jumps over the lazy dog and keeps typing';
+        await app.type(text.slice(0, readyAt), 20);
+        await app.ready();
+        await app.type(text.slice(readyAt), 20);
+        await app.run(4000);
+        app.ref.current.handleFormat('bold');
+        await app.run(3000);
+        await app.type('!');
+        await app.run(3000);
+        assert.equal(app.page.text(), `${text}!`);
+        assert.equal(plain(app.saved()), `${text}!`);
+        app.unmount();
+        t.mock.timers.reset();
+    }
+});
+
 const plain = (html) => html.replace(/<\/p><p>/g, '\n').replace(/<\/?p>/g, '');
 
 test('typing, then Bold with the page ready: the text goes over once and typing goes on there', async (t) => {

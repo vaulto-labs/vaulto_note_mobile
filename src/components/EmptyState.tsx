@@ -39,7 +39,7 @@ export const EmptyState = ({ message, variant = 'plain' }: EmptyStateProps) => {
             <View style={styles.welcome}>
                 <Text style={styles.welcomeTitle}>{t('welcome.simpleTitle', 'Record your first thought')}</Text>
                 <Text style={styles.welcomeBody}>
-                    {t('welcome.simpleBody', 'Get text, tasks and searchable notes. Start with the microphone below.')}
+                    {t('welcome.simpleBody', 'Just talk. Your words become a note, a list or a reminder.')}
                 </Text>
                 {/* Most installs never record once, and those who do come back
                     three times as often (gateway data, 2026-12-17). Something

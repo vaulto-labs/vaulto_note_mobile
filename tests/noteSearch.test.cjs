@@ -158,7 +158,7 @@ test('cutting endings does not join different words', () => {
 });
 
 test('short abbreviations are kept and matched as whole words', () => {
-    assert.deepEqual(queryTerms('Что я писал про ИИ?'), ['писал', 'ии']);
+    assert.deepEqual(queryTerms('Что я писал про ИИ?'), ['ии']);
     assert.deepEqual(queryTerms('PR and UI review'), ['pr', 'ui', 'review']);
     assert.deepEqual(queryTerms('Когда у Оли ДР?'), ['оли', 'др']);
     const list = [

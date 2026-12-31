@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { createStyles } from '../theme/createStyles';
+import { useTheme } from '../theme/ThemeContext';
 import { STATUS_PILL_ENTERING, STATUS_PILL_EXITING } from './statusPill';
 import { transcriptionSuccesses } from '../services/returnPrompts';
 import { FIRST_AI_CARD } from '../utils/featureFlags';
@@ -106,6 +107,8 @@ interface FirstTextActionsProps {
 }
 
 export const FirstTextActions = memo(({ noteId, plainText, busy, reserveEnd, onFindTasks, onImprove }: FirstTextActionsProps) => {
+    // Rendered again when the theme changes (memo).
+    useTheme();
     const { t } = useTranslation();
     const insets = useSafeAreaInsets();
     const [state, setState] = useState<FirstTextActionsState | null>(cached);

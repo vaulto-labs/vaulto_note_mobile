@@ -195,7 +195,7 @@ test('order in the recording flow: written down, stored, saved, queued, and only
     assert.match(screen, /const intake = intakeAwaitingNoteRef\.current;\s*if \(intake\) \{\s*intakeAwaitingNoteRef\.current = null;\s*void recordIntake\(\{ sourceUri: intake, noteId \}\);/);
     // Sent again after a kill: the same words are not added twice.
     const retry = read('src/services/pendingTranscriptionRetry.ts');
-    assert.match(retry, /const inBody = bodyHasTranscript\(richContentToPlainText\(latest\.content \|\| ''\), words\);\s*return \{\s*\.\.\.\(inBody \? \{\} : \{ content: contentWithDictation/);
+    assert.match(retry, /const body = richContentToPlainText\(latest\.content \|\| ''\);\s*const inBody = bodyHasTranscript\(body, words\) \|\| bodyHasTranscript\(body, noteWords\);\s*return \{\s*\.\.\.\(inBody \? \{\} : \{ content: contentWithDictation/);
     // Already sent: not dropped as offline.
     assert.match(flow, /shouldTranscribe && !early && !onDeviceTranscription && !protectedNote\) \{\s*if \(await isDeviceOffline\(\)\)/);
     // Uploaded first: journalled with its id before the request goes out, so a kill
@@ -223,7 +223,7 @@ test('order in the recording flow: written down, stored, saved, queued, and only
     assert.match(flow, /const keptForLater = skippedOffline \|\| skippedCloudOff;/);
     assert.match(flow, /!shouldTranscribe && !keptForLater\) \{[\s\S]{0,200}removePendingTranscription\(userId, currentNoteId, voiceId\)/);
     // The person decides about the model with no service running.
-    assert.match(flow, /ON_DEVICE_MODEL_REQUIRED\) \{[\s\S]{0,200}endKeepAlive\(\);\s*promptOnDeviceModelRequired\(\)/);
+    assert.match(flow, /ON_DEVICE_MODEL_REQUIRED\) \{[\s\S]{0,200}endKeepAlive\(\);\s*void promptOnDeviceModelRequired\(true\)/);
     // A run given up for the person is not a failure and is picked up again.
     assert.match(flow, /yieldWhen: personLeftNote/);
     assert.match(flow, /if \(yieldedToUser\) void requestPendingTranscriptionRetry/);

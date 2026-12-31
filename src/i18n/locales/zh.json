@@ -17,7 +17,7 @@
     }
   },
   "vaultoAI": {
-    "modelMissing": "Vaulto AI 在此设备上运行。请在设置的“语音与 AI”中下载一次文本模型（{{size}}）。",
+    "modelMissing": "Vaulto AI 直接在此设备上运行，需要先下载一次。",
     "onDevice": "在此设备上运行，不会向其他 AI 服务发送任何内容。"
   },
   "cloudAI": {
@@ -406,7 +406,6 @@
       "offlineAIMissing": "转录已就绪 · 点按添加 AI（{{size}}）",
       "offlineNoSpace": "设备可用空间不足",
       "offlineNoSpaceTitle": "空间不足",
-      "offlineConfirmTitle": "下载模型？",
       "offlineConfirmDesc": "{{size}} · 只需下载一次",
       "offlineSpeechOnly": "仅转写 · {{size}}",
       "offlineModeOffTitle": "删除已下载的模型？",
@@ -415,11 +414,6 @@
       "offlineHintSpeech": "转录 · {{size}}",
       "offlineOffKept": "模型已下载",
       "removeModelsDesc": "释放 {{size}}。之后可重新下载。",
-      "commands": "语音指令",
-      "commandsDesc": "说“做个清单”或“改名为……”",
-      "commandsSignIn": "登录后使用",
-      "commandsUnavailable": "当前 AI 设置下不可用",
-      "commandsNeedAI": "需要设备上的 AI",
       "cleanup": "整理口述",
       "cleanupDesc": "去掉“嗯”“那个”等口头语和口误；口述的列表变成清单",
       "vocabulary": "需识别的词语",
@@ -429,9 +423,7 @@
       "vocabularyDropped": "超出上限，不会保存：{{words}}"
     },
     "models": {
-      "row": "模型",
-      "title": "本机模型",
-      "subtitle": "无需联网即可使用",
+      "title": "本机 AI",
       "subtitlePrivate": "语音和 AI 仅在本机运行。",
       "speech": "语音转文字",
       "ai": "AI 助手",
@@ -461,9 +453,9 @@
       "summarySpeech": "语音：{{tier}}",
       "summaryAI": "AI：{{tier}}",
       "aiReadyGuestOff": "没有账户时，AI 在本设备上运行。已下载的模型目前处于关闭状态，请将其开启后使用。",
-      "both": "语音和 AI",
-      "onlySpeech": "仅语音",
-      "other": "其他模型"
+      "other": "更多选项",
+      "givesAll": "把语音转成文字并整理，还能回答关于笔记的问题。无需网络。",
+      "givesSpeech": "无需网络即可把语音转成文字。"
     },
     "privacySummary": {
       "title": "我的录音会离开手机吗？",
@@ -518,7 +510,8 @@
     "pages": {
       "ai": "AI 运行位置",
       "reminders": "提醒和总结",
-      "transfer": "导入和导出"
+      "transfer": "导入和导出",
+      "advanced": "更多设置"
     }
   },
   "languages": {
@@ -535,7 +528,6 @@
   },
   "auth": {
     "welcomeBack": "欢迎回来",
-    "signInToContinue": "登录以继续",
     "email": "电子邮件",
     "password": "密码",
     "forgotPassword": "忘记密码？",
@@ -581,8 +573,6 @@
     "andThe": "和",
     "locallyStoredUnaffected": "你保存在本机的笔记不受影响，仍可正常访问。",
     "signUpPerk": "免费转写 30 分钟",
-    "newUserTitle": "保留你的笔记，并获得 {{minutes}} 分钟免费时长",
-    "newUserSubtitle": "账户免费。免费时长赠送给新账户。",
     "benefitAI": "AI 帮你整理文字、找出待办，并回答关于笔记的问题",
     "benefitSync": "在你的设备间同步，端到端加密",
     "benefitKeepNotes": "未登录时写的笔记会一并保留",
@@ -591,7 +581,8 @@
     "sessionExpiredText": "请重新登录以继续使用 AI 和同步。你的笔记仍保留在这部手机上。",
     "signInAgain": "重新登录",
     "showPassword": "显示密码",
-    "hidePassword": "隐藏密码"
+    "hidePassword": "隐藏密码",
+    "benefitMinutes": "新账户赠送 {{minutes}} 分钟免费转写"
   },
   "edit": {
     "visualEditor": "可视化编辑器",
@@ -654,13 +645,8 @@
       "addedToImproved": "已添加到改进版本",
       "savedRecording": "已保存录音",
       "cancelled": "已取消更改",
-      "commandLimit": "AI 额度用完 · 指令未执行",
-      "commandFailed": "未完成：“{{text}}”",
       "limitNotice": "AI 额度已用完 · 已作为文字添加",
-      "insertAsText": "作为文本插入",
-      "guestRequestHint": "登录后可用语音生成清单",
-      "guestRequestHintTitle": "登录后可用语音重命名",
-      "guestRequestHintEdit": "登录后即可使用语音指令"
+      "guestRequestHintEdit": "登录后即可用语音改写笔记"
     },
     "improvePreview": {
       "title": "AI 建议",
@@ -690,7 +676,7 @@
       "cancelDownload": "取消下载",
       "downloadFailed": "下载失败",
       "offlineTitle": "无网络语音识别",
-      "offlineDesc": "下载一次，即使没有网络，录音和听写也能转成文字。本机最佳模型，{{size}}。"
+      "offlineDesc": "下载一次（{{size}}），即使没有网络，录音和听写也能转成文字。"
     },
     "titlePlaceholder": "标题",
     "charactersCount": "{{count}} 个字符",
@@ -818,13 +804,14 @@
       "listen": "收听",
       "listenA11y": "收听说这句话的地方：{{quote}}",
       "chip": "任务",
+      "needsModel": "要在这段文字中查找任务，AI 需要下载一次。",
       "alreadyInNote": "这些任务已在笔记中"
     },
     "protected": {
       "protectNote": "保护笔记",
       "protect": "保护",
       "protectTitle": "保护这条笔记？",
-      "protectDesc": "文本绝不会以未加密的形式离开此设备：此笔记的 AI 功能和云端语音转写将关闭，语音在设备上转写。",
+      "protectDesc": "文本绝不会以未加密的形式离开此设备：此笔记的 AI 和语音转写只在设备上运行。",
       "protectNoE2ee": "端到端加密未开启，因此这条笔记会从服务器和你的其他设备上删除，只保留在此设备上，直到你开启加密。",
       "unprotect": "取消保护",
       "unprotectTitle": "取消保护？",
@@ -840,8 +827,6 @@
       "syncWaitsTitle": "同步等待加密",
       "syncWaitsE2ee": "受保护的笔记只通过端到端加密同步。在“设置 → 云同步”中开启加密后，笔记即会同步。",
       "syncWaitsSignIn": "没有账户时，笔记只保存在此设备上。登录并开启端到端加密即可同步。",
-      "aiBlockedTitle": "受保护的笔记",
-      "aiBlockedDesc": "AI 功能会把文本发送到服务器，因此受保护的笔记不能使用。取消保护后即可使用。",
       "modelTitle": "录音已保存，但没有文字",
       "modelDesc": "受保护的笔记只在设备上转写。下载一次语音模型，即可从录音中获取文字。",
       "modelDownload": "下载模型",
@@ -932,7 +917,8 @@
       "audioLocked": "此录音的密钥目前不可用。如果加密已锁定，请在设置中解锁，然后重试。",
       "audioUnreadable": "无法读取录音：文件已损坏或使用其他密钥加密。",
       "audioTooLarge": "此录音太大，无法从此设备发送。",
-      "audioSkippedCount": "未发送的录音：{{count}}。它们无法读取，或太大而无法从此设备发送。"
+      "audioSkippedCount": "未发送的录音：{{count}}。它们无法读取，或太大而无法从此设备发送。",
+      "more": "更多方式"
     },
     "firstActions": {
       "findTasks": "查找任务",
@@ -987,6 +973,7 @@
     "discardConfirmHint": "再点一次删除",
     "instructionHint": "说完后，指令会出现在输入框中",
     "retryingTranscription": "无连接 · 正在重试…",
+    "liveTextPartial": "文字可能不完整 · 录音已保存",
     "savedUnreachable": "已保存 · 文字稍后出现",
     "savedConnecting": "已保存 · 正在连接 Vaulto，文字稍后显示",
     "noSpeechDetected": "未检测到语音 · 录音已保存",
@@ -1011,20 +998,11 @@
       "later": "将保存 · 联网后生成文字",
       "modelMissing": "将保存 · 下载语音模型以生成文字",
       "dictate": "逐字记录",
-      "editDevice": "指令：清单、列表、重命名",
       "editCloud": "试试：“做个清单”、“改名为旅行”"
     },
     "mode": {
-      "dictate": "听写",
-      "edit": "指令",
-      "label": "麦克风模式",
-      "dictateHint": "逐字记录",
-      "editHint": "指令会修改笔记，其他话语转为文字",
-      "micHintEdit": "指令已开 · 长按仅听写",
-      "micHintDictate": "听写 · 逐字记录",
       "dictateOnce": "仅听写一次",
-      "stateOn": "此笔记已开启指令",
-      "stateOffHint": "点按两次恢复听写"
+      "micHint": "长按可逐字听写"
     },
     "routeShort": {
       "audioOnly": "仅音频",
@@ -1060,14 +1038,13 @@
       "over": "已超过云端剩余的 {{minutes}} 分钟",
       "usedUp": "云端分钟数已用完",
       "thenPhone": "之后在手机上转写",
-      "thenSignInOrModel": "之后需登录或手机模型",
-      "thenModelOrPro": "之后需手机模型或 Pro",
-      "thenModel": "之后需手机模型",
       "textOnPhone": "在手机上转文字",
       "savedNoText": "保存为无文字录音"
     },
     "tooLongForCloudTitle": "太长，无法云端转写",
-    "tooLongForCloudDesc": "录音已保存。云端转写一次最多支持 30 分钟或 25 MB。下载语音模型，即可在手机上转写这段录音。"
+    "tooLongForCloudDesc": "录音已保存。云端转写一次最多支持 30 分钟或 25 MB。下载语音模型，即可在手机上转写这段录音。",
+    "paused": "已暂停",
+    "notDone": "没听懂要做什么 · 已将您的话保存为文字"
   },
   "aux": {
     "emailVerified": "邮箱已验证！",
@@ -1154,7 +1131,6 @@
     "connectionWorking": "连接正常。",
     "connectionFailed": "连接失败，请检查 API 网址和密钥。",
     "downloadFailed": "下载失败",
-    "unableDownloadWhisper": "无法下载 Whisper 模型。",
     "purchaseProRequired": "请创建账户以购买 Pro。",
     "unlimitedCloudSync": "无限云同步",
     "minsMonthTranscription": "每月 {{minutes}} 分钟语音转文字",
@@ -1304,7 +1280,7 @@
   },
   "ask": {
     "title": "询问笔记",
-    "askAbout": "问 AI：“{{query}}”",
+    "askAbout": "询问笔记：“{{query}}”",
     "privacyNote": "笔记在本设备上检索，只有相关片段会发送给 AI。",
     "emptyTitle": "关于你的笔记，尽管提问",
     "example1": "我这周计划了什么？",
@@ -1315,17 +1291,12 @@
     "thinking": "正在查找笔记…",
     "noNotes": "还没有可搜索的笔记。",
     "emptyAnswer": "没有收到回答。请换个说法再试。",
-    "failed": "无法获取回答。请检查网络后重试。",
     "untitled": "无标题",
     "signInRequired": "登录后即可向 AI 询问你的笔记。",
     "signIn": "登录",
     "privacyNoteLocal": "完全在此设备上离线运行——不会发送任何内容。",
-    "offlineHint": "设备上的 AI 无需联网即可使用。",
-    "setUpOnDevice": "去设置",
     "subtitle": "根据你记下的所有内容作答，并附上笔记链接。",
     "examplesLabel": "试着问问",
-    "gateText": "“询问笔记”可通过免费账户使用，也可以用在本设备上运行的 AI——离线且私密。",
-    "lockedPlaceholder": "登录或设置 AI 后即可提问",
     "limitGeneric": "已达到使用上限，此问题未获回答。请稍后再试。",
     "aiLimitDate": "本月的 AI 额度已用完，此问题未获回答。额度将于 {{date}} 重置。",
     "aiLimit": "本月的 AI 额度已用完，此问题未获回答。额度将在下一个周期开始时重置。",
@@ -1335,16 +1306,22 @@
     "stopped": "已停止",
     "stop": "停止",
     "readingOnDevice": "正在本机读取这些笔记…",
-    "fragmentsIntro": "以下是笔记中的内容。设备上的模型太小，无法撰写回答；更大的模型可以。"
+    "mentions": "这些笔记提到了它：",
+    "latestNotes": "你最近的笔记：",
+    "subtitleSearch": "查找提到你所问内容的笔记。",
+    "offerSignIn": "免费登录后，AI 会根据你的笔记写出回答。",
+    "offerDownload": "下载一次 AI，它就会在本机根据你的笔记写出回答。",
+    "noAnswerNow": "AI 暂时无法回答。"
   },
   "localAI": {
-    "modelMissingTitle": "下载 AI 模型",
-    "modelMissingDesc": "设备端 AI 需要模型（{{model}}，{{size}}）。在 设置 → 语音与 AI 中开启“离线 AI”，之后即可离线使用。",
+    "modelMissingTitle": "下载 AI",
+    "modelMissingDesc": "设备上的 AI 需要下载一次，之后无需网络即可使用。",
     "openSettings": "打开设置",
     "downloadTitle": "下载 {{model}}？",
     "downloadDesc": "模型大小为 {{size}}。只需下载一次，之后 AI 在此设备上无需联网即可运行，不会发送任何内容。",
     "downloadCellular": "你正在使用移动数据——建议使用 Wi-Fi。",
-    "download": "下载"
+    "download": "下载",
+    "downloadStopped": "下载已中断。请检查网络和可用空间，然后重试。"
   },
   "localModels": {
     "gb": "{{value}} GB",
@@ -1373,7 +1350,6 @@
     "llm2": "较快，适合短笔记",
     "llm4": "回答最好，需要 8 GB 以上内存",
     "runtimeMissing": "此版本的应用无法在设备上运行 AI。请更新应用。",
-    "useModel": "使用此模型",
     "downloadSize": "下载 · {{size}}",
     "progressShort": "{{loaded}} / {{total}}",
     "downloadInterrupted": "下载已中断。已下载的部分已保留，重新开始即可继续。",
@@ -1382,7 +1358,7 @@
   "welcome": {
     "title": "你的笔记会出现在这里",
     "simpleTitle": "记录你的第一个想法",
-    "simpleBody": "将语音转为文字、任务和可搜索的笔记。从下方麦克风开始。",
+    "simpleBody": "直接说就好。您的话会变成笔记、清单或提醒。",
     "voiceTitle": "开口说，得到文字",
     "voiceText": "录音会转成文字，即使没有网络。",
     "aiTitle": "AI 帮你整理",
@@ -1397,7 +1373,7 @@
     "transcriptionProvider": "无法转写音频，请重试。",
     "serverUnavailable": "服务器暂时不可用。你的笔记是安全的，请稍后再试。",
     "timeout": "请求耗时过长。请检查网络后重试。",
-    "localAIMemory": "此设备没有足够内存运行该 AI 模型。请在设置中选择更轻的模型或云端 AI。",
+    "localAIMemory": "内存不足，无法运行此 AI 模型。请在设置中选择更轻量的模型。",
     "unreachable": "无法连接服务器，请稍后再试。",
     "guestSessionUnavailable": "暂时无法连接到 Vaulto。音频已保存，请稍后重试。",
     "sessionExpired": "登录已过期。请重新登录以继续。",
@@ -1496,25 +1472,19 @@
     "importNothing": "这些文件中没有找到笔记。支持 .md、.txt、.zip 和 Google Keep（Takeout）。",
     "importDone": "已导入笔记：{{count}}",
     "importFailed": "无法导入笔记。",
-    "exportDesc": "Markdown 文件打包为 ZIP",
-    "importDesc": ".md、.txt、.zip 或 Google Keep（Takeout）",
-    "exportSummaryCount": "ZIP 中的笔记：{{count}} 条，为应用中当前显示版本的 Markdown 文本。",
-    "exportSummaryExcluded": "不包含：录音以及笔记的其他版本。它们仍保留在应用中。",
+    "exportDesc": "所有笔记合成一个文件，可保存或发送",
+    "importDesc": "文本文件（.txt、.md）、.zip 或 Google Keep",
     "exportSkippedProtectedCount": "已跳过受保护的笔记：{{count}} 条。它们绝不会以未加密形式离开设备。",
     "exportSkippedLockedCount": "已跳过此设备上尚未解锁的笔记：{{count}} 条。",
     "exportNothingReadable": "没有可导出的内容：所有笔记均受保护或尚未在此设备上解锁。",
-    "exportAudioOption": "此设备上的录音：{{count}} 个，约 {{size}}。只有选择“包含录音”时才会加入。笔记的其他版本保留在应用中。",
     "exportWithAudio": "包含录音（{{size}}）",
-    "exportDrawingsCount": "手绘：{{count}} 个，以 PNG 图片保存在 drawings 文件夹中。",
-    "exportVoiceOnlyCount": "没有文字的语音笔记：{{count}} 条。它们没有可写出的文字，只能通过“包含录音”导出录音。",
+    "exportVoiceOnlyCount": "没有文字的语音笔记：{{count}} 条。只能导出它们的录音。",
     "exportSkippedNoContentCount": "已跳过此设备上没有文字、手绘或录音的笔记：{{count}} 条。",
     "exportNothingWritable": "暂时没有可导出的内容。",
     "vaultTitle": "导出到 Obsidian",
-    "vaultDesc": "所有笔记导出为 Markdown 文件：用于 Obsidian 或你自己的 AI 工具",
-    "vaultIntro": "每条笔记会成为一个带属性（标题、日期、标签）的 Markdown 文件，放在 ZIP 中的一个文件夹里。解压后可在 Obsidian 中将该文件夹作为仓库打开，或交给你设备上的任何应用或 AI。不会向服务器发送任何内容。",
-    "vaultSummaryCount": "笔记：{{count}} 条，含转写。绘图以图片形式从 attachments 文件夹链接。",
+    "vaultDesc": "一个文件夹，每条笔记一个文本文件",
+    "vaultIntro": "一个文件夹，每条笔记一个文本文件。解压后在 Obsidian 中打开。",
     "vaultWithVersions": "包含 AI 版本",
-    "vaultAudioAsk": "此设备上的录音：{{count}} 个，约 {{size}}。要复制到 attachments 文件夹并从笔记中链接吗？",
     "vaultWithoutAudio": "不含录音",
     "vaultRecording": "录音",
     "vaultDrawing": "绘图",
@@ -1540,7 +1510,8 @@
     "exportPicturesSkippedCount": "未包含在导出中的绘图和图片：{{count}}。它们仍保留在此设备上的 Vaulto 中。",
     "exportPicturesSkippedNoteCount": "“{{note}}”（图片：{{count}}）",
     "importUnreadable": "无法读取“{{name}}”。",
-    "importNotImported": "未导入的笔记或文件：{{count}}。"
+    "importNotImported": "未导入的笔记或文件：{{count}}。",
+    "exportAudioAsk": "同时添加录音吗？"
   },
   "notify": {
     "remindersChannel": "任务提醒",
@@ -1641,6 +1612,9 @@
     "restoreFailed": "无法恢复购买。请检查网络连接和商店账户后重试。"
   },
   "drawing": {
+    "saveFailedTitle": "绘图未保存",
+    "ownerChanged": "绘图打开期间账户已更改。请登录开始绘图时使用的账户，然后再次点按“完成”。",
+    "recordInterrupted": "录音已中断。请重新打开应用以检查音频是否可以恢复。",
     "done": "完成",
     "eraser": "橡皮擦",
     "erasePartial": "局部擦除",
@@ -1665,6 +1639,8 @@
     "paste": "粘贴",
     "copied": "已复制。可用套索粘贴到这里或其他绘图中。",
     "share": "分享绘图",
+    "pngResolutionTitle": "大型绘图",
+    "pngResolutionBody": "单张图片将缩小以适应尺寸。PDF 会保留独立页面，更容易阅读。",
     "sharePdf": "PDF 文档",
     "sharePng": "图片（PNG）",
     "shareFailedTitle": "无法分享绘图",
@@ -1684,6 +1660,7 @@
     "recordFailed": "请允许 Vaulto Note 使用麦克风，然后重试。",
     "recognizeUnavailableTitle": "无法识别手写",
     "recognizeUnavailable": "无法下载您所用语言的手写识别模型。请检查网络连接后重试。",
+    "recognizeUnsupported": "此设备暂时无法识别该语言的手写内容：{{language}}。请在“纸张”→“手写语言”中选择其他语言。",
     "recognizeNothing": "所选内容中未找到文字",
     "handwriting": {
       "language": "手写语言",
@@ -1735,6 +1712,9 @@
       "dark": "深{{color}}"
     },
     "paper": {
+      "fitTitle": "将绘图放入一页？",
+      "fitBody": "部分内容会被裁剪。你可以将所有内容放入一页，也可以保留画布。此操作可撤销。",
+      "fitAction": "放入一页",
       "title": "纸张",
       "pattern": "图案",
       "color": "纸张颜色",
@@ -2057,8 +2037,7 @@
     "body": "今天的要点和未完成的任务。",
     "settingTitle": "今日总结",
     "settingDesc": "晚上，仅在有笔记的日子",
-    "signInTitle": "登录以获取今日总结",
-    "signInText": "今日总结由 Vaulto AI 在免费账号下撰写；登录后会立即生成。或设置设备上的 AI —— 离线且私密。",
-    "settingNeedsAccount": "登录（免费）后或使用设备上的 AI 时送达"
+    "settingNeedsSignIn": "由 AI 撰写 · 免费登录",
+    "settingNeedsDownload": "由本机 AI 撰写 · 下载 {{size}}"
   }
 }

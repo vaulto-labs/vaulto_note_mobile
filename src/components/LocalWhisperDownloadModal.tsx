@@ -100,7 +100,9 @@ export const LocalWhisperDownloadModal: React.FC<Props> = ({ visible, onClose, o
         } catch (e: any) {
             setIsDownloading(false);
             if (e?.message !== 'Download cancelled') {
-                appAlert(t('edit.dictation.downloadFailed', 'Download failed'), e?.message || '');
+                // Never the raw text: it names the model and is in English.
+                console.warn('[LocalWhisperDownload]', e?.message);
+                appAlert(t('edit.dictation.downloadFailed', 'Download failed'), t('localAI.downloadStopped', 'The download stopped. Check your connection and free space, then try again.'));
             }
         }
     };
@@ -140,7 +142,7 @@ export const LocalWhisperDownloadModal: React.FC<Props> = ({ visible, onClose, o
                             <Text style={styles.description}>
                                 {noSpace
                                     ? t('settings.voice.offlineNoSpace', 'Not enough free space on this device')
-                                    : t('edit.dictation.offlineDesc', 'Download once and recordings and dictation turn into text even without internet. The best model for this device, {{size}}.', {
+                                    : t('edit.dictation.offlineDesc', 'Download once ({{size}}), and recordings and dictation turn into text even without internet.', {
                                         size: formatModelSize(sizeBytes, t),
                                     })}
                             </Text>
@@ -149,16 +151,17 @@ export const LocalWhisperDownloadModal: React.FC<Props> = ({ visible, onClose, o
                                 <TouchableOpacity style={styles.buttonCancel} onPress={handleCancel} accessibilityRole="button">
                                     <Text style={styles.buttonCancelText}>{t('edit.onDeviceOffer.later', 'Not now')}</Text>
                                 </TouchableOpacity>
-                                <TouchableOpacity
-                                    style={[styles.buttonDownload, (!modelKey || noSpace) && styles.buttonDownloadDisabled]}
+                                {/* No room for it: nothing to press but the way out. */}
+                                {!noSpace && <TouchableOpacity
+                                    style={[styles.buttonDownload, !modelKey && styles.buttonDownloadDisabled]}
                                     onPress={handleDownload}
-                                    disabled={!modelKey || noSpace}
+                                    disabled={!modelKey}
                                     accessibilityRole="button"
                                 >
                                     <Text style={styles.buttonDownloadText} numberOfLines={1}>
-                                        {alreadyOnPhone ? t('localModels.useModel', 'Use this model') : t('localAI.download', 'Download')}
+                                        {alreadyOnPhone ? t('settings.models.turnOn', 'Turn on') : t('localAI.download', 'Download')}
                                     </Text>
-                                </TouchableOpacity>
+                                </TouchableOpacity>}
                             </View>
                         </>
                     ) : (

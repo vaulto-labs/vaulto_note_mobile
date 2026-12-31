@@ -11,6 +11,7 @@ import {
 } from '../utils/highlightColors';
 import { createStyles } from '../theme/createStyles';
 import { shouldUseCompactPanel } from '../utils/toolbarLayout';
+import { BUTTON_MAX_SCALE } from '../utils/textScale';
 
 export type MarkdownFormatType =
     | 'bold' | 'italic' | 'strikethrough' | 'underline'
@@ -23,10 +24,7 @@ interface MarkdownToolbarProps {
     onFormat: (type: MarkdownFormatType) => void;
     /** Styles at the caret, plus 'can-indent' / 'can-outdent' availability. */
     activeFormats?: MarkdownFormatType[];
-    /**
-     * Dictation runs on the on-device Whisper model, so the button is only shown
-     * where that handler exists and local models are enabled for the build.
-     */
+    /** The microphone; the screen's floating one is away while this bar is shown. */
     showDictate?: boolean;
     /** Height grows while the Aa panel is open; the screen reserves room for it. */
     onHeightChange?: (height: number) => void;
@@ -76,10 +74,10 @@ const ToolbarButton: React.FC<ToolbarButtonProps> = ({ iconName, accessibilityLa
 );
 
 /**
- * The bar docked above the keyboard. Like Apple Notes it keeps one calm row of
- * the actions used on almost every note; the rest (text styles, underline,
- * strikethrough, highlight, numbered lists, indent, quote) sit in the Aa panel,
- * which opens above the row without closing the keyboard.
+ * The bar docked above the keyboard: a checklist, the microphone in the middle,
+ * and the button that puts the keyboard away. Everything else about the text
+ * (styles, bold and italic, highlight, lists, indent, quote) sits behind Aa, in
+ * a panel that opens above the row without closing the keyboard.
  */
 export const MarkdownToolbar: React.FC<MarkdownToolbarProps> = ({
     onFormat,
@@ -166,6 +164,7 @@ export const MarkdownToolbar: React.FC<MarkdownToolbarProps> = ({
                     numberOfLines={1}
                     adjustsFontSizeToFit={grow}
                     minimumFontScale={0.75}
+                    maxFontSizeMultiplier={BUTTON_MAX_SCALE}
                     style={[item.textStyle, { color: selected ? colors.primary : colors.text }]}
                 >
                     {item.label}
@@ -257,13 +256,7 @@ export const MarkdownToolbar: React.FC<MarkdownToolbarProps> = ({
             ))}
 
             <View style={styles.row}>
-                <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    keyboardShouldPersistTaps="always"
-                    style={styles.rowScroll}
-                    contentContainerStyle={styles.rowContent}
-                >
+                <View style={styles.rowSide}>
                     <TouchableOpacity
                         onPress={togglePanel}
                         disabled={formattingDisabled}
@@ -273,22 +266,34 @@ export const MarkdownToolbar: React.FC<MarkdownToolbarProps> = ({
                         style={[styles.button, panelOpen && styles.buttonActive, formattingDisabled && styles.buttonDisabled]}
                         activeOpacity={0.6}
                     >
-                        <Text style={[styles.aaLabel, { color: panelOpen ? colors.primary : colors.text }]}>Aa</Text>
+                        <Text
+                            maxFontSizeMultiplier={BUTTON_MAX_SCALE}
+                            style={[styles.aaLabel, { color: panelOpen ? colors.primary : colors.text }]}
+                        >
+                            Aa
+                        </Text>
                     </TouchableOpacity>
-                    <ToolbarButton iconName="format-bold" disabled={formattingDisabled} isActive={!formattingDisabled && isActive('bold')} onPress={() => format('bold')} accessibilityLabel={t('a11y.bold', 'Bold')} />
-                    <ToolbarButton iconName="format-italic" disabled={formattingDisabled} isActive={!formattingDisabled && isActive('italic')} onPress={() => format('italic')} accessibilityLabel={t('a11y.italic', 'Italic')} />
                     <ToolbarButton iconName="checklist" disabled={formattingDisabled} isActive={!formattingDisabled && isActive('todo')} onPress={() => format('todo')} accessibilityLabel={t('a11y.checklist', 'Checklist')} />
-                    <ToolbarButton iconName="format-list-bulleted" disabled={formattingDisabled} isActive={!formattingDisabled && isActive('list')} onPress={() => format('list')} accessibilityLabel={t('a11y.bulletList', 'Bulleted list')} />
-                    {showDictate && (
-                        <ToolbarButton iconName="mic-none" disabled={formattingDisabled && !isActive('dictate')} isActive={isActive('dictate')} onPress={() => format('dictate')} accessibilityLabel={t('a11y.dictate', 'Dictate')} />
-                    )}
-                </ScrollView>
-                <View style={styles.divider} />
-                <ToolbarButton
-                    iconName="keyboard-hide"
-                    onPress={dismissKeyboard}
-                    accessibilityLabel={t('a11y.hideKeyboard', 'Hide keyboard')}
-                />
+                </View>
+                {showDictate && (
+                    <TouchableOpacity
+                        onPress={() => format('dictate')}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('a11y.dictate', 'Dictate')}
+                        accessibilityState={{ selected: isActive('dictate') }}
+                        style={[styles.micButton, isActive('dictate') && styles.micButtonActive]}
+                        activeOpacity={0.8}
+                    >
+                        <MaterialIcons name={isActive('dictate') ? 'stop' : 'mic'} size={ICON_SIZE} color="#FFFFFF" />
+                    </TouchableOpacity>
+                )}
+                <View style={[styles.rowSide, styles.rowEnd]}>
+                    <ToolbarButton
+                        iconName="keyboard-hide"
+                        onPress={dismissKeyboard}
+                        accessibilityLabel={t('a11y.hideKeyboard', 'Hide keyboard')}
+                    />
+                </View>
             </View>
         </View>
     );
@@ -316,21 +321,28 @@ const styles = createStyles(() => ({
         flexDirection: 'row',
         alignItems: 'center',
         height: BUTTON_SIZE + spacing.s,
-        paddingRight: spacing.xs,
+        paddingHorizontal: spacing.s,
     },
-    rowScroll: {
+    // Equal sides: the microphone is in the middle whatever is beside it.
+    rowSide: {
         flex: 1,
-    },
-    rowContent: {
+        flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: spacing.xs,
-        gap: spacing.xxs,
+        gap: spacing.s,
     },
-    divider: {
-        width: StyleSheet.hairlineWidth,
-        height: 24,
-        backgroundColor: colors.border,
-        marginHorizontal: spacing.xs,
+    rowEnd: {
+        justifyContent: 'flex-end',
+    },
+    micButton: {
+        width: 64,
+        height: BUTTON_SIZE,
+        borderRadius: BUTTON_SIZE / 2,
+        justifyContent: 'center',
+        alignItems: 'center',
+        backgroundColor: colors.primary,
+    },
+    micButtonActive: {
+        backgroundColor: colors.error,
     },
     button: {
         width: BUTTON_SIZE,

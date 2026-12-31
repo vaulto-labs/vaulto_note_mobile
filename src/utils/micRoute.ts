@@ -85,6 +85,8 @@ export type VoiceAgentInputs = {
     protectedNote: boolean;
     signedIn: boolean;
     offline: boolean;
+    /** "Cloud AI" is off in Settings: nothing goes to the cloud. */
+    cloudOff?: boolean;
     /** The on-device language model is ready and good enough to tell requests from dictation. */
     deviceAgentReady: boolean;
 };
@@ -95,32 +97,30 @@ export const pickVoiceAgentRoute = (i: VoiceAgentInputs): VoiceAgentRouteValue =
     if (i.provider === 'local' || i.provider === 'local_llm' || i.privateMode) return i.deviceAgentReady ? 'device' : null;
     // Voice-only privacy (no AI model) and Custom AI have no agent.
     if (i.provider === 'local_whisper' || i.provider === 'openai') return null;
-    if (i.signedIn && !i.offline) return 'cloud';
+    if (i.signedIn && !i.offline && !i.cloudOff) return 'cloud';
     return i.deviceAgentReady ? 'device' : null;
 };
 
 // ─── Microphone mode ─────────────────────────────────────────────────────────
 
-/** What the editor microphone does with speech: insert it, or let the agent act on requests. */
+/** What a recording does with speech: insert it word for word, or also act on requests. */
 export type VoiceInputMode = 'dictate' | 'edit';
 
-/** The microphone dictates unless editing by voice is chosen for the note being edited. */
-export const DEFAULT_VOICE_INPUT_MODE: VoiceInputMode = 'dictate';
-
-export const parseVoiceInputMode = (value: unknown): VoiceInputMode =>
-    value === 'dictate' || value === 'edit' ? value : DEFAULT_VOICE_INPUT_MODE;
+/** Lists, ticks, "add…", renaming and reminders are understood on the phone in these (utils/instantVoice). */
+const RULE_LANGUAGES = new Set(['ru', 'en']);
 
 /**
- * The mode a recording is processed in. Without an agent every recording is
- * dictation whatever was chosen; a meeting is always transcribed as is.
+ * What a recording does with requests, for the recorder's one-time example:
+ * 'edit' when they are carried out (by rules on the phone or by an agent),
+ * 'dictate' when the mic was held, null when speech simply becomes text.
  */
-export const effectiveVoiceInputMode = (
-    chosen: VoiceInputMode,
-    agent: VoiceAgentRouteValue,
-    options: { meeting?: boolean; holdToDictate?: boolean } = {},
-): VoiceInputMode => {
-    if (options.meeting || options.holdToDictate || agent === null) return 'dictate';
-    return chosen;
+export const recorderMode = ({ dictateOnly, agent, language }: {
+    dictateOnly: boolean;
+    agent: VoiceAgentRouteValue;
+    language: string;
+}): VoiceInputMode | null => {
+    if (dictateOnly) return 'dictate';
+    return agent !== null || RULE_LANGUAGES.has((language || '').slice(0, 2).toLowerCase()) ? 'edit' : null;
 };
 
 // ─── Settings summary: "Does my recording leave the phone?" ──────────────────

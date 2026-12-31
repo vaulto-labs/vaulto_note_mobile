@@ -111,7 +111,7 @@ function phone({ extra = {}, disk, mountsHooks = false, native = null } = {}) {
         [src('api/audio.ts')]: { audioApi: {} },
         [src('hooks/useAuth.ts')]: { useAuth: () => ({ userId: USER, isAuthenticated: false }) },
         [src('hooks/useAuth.tsx')]: { useAuth: () => ({ userId: USER, isAuthenticated: false }) },
-        [src('services/notifications.ts')]: { reconcileReminders: async () => {} },
+        [src('services/notifications.ts')]: { reconcileReminders: async () => {}, restoreNoteReminders: async () => {}, forgetNoteReminders: async () => {} },
         [src('services/noteActivity.ts')]: { noteWritten: () => {} },
     };
     for (const [name, exports] of Object.entries(extra)) {

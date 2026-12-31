@@ -33,10 +33,10 @@ import { afterFirstScreen, isFirstScreenReady } from '../utils/firstScreen';
 // transcriptions and recordings) waits this long after the list is on screen.
 const UPKEEP_AFTER_SCREEN_MS = 400;
 
-// The ThemeProvider remounts the tree when the color scheme changes; the last
+// Should the tree be mounted again (it was, on every change of theme), the last
 // navigation state is kept here so the user stays on the screen they were on.
 let lastNavigationState: NavigationState | undefined;
-// The launch link is handled once, not again when a theme change remounts this.
+// The launch link is handled once, not again when this is mounted anew.
 let initialUrlHandled = false;
 // Android: the link that created the current activity, handed out once per activity.
 // A launcher shortcut recreates the activity in the running process (CLEAR_TASK), and
@@ -110,7 +110,8 @@ export const RootNavigator = () => {
         void requestPendingTranscriptionRetry('resume', noteId);
     });
     // A recording cut off by the app being killed is offered back, not swept away unseen.
-    useRecordingRecovery(isHydrated);
+    // Waits for the keys: an unfinished drawing is put back into its note first.
+    useRecordingRecovery(isHydrated && encryptionStatus !== 'loading', { userId, createNote, updateNoteWith, updateImprovement });
     useNotificationRouting();
     // The daily reminder: set again on each visit, paused after three ignored.
     // The summary of the day follows the sign-in: a guest without AI on the phone gets none.

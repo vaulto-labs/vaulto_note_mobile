@@ -31,6 +31,10 @@ class AppDelegate: ExpoAppDelegate {
     open url: URL,
     options: [UIApplication.OpenURLOptionsKey: Any] = [:]
   ) -> Bool {
+    if url.isFileURL {
+      SharedFileStore.shared.receive(url, from: options[.sourceApplication] as? String)
+      return true
+    }
     return super.application(app, open: url, options: options) || RCTLinkingManager.application(app, open: url, options: options)
   }
 
@@ -64,7 +68,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
           let factory = appDelegate.reactNativeFactory else { return }
 
     var options = appDelegate.launchOptions ?? [:]
-    if let context = connectionOptions.urlContexts.first {
+    for context in connectionOptions.urlContexts where context.url.isFileURL {
+      SharedFileStore.shared.receive(context.url, from: context.options.sourceApplication)
+    }
+    if let context = connectionOptions.urlContexts.first(where: { !$0.url.isFileURL }) {
       options[.url] = context.url
     }
     if let activity = connectionOptions.userActivities.first {
@@ -89,7 +96,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
   func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
     for context in contexts {
-      _ = appDelegate?.application(UIApplication.shared, open: context.url, options: [:])
+      var options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+      options[.sourceApplication] = context.options.sourceApplication
+      _ = appDelegate?.application(UIApplication.shared, open: context.url, options: options)
     }
   }
 

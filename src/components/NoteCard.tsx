@@ -1,6 +1,8 @@
 import React, { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, View } from 'react-native';
+import { Text } from './AppText';
+import { TITLE_MAX_SCALE } from '../utils/textScale';
 import { MaterialIcons } from '@expo/vector-icons';
 import { Note } from '../api/notes';
 import { colors, isDarkScheme } from '../theme/colors';
@@ -391,7 +393,7 @@ export const NoteCard = React.memo(({ note, onPress, onLongPress, isSelectionMod
                                     <View key={index} style={[styles.voiceBar, { height }]} />
                                 ))}
                         </View>
-                        {voiceDuration ? <Text style={styles.voiceDuration}>{voiceDuration}</Text> : null}
+                        {voiceDuration ? <Text style={styles.voiceDuration} maxFontSizeMultiplier={TITLE_MAX_SCALE}>{voiceDuration}</Text> : null}
                     </View>
                 ) : isDrawingOnly && drawingSvg ? (
                     // Full width in selection mode too: the checkbox sits over its corner
@@ -461,7 +463,7 @@ export const NoteCard = React.memo(({ note, onPress, onLongPress, isSelectionMod
                 ) : null}
             </View>
             <View style={styles.footer}>
-                <Text style={styles.date}>{dateLabel}</Text>
+                <Text style={styles.date} maxFontSizeMultiplier={TITLE_MAX_SCALE}>{dateLabel}</Text>
                 <View style={styles.iconsRow}>
                     {!!hasAudio && !isVoiceOnly && (
                         // A note with text and a recording says so, with its length.
@@ -471,7 +473,7 @@ export const NoteCard = React.memo(({ note, onPress, onLongPress, isSelectionMod
                             accessibilityLabel={voiceLabel}
                         >
                             <MaterialIcons name="mic-none" size={14} color={colors.textSecondary} />
-                            {voiceDuration ? <Text style={styles.audioChipText}>{voiceDuration}</Text> : null}
+                            {voiceDuration ? <Text style={styles.audioChipText} maxFontSizeMultiplier={TITLE_MAX_SCALE}>{voiceDuration}</Text> : null}
                         </View>
                     )}
                     {hasDrawing && !drawingSvg && !isDrawingOnly && (

@@ -17,6 +17,18 @@ export type LocalReadState = {
     mode: unknown;
 };
 
+/**
+ * How many rows were written between two stamps of one connection, or null
+ * when that cannot be told (reopened, written by another connection). As many
+ * as the caller wrote itself: nothing else has changed, and only its notes
+ * need to be read again.
+ */
+export const rowsWrittenBetween = (before: string | null, after: string | null): number | null => {
+    const [from, to] = [before, after].map((stamp) => /^(\d+):(\d+):(\d+)$/.exec(stamp ?? ''));
+    if (!from || !to || from[1] !== to[1] || from[3] !== to[3]) return null;
+    return Number(to[2]) - Number(from[2]);
+};
+
 export const canReuseLocalRead = (last: LocalReadState | null, next: LocalReadState): boolean => (
     !!last
     && last.stamp !== null

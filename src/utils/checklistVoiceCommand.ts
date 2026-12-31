@@ -9,10 +9,13 @@
  *
  * Pure, so it can be unit tested (tests/checklistVoiceCommand.test.cjs).
  */
+import { isGroceryWord } from './dictationCleanup';
+import { readTaskLine } from './reminderWhen';
 import { isRichHtmlContent, richContentToAgentMarkdown } from './richContent';
 
 const CHECKLIST_MUTABLE_LINE_REGEX = /^(\s*[-*]\s*)\[(?:([ xX]))?\](\s*)(.*)$/;
-const RICH_TASK_ITEM_BLOCK_REGEX = /<li\b(?=[^>]*data-type=(["'])taskItem\1)[^>]*>[\s\S]*?<\/li>/gi;
+/** One item without the items nested under it: up to its own end or the start of an inner list. */
+const RICH_TASK_ITEM_BLOCK_REGEX = /<li\b(?=[^>]*data-type=(["'])taskItem\1)[^>]*>(?:(?!<(?:ul|ol|li)\b)[\s\S])*?(?:<\/li>|(?=<(?:ul|ol)\b))/gi;
 const RICH_CHECKBOX_INPUT_TAG_REGEX = /<input\b(?=[^>]*type=(["'])checkbox\1)[^>]*>/i;
 const RICH_DATA_CHECKED_ATTR_REGEX = /data-checked=(["'])(true|false)\1/i;
 const RICH_BOOLEAN_CHECKED_ATTR_REGEX = /\schecked(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?/i;
@@ -27,7 +30,10 @@ export const normalizeChecklistCommandText = (value: string): string =>
 
 export type ParsedChecklistItem = {
     checked: boolean;
+    /** The whole line: which item it is. */
     text: string;
+    /** What it is called aloud: without the reminder's "— чт, 31 дек., 09:00". */
+    name: string;
 };
 
 export const parseChecklistLineForCommandFallback = (line: string): ParsedChecklistItem | null => {
@@ -40,8 +46,12 @@ export const parseChecklistLineForCommandFallback = (line: string): ParsedCheckl
     return {
         checked: typeof match[2] === 'string' && match[2].toLowerCase() === 'x',
         text,
+        name: normalizeChecklistCommandText(readTaskLine(match[4] || '').title) || text,
     };
 };
+
+const richItemMarkdown = (block: string): string =>
+    richContentToAgentMarkdown(/<\/li>$/i.test(block) ? block : `${block}</li>`).trim();
 
 export const parseChecklistItemsForCommandFallback = (content: string): ParsedChecklistItem[] => {
     if (!content) return [];
@@ -54,7 +64,7 @@ export const parseChecklistItemsForCommandFallback = (content: string): ParsedCh
     }
 
     return Array.from(content.matchAll(RICH_TASK_ITEM_BLOCK_REGEX))
-        .map((match) => parseChecklistLineForCommandFallback(richContentToAgentMarkdown(match[0])))
+        .map((match) => parseChecklistLineForCommandFallback(richItemMarkdown(match[0])))
         .filter((item): item is ParsedChecklistItem => !!item);
 };
 
@@ -149,11 +159,11 @@ const EN_QUESTION_OPENERS = new Set([
 ]);
 
 /** Words that say the item is done or ask to tick it. */
-const RU_DONE_STEM_REGEX = /^(?:отмет|отмеч|помет|помеч|выполн|сделал|сделан|готов(?![иляю])|купил|куплен|взял|забрал|закрыл|закрыт|закончил|законч|вычеркн|зачеркн|галочк|галк|оплатил|оплачен|отправил|отправлен|позвонил|сдал|завершил|заверш)/;
+const RU_DONE_STEM_REGEX = /^(?:отмет|отмеч|помет|помеч|выполн|сделал|сделан|готов(?![иляю])|купил|куплен|взял|забрал|закрыл|закрыт|закончил(?![аои]?с[ья])|вычеркн|зачеркн|галочк|галк|оплатил|заплатил|оплачен|отправил|отправлен|позвонил|сдал|завершил|заверш)/;
 const EN_DONE_WORDS = new Set([
     'mark', 'marked', 'check', 'checked', 'tick', 'ticked', 'done', 'bought', 'completed',
     'complete', 'finished', 'finish', 'got', 'cross', 'crossed', 'picked', 'purchased',
-    'paid', 'sent', 'called', 'did', 'ready',
+    'paid', 'sent', 'called', 'did', 'ready', 'packed',
 ]);
 
 const wordsOf = (text: string): string[] =>
@@ -224,8 +234,42 @@ const itemLeadKind = (itemText: string): DoneKind | null => {
  * Whether the phrase's done words can report this item: "купила" does not
  * report "Позвонить маме" ("Мама купила хлеб" names mom, but nobody called).
  */
+const EN_PAST: Record<string, string> = {
+    buy: 'bought', get: 'got', pay: 'paid', send: 'sent', make: 'made', take: 'took', write: 'wrote', bring: 'brought', do: 'did', find: 'found', feed: 'fed',
+};
+/** "Заказал" for "Заказать плитку", "packed" for "Pack the passport": the item's own verb in the past. */
+const isPastOfItemVerb = (word: string, item: ParsedChecklistItem): boolean => {
+    const verb = wordsOf(item.name)[0] || '';
+    if (wordsOf(item.name).length < 2) return false;
+    const stem = /^[а-яё]{3,}ть(?:ся)?$/.test(verb) ? verb.replace(/ть(?:ся)?$/, '') : '';
+    if (stem) return new RegExp(`^${stem}(?:л|ла|ли|ло|н|на|но|ны)(?:ся|сь)?$`).test(word);
+    if (!/^[a-z]+$/.test(verb) || !ITEM_LEAD_VERBS_EN.has(verb)) return false;
+    return word === EN_PAST[verb] || word === `${verb}ed` || word === `${verb}d` || word === `${verb}${verb.slice(-1)}ed`;
+};
+
+/**
+ * "Мама позвонила" does not tick "Позвонить маме", nor "Электрик всё сделал" "Вызвать
+ * электрика": the one named did it. Said before the verb and in another form than in the item.
+ */
+const somebodyElseDidIt = (transcript: string, item: ParsedChecklistItem): boolean => {
+    const words = wordsOf(transcript);
+    const verbAt = words.findIndex((word) => isDoneSignalWord(word) || isPastOfItemVerb(word, item));
+    if (verbAt < 0 || words.some((word) => /^(?:я|мы|i|ive|we|weve)$/.test(word)) || wordsOf(item.name).some(isGroceryWord)) return false;
+    const own = wordsOf(item.name);
+    // "Позвонила мама": the doer stands right after the verb, in the plain form.
+    const after = words[verbAt + 1] ?? '';
+    if (/^[а-яё]+(?:ла|л)$/.test(words[verbAt]) && /^(?:мама|папа|бабушка|жена|сестра|дедушка|муж|брат|сын|дочь|врач|электрик|сантехник|мастер)$/.test(after) && !own.includes(after)) return true;
+    if (/^(?:called|phoned|texted|emailed)$/.test(words[verbAt])) return words.slice(0, verbAt).some((word) => own.includes(word.replace(/s$/, '')) || own.includes(word));
+    if (!/^[а-яё]+(?:л|ла|ли|готов)$/.test(words[verbAt]) && !/^готов/.test(words[verbAt])) return false;
+    return words.slice(0, verbAt).some((word) => word.length > 2 && !own.includes(word) && !PURE_TICK_WORDS.has(word) && own.some((key) => sameWordStem(word, key)));
+};
+
 const doneWordsFitItem = (item: ParsedChecklistItem, residualWords: string[]): boolean => {
-    const wanted = itemLeadKind(item.text);
+    if (residualWords.some((word) => isPastOfItemVerb(word, item))) return true;
+    // "We finished the milk": it has run out, nobody bought it.
+    if (wordsOf(item.name).some(isGroceryWord)
+        && residualWords.filter(isDoneSignalWord).every((word) => /^(?:finish|finished|закончил[аи]?)$/.test(word))) return false;
+    const wanted = itemLeadKind(item.name);
     if (!wanted) return true;
     return residualWords.some((word) => {
         if (!isDoneSignalWord(word)) return false;
@@ -281,6 +325,22 @@ const sharedPrefixLength = (a: string, b: string): number => {
     return i;
 };
 
+const RU_ENDING_REGEX = /^(?:[аяыиуюоеёьй]|[оеё]м|[оеё][йюв]|[оеё][гм][оу]|[ая]м|[ая]ми|[ая]х|ью|[ыи][йехм]|[ыи]ми|ая|яя|[оеё]е|ую|юю|л|ла|ло|ли|ть|ти)?$/;
+/** The rest of the word after "к"/"ц" where a vowel drops out: "огурец"/"огурцы", "сосиска"/"сосисок". */
+const RU_FLEETING_REGEX = /^([оеёи]?)([кцн])([аяыиуюоеёй]|[оеё]м|[оеё][йюв]|[ая]м|[ая]ми|[ая]х)?$/;
+/** Whether what is left after the shared start are two endings of one word: not "сливы"/"сливки", "сыр"/"сырок". */
+const sameWordEndings = (left: string, right: string, stem: string): boolean => {
+    // "Печень" is not "печенье".
+    const softNoun = (rest: string): boolean => /^ь[еяю]$/.test(rest) || (/^[еяю]$/.test(rest) && stem.endsWith('ь'));
+    const softStem = (rest: string): boolean => /^[ьи]$/.test(rest) || (rest === '' && stem.endsWith('ь'));
+    if (softNoun(left) !== softNoun(right)) return !(softStem(left) || softStem(right)) && RU_ENDING_REGEX.test(left.replace(/^ь(?=[еяю])/, '')) && RU_ENDING_REGEX.test(right.replace(/^ь(?=[еяю])/, ''));
+    if (softNoun(left) && softNoun(right)) return true;
+    if (RU_ENDING_REGEX.test(left) && RU_ENDING_REGEX.test(right)) return true;
+    const a = left.match(RU_FLEETING_REGEX);
+    const b = right.match(RU_FLEETING_REGEX);
+    return !!a && !!b && a[2] === b[2] && !!a[1] !== !!b[1];
+};
+
 /**
  * Two forms of one word: "помидоры"/"помидоров", "молоко"/"молока",
  * "tomato"/"tomatoes". Not "кот"/"котлеты" or "молоко"/"молодой".
@@ -292,9 +352,13 @@ export const sameWordStem = (left: string, right: string): boolean => {
     const shorter = Math.min(a.length, b.length);
     const longer = Math.max(a.length, b.length);
     const shared = sharedPrefixLength(a, b);
+    if (/^[а-я]+$/.test(a) && /^[а-я]+$/.test(b) && !sameWordEndings(a.slice(shared), b.slice(shared), a.slice(0, shared))) return false;
+    if (/^[a-z']+$/.test(a) && /^[a-z']+$/.test(b)) {
+        const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+        return (long.startsWith(short) && /^(?:e?s|'s|ing|ed)$/.test(long.slice(short.length)))
+            || (short.endsWith('y') && long === `${short.slice(0, -1)}ies`);
+    }
     if (shorter <= 3) return shared === shorter && longer - shorter <= 2;
-    // English adds endings ("tomato"/"tomatoes") but does not change them ("milk"/"mild").
-    if (/^[a-z']+$/.test(a) && /^[a-z']+$/.test(b)) return shared === shorter && longer - shorter <= 3;
     // One changed ending letter; two in long words ("ребёнок"/"ребёнка").
     return shared >= 3 && shared >= shorter - (shorter >= 7 ? 2 : 1) && shared >= longer - 3;
 };
@@ -310,15 +374,20 @@ type ChecklistMentions = {
  * The unchecked items a phrase names, matched by word forms: "я купил
  * помидоры" names "Купить помидоры" and "2 кг помидоров".
  */
-export const findMentionedChecklistItems = (content: string, transcript: string): ChecklistMentions => {
+export const findMentionedChecklistItems = (
+    content: string,
+    transcript: string,
+    /** A removal may name an item already done. */
+    options: { includeChecked?: boolean } = {},
+): ChecklistMentions => {
     const normalizedTranscript = normalizeChecklistCommandText(transcript);
     const transcriptWords = wordsOf(normalizedTranscript);
     const transcriptQuantity = quantityFlags(transcriptWords);
     const exactForm = (word: string): string => word.replace(/ё/g, 'е');
     const candidates = parseChecklistItemsForCommandFallback(content)
-        .filter((item) => !item.checked && item.text.length >= 2)
+        .filter((item) => (options.includeChecked || !item.checked) && item.text.length >= 2)
         .map((item, order) => {
-            const keys = itemKeyWords(item.text);
+            const keys = itemKeyWords(item.name);
             const exact = keys.filter((key) => transcriptWords.some((word) => exactForm(word) === exactForm(key))).length;
             return { item, keys, exact, order };
         })
@@ -365,13 +434,17 @@ const tickItems = (content: string, items: ParsedChecklistItem[]): string | null
 /** Words a plain "I bought the tomatoes" may have besides the items and the done word. */
 const PURE_TICK_WORDS = new Set([
     'я', 'мы', 'уже', 'всё', 'все', 'вот', 'только', 'тоже', 'и', 'а', 'ну', 'сегодня', 'сейчас', 'наконец',
-    'это', 'их', 'его', 'её', 'ее', 'пункт', 'пункты', 'как', 'что',
+    'у', 'же', 'это', 'их', 'его', 'её', 'ее', 'пункт', 'пункты', 'как', 'что',
+    'на', 'за', 'поставь', 'короче', 'типа', 'is', 'are', 'was', 'were', 'been', 'up', 'for', 'on', 'my', 'all',
     'i', 'ive', 'we', 'weve', 'have', 'has', 'already', 'just', 'and', 'also', 'today', 'now', 'finally',
     'the', 'a', 'some', 'it', 'them', 'as', 'item', 'items', 'off',
     // Hesitations Whisper keeps ("Э-э, купил молоко", "Uh, got the milk").
     'э', 'ээ', 'эээ', 'эм', 'м', 'мм', 'хм', 'uh', 'um', 'umm', 'uhm', 'er', 'erm', 'hmm', 'mm',
 ]);
 const MAX_PURE_TICK_WORDS = 15;
+/** "Первый пункт готов", "The last item is done". */
+const PLACE_DONE_REGEX = /^(?:отметь\s+)?(первый|второй|третий|четв[её]ртый|пятый|последний)\s+пункт(?:\s+(?:уже\s+)?(?:готов|сделан|выполнен|куплен))?$|^(?:the\s+)?(first|second|third|fourth|fifth|last)\s+item\s+(?:is\s+)?done$/u;
+const ALL_DONE_REGEX = /^(?:(?:я|мы|ну|так|уже|наконец)\s+)*(?:вс[её]\s+(?:уже\s+)?(?:купил[аи]?|взял[аи]?|сделал[аи]?|готово|сделано|куплено|выполнено)|(?:купил[аи]?|взял[аи]?|сделал[аи]?|отметь(?:те)?)\s+вс[её])$|^(?:(?:i|we|ive|i've|we've|ok|okay)\s+)*(?:(?:got|bought|did|finished|done|check|tick|mark)\s+(?:off\s+)?(?:everything|it\s+all|all(?:\s+done)?)(?:\s+(?:off|done))?|(?:everything|all)(?:'s|\s+is)?\s+(?:done|bought|ready))$/iu;
 
 /**
  * "Я купил помидоры", "Позвонил маме", "Bought milk and bread": a short phrase
@@ -380,15 +453,35 @@ const MAX_PURE_TICK_WORDS = 15;
  * сыр") is left to the agent; null then.
  */
 export const resolvePureChecklistTick = (content: string, transcript: string): string | null => {
-    const normalizedTranscript = normalizeChecklistCommandText(transcript);
+    const normalizedTranscript = normalizeChecklistCommandText(transcript)
+        .replace(/[\s,]*(?<!\p{L})(?:пожалуйста|please)(?!\p{L}),?/gu, ' ').trim();
     if (!normalizedTranscript || wordsOf(normalizedTranscript).length > MAX_PURE_TICK_WORDS) return null;
-    const { items, residualWords } = findMentionedChecklistItems(content, normalizedTranscript);
-    if (items.length === 0 || residualWords.length === 0) return null;
-    if (!isChecklistCheckIntent(normalizedTranscript, residualWords.join(' '))) return null;
+    // "Купил молоко и хлеб" with the bread already ticked still ticks the milk.
+    const { items: named, residualWords } = findMentionedChecklistItems(content, normalizedTranscript, { includeChecked: true });
+    const items = named.filter((item) => !item.checked);
+    if (items.length === 0) {
+        // "Всё купил", "Got everything", "All done": every item still waiting.
+        const place = normalizedTranscript.replace(/[.!…]+$/u, '').match(PLACE_DONE_REGEX);
+        if (place) {
+            const all = parseChecklistItemsForCommandFallback(content);
+            const said = (place[1] ?? place[2]).slice(0, 4);
+            const at = ['перв', 'втор', 'трет', 'четв', 'пяты'].indexOf(said) + ['firs', 'seco', 'thir', 'four', 'fift'].indexOf(said) + 1;
+            const item = /^(?:посл|last)/.test(said) ? all[all.length - 1] : all[at];
+            return item && !item.checked && all.filter((other) => other.text === item.text).length === 1 ? tickItems(content, [item]) : null;
+        }
+        if (!ALL_DONE_REGEX.test(normalizedTranscript.replace(/[.!…]+$/u, ''))) return null;
+        const said = wordsOf(normalizedTranscript);
+        const waiting = parseChecklistItemsForCommandFallback(content).filter((item) => !item.checked && doneWordsFitItem(item, said));
+        return waiting.length > 0 ? tickItems(content, waiting) : null;
+    }
+    if (residualWords.length === 0) return null;
+    const own = (word: string): boolean => items.some((item) => isPastOfItemVerb(word, item));
+    if (!isChecklistCheckIntent(normalizedTranscript, residualWords.map((word) => (own(word) ? 'готово' : word)).join(' '))) return null;
+    if (items.some((item) => somebodyElseDidIt(normalizedTranscript, item))) return null;
     // An amount said with the item ("купил 2 кг помидоров") is part of naming it.
     const quantity = quantityFlags(residualWords);
     const onlyDoneWords = residualWords.every((word, i) =>
-        PURE_TICK_WORDS.has(word) || quantity[i] || isDoneWordForm(word));
+        PURE_TICK_WORDS.has(word) || quantity[i] || isDoneWordForm(word) || own(word));
     if (!onlyDoneWords) return null;
     // Every named item must be one the done words can report, else the phrase
     // is about something else ("Мама купила хлеб" and "Позвонить маме").

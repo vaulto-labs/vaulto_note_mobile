@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { createStyles } from '../theme/createStyles';
+import { useTheme } from '../theme/ThemeContext';
 import { usePhrasePlayer, type PhraseAudio } from '../hooks/usePhrasePlayer';
 import {
     activePhraseKey,
@@ -56,6 +57,8 @@ interface PhraseRowProps {
 }
 
 const PhraseRow = memo(({ phrase, active, onPress, onLayoutY, playHint, unlinkedLabel, gutter }: PhraseRowProps) => {
+    // Rendered again when the theme changes (memo).
+    useTheme();
     const link = phrase.link;
     const time = link ? formatPhraseTime(link.start) : '';
     const content = (

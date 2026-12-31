@@ -3,9 +3,9 @@
  * crash or a swipe from recents) while the microphone was on.
  *
  * The recorder writes into the cache (`cache/Audio/`); a file is only playable
- * once the recorder is stopped (the m4a index is written last). A plain note
- * killed mid-recording is therefore lost, but a meeting is recorded in parts of
- * a few minutes and every finished part is a complete file. Leftovers that were
+ * once the recorder is stopped (the m4a index is written last). Android ink
+ * recordings instead use self-contained ADTS frames. The startup scan remuxes
+ * the complete frames before grouping them with other files. Leftovers that were
  * never stored in a note are offered back to the user instead of being swept
  * away unseen. Pure, so tests can load it.
  */
@@ -21,6 +21,13 @@ const RECORDER_OUTPUT = /\.(m4a|aac|mp4|3gp|wav|caf)$/i;
 
 export type RecordingMode = 'note' | 'meeting';
 
+/** How private the note being recorded for is; a recording without it is not made a note unasked. */
+export type RecordedNote = {
+    protected?: boolean;
+    scope?: 'sync' | 'local_only';
+    privacy?: 'normal' | 'hidden';
+};
+
 /** One recording as it was started: a meeting has several parts, in order. */
 export type RecordingSession = {
     id: string;
@@ -28,6 +35,7 @@ export type RecordingSession = {
     mode: RecordingMode;
     /** File names in `cache/Audio/`. */
     files: string[];
+    note?: RecordedNote;
 };
 
 export type RecoveryState = {
@@ -50,6 +58,8 @@ export type RecoveryGroup = {
     files: string[];
     meeting: boolean;
     startedAt: number;
+    /** Known only for a recording the journal holds with it. */
+    note?: RecordedNote;
 };
 
 export const emptyRecoveryState = (): RecoveryState => ({ sessions: [], handled: {}, joins: {} });
@@ -65,6 +75,12 @@ export const recorderFolder = (platform: string): string => (platform === 'ios' 
 /** An audio file in the recorder's own folder (`recorderFolder`). */
 export const isRecorderOutputName = (name: string): boolean => RECORDER_OUTPUT.test(name);
 
+const parseRecordedNote = (value: any): RecordedNote | undefined => (value && typeof value === 'object' ? {
+    protected: value.protected === true,
+    ...(value.scope === 'sync' || value.scope === 'local_only' ? { scope: value.scope } : {}),
+    ...(['normal', 'hidden'].includes(value.privacy) ? { privacy: value.privacy } : {}),
+} : undefined);
+
 /** Reads the stored state, tolerating anything malformed. */
 export const parseRecoveryState = (raw: string | null | undefined): RecoveryState => {
     if (!raw) return emptyRecoveryState();
@@ -77,6 +93,7 @@ export const parseRecoveryState = (raw: string | null | undefined): RecoveryStat
                     startedAt: Number(s.startedAt) || 0,
                     mode: s.mode === 'meeting' ? 'meeting' : 'note',
                     files: s.files.filter((f: unknown) => typeof f === 'string'),
+                    ...(s.note ? { note: parseRecordedNote(s.note) } : {}),
                 }))
             : [];
         const handled: Record<string, number> = {};
@@ -102,7 +119,7 @@ export const parseRecoveryState = (raw: string | null | undefined): RecoveryStat
 /** A new part of a recording started (the first part starts the session). */
 export const withSessionFile = (
     state: RecoveryState,
-    session: { id: string; startedAt: number; mode: RecordingMode },
+    session: Omit<RecordingSession, 'files'>,
     name: string,
 ): RecoveryState => {
     const existing = state.sessions.find((s) => s.id === session.id);
@@ -156,7 +173,9 @@ export const withHandled = (state: RecoveryState, names: string[], now: number):
 export const pruneRecoveryState = (state: RecoveryState, existing: Set<string>, now: number): RecoveryState => {
     const handled: Record<string, number> = {};
     for (const [name, at] of Object.entries(state.handled)) {
-        if (existing.has(name)) handled[name] = at;
+        // Joins live outside the recorder directory. Keep their decision while
+        // their source files exist, including after a crash between journal writes.
+        if (existing.has(name) || state.joins[name]?.files.some((file) => existing.has(file))) handled[name] = at;
     }
     const sessions = state.sessions
         .filter((s) => now - s.startedAt <= RECOVERY_MAX_AGE_MS + RAW_AUDIO_MAX_AGE_MS)
@@ -193,6 +212,7 @@ export const findRecoveryGroups = (
     state: RecoveryState,
     now: number,
     active: Set<string> = new Set(),
+    closed: ReadonlySet<string> = new Set(),
 ): RecoveryGroup[] => {
     // Parts of a join that is stored in a note count as stored.
     const decided = new Set(Object.keys(state.handled));
@@ -204,7 +224,7 @@ export const findRecoveryGroups = (
         if (!isRecorderOutputName(file.name) || active.has(file.name) || decided.has(file.name)) continue;
         if (!file.modifiedMs) continue;
         const age = now - file.modifiedMs;
-        if (age < RECOVERY_SETTLE_MS || age > RECOVERY_MAX_AGE_MS) continue;
+        if ((age < RECOVERY_SETTLE_MS && !closed.has(file.name)) || age > RECOVERY_MAX_AGE_MS) continue;
         eligible.set(file.name, file);
     }
     const groups: RecoveryGroup[] = [];
@@ -215,18 +235,15 @@ export const findRecoveryGroups = (
             session.files.forEach((f) => used.add(f));
             continue;
         }
-        // A part already stored in a note (or decided about) means the
-        // recording was saved or discarded: the rest is not offered on its own.
-        if (session.files.some((f) => decided.has(f))) {
-            session.files.forEach((f) => used.add(f));
-            continue;
-        }
-        const names = session.files.filter((f) => eligible.has(f) && !used.has(f));
+        // A directly handled part covers only itself. A handled join covers its
+        // recorded source files through `decided` above. Keep any remaining
+        // parts available if only a prefix was stored before the app stopped.
+        const names = session.files.filter((f) => !decided.has(f) && eligible.has(f) && !used.has(f));
         if (!names.length) continue;
         names.forEach((f) => used.add(f));
         // Only a meeting is recorded in parts: several parts are a meeting even
         // when the journal still says otherwise (switched on mid-recording).
-        groups.push({ files: names, meeting: session.mode === 'meeting' || names.length > 1, startedAt: session.startedAt });
+        groups.push({ files: names, meeting: session.mode === 'meeting' || names.length > 1, startedAt: session.startedAt, ...(session.note ? { note: session.note } : {}) });
     }
     for (const file of eligible.values()) {
         if (used.has(file.name)) continue;

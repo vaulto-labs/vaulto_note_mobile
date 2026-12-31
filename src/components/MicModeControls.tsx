@@ -1,5 +1,5 @@
 import React from 'react';
-import { PixelRatio, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { Switch, Text, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -83,7 +83,7 @@ export const micHintKind = ({ route, mode, meeting, transcribe }: {
     if (route.transcription === 'later' || route.transcription === 'device_model_missing') return null;
     if (!transcribe || route.transcription === 'audio_only') return 'audioOnly';
     if (meeting) return 'meeting';
-    if (mode === 'edit') return route.agent === 'device' ? 'editDevice' : 'editCloud';
+    if (mode === 'edit') return 'automatic';
     // Plain dictation to text is what everyone expects: no first-use note for it.
     return null;
 };
@@ -106,81 +106,10 @@ export const outcomeText = (
     if (mode === 'dictate') {
         return t('voice.outcome.dictate', 'Word for word');
     }
-    if (mode === 'edit' && route.agent === 'device') {
-        return t('voice.outcome.editDevice', 'Commands: checklist, list, rename');
-    }
-    if (mode === 'edit' && route.agent === 'cloud') {
-        return t('voice.outcome.editCloud', 'Try: “make a checklist”, “rename it Trip”');
+    if (mode === 'edit') {
+        return t('voice.outcome.editCloud', 'Just say: “shopping list: milk, bread” or “remind me tomorrow at nine to call mom”');
     }
     return t('voice.toTextHint', 'When you finish, the recording becomes text');
-};
-
-const MODE_ICON: Record<VoiceInputMode, IconName> = { dictate: 'short-text', edit: 'auto-fix-high' };
-
-export const modeLabel = (t: TFunction, mode: VoiceInputMode): string => (mode === 'dictate'
-    ? t('voice.mode.dictate', 'Dictate')
-    : t('voice.mode.edit', 'Commands'));
-
-/** The two microphone modes, side by side: what is chosen is never hidden behind a gesture. */
-export const VoiceModeSwitch = ({
-    value,
-    onChange,
-    large = false,
-    flat = false,
-}: {
-    value: VoiceInputMode;
-    onChange: (mode: VoiceInputMode) => void;
-    large?: boolean;
-    /** Inside a card: full width, no shadow of its own. */
-    flat?: boolean;
-}) => {
-    const { t } = useTranslation();
-    // Large text: the words matter more than the icons, and can wrap.
-    const bigText = PixelRatio.getFontScale() >= 1.3;
-    return (
-        <View
-            style={[styles.segments, large && styles.segmentsLarge, (bigText || flat) && styles.segmentsBigText, flat && styles.segmentsFlat]}
-            accessibilityRole="radiogroup"
-            accessibilityLabel={t('voice.mode.label', 'Microphone mode')}
-        >
-            {(['dictate', 'edit'] as const).map((mode) => {
-                const selected = value === mode;
-                return (
-                    <TouchableOpacity
-                        key={mode}
-                        style={[styles.segment, selected && styles.segmentSelected, (bigText || flat) && styles.segmentBigText]}
-                        onPress={() => {
-                            if (selected) return;
-                            haptics.selection();
-                            onChange(mode);
-                        }}
-                        activeOpacity={0.75}
-                        accessibilityRole="radio"
-                        accessibilityState={{ selected, checked: selected }}
-                        accessibilityLabel={modeLabel(t, mode)}
-                        accessibilityHint={mode === 'dictate'
-                            ? t('voice.mode.dictateHint', 'Word for word')
-                            : t('voice.mode.editHint', 'Commands change the note, other speech becomes text')}
-                    >
-                        {!bigText && (
-                            <MaterialIcons
-                                name={MODE_ICON[mode]}
-                                size={16}
-                                color={selected ? colors.onPrimary : colors.textSecondary}
-                            />
-                        )}
-                        <Text
-                            style={[styles.segmentText, selected && styles.segmentTextSelected]}
-                            // Large text wraps rather than shrinking or clipping.
-                            numberOfLines={bigText ? undefined : 1}
-                        >
-                            {modeLabel(t, mode)}
-                        </Text>
-                    </TouchableOpacity>
-                );
-            })}
-        </View>
-    );
 };
 
 /** Route and outcome under the recorder's choices: where it goes, then what Done does. */
@@ -230,34 +159,6 @@ export const MicRouteNote = ({
                 </>
             )}
         </View>
-    );
-};
-
-/**
- * Beside the editor's microphone, only while "Edit by voice" is chosen for
- * this note: a state, not a command. The microphone otherwise always
- * dictates, so nothing is shown then. Tapping it goes back to dictation.
- */
-export const VoiceEditStateChip = ({ onReset }: { onReset: () => void }) => {
-    const { t } = useTranslation();
-    return (
-        <TouchableOpacity
-            style={styles.stateChip}
-            onPress={() => {
-                haptics.selection();
-                onReset();
-            }}
-            activeOpacity={0.75}
-            accessibilityRole="button"
-            accessibilityLabel={t('voice.mode.stateOn', 'Commands on for this note')}
-            accessibilityHint={t('voice.mode.stateOffHint', 'Double tap to dictate again')}
-        >
-            <MaterialIcons name={MODE_ICON.edit} size={16} color={colors.primary} />
-            <Text style={styles.stateChipText}>
-                {modeLabel(t, 'edit')}
-            </Text>
-            <MaterialIcons name="close" size={16} color={colors.textSecondary} />
-        </TouchableOpacity>
     );
 };
 
@@ -315,64 +216,6 @@ export const OptionSwitchRow = ({
 export type { VoiceAgentRouteValue };
 
 const styles = createStyles(() => ({
-    segments: {
-        flexDirection: 'row',
-        alignSelf: 'center',
-        maxWidth: '100%',
-        padding: 3,
-        borderRadius: 24,
-        backgroundColor: colors.surface,
-        borderWidth: 1,
-        borderColor: colors.border,
-        flexShrink: 1,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.08,
-        shadowRadius: 4,
-        elevation: 3,
-    },
-    segmentsLarge: {
-        borderRadius: 26,
-    },
-    segment: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: 1,
-        minHeight: 44,
-        paddingHorizontal: 14,
-        paddingVertical: 4,
-        borderRadius: 21,
-        gap: 6,
-    },
-    segmentsBigText: {
-        flex: 1,
-    },
-    segmentsFlat: {
-        // In a column: its own height, the full width.
-        flex: 0,
-        alignSelf: 'stretch',
-        backgroundColor: colors.background,
-        shadowOpacity: 0,
-        elevation: 0,
-    },
-    segmentBigText: {
-        flex: 1,
-        paddingHorizontal: spacing.s,
-    },
-    segmentSelected: {
-        backgroundColor: colors.primary,
-    },
-    segmentText: {
-        ...typography.captionBold,
-        fontSize: 13,
-        color: colors.textSecondary,
-        flexShrink: 1,
-        textAlign: 'center',
-    },
-    segmentTextSelected: {
-        color: colors.onPrimary,
-    },
     note: {
         // Inline copy in the recorder's own surface, never a second card.
         alignSelf: 'stretch',
@@ -404,31 +247,6 @@ const styles = createStyles(() => ({
     },
     noteWarning: {
         color: colors.error,
-    },
-    stateChip: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        maxWidth: 260,
-        minHeight: 44,
-        paddingHorizontal: 14,
-        paddingVertical: 6,
-        borderRadius: 22,
-        gap: 6,
-        // Opaque: it floats over the note's text.
-        backgroundColor: colors.surface,
-        borderWidth: 1,
-        borderColor: colors.border,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.08,
-        shadowRadius: 3,
-        elevation: 2,
-    },
-    stateChipText: {
-        ...typography.captionBold,
-        fontSize: 13,
-        color: colors.primary,
-        flexShrink: 1,
     },
     switchRow: {
         flexDirection: 'row',

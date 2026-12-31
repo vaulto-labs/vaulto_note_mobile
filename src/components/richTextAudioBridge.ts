@@ -84,6 +84,25 @@ const AUDIO_EMBED_CSS = `
   }
 `;
 
+const audioPalette = () => ({
+    cardBackground: AUDIO_PREVIEW_CARD_BACKGROUND,
+    cardBorder: AUDIO_PREVIEW_CARD_BORDER,
+    accent: AUDIO_PREVIEW_ACCENT,
+    accentSoft: AUDIO_PREVIEW_ACCENT_SOFT,
+    track: AUDIO_PREVIEW_TRACK,
+    text: AUDIO_PREVIEW_TEXT,
+    subtext: AUDIO_PREVIEW_SUBTEXT,
+    speedBackground: AUDIO_PREVIEW_SPEED_BACKGROUND,
+    speedBorder: AUDIO_PREVIEW_SPEED_BORDER,
+    waveIdle: AUDIO_PREVIEW_WAVE_IDLE,
+    waveLoading: AUDIO_PREVIEW_WAVE_LOADING,
+});
+
+/** The colours of the theme now on, for the cards of a page already open. */
+export const getAudioEmbedPaletteJs = (): string => (
+    `window.__vaultoAudioPreviewApi?.setPalette(${JSON.stringify(audioPalette())}); true;`
+);
+
 const buildAudioEmbedRuntimeJs = () => `
 (() => {
   if (window.__vaultoAudioPreviewInstalled) {
@@ -102,6 +121,9 @@ const buildAudioEmbedRuntimeJs = () => `
   const SPEED_END = ${JSON.stringify(AUDIO_PREVIEW_SPEED_END)};
   const SPEED_TOP = ${JSON.stringify(AUDIO_PREVIEW_SPEED_TOP)};
   const SPEED_BOTTOM = ${JSON.stringify(AUDIO_PREVIEW_SPEED_BOTTOM)};
+
+  // The theme can change while the page lives (setPalette).
+  let palette = ${JSON.stringify(audioPalette())};
 
   const escapeXml = (value) => String(value || '')
     .replace(/&/g, '&amp;')
@@ -183,23 +205,23 @@ const buildAudioEmbedRuntimeJs = () => `
       const barHeight = silent ? 4 : height;
       const y = waveBaseY - Math.round(barHeight / 2);
       const fill = isLoading
-        ? '${AUDIO_PREVIEW_WAVE_LOADING}'
-        : (index < playedWaveCount ? '${AUDIO_PREVIEW_ACCENT}' : '${AUDIO_PREVIEW_WAVE_IDLE}');
+        ? palette.waveLoading
+        : (index < playedWaveCount ? palette.accent : palette.waveIdle);
       return '<rect x="' + x + '" y="' + y + '" width="' + waveBarWidth + '" height="' + barHeight + '" rx="' + (silent ? 2 : 5) + '" fill="' + fill + '"/>';
     }).join('');
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + WIDTH + '" height="' + HEIGHT + '" viewBox="0 0 ' + WIDTH + ' ' + HEIGHT + '">' +
-      '<rect x="8" y="10" width="664" height="156" rx="32" fill="${AUDIO_PREVIEW_CARD_BACKGROUND}" stroke="${AUDIO_PREVIEW_CARD_BORDER}" stroke-width="2"/>' +
-      '<circle cx="94" cy="88" r="52" fill="${AUDIO_PREVIEW_ACCENT_SOFT}"/>' +
-      '<circle cx="94" cy="88" r="45" fill="${AUDIO_PREVIEW_ACCENT}"/>' +
+      '<rect x="8" y="10" width="664" height="156" rx="32" fill="' + palette.cardBackground + '" stroke="' + palette.cardBorder + '" stroke-width="2"/>' +
+      '<circle cx="94" cy="88" r="52" fill="' + palette.accentSoft + '"/>' +
+      '<circle cx="94" cy="88" r="45" fill="' + palette.accent + '"/>' +
       iconSvg +
       waveBars +
-      '<rect x="' + SPEED_START + '" y="' + SPEED_TOP + '" width="' + (SPEED_END - SPEED_START) + '" height="' + (SPEED_BOTTOM - SPEED_TOP) + '" rx="19" fill="${AUDIO_PREVIEW_SPEED_BACKGROUND}" stroke="${AUDIO_PREVIEW_SPEED_BORDER}" stroke-width="2"/>' +
-      '<text x="' + Math.round((SPEED_START + SPEED_END) / 2) + '" y="94" text-anchor="middle" font-family="Arial, sans-serif" font-size="19" font-weight="700" fill="${AUDIO_PREVIEW_TEXT}">' + escapeXml(speedText) + '</text>' +
-      '<rect x="' + PROGRESS_START + '" y="106" width="' + (PROGRESS_END - PROGRESS_START) + '" height="8" rx="4" fill="${AUDIO_PREVIEW_TRACK}"/>' +
-      '<rect x="' + PROGRESS_START + '" y="106" width="' + progressWidth + '" height="8" rx="4" fill="${AUDIO_PREVIEW_ACCENT}"/>' +
-      '<circle cx="' + progressKnobX + '" cy="110" r="8" fill="#FFFFFF" stroke="${AUDIO_PREVIEW_ACCENT}" stroke-width="4"/>' +
-      '<text x="' + PROGRESS_START + '" y="151" text-anchor="start" font-family="Arial, sans-serif" font-size="22" font-weight="600" fill="${AUDIO_PREVIEW_SUBTEXT}">' + escapeXml(formatDuration(position)) + '</text>' +
-      '<text x="' + SPEED_END + '" y="151" text-anchor="end" font-family="Arial, sans-serif" font-size="22" font-weight="600" fill="${AUDIO_PREVIEW_SUBTEXT}">−' + escapeXml(formatDuration(remaining)) + '</text>' +
+      '<rect x="' + SPEED_START + '" y="' + SPEED_TOP + '" width="' + (SPEED_END - SPEED_START) + '" height="' + (SPEED_BOTTOM - SPEED_TOP) + '" rx="19" fill="' + palette.speedBackground + '" stroke="' + palette.speedBorder + '" stroke-width="2"/>' +
+      '<text x="' + Math.round((SPEED_START + SPEED_END) / 2) + '" y="94" text-anchor="middle" font-family="Arial, sans-serif" font-size="19" font-weight="700" fill="' + palette.text + '">' + escapeXml(speedText) + '</text>' +
+      '<rect x="' + PROGRESS_START + '" y="106" width="' + (PROGRESS_END - PROGRESS_START) + '" height="8" rx="4" fill="' + palette.track + '"/>' +
+      '<rect x="' + PROGRESS_START + '" y="106" width="' + progressWidth + '" height="8" rx="4" fill="' + palette.accent + '"/>' +
+      '<circle cx="' + progressKnobX + '" cy="110" r="8" fill="#FFFFFF" stroke="' + palette.accent + '" stroke-width="4"/>' +
+      '<text x="' + PROGRESS_START + '" y="151" text-anchor="start" font-family="Arial, sans-serif" font-size="22" font-weight="600" fill="' + palette.subtext + '">' + escapeXml(formatDuration(position)) + '</text>' +
+      '<text x="' + SPEED_END + '" y="151" text-anchor="end" font-family="Arial, sans-serif" font-size="22" font-weight="600" fill="' + palette.subtext + '">−' + escapeXml(formatDuration(remaining)) + '</text>' +
       '</svg>';
 
     const nextPayload = {
@@ -231,6 +253,13 @@ const buildAudioEmbedRuntimeJs = () => `
 
   window.__vaultoAudioPreviewInstalled = true;
   window.__vaultoAudioPreviewApi = {
+    setPalette(next) {
+      palette = next;
+      document.querySelectorAll('img[src*="' + MARKER + '"]').forEach((image) => {
+        const payload = parsePayload(image.getAttribute('src') || '');
+        if (payload) image.setAttribute('src', buildSource(payload));
+      });
+    },
     setState(payload) {
       if (!payload || typeof payload.path !== 'string' || !payload.path.trim()) {
         return;

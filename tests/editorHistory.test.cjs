@@ -168,6 +168,10 @@ test('a guest voice note is titled from its first sentence or clause, on the dev
     assert.equal(deriveTitleFromTranscript('明天开会，讨论发布'), '明天开会，讨论发布');
     assert.equal(deriveTitleFromTranscript('#work Ship the beta?'), 'Ship the beta');
     assert.equal(deriveTitleFromTranscript('   '), '');
+    // A short voice note is not said twice, as its title and as its text.
+    const { titleBesideText } = require('../.test-build/editor/utils/richContent');
+    assert.equal(titleBesideText('Book the library room', 'book the library room.'), '');
+    assert.equal(titleBesideText('Купить молоко', 'Купить молоко. И хлеб.'), 'Купить молоко');
 });
 test('a spoken opening ("And so,", "Ну, короче,") does not become the voice note title', () => {
     const { deriveTitleFromTranscript } = require('../.test-build/editor/utils/richContent');

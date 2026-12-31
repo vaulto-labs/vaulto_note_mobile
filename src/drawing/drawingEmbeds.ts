@@ -5,7 +5,11 @@ import { DRAWING_MARKER, DRAWING_OPEN_MESSAGE_TYPE, DrawingDocument, parseDrawin
 export { DRAWING_MARKER, buildDrawingSrc, parseDrawingSrc } from './drawingFormat';
 export type { DrawingDocument } from './drawingFormat';
 
-const buildDrawingCss = () => `
+/** The name of the drawings' styles in the page. */
+export const DRAWING_STYLE_TAG = 'vaultoDrawingBridge';
+
+/** For the theme now on. */
+export const buildDrawingCss = (): string => `
   img[src*="${DRAWING_MARKER}"] {
     display: block;
     box-sizing: border-box;
@@ -16,7 +20,7 @@ const buildDrawingCss = () => `
     height: auto;
     margin: 8px 0;
     border-radius: 12px;
-    ${isDarkScheme() ? 'filter: invert(1) hue-rotate(180deg);' : ''}
+    filter: ${isDarkScheme() ? 'invert(1) hue-rotate(180deg)' : 'none'};
   }
   /* A sheet with its own colour keeps its colours in dark mode. */
   img[src*="${DRAWING_MARKER}"][src*="class='vp'"] {
@@ -72,7 +76,7 @@ const DRAWING_RUNTIME_JS = `
 export const getDrawingRuntimeJs = (): string => DRAWING_RUNTIME_JS;
 
 export const getDrawingBridge = (onOpen?: (doc: DrawingDocument) => void) => new BridgeExtension({
-    forceName: 'vaultoDrawingBridge',
+    forceName: DRAWING_STYLE_TAG,
     onEditorMessage: (message: { type?: string; payload?: { src?: string; pos?: number | null } }) => {
         if (message?.type !== DRAWING_OPEN_MESSAGE_TYPE) {
             return false;
@@ -199,11 +203,15 @@ export const buildDrawingCommandJs = (command: {
     }
     if (!command.src) return;
     const { selection, doc } = editor.state;
-    const at = command.atCaret || editor.isFocused ? selection.to : doc.content.size;
-    editor.chain().insertContentAt(at, [
-      { type: 'image', attrs: { src: command.src } },
-      { type: 'paragraph' },
-    ]).run();
+    // A previously removed image is no longer discoverable by id. Restore it
+    // at the position supplied when the drawing was opened.
+    const at = typeof command.pos === 'number'
+      ? Math.max(0, Math.min(command.pos, doc.content.size))
+      : command.atCaret || editor.isFocused ? selection.to : doc.content.size;
+    const image = { type: 'image', attrs: { src: command.src } };
+    editor.chain().insertContentAt(at, typeof command.pos === 'number'
+      ? image
+      : [image, { type: 'paragraph' }]).run();
     keepKeyboardDown();
     reveal();
   } catch (error) {

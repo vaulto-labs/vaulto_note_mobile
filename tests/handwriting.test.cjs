@@ -116,3 +116,103 @@ test('the language of a reading is stored without disturbing older drawings or v
     assert.deepEqual(parseDrawingSrc(src).recognized, { sig: '1:abc', text: 'milk', lang: 'en-US' });
     assert.equal(drawingWordsIn(`<img src="${src}">`), 'milk');
 });
+
+/** Writing scattered over a page: letters, dots, dashes, two columns. */
+const page = (count) => {
+    let seed = 11;
+    const random = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    return Array.from({ length: count }, (_, i) => {
+        const x = random() * 1600 - 200;
+        const y = Math.floor(random() * 40) * 45 + random() * 14 - 100;
+        const w = 2 + random() * 40;
+        const h = i % 5 ? 4 + random() * 30 : random() * 3;
+        return { tool: 'ballpoint', color: '#111111', size: 2, points: [x, y, 0.5, x + w / 2, y + h, 0.5, x + w, y, 0.5] };
+    });
+};
+
+test('lines looked up by their place on the page are the ones a search through all of them finds', () => {
+    // As it was written first: every stroke against every line.
+    const plain = (strokes) => {
+        const lines = [];
+        const order = strokes.map((stroke, index) => {
+            const xs = stroke.points.filter((_v, i) => i % 3 === 0);
+            const ys = stroke.points.filter((_v, i) => i % 3 === 1);
+            return { index, box: { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) } };
+        }).sort((a, b) => (b.box.maxY - b.box.minY) - (a.box.maxY - a.box.minY));
+        for (const { index, box } of order) {
+            const midY = (box.minY + box.maxY) / 2;
+            const home = lines.find((line) => {
+                const height = Math.max(8, line.maxY - line.minY);
+                return midY >= line.minY - height * 0.35 && midY <= line.maxY + height * 0.15
+                    && Math.max(line.minX - box.maxX, box.minX - line.maxX, 0) <= height * 4;
+            });
+            if (!home) {
+                lines.push({ strokes: [index], ...box });
+                continue;
+            }
+            home.strokes.push(index);
+            home.minX = Math.min(home.minX, box.minX);
+            home.maxX = Math.max(home.maxX, box.maxX);
+            if (box.maxY - box.minY >= (home.maxY - home.minY) * 0.3) {
+                home.minY = Math.min(home.minY, box.minY);
+                home.maxY = Math.max(home.maxY, box.maxY);
+            }
+        }
+        lines.forEach((line) => line.strokes.sort((a, b) => a - b));
+        return lines.sort((a, b) => (Math.abs(a.minY - b.minY) < 1e-6 ? a.minX - b.minX : (a.minY + a.maxY) / 2 - (b.minY + b.maxY) / 2));
+    };
+    for (const count of [30, 300, 1500]) {
+        const strokes = page(count);
+        assert.deepEqual(hw.groupIntoLines(strokes), plain(strokes));
+    }
+});
+
+test('the fingerprint after an edit is that of the whole writing, reading only what is new', () => {
+    const copy = (strokes) => strokes.map((stroke) => ({ ...stroke }));
+    const strokes = page(50);
+    const before = hw.inkSignature(strokes);
+    assert.equal(before, hw.inkSignature(copy(strokes)));
+    const more = [...strokes, letter(10, 20)];
+    const full = hw.inkSignature(copy(more));
+    strokes.forEach((stroke) => {
+        const { points } = stroke;
+        // Its length tells writing from a stray mark; the samples are not read again.
+        Object.defineProperty(stroke, 'points', { get: () => new Proxy(points, {
+            get(target, key) {
+                if (key === 'length') return target.length;
+                throw new Error('read an old stroke again');
+            },
+        }) });
+    });
+    assert.equal(hw.inkSignature(more), full);
+    const less = page(50).slice(1);
+    assert.equal(hw.inkSignature(less), hw.inkSignature(copy(less)));
+    assert.notEqual(hw.inkSignature(less), before);
+});
+
+test('only lines that changed are read again, with the line before them as context', () => {
+    assert.deepEqual(hw.readingRuns(['a', null, 'c', 'd', null, null]), [
+        { from: 0, to: 2, context: true }, { from: 3, to: 6, context: true },
+    ]);
+    assert.deepEqual(hw.readingRuns([null, 'b']), [{ from: 0, to: 1, context: false }]);
+    assert.deepEqual(hw.readingRuns(['a', '']), []);
+    const many = hw.readingRuns(Array(20).fill(null));
+    assert.deepEqual(many.map(({ from, to, context }) => to - from - (context ? 1 : 0)), [8, 8, 4]);
+
+    const readings = hw.createLineReadings();
+    const strokes = [letter(10, 20), letter(35, 20)];
+    const [line] = hw.groupIntoLines(strokes);
+    assert.equal(readings.known(strokes, line, 'ru'), null);
+    readings.keep(strokes, line, 'ru', 'да');
+    assert.equal(readings.known(strokes, line, 'ru'), 'да');
+    assert.equal(readings.known(strokes, line, 'en-US'), null, 'another language is another reading');
+    const longer = [...strokes, letter(60, 20)];
+    assert.equal(readings.known(longer, hw.groupIntoLines(longer)[0], 'ru'), null);
+    // An empty answer may be a failure: asked once more, then left.
+    readings.keep(longer, hw.groupIntoLines(longer)[0], 'ru', '');
+    assert.equal(readings.known(longer, hw.groupIntoLines(longer)[0], 'ru'), null);
+    readings.keep(longer, hw.groupIntoLines(longer)[0], 'ru', '');
+    assert.equal(readings.known(longer, hw.groupIntoLines(longer)[0], 'ru'), '');
+    const sketch = { strokes: Array(hw.LINE_MAX_STROKES + 1).fill(0), minX: 0, minY: 0, maxX: 1, maxY: 1 };
+    assert.equal(readings.known(strokes, sketch, 'ru'), '', 'a sketch is not read as a line');
+});

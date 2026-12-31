@@ -62,10 +62,19 @@ const ThemeContext = createContext<ThemeContextValue>({
 export const useTheme = () => useContext(ThemeContext);
 
 /**
- * Resolves the theme from the user's choice and the system setting, switches
- * the palette before its children render, and remounts them when the scheme
- * changes so every memoized component and cached style picks the new colors
- * up. Navigation keeps its stack across the remount (see RootNavigator).
+ * Mounts its children anew when the scheme changes, so every memoized component
+ * and cached style in them picks the new colors up. Not for anything being
+ * worked in: the note screen follows the theme by itself, or a sunset in the
+ * middle of a word closed the keyboard and lost what was typed next.
+ */
+export const ThemeRemount = ({ children }: { children: React.ReactNode }) => (
+    <React.Fragment key={useTheme().scheme}>{children}</React.Fragment>
+);
+
+/**
+ * Resolves the theme from the user's choice and the system setting and switches
+ * the palette before its children render. Each screen but the note's is mounted
+ * anew for the new colors (ThemeRemount, see AppNavigator).
  */
 export const ThemeProvider = ({ children }: { children: React.ReactNode }) => {
     const systemScheme = useColorScheme();
@@ -123,7 +132,7 @@ export const ThemeProvider = ({ children }: { children: React.ReactNode }) => {
     return (
         <ThemeContext.Provider value={value}>
             <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-            <View key={scheme} style={{ flex: 1, backgroundColor: colors.background }}>
+            <View style={{ flex: 1, backgroundColor: colors.background }}>
                 {children}
             </View>
         </ThemeContext.Provider>

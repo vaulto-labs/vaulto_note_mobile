@@ -64,14 +64,20 @@ export const sharedColors = {
 const lightColors = {
     ...sharedColors,
 
+    // Darker than the shared palette: dates, hints and small labels were about
+    // 2:1 on white, hard to read outdoors or for older eyes.
+    textSecondary: '#5F6770',
+    textTertiary: '#6F7780',
+    textMuted: '#A0A7AF',
+
     // Notes-specific
     activeWordHighlight: 'rgba(0, 102, 255, 0.1)',
     /** Text and icons drawn on a `primary` (or other saturated) fill. */
     onPrimary: '#FFFFFF',
     /**
      * Small print that must stay readable (subscription terms, dates): at least
-     * 4.5:1 on background, surface and the primaryLight wash. textSecondary is
-     * 4.45:1 on background and textTertiary about 2:1, both too faint for it.
+     * 4.5:1 on background, surface and the primaryLight wash. textTertiary is
+     * a little under that.
      */
     textFinePrint: '#5C636A',
     /** Translucent wash behind warnings and errors. */
@@ -98,8 +104,8 @@ const darkColors: Palette = {
 
     text: '#ECEEF1',
     textSecondary: '#A1A8B1',
-    textTertiary: '#737B85',
-    textMuted: '#4E555E',
+    textTertiary: '#8A929C',
+    textMuted: '#646C76',
 
     accent: '#3D8BFF',
     accentLight: '#66A3FF',
@@ -139,8 +145,9 @@ export const isDarkScheme = (): boolean => activeScheme === 'dark';
 
 /**
  * Switches the palette every `colors.x` read resolves to. Styles made with
- * `createStyles` follow on their next read; the ThemeProvider remounts the UI
- * so already-rendered components pick the new values up.
+ * `createStyles` follow on their next read; the screens are mounted again so
+ * that they pick the new values up, except the note's, which follows in place
+ * (AppNavigator, ThemeRemount).
  */
 export const setColorScheme = (scheme: ColorScheme) => {
     if (scheme === activeScheme) return;

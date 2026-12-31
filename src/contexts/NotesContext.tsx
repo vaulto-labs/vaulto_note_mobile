@@ -13,6 +13,7 @@ interface NotesContextType {
     fetchNotes: () => Promise<void>;
     syncNotes: () => Promise<void>;
     createNote: (data: {
+        id?: string;
         title?: string;
         content: string;
         audio?: NoteAudio;

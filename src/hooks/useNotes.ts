@@ -12,6 +12,7 @@ import {
     saveImprovementLocal,
     setActiveVariant as setActiveVariantDB,
     getNoteById,
+    getNotesByIdsLocal,
     getNoteSyncMetaByIdLocal,
     getVoiceRecordingsLocal,
     deleteVoiceRecordingLocal,
@@ -31,7 +32,7 @@ import {
     localDataStamp,
     type TrashEntry,
 } from '../services/DatabaseService';
-import { canReuseLocalRead, type LocalReadState } from '../utils/localReadReuse';
+import { canReuseLocalRead, rowsWrittenBetween, type LocalReadState } from '../utils/localReadReuse';
 import { reuseUnchangedNotes } from '../utils/stableNotes';
 import { useAuth } from './useAuth';
 import { generateUUID } from '../utils/uuid';
@@ -41,13 +42,13 @@ import { syncService } from '../services/SyncService';
 import { deletionAwaitsAudio, serverAudioMissingHere } from '../services/syncSelection';
 import { AudioService } from '../services/AudioService';
 import { drawingWordsIn, hasMeaningfulRichContent, richContentToMarkdown, richContentToPlainText, stripAudioEmbedsFromRichContent } from '../utils/richContent';
-import { reconcileReminders } from '../services/notifications';
+import { forgetNoteReminders, reconcileReminders, restoreNoteReminders } from '../services/notifications';
 import { isUnreadableNote } from '../utils/unreadableNote';
 import type { ReminderNoteState } from '../utils/taskReminders';
 import { listSearchTerms, matchesListQuery } from '../utils/noteSearch';
 import { plainVariantTitle } from '../i18n/variantLabels';
 import { sanitizeStepLabel } from '../i18n/variantLabels';
-import { nextContentUpdatedAt } from '../utils/contentDate';
+import { compareByContentDateDesc, nextContentUpdatedAt } from '../utils/contentDate';
 import { noteWritten } from '../services/noteActivity';
 import { createKeyedQueue, updateFromLatest } from '../utils/noteWriteQueue';
 import { waitForLaunchKey } from '../utils/launchKeyGate';
@@ -64,6 +65,8 @@ const FIRST_SYNC_AFTER_SCREEN_MS = 300;
 // Writes to one note run one at a time, whoever issues them (an editor, the
 // background transcription): each is a read-modify-write of the whole note.
 const noteWrites = createKeyedQueue();
+// Reserved draft IDs can be reached by text and audio creation concurrently.
+const reservedNoteWrites = new Map<string, Promise<Note>>();
 
 /** How many times a save is made again when the row changes under it (a sync writes outside the queue). */
 const SAVE_ATTEMPTS = 5;
@@ -125,6 +128,8 @@ export interface NoteAudio {
     transcription?: string;
 }
 
+const reminderTexts = (contents: string[]): string[] => contents.map((content) => richContentToMarkdown(content));
+
 const reminderNoteStates = (notes: Note[]) => {
     const byId = new Map(notes.map((note) => [note.id, note]));
     return (noteId: string): ReminderNoteState => {
@@ -132,11 +137,10 @@ const reminderNoteStates = (notes: Note[]) => {
         if (!note) return notes.length > 0 ? { kind: 'deleted' } : { kind: 'unknown' };
         if (note.deleted || note.pending_delete) return { kind: 'deleted' };
         if (note.locked || isUnreadableNote(note)) return { kind: 'unknown' };
-        const texts = [note.content || '', ...(note.improvements || [])
+        const texts = reminderTexts([note.content || '', ...(note.improvements || [])
             .filter((imp) => !imp.deleted)
-            .map((imp) => imp.content || '')]
-            .map((text) => richContentToMarkdown(text));
-        return { kind: 'readable', texts };
+            .map((imp) => imp.content || '')]);
+        return { kind: 'readable', texts, hidden: !!note.is_protected || note.privacy === 'hidden' };
     };
 };
 
@@ -451,12 +455,14 @@ export const useNotes = () => {
         const refreshSeq = ++refreshSeqRef.current;
         lastReadKeyRef.current = readState.key as Uint8Array | null;
         const localNotes = await getNotesLocal(userId);
-        // A reminder ends with its task: deleted note, ticked or removed checkbox.
+        // A reminder follows its task: gone with it (deleted note, ticked or removed
+        // checkbox), back with it, moved when the time in its line was changed.
         // At launch once the list is on screen (it reads the reminders' storage and
         // the text of their notes); the latest read is the one checked.
         cancelReminderCheckRef.current?.();
         cancelReminderCheckRef.current = afterFirstScreen(() => {
             void reconcileReminders(userId, reminderNoteStates(localNotes)).catch(() => undefined);
+            cancelReminderCheckRef.current = null;
         });
         // Unchanged notes keep their objects: their cards are not drawn again.
         const visibleMain = reuseUnchangedNotes(allNotesRef.current, await filterAndCleanupNotes(localNotes));
@@ -478,6 +484,47 @@ export const useNotes = () => {
         markHydrated();
         return visibleMain;
     }, [applyListSearch, buildNotesSignature, filterAndCleanupNotes, markHydrated, markInitialSyncComplete, userId]);
+
+    /**
+     * After a write of one note: only that note is read again when nothing else
+     * was written since the list was read. Every pause in typing read all notes
+     * with their drawings (megabytes each) out of the database.
+     * `before`: the stamp taken right before the write; `rows`: how many it wrote.
+     */
+    const refreshWrittenNote = useCallback(async (id: string, before: string | null, rows: number): Promise<void> => {
+        const after = await localDataStamp();
+        const last = lastReadStateRef.current;
+        const isOnlyChange = !!userId && hydratedRef.current
+            && canReuseLocalRead(last, { owner: userId, stamp: before, key: getMasterKey(), mode: getCryptoMode() })
+            && rowsWrittenBetween(before, after) === rows
+            // The check of all reminders is still to come, with this note as it was read then.
+            && cancelReminderCheckRef.current === null
+            && allNotesRef.current.some((note) => note.id === id);
+        if (!last || !userId || !isOnlyChange) {
+            await refreshFromLocal();
+            return;
+        }
+        const refreshSeq = ++refreshSeqRef.current;
+        const read = await getNotesByIdsLocal(userId, [id]).catch(() => []);
+        const [shown] = await filterAndCleanupNotes(read);
+        if (!shown) {
+            await refreshFromLocal();
+            return;
+        }
+        // A newer read has this write too.
+        if (refreshSeq !== refreshSeqRef.current) return;
+        void reconcileReminders(userId, (noteId) => (noteId === id ? reminderNoteStates(read)(id) : { kind: 'unknown' })).catch(() => undefined);
+        lastReadStateRef.current = { ...last, stamp: after };
+        // As the database gives them: the last written first among notes of the same date.
+        const next = reuseUnchangedNotes(allNotesRef.current, [shown, ...allNotesRef.current.filter((note) => note.id !== id)])
+            .sort(compareByContentDateDesc);
+        const nextSignature = buildNotesSignature(next);
+        const isChanged = nextSignature !== notesSignatureRef.current;
+        allNotesRef.current = next;
+        notesRef.current = next;
+        notesSignatureRef.current = nextSignature;
+        if (isChanged) setNotes(applyListSearch(next));
+    }, [applyListSearch, buildNotesSignature, filterAndCleanupNotes, refreshFromLocal, userId]);
 
     // The master key is restored asynchronously at startup (and after a JS
     // reload). Notes read before that decrypt to nothing and are filtered out,
@@ -673,7 +720,9 @@ export const useNotes = () => {
         }
     }, [isAuthenticated, refreshFromLocal]);
 
-    const createNote = async (data: {
+    const createNoteImpl = async (data: {
+        /** Reserved by a recoverable drawing in a new editor. */
+        id?: string;
         title?: string;
         content: string;
         audio?: NoteAudio;
@@ -683,7 +732,7 @@ export const useNotes = () => {
         /** Restore from trash: keep the note's original dates. */
         timestamps?: NoteTimestamps;
     }) => {
-        const { title, content, audio, storage_scope, privacy, is_protected, timestamps } = data;
+        const { id: reservedId, title, content, audio, storage_scope, privacy, is_protected, timestamps } = data;
         const titleToUse = buildTitle(title);
         const contentToUse = content || '';
         const isEmpty = !titleToUse.trim() && !hasMeaningfulRichContent(contentToUse) && !audio;
@@ -696,7 +745,15 @@ export const useNotes = () => {
         setError(null);
 
         try {
-            const id = await generateUUID();
+            let id = reservedId || await generateUUID();
+            if (reservedId && userId) {
+                const existing = await getNoteById(userId, reservedId);
+                // Emptied and deleted since: what is written now is a note of its own.
+                if (existing && (existing.deleted || existing.pending_delete)) id = await generateUUID();
+                // Created meanwhile (by the recording): the caller counts this text
+                // as saved, so it is written, not only answered with the row.
+                else if (existing) return await updateNote(reservedId, { title: titleToUse, content: contentToUse, ...(audio ? { audio } : {}) });
+            }
             const newLocal = await buildLocalNote({
                 id,
                 title: titleToUse,
@@ -723,6 +780,18 @@ export const useNotes = () => {
         } finally {
             setLoading(false);
         }
+    };
+
+    const createNote = (data: Parameters<typeof createNoteImpl>[0]): Promise<Note> => {
+        if (!data.id) return createNoteImpl(data);
+        const key = JSON.stringify([userId, data.id]);
+        const previous = reservedNoteWrites.get(key);
+        const result = (previous ? previous.catch(() => undefined) : Promise.resolve())
+            .then(() => createNoteImpl(data));
+        reservedNoteWrites.set(key, result);
+        const release = () => { if (reservedNoteWrites.get(key) === result) reservedNoteWrites.delete(key); };
+        void result.then(release, release);
+        return result;
     };
 
     /**
@@ -901,8 +970,6 @@ export const useNotes = () => {
                 is_protected: updates.is_protected ?? existing.is_protected,
             }) || pendingServerDelete;
 
-            const encryptedTitle = await encrypt(titleToUse);
-            const encryptedContent = await encrypt(contentToUse);
             const updatedAt = new Date().toISOString();
             // Only a real change of what the note says moves its content date
             // (and with it the list position); a save that just re-sends the
@@ -918,8 +985,9 @@ export const useNotes = () => {
                 ...existing,
                 title: titleToUse,
                 content: contentToUse,
-                encrypted_title: encryptedTitle,
-                encrypted_content: encryptedContent,
+                // Encrypted where the row is written (saveNoteLocal), once.
+                encrypted_title: '',
+                encrypted_content: '',
                 encrypted_transcription: encryptedTranscription,
                 transcription,
                 audio_file_path: audioPath,
@@ -965,8 +1033,12 @@ export const useNotes = () => {
 
     /** `open`: given by an editor with the text it shows, so that its save keeps what it has not seen. */
     const updateNote = async (id: string, updates: Partial<Note> & { audio?: NoteAudio | null }, open?: OpenText): Promise<Note> => {
-        const saved = await noteWrites.enqueue(id, () => writeNoteNow(id, updates, undefined, open));
-        await afterNoteWrite();
+        const { saved, before } = await noteWrites.enqueue(id, async () => {
+            const stamp = await localDataStamp();
+            return { before: stamp, saved: await writeNoteNow(id, updates, undefined, open) };
+        });
+        await refreshWrittenNote(id, before, 1);
+        syncService.scheduleAutoSync();
         return saved;
     };
 
@@ -1082,6 +1154,7 @@ export const useNotes = () => {
     const deleteFromTrash = useCallback(async (ids?: string[]) => {
         if (!userId) return 0;
         const purged = await purgeTrash(userId, ids ? { ids } : {});
+        void forgetNoteReminders(userId, ids).catch(() => undefined);
         // A deletion that waited for the note's recording goes up now.
         if (purged) syncService.scheduleAutoSync();
         return purged;
@@ -1319,16 +1392,18 @@ export const useNotes = () => {
                 );
                 return { updated, versionTextChanged };
             };
+            const before = await localDataStamp();
             const { updated, versionTextChanged } = await noteWrites.enqueue(noteId, () => writeNow());
             await touchNoteOfVersion(noteId, versionTextChanged);
 
-            await refreshFromLocal();
+            // The version and the marks of its note.
+            await refreshWrittenNote(noteId, before, 2);
             syncService.scheduleAutoSync();
 
             console.log('[useNotes] Improvement update complete');
             return updated;
         },
-        [refreshFromLocal, userId]
+        [refreshWrittenNote, userId]
     );
 
     const deleteImprovement = useCallback(
@@ -1608,6 +1683,12 @@ export const useNotes = () => {
                 restoredIds: recordingIds,
             }).catch((error) => console.warn('[useNotes] Could not move pending transcriptions to the restored note', error));
             await removeTrashEntry(userId, id);
+            // Its reminders still to come ring again.
+            await restoreNoteReminders(userId, entry.id, restored.id, {
+                kind: 'readable',
+                texts: reminderTexts([entry.content, ...(entry.improvements || []).map((version) => version.content)]),
+                hidden: !!entry.is_protected || entry.privacy === 'hidden',
+            }).catch((error) => console.warn('[useNotes] Could not set the reminders of the restored note again', error));
             await refreshFromLocal();
             return restored.id;
         } finally {

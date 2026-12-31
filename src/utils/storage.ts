@@ -20,6 +20,7 @@ const PENDING_NOTES_MOVE_KEY = 'vaulto_pending_notes_move';
 const PROVISIONAL_USER_ID_KEY = 'vaulto_provisional_user_id';
 const USER_PROFILE_KEY = 'vaulto_user_profile';
 const KEEP_LOCAL_NOTES_KEY = 'vaulto_keep_local_notes';
+const EXPIRED_SESSION_OWNER_KEY = 'vaulto_expired_session_owner';
 const OPENAI_API_KEY = 'vaulto_openai_api_key';
 const PRIVACY_WARNING_DISMISSED_KEY = 'vaulto_privacy_warning_dismissed';
 const MAX_RECORDING_DURATION_KEY = 'vaulto_max_recording_duration';
@@ -229,6 +230,20 @@ export const storage = {
         } catch (e) {
             console.error('Failed to remove user profile', e);
         }
+    },
+    /** The local owner retained during an automatic 401 fallback. This does
+     * not opt the user into retaining keys or transferring account data. */
+    getExpiredSessionOwner: async (): Promise<{ localId: string; guestId: string } | null> => {
+        try {
+            const owner = JSON.parse((await AsyncStorage.getItem(EXPIRED_SESSION_OWNER_KEY)) || 'null');
+            return typeof owner?.localId === 'string' && typeof owner?.guestId === 'string' ? owner : null;
+        } catch {
+            return null;
+        }
+    },
+    setExpiredSessionOwner: async (owner: { localId: string; guestId: string } | null): Promise<void> => {
+        if (owner) await AsyncStorage.setItem(EXPIRED_SESSION_OWNER_KEY, JSON.stringify(owner));
+        else await AsyncStorage.removeItem(EXPIRED_SESSION_OWNER_KEY);
     },
     getKeepLocalNotes: async (): Promise<boolean> => {
         try {
@@ -891,49 +906,6 @@ export const getLegacySelfHostedApiKey = async (): Promise<string | null> => {
     }
 };
 
-// Agent Mode
-const AGENT_MODE_KEY = 'vaulto_agent_mode_enabled';
-
-// Before 1.0.78 choosing Custom AI or on-device AI silently stored "agent off"
-// (it was meant as "unavailable"), so the agent stayed off after switching back.
-// That stored value is reset once to the default; real choices are kept after.
-// v3 (1.0.114): the setting came back as "Voice commands"; a value left from the
-// short-lived October switch is reset once so voice commands start on.
-const AGENT_MODE_RESET_KEY = 'vaulto_agent_mode_reset_v3';
-
-// Last known value, so screens can pick the mic mode synchronously on mount.
-let agentModeCache: boolean | null = null;
-export const getAgentModeEnabledCached = (): boolean => agentModeCache ?? true;
-
-export const getAgentModeEnabled = async (): Promise<boolean> => {
-    try {
-        if ((await AsyncStorage.getItem(AGENT_MODE_RESET_KEY)) !== 'done') {
-            await AsyncStorage.multiSet([[AGENT_MODE_RESET_KEY, 'done'], [AGENT_MODE_KEY, 'true']]);
-            agentModeCache = true;
-            return true;
-        }
-        const value = await AsyncStorage.getItem(AGENT_MODE_KEY);
-        // Default to true if not set
-        agentModeCache = value === null ? true : value === 'true';
-        return agentModeCache;
-    } catch (e) {
-        console.error('Failed to get agent mode setting', e);
-        return true;
-    }
-};
-
-// Warm the cache at launch, long before the first note opens.
-void getAgentModeEnabled();
-
-export const setAgentModeEnabled = async (enabled: boolean): Promise<void> => {
-    agentModeCache = enabled;
-    try {
-        await AsyncStorage.setItem(AGENT_MODE_KEY, enabled.toString());
-    } catch (e) {
-        console.error('Failed to set agent mode setting', e);
-    }
-};
-
 // Clean up dictation: fillers out, self-corrections resolved, dictated lists
 // as checklists, "I bought X" ticks X. On by default; off keeps the words as heard.
 const DICTATION_CLEANUP_KEY = 'vaulto_dictation_cleanup_enabled';
@@ -985,10 +957,29 @@ const sanitizeChecklistScaleLocks = (raw: unknown): Record<string, number> => {
     }, {});
 };
 
+/**
+ * How note texts look, as last read or written here. An opened note waited for
+ * the storage behind a spinner before its editor could even start.
+ */
+const textAppearance: { fontSize?: number; autoScaling?: boolean; checklistScaleLocks?: Record<string, number> } = {};
+
+/** All three, or null until they have been read once (loadTextAppearance). */
+export const peekTextAppearance = (): { fontSize: number; autoScaling: boolean; checklistScaleLocks: Record<string, number> } | null => {
+    const { fontSize, autoScaling, checklistScaleLocks } = textAppearance;
+    return fontSize === undefined || autoScaling === undefined || checklistScaleLocks === undefined
+        ? null
+        : { fontSize, autoScaling, checklistScaleLocks };
+};
+
+export const loadTextAppearance = async (): Promise<void> => {
+    await Promise.all([getFontSize(), getAutoScalingEnabled(), getChecklistScaleLocks()]);
+};
+
 export const getFontSize = async (): Promise<number> => {
     try {
         const value = await AsyncStorage.getItem(FONT_SIZE_KEY);
-        return value ? parseInt(value, 10) : 16; // Default 16
+        textAppearance.fontSize = value ? parseInt(value, 10) : 16; // Default 16
+        return textAppearance.fontSize;
     } catch (e) {
         console.error('Failed to get font size', e);
         return 16;
@@ -996,6 +987,7 @@ export const getFontSize = async (): Promise<number> => {
 };
 
 export const setFontSize = async (size: number): Promise<void> => {
+    textAppearance.fontSize = size;
     try {
         await AsyncStorage.setItem(FONT_SIZE_KEY, size.toString());
     } catch (e) {
@@ -1006,14 +998,17 @@ export const setFontSize = async (size: number): Promise<void> => {
 export const getAutoScalingEnabled = async (): Promise<boolean> => {
     try {
         const value = await AsyncStorage.getItem(AUTO_SCALING_KEY);
-        return value === null ? true : value === 'true'; // Default true
+        // Off unless asked for: a list larger than the text beside it reads as another note.
+        textAppearance.autoScaling = value === 'true';
+        return textAppearance.autoScaling;
     } catch (e) {
         console.error('Failed to get auto scaling setting', e);
-        return true;
+        return false;
     }
 };
 
 export const setAutoScalingEnabled = async (enabled: boolean): Promise<void> => {
+    textAppearance.autoScaling = enabled;
     try {
         await AsyncStorage.setItem(AUTO_SCALING_KEY, enabled.toString());
     } catch (e) {
@@ -1024,11 +1019,8 @@ export const setAutoScalingEnabled = async (enabled: boolean): Promise<void> => 
 export const getChecklistScaleLocks = async (): Promise<Record<string, number>> => {
     try {
         const value = await AsyncStorage.getItem(NOTE_CHECKLIST_SCALE_LOCKS_KEY);
-        if (!value) {
-            return {};
-        }
-
-        return sanitizeChecklistScaleLocks(JSON.parse(value));
+        textAppearance.checklistScaleLocks = value ? sanitizeChecklistScaleLocks(JSON.parse(value)) : {};
+        return textAppearance.checklistScaleLocks;
     } catch (e) {
         console.error('Failed to get checklist scale locks', e);
         return {};
@@ -1046,13 +1038,9 @@ export const setChecklistScaleLock = async (variantId: string, scaleFactor: numb
             return;
         }
 
-        await AsyncStorage.setItem(
-            NOTE_CHECKLIST_SCALE_LOCKS_KEY,
-            JSON.stringify({
-                ...current,
-                [variantId]: scaleFactor,
-            })
-        );
+        const next = { ...current, [variantId]: scaleFactor };
+        textAppearance.checklistScaleLocks = next;
+        await AsyncStorage.setItem(NOTE_CHECKLIST_SCALE_LOCKS_KEY, JSON.stringify(next));
     } catch (e) {
         console.error('Failed to set checklist scale lock', e);
     }

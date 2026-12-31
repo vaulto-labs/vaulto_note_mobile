@@ -61,7 +61,6 @@ const run = async (t, { versions = 2, start = 0, steps, pageLag = 20, effects = 
         if (write > 0 && /INSERT INTO note|UPDATE note/.test(sql)) await new Promise((resolve) => { setTimeout(resolve, write); });
     };
 
-    const doneButton = () => { try { return screen.button('Done editing'); } catch { return null; } };
     for (const step of steps) {
         if (typeof step === 'number') await app.run(step, 10);
         else if (typeof step === 'object') {
@@ -76,8 +75,7 @@ const run = async (t, { versions = 2, start = 0, steps, pageLag = 20, effects = 
             for (const key of WORD) { typeKey(key); await settle(); await app.run(50, 10); }
             want[start] += WORD;
         } else if (step === 'done') {
-            await waitFor('Done editing is there', () => !!doneButton());
-            doneButton().onPress();
+            await screen.done();
             await settle();
             await screen.focus(false);
         } else if (step === '+' || step === '-') {

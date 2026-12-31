@@ -165,9 +165,9 @@ export const HomeStatusArea = ({ presentation, contentWidth, usesRecoveryKey, on
                 statusBarTranslucent
                 navigationBarTranslucent
             >
-                <TouchableWithoutFeedback onPress={() => setDetailsVisible(false)}>
+                <TouchableWithoutFeedback accessible={false} onPress={() => setDetailsVisible(false)}>
                     <View style={styles.overlay}>
-                        <TouchableWithoutFeedback>
+                        <TouchableWithoutFeedback accessible={false}>
                             <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.m) }]}>
                                 <View style={styles.header}>
                                     <Text style={styles.sheetTitle}>

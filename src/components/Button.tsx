@@ -1,4 +1,5 @@
 import { TouchableOpacity, Text, ActivityIndicator, ViewStyle, StyleProp, TextStyle } from 'react-native';
+import { TITLE_MAX_SCALE } from '../utils/textScale';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { createStyles } from '../theme/createStyles';
@@ -66,7 +67,7 @@ export const Button = ({
             {loading ? (
                 <ActivityIndicator color={getTextColor()} />
             ) : (
-                <Text style={[styles.text, { color: getTextColor() }, textStyle]}>{title}</Text>
+                <Text maxFontSizeMultiplier={TITLE_MAX_SCALE} style={[styles.text, { color: getTextColor() }, textStyle]}>{title}</Text>
             )}
         </TouchableOpacity>
     );

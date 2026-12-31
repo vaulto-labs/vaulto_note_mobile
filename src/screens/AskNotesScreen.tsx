@@ -12,6 +12,7 @@ import {
     View,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
+import NetInfo from '@react-native-community/netinfo';
 import { useTranslation } from 'react-i18next';
 import { formatAppDate } from '../utils/dateFormat';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
@@ -20,11 +21,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScreenContainer } from '../components/ScreenContainer';
 import { MarkdownPreview } from '../components/MarkdownPreview';
 import { LimitModal } from '../components/LimitModal';
-import { SignInRequiredModal } from '../components/SignInRequiredModal';
+import { formatModelSize } from '../components/OnDeviceModelSection';
 import { recordSignInPrompt } from '../services/aiSignInPromptCounts';
 import { clearAuthReturn, rememberAuthReturn, takeAuthReturnDraft } from '../utils/authReturn';
 import { useNotesContext } from '../contexts/NotesContext';
-import { answerFromNotes, answerFromNotesOnDevice, isOnDeviceAI } from '../services/AIService';
+import { answerFromNotes, answerFromNotesOnDevice } from '../services/AIService';
 import { colors, isDarkScheme } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { deriveAutoTitleFromPlainText, richContentToAgentMarkdown, richContentToPlainText } from '../utils/richContent';
@@ -43,20 +44,26 @@ import {
     mayAskCloudAbout,
     parseLocalAskAnswer,
     planLocalAsk,
+    planOpenTasks,
+    planPlainAnswer,
     questionLanguage,
+    readableFragment,
     streamingAnswerPreview,
     usesFragmentsOnly,
     sourcesToShow,
 } from '../utils/localAsk';
 import { useAuth } from '../hooks/useAuth';
-import { getErrorMessage, isNetworkError } from '../utils/errorMessage';
+import { getErrorMessage } from '../utils/errorMessage';
 import { stripStoredTitleMarkdown } from '../utils/markdownUtils';
 import { createStyles } from '../theme/createStyles';
 import { haptics } from '../utils/haptics';
 import { rtlFlip } from '../i18n/direction';
 import { ensureLanguageLoaded } from '../i18n';
 import { getEffectiveAIProvider } from '../services/effectiveProvider';
-import { getSelectedLocalLLMModel, isLocalLLMRuntimeAvailable } from '../services/LocalLLMService';
+import { getLocalLLMModelStatus, isLocalLLMModelSupportedByDevice, isLocalLLMRuntimeAvailable } from '../services/LocalLLMService';
+import { getCloudAIEnabled } from '../services/cloudAIConsent';
+import { canUseDeviceModel, isCloudFailure } from '../services/aiFallback';
+import { attachOfflineDownload, cancelOfflineDownload, downloadOfflineModels, getOfflineDownloadProgress, OfflinePlan, planOfflineModels } from '../services/offlineMode';
 import { LOCAL_MODELS_ENABLED } from '../utils/featureFlags';
 import { contentDateOf } from '../utils/contentDate';
 import { LLM_LIMIT_REASON, usageLimitReasonOf } from '../utils/aiLimitState';
@@ -74,13 +81,44 @@ type Message =
         notice?: string;
         /** Shown above the chips when they are not what the answer cites. */
         sourcesLabel?: string;
-        /** Found passages shown instead of an answer (the smallest on-device model). */
+        /** Found passages shown instead of an answer (no AI here, or it failed). */
         fragments?: { source: NoteSource; text: string }[];
         highlight?: string[];
     }
-    | { id: string; role: 'error'; text: string; offline?: boolean }
     // A usage limit answered in the chat, with a way forward, instead of silence.
     | { id: string; role: 'limit'; text: string; upgrade: boolean };
+
+/**
+ * Who answers. 'cloud' and 'device' write an answer; the rest search the notes and
+ * show what was found: 'sign-in' and 'download' can go further with one step (the
+ * card under the results), 'search' cannot on this device.
+ */
+type AnswerMode =
+    | { kind: 'cloud' | 'device' | 'sign-in' | 'search' }
+    | { kind: 'download'; plan: OfflinePlan };
+
+const resolveAnswerMode = async (isGuestUser: boolean): Promise<AnswerMode> => {
+    const provider = await getEffectiveAIProvider();
+    const onDevice = provider === 'local' || provider === 'local_llm';
+    if (!onDevice && (provider !== 'vaulto_ai' || await getCloudAIEnabled())) {
+        // Vaulto AI answers signed-in users only (the server rejects guests).
+        return { kind: provider === 'vaulto_ai' && isGuestUser ? 'sign-in' : 'cloud' };
+    }
+    if (!LOCAL_MODELS_ENABLED || !isLocalLLMRuntimeAvailable()) return { kind: 'search' };
+    const model = await getLocalLLMModelStatus();
+    if (onDevice && model.isDownloaded) {
+        const { key } = model.selectedModel;
+        // The smallest model writes unreliable answers: the found passages say more.
+        const writes = !usesFragmentsOnly(key) && await isLocalLLMModelSupportedByDevice(key);
+        return { kind: writes ? 'device' : 'search' };
+    }
+    // The same plan as in Settings, so the size is the same one. Without an AI model
+    // that fits this device there is nothing to offer.
+    const plan = await planOfflineModels();
+    return plan?.llmKey && plan.downloadBytes > 0 && !usesFragmentsOnly(plan.llmKey)
+        ? { kind: 'download', plan }
+        : { kind: 'search' };
+};
 
 /**
  * "Ask your notes": retrieval runs on the device over decrypted notes; only the
@@ -102,44 +140,70 @@ export const AskNotesScreen = () => {
     // The on-device model is writing an answer: the send button becomes "Stop".
     const [streaming, setStreaming] = useState(false);
     const stopRef = useRef<AbortController | null>(null);
-    const [onDeviceAI, setOnDeviceAI] = useState(false);
-    // Vaulto AI answers signed-in users only (the server rejects guests). A guest
-    // without on-device AI learns that before typing, not from an error after.
-    const [aiLocked, setAiLocked] = useState(false);
-    const [showGate, setShowGate] = useState(false);
-    const gateShownRef = useRef(false);
+    // Null until it is known: nothing is promised meanwhile.
+    const [mode, setMode] = useState<AnswerMode | null>(null);
+    const [download, setDownload] = useState<{ loaded: number; total: number } | null>(null);
+    const [downloadStopped, setDownloadStopped] = useState(false);
+    const [onMobileData, setOnMobileData] = useState(false);
+    const followedRef = useRef<Promise<void> | null>(null);
     const scrollRef = useRef<ScrollView>(null);
     const initialAskedRef = useRef(false);
-    // A question from a link (the summary of the day) held back by the sign-in:
-    // asked once the person has signed in, with its period, as for anyone signed in.
-    const lockedLinkRef = useRef<{ question: string; recentDays?: number } | null>(null);
+    // The latest question that got a search instead of an answer: asked again by
+    // itself once the person has signed in or downloaded the AI here.
+    const unansweredRef = useRef<{ question: string; recentDays?: number } | null>(null);
+    const [askAgain, setAskAgain] = useState<'sign-in' | 'download' | null>(null);
     // Opened from the evening summary or the widget's "summary of the day".
     const fromDaySummary = route.params?.recentDays === 1 && !!route.params?.question;
     const isGuestUser = !isAuthenticated || isGuest;
     const canSetUpOnDevice = LOCAL_MODELS_ENABLED && isLocalLLMRuntimeAvailable();
+    const writesAnswers = mode?.kind === 'cloud' || mode?.kind === 'device';
 
-    const checkAILocked = useCallback(async (): Promise<boolean> => (
-        isGuestUser && (await getEffectiveAIProvider()) === 'vaulto_ai'
-    ), [isGuestUser]);
+    const refreshMode = useCallback(async (): Promise<AnswerMode> => {
+        // Not readable: a search always works.
+        const next = await resolveAnswerMode(isGuestUser).catch((): AnswerMode => ({ kind: 'search' }));
+        setMode(next);
+        return next;
+    }, [isGuestUser]);
 
-    // Again on every return: the user may have signed in or set up the model meanwhile.
+    /** Shows a download to its end, whoever started it (this screen, Settings, the app's start). */
+    const followDownload = useCallback((running: Promise<void> | null) => {
+        if (!running || followedRef.current === running) return;
+        followedRef.current = running;
+        setDownloadStopped(false);
+        running
+            .then(() => setAskAgain('download'))
+            .catch((error) => {
+                if (!String(error?.message ?? '').toLowerCase().includes('cancel')) setDownloadStopped(true);
+            })
+            .finally(() => {
+                followedRef.current = null;
+                setDownload(null);
+                void refreshMode();
+            });
+    }, [refreshMode]);
+
+    const startDownload = (plan: OfflinePlan) => {
+        haptics.light();
+        setDownload({ loaded: 0, total: plan.downloadBytes });
+        followDownload(downloadOfflineModels(plan, (loaded, total) => setDownload({ loaded, total })));
+    };
+
+    // Again on every return: the user may have signed in or downloaded the AI meanwhile.
     useFocusEffect(useCallback(() => {
-        let active = true;
         // Back here without finishing a sign-in: forget the pending return.
         clearAuthReturn();
-        void isOnDeviceAI().then((value) => { if (active) setOnDeviceAI(value); }).catch(() => undefined);
-        void checkAILocked().then((locked) => {
-            if (!active) return;
-            setAiLocked(locked);
-            // Offer the ways forward once on arrival; after "Not now" it waits for a tap.
-            if (locked && !gateShownRef.current) {
-                gateShownRef.current = true;
-                setShowGate(true);
-            }
-            if (!locked) setShowGate(false);
-        }).catch(() => undefined);
-        return () => { active = false; };
-    }, [checkAILocked]));
+        void refreshMode();
+        const inFlight = getOfflineDownloadProgress();
+        if (inFlight) {
+            setDownload(inFlight);
+            followDownload(attachOfflineDownload((loaded, total) => setDownload({ loaded, total })));
+        }
+    }, [followDownload, refreshMode]));
+
+    useEffect(() => {
+        if (mode?.kind !== 'download') return;
+        void NetInfo.fetch().then((state) => setOnMobileData(state.type === 'cellular')).catch(() => undefined);
+    }, [mode?.kind]);
 
     // Every readable note, tagged with what may limit sending it to a cloud AI.
     const allSearchable = useMemo<(SearchableNote & { cloudAllowed: boolean })[]>(() => (getAllNotes().length > 0 ? getAllNotes() : notes || [])
@@ -165,6 +229,61 @@ export const AskNotesScreen = () => {
     // Leaving the screen stops the model: otherwise it keeps the phone busy and
     // Improve or Find tasks wait behind an answer nobody will read.
     useEffect(() => () => { stopRef.current?.abort(); }, []);
+
+    /**
+     * The answer without AI: the notes that mention the question, as links. After a
+     * failed request `lead` says so first; it is never a dead end.
+     */
+    const answerPlainly = useCallback((
+        question: string,
+        stamp: string,
+        notesToSearch: SearchableNote[],
+        recentOnly: boolean,
+        lead = '',
+    ) => {
+        // The lines follow the question's language, not the app's.
+        const language = questionLanguage(question);
+        const lng = ensureLanguageLoaded(language) ? language : undefined;
+        const plan = planPlainAnswer(notesToSearch, question, { recentOnly });
+        const add = (text: string, rest: Partial<Extract<Message, { role: 'assistant' }>> = {}, suffix = '') => {
+            setMessages((prev) => [...prev, {
+                sources: [],
+                ...rest,
+                id: `a-${stamp}${suffix}`,
+                role: 'assistant',
+                text: lead && !suffix ? `${lead}\n\n${text}` : text,
+            }]);
+        };
+        const addTasks = (tasks: { sources: NoteSource[]; tasks: Parameters<typeof formatOpenTasksAnswer>[1] }, suffix = '') => {
+            const intro = t('ask.openTasksIntro', { lng, defaultValue: 'Open tasks in your notes:' });
+            const rendered = renderAnswerCitations(formatOpenTasksAnswer(intro, tasks.tasks), tasks.sources.length);
+            add(rendered.text, { sources: tasks.sources }, suffix);
+        };
+        switch (plan.kind) {
+            case 'no-notes':
+                add(t('ask.noNotes', 'There are no notes to search yet.'));
+                break;
+            case 'not-found':
+                add(t('ask.notFound', { lng, defaultValue: 'Your notes don\'t seem to mention this.' }));
+                break;
+            case 'tasks':
+                addTasks(plan);
+                break;
+            default:
+                add(plan.kind === 'matches'
+                    ? t('ask.mentions', { lng, defaultValue: 'These notes mention it:' })
+                    : t('ask.latestNotes', { lng, defaultValue: 'Your latest notes:' }), {
+                    fragments: askFragments(plan.sources, question)
+                        .map(({ source, text }) => ({ source, text: readableFragment(text, source.title) })),
+                    highlight: plan.kind === 'matches' ? queryTerms(question) : [],
+                });
+                if (recentOnly) {
+                    // The summary of a day or a week: what is still open is half of it.
+                    const open = planOpenTasks(notesToSearch, t('ask.example3', 'Which tasks are still open?'));
+                    if (open) addTasks(open, '-tasks');
+                }
+        }
+    }, [t]);
 
     /**
      * On-device answer: notes that cannot answer skip the model, the sources show
@@ -197,18 +316,6 @@ export const AskNotesScreen = () => {
             const intro = t('ask.openTasksIntro', { lng, defaultValue: 'Open tasks in your notes:' });
             const rendered = renderAnswerCitations(formatOpenTasksAnswer(intro, plan.tasks), plan.sources.length);
             add({ id, role: 'assistant', text: rendered.text, sources: plan.sources });
-            return;
-        }
-        const model = await getSelectedLocalLLMModel().catch(() => null);
-        if (usesFragmentsOnly(model?.key)) {
-            add({
-                id,
-                role: 'assistant',
-                text: t('ask.fragmentsIntro', 'Here is what your notes say. The on-device model is too small to write answers; a larger one can.'),
-                sources: [],
-                fragments: askFragments(plan.sources, question),
-                highlight: queryTerms(question),
-            });
             return;
         }
         const count = plan.sources.length;
@@ -264,7 +371,7 @@ export const AskNotesScreen = () => {
                 notice: wasStopped ? t('ask.stopped', 'Stopped') : undefined,
             });
         } catch (error) {
-            // The error bubble below replaces the empty answer.
+            // The search shown instead (see ask) replaces the empty answer.
             setMessages((prev) => prev.filter((message) => message.id !== id));
             throw error;
         } finally {
@@ -273,32 +380,36 @@ export const AskNotesScreen = () => {
         }
     }, [i18n, t]);
 
-    const ask = useCallback(async (raw: string, options: { recentDays?: number; fromLink?: boolean } = {}) => {
+    const ask = useCallback(async (raw: string, options: { recentDays?: number; again?: boolean } = {}) => {
         const question = raw.trim();
         if (!question || busy) return;
-        if (await checkAILocked()) {
-            if (options.fromLink) lockedLinkRef.current = { question, recentDays: options.recentDays };
-            setAiLocked(true);
-            setShowGate(true);
-            // Keep the question (also one passed from the library) for after sign-in.
-            setInput(question);
-            return;
-        }
-        haptics.light();
-        setInput('');
         const stamp = `${Date.now()}`;
-        setMessages((prev) => [...prev, { id: `q-${stamp}`, role: 'user', text: question }]);
+        // Asked again by itself: the question is already on the screen.
+        if (!options.again) {
+            haptics.light();
+            setInput('');
+            setMessages((prev) => [...prev, { id: `q-${stamp}`, role: 'user', text: question }]);
+        }
         setBusy(true);
+        // The weekly summary only looks at notes changed in the last days.
+        const cutoff = options.recentDays ? Date.now() - options.recentDays * 24 * 60 * 60 * 1000 : 0;
+        const recent = <T extends { updatedAt?: string }>(list: T[]) => (cutoff
+            ? list.filter((note) => note.updatedAt && new Date(note.updatedAt).getTime() >= cutoff)
+            : list);
         try {
+            // Decided now, not from the last focus.
+            const { kind } = await refreshMode();
+            if (kind !== 'cloud' && kind !== 'device') {
+                // The search has been shown already (the download brought speech only).
+                if (options.again) return;
+                unansweredRef.current = { question, recentDays: options.recentDays };
+                answerPlainly(question, stamp, recent(allSearchable), cutoff > 0);
+                return;
+            }
+            unansweredRef.current = null;
             // On-device AI sees every note (nothing leaves the phone) but has a
             // smaller context, so it gets fewer, shorter excerpts.
-            const onDevice = await isOnDeviceAI();
-            // The weekly summary only looks at notes changed in the last days.
-            const cutoff = options.recentDays ? Date.now() - options.recentDays * 24 * 60 * 60 * 1000 : 0;
-            const recent = <T extends { updatedAt?: string }>(list: T[]) => (cutoff
-                ? list.filter((note) => note.updatedAt && new Date(note.updatedAt).getTime() >= cutoff)
-                : list);
-            if (onDevice) {
+            if (kind === 'device') {
                 await askOnDevice(question, stamp, recent(allSearchable), cutoff > 0);
                 return;
             }
@@ -312,7 +423,30 @@ export const AskNotesScreen = () => {
                 }]);
                 return;
             }
-            const answer = await answerFromNotes(question, formatSourcesForModel(sources));
+            let answer: string;
+            try {
+                answer = await answerFromNotes(question, formatSourcesForModel(sources));
+            } catch (error) {
+                // No connection, a server that is down, a used-up allowance: the model on
+                // this phone answers, if it writes well enough. Nothing is said about it.
+                if (!isCloudFailure(error) || !(await canUseDeviceModel())
+                    || usesFragmentsOnly((await getLocalLLMModelStatus()).selectedModel.key)) throw error;
+                await askOnDevice(question, stamp, recent(allSearchable), cutoff > 0).catch(() => { throw error; });
+                return;
+            }
+            // Vaulto's own model says it in a word, like the one on the phone.
+            if (/\bNOT_FOUND\b/.test(answer) && parseLocalAskAnswer(answer).notFound) {
+                const language = questionLanguage(question);
+                const lng = ensureLanguageLoaded(language) ? language : undefined;
+                setMessages((prev) => [...prev, {
+                    id: `a-${stamp}`,
+                    role: 'assistant',
+                    text: t('ask.notFound', { lng, defaultValue: 'Your notes don\'t seem to mention this.' }),
+                    sources: sourcesToShow(sources, [], true),
+                    sourcesLabel: t('ask.closestNotes', 'Closest notes'),
+                }]);
+                return;
+            }
             // "[1]" markers become superscripts matching the chips. Only list the
             // notes the answer actually cites; fall back to all used.
             const rendered = renderAnswerCitations(answer, sources.length);
@@ -340,45 +474,60 @@ export const AskNotesScreen = () => {
                 setMessages((prev) => [...prev, { id: `l-${stamp}`, role: 'limit', text, upgrade: !isGuestUser && !isPro }]);
                 return;
             }
-            // Offline with cloud AI: point to the on-device model, which needs no network.
-            const offline = isNetworkError(error) && !(await isOnDeviceAI().catch(() => false));
-            setMessages((prev) => [...prev, {
-                id: `e-${stamp}`,
-                role: 'error',
-                text: getErrorMessage(error, t('ask.failed', 'Could not get an answer. Check your connection and try again.')),
-                offline,
-            }]);
+            // Any other failure (no internet, the server, the model): the notes are here,
+            // so what they say is shown instead of an error.
+            console.warn('[AskNotes] No AI answer', getErrorMessage(error, ''));
+            answerPlainly(question, stamp, recent(allSearchable), cutoff > 0, t('ask.noAnswerNow', 'AI could not answer just now.'));
         } finally {
             setBusy(false);
         }
-    }, [allSearchable, askOnDevice, busy, checkAILocked, isGuestUser, searchable, t, user]);
+    }, [allSearchable, answerPlainly, askOnDevice, busy, i18n, isGuestUser, refreshMode, searchable, t, user]);
 
     useEffect(() => {
         const initial = route.params?.question as string | undefined;
         // Wait for the local notes to load, or the question would find nothing.
         if (initial && !initialAskedRef.current && (isHydrated || allSearchable.length > 0)) {
             initialAskedRef.current = true;
-            void ask(initial, { recentDays: route.params?.recentDays, fromLink: true });
+            void ask(initial, { recentDays: route.params?.recentDays });
         }
     }, [allSearchable.length, ask, isHydrated, route.params?.question, route.params?.recentDays]);
 
-    // Signed in (back here from the sign-in): the held question goes now.
+    // Signed in, or the AI has arrived: the question that waited for it goes now.
     useEffect(() => {
-        const pending = lockedLinkRef.current;
-        if (!pending || isGuestUser) return;
-        lockedLinkRef.current = null;
-        void ask(pending.question, { recentDays: pending.recentDays });
-    }, [ask, isGuestUser]);
+        if (!askAgain || busy || (askAgain === 'sign-in' && isGuestUser)) return;
+        setAskAgain(null);
+        const waiting = unansweredRef.current;
+        // Downloaded while the person was elsewhere: nothing starts behind their back.
+        if (!waiting || (askAgain === 'download' && !navigation.isFocused())) return;
+        void ask(waiting.question, { recentDays: waiting.recentDays, again: true });
+    }, [ask, askAgain, busy, isGuestUser, navigation]);
 
     // Counted on this phone only (services/aiSignInPromptCounts).
+    const offersSignIn = mode?.kind === 'sign-in';
     useEffect(() => {
-        if (showGate) recordSignInPrompt(fromDaySummary ? 'daily-summary' : 'ask');
-    }, [fromDaySummary, showGate]);
+        if (offersSignIn) recordSignInPrompt(fromDaySummary ? 'daily-summary' : 'ask');
+    }, [fromDaySummary, offersSignIn]);
 
+    const openSignIn = () => {
+        setAskAgain('sign-in');
+        // Sign-in returns here with the question, not to the library.
+        rememberAuthReturn('AskNotes', input.trim() || unansweredRef.current?.question || '');
+        navigation.navigate('SignIn');
+    };
+
+    // Where each question sits: found notes are read from the first one down, so a long
+    // list is shown from its question, not from its end.
+    const questionTops = useRef(new Map<string, number>());
+    const lastQuestionId = messages.reduce<string | null>((last, message) => (message.role === 'user' ? message.id : last), null);
+    const showsFoundNotes = messages.some((message, index) => index >= messages.length - 2 && message.role === 'assistant' && !!message.fragments);
     useEffect(() => {
-        const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
+        const timer = setTimeout(() => {
+            const top = showsFoundNotes && lastQuestionId ? questionTops.current.get(lastQuestionId) : undefined;
+            if (top !== undefined) scrollRef.current?.scrollTo({ y: Math.max(0, top - spacing.m), animated: true });
+            else scrollRef.current?.scrollToEnd({ animated: true });
+        }, 50);
         return () => clearTimeout(timer);
-    }, [messages.length, busy]);
+    }, [messages.length, busy, lastQuestionId, showsFoundNotes]);
 
     // With the keyboard up the input bar sits on it: no gap for the gesture bar,
     // and the last answer stays in sight above the field.
@@ -396,11 +545,65 @@ export const AskNotesScreen = () => {
         };
     }, []);
 
-    const examples = [
-        t('ask.example1', 'What did I plan for this week?'),
-        t('ask.example2', 'Summarize my notes about work'),
-        t('ask.example3', 'Which tasks are still open?'),
-    ];
+    // Open tasks are read from the checklists, with or without AI.
+    const tasksExample = t('ask.example3', 'Which tasks are still open?');
+    const tasksExampleWorks = useMemo(() => planOpenTasks(allSearchable, tasksExample) !== null, [allSearchable, tasksExample]);
+    // Only questions that will be answered here.
+    const examples = writesAnswers
+        ? [
+            t('ask.example1', 'What did I plan for this week?'),
+            t('ask.example2', 'Summarize my notes about work'),
+            tasksExample,
+        ]
+        : mode && tasksExampleWorks ? [tasksExample] : [];
+
+    // One quiet card with the one step that turns the search into answers.
+    const downloadPercent = download && download.total > 0 ? Math.round((download.loaded / download.total) * 100) : 0;
+    const offerCard = !mode || writesAnswers || mode.kind === 'search' ? null : (
+        <View style={styles.limitBubble}>
+            <View style={styles.limitRow}>
+                <MaterialIcons name="auto-awesome" size={18} color={colors.primary} />
+                <Text style={styles.limitText}>
+                    {download
+                        ? t('settings.voice.downloading', 'Downloading · {{percent}}%', { percent: downloadPercent })
+                        : mode.kind === 'sign-in'
+                            ? t('ask.offerSignIn', 'Sign in for free, and AI will write the answer from your notes.')
+                            : t('ask.offerDownload', 'Download AI once, and it will write the answer from your notes right on this device.')}
+                    {!download && mode.kind === 'download' && (downloadStopped || onMobileData) ? (
+                        <Text style={styles.offerHint}>
+                            {`\n${downloadStopped
+                                ? t('localAI.downloadStopped', 'The download stopped. Check your connection and free space, then try again.')
+                                : t('localAI.downloadCellular', 'You are on mobile data — Wi-Fi is recommended.')}`}
+                        </Text>
+                    ) : null}
+                </Text>
+            </View>
+            {download ? (
+                <View style={styles.progressRow}>
+                    <View style={styles.progressTrack}>
+                        <View style={[styles.progressFill, { width: `${downloadPercent}%` }]} />
+                    </View>
+                    <TouchableOpacity onPress={() => { void cancelOfflineDownload(); }} style={styles.limitSecondary} accessibilityRole="button">
+                        <Text style={styles.limitSecondaryText}>{t('common.cancel', 'Cancel')}</Text>
+                    </TouchableOpacity>
+                </View>
+            ) : (
+                <View style={styles.limitActions}>
+                    <TouchableOpacity
+                        style={styles.signInButton}
+                        onPress={() => { if (mode.kind === 'download') startDownload(mode.plan); else openSignIn(); }}
+                        accessibilityRole="button"
+                    >
+                        <Text style={styles.signInText}>
+                            {mode.kind === 'download'
+                                ? t('settings.models.download', 'Download · {{size}}', { size: formatModelSize(mode.plan.downloadBytes, t) })
+                                : t('auth.signIn', 'Sign In')}
+                        </Text>
+                    </TouchableOpacity>
+                </View>
+            )}
+        </View>
+    );
 
     return (
         <ScreenContainer>
@@ -440,39 +643,50 @@ export const AskNotesScreen = () => {
                         <View style={styles.empty}>
                             <Text style={styles.emptyHeading} accessibilityRole="header">{t('ask.title', 'Ask your notes')}</Text>
                             <Text style={styles.subtitle}>
-                                {t('ask.subtitle', 'Answers from everything you have written down, with links to the notes.')}
+                                {writesAnswers || !mode
+                                    ? t('ask.subtitle', 'Answers from everything you have written down, with links to the notes.')
+                                    : t('ask.subtitleSearch', 'Finds the notes that mention what you ask about.')}
                             </Text>
-                            <Text style={styles.emptyTitle}>{t('ask.examplesLabel', 'Try asking')}</Text>
-                            <View style={styles.examples}>
-                                {examples.map((example, index) => (
-                                    <TouchableOpacity
-                                        key={example}
-                                        style={[styles.example, index > 0 && styles.exampleDivided]}
-                                        onPress={() => { if (aiLocked) setShowGate(true); else void ask(example); }}
-                                        activeOpacity={0.6}
-                                        accessibilityRole="button"
-                                    >
-                                        {/* Locked: still readable as examples, but plainly not ready to send. */}
-                                        <Text style={[styles.exampleText, aiLocked && styles.exampleTextLocked]}>{example}</Text>
-                                        <MaterialIcons name={aiLocked ? 'lock-outline' : 'arrow-upward'} size={18} color={colors.textTertiary} />
-                                    </TouchableOpacity>
-                                ))}
-                            </View>
+                            {examples.length > 0 && (
+                                <>
+                                    <Text style={styles.emptyTitle}>{t('ask.examplesLabel', 'Try asking')}</Text>
+                                    <View style={styles.examples}>
+                                        {examples.map((example, index) => (
+                                            <TouchableOpacity
+                                                key={example}
+                                                style={[styles.example, index > 0 && styles.exampleDivided]}
+                                                onPress={() => { void ask(example); }}
+                                                activeOpacity={0.6}
+                                                accessibilityRole="button"
+                                            >
+                                                <Text style={styles.exampleText}>{example}</Text>
+                                                <MaterialIcons name="arrow-upward" size={18} color={colors.textTertiary} />
+                                            </TouchableOpacity>
+                                        ))}
+                                    </View>
+                                </>
+                            )}
                             {/* How privacy works, as a footnote rather than the first thing said. */}
-                            <View style={styles.privacyFootnote}>
-                                <MaterialIcons name="lock-outline" size={14} color={colors.textTertiary} />
-                                <Text style={styles.privacyFootnoteText}>
-                                    {onDeviceAI
-                                        ? t('ask.privacyNoteLocal', 'Runs entirely on this device, offline — nothing is sent anywhere.')
-                                        : t('ask.privacyNote', 'Notes are searched on this device; only the matching excerpts are sent to AI.')}
-                                </Text>
-                            </View>
+                            {writesAnswers && (
+                                <View style={styles.privacyFootnote}>
+                                    <MaterialIcons name="lock-outline" size={14} color={colors.textTertiary} />
+                                    <Text style={styles.privacyFootnoteText}>
+                                        {mode?.kind === 'device'
+                                            ? t('ask.privacyNoteLocal', 'Runs entirely on this device, offline — nothing is sent anywhere.')
+                                            : t('ask.privacyNote', 'Notes are searched on this device; only the matching excerpts are sent to AI.')}
+                                    </Text>
+                                </View>
+                            )}
                         </View>
                     )}
                     {messages.map((message) => {
                         if (message.role === 'user') {
                             return (
-                                <View key={message.id} style={styles.userBubble}>
+                                <View
+                                    key={message.id}
+                                    style={styles.userBubble}
+                                    onLayout={(event) => { questionTops.current.set(message.id, event.nativeEvent.layout.y); }}
+                                >
                                     <Text style={styles.userText} selectable>{message.text}</Text>
                                 </View>
                             );
@@ -509,28 +723,6 @@ export const AskNotesScreen = () => {
                                 </View>
                             );
                         }
-                        if (message.role === 'error') {
-                            return (
-                                <View key={message.id} style={styles.errorBubble}>
-                                    <MaterialIcons name="error-outline" size={18} color={colors.error} />
-                                    <Text style={styles.errorText}>
-                                        {message.text}
-                                        {message.offline ? (
-                                            <Text style={styles.errorHint}>{`\n${t('ask.offlineHint', 'AI on this device works without internet.')}`}</Text>
-                                        ) : null}
-                                    </Text>
-                                    {message.offline && (
-                                        <TouchableOpacity
-                                            style={styles.signInButton}
-                                            onPress={() => navigation.navigate('Settings', { section: 'voice' })}
-                                            accessibilityRole="button"
-                                        >
-                                            <Text style={styles.signInText}>{t('ask.setUpOnDevice', 'Set up')}</Text>
-                                        </TouchableOpacity>
-                                    )}
-                                </View>
-                            );
-                        }
                         return (
                             <View key={message.id} style={styles.answer}>
                                 {message.pending && !message.text ? (
@@ -555,11 +747,11 @@ export const AskNotesScreen = () => {
                                         <Text style={styles.fragmentTitle} numberOfLines={1}>
                                             {source.title || t('ask.untitled', 'Untitled')}
                                         </Text>
-                                        <Text style={styles.fragmentText} selectable>
+                                        {!!text && <Text style={styles.fragmentText} numberOfLines={5}>
                                             {splitSearchHighlights(text, message.highlight || []).map((piece, index) => (
                                                 <Text key={index} style={piece.match ? styles.fragmentMatch : undefined}>{piece.text}</Text>
                                             ))}
-                                        </Text>
+                                        </Text>}
                                     </TouchableOpacity>
                                 ))}
                                 {message.sourcesLabel && message.sources.length > 0 ? (
@@ -592,81 +784,44 @@ export const AskNotesScreen = () => {
                             <Text style={styles.thinkingText}>{t('ask.thinking', 'Looking through your notes…')}</Text>
                         </View>
                     )}
+                    {!busy && offerCard}
                 </ScrollView>
 
                 <View style={[styles.inputBar, { paddingBottom: keyboardShown ? spacing.s : Math.max(insets.bottom, spacing.s) }]}>
-                    {aiLocked ? (
+                    <TextInput
+                        style={styles.input}
+                        value={input}
+                        onChangeText={setInput}
+                        placeholder={t('ask.placeholder', 'Ask a question…')}
+                        placeholderTextColor={colors.textTertiary}
+                        multiline
+                        maxLength={500}
+                        onSubmitEditing={() => { void ask(input); }}
+                        blurOnSubmit
+                        returnKeyType="send"
+                    />
+                    {streaming ? (
                         <TouchableOpacity
-                            style={[styles.input, styles.lockedInput]}
-                            onPress={() => setShowGate(true)}
-                            activeOpacity={0.7}
+                            style={styles.sendButton}
+                            onPress={() => { haptics.light(); stopRef.current?.abort(); }}
                             accessibilityRole="button"
+                            accessibilityLabel={t('ask.stop', 'Stop')}
                         >
-                            <MaterialIcons name="lock-outline" size={18} color={colors.textTertiary} />
-                            <Text style={styles.lockedInputText} numberOfLines={1}>
-                                {/* The kept question, so it is clearly not lost while signing in. */}
-                                {input.trim() || t('ask.lockedPlaceholder', 'Sign in or set up AI to ask')}
-                            </Text>
+                            <MaterialIcons name="stop" size={22} color={colors.onPrimary} />
                         </TouchableOpacity>
                     ) : (
-                        <>
-                            <TextInput
-                                style={styles.input}
-                                value={input}
-                                onChangeText={setInput}
-                                placeholder={t('ask.placeholder', 'Ask a question…')}
-                                placeholderTextColor={colors.textTertiary}
-                                multiline
-                                maxLength={500}
-                                onSubmitEditing={() => { void ask(input); }}
-                                blurOnSubmit
-                                returnKeyType="send"
-                            />
-                            {streaming ? (
-                                <TouchableOpacity
-                                    style={styles.sendButton}
-                                    onPress={() => { haptics.light(); stopRef.current?.abort(); }}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={t('ask.stop', 'Stop')}
-                                >
-                                    <MaterialIcons name="stop" size={22} color={colors.onPrimary} />
-                                </TouchableOpacity>
-                            ) : (
-                                <TouchableOpacity
-                                    style={[styles.sendButton, (!input.trim() || busy) && styles.sendButtonDisabled]}
-                                    onPress={() => { void ask(input); }}
-                                    disabled={!input.trim() || busy}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={t('ask.send', 'Ask')}
-                                >
-                                    <MaterialIcons name="arrow-upward" size={22} color={colors.onPrimary} />
-                                </TouchableOpacity>
-                            )}
-                        </>
+                        <TouchableOpacity
+                            style={[styles.sendButton, (!input.trim() || busy) && styles.sendButtonDisabled]}
+                            onPress={() => { void ask(input); }}
+                            disabled={!input.trim() || busy}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('ask.send', 'Ask')}
+                        >
+                            <MaterialIcons name="arrow-upward" size={22} color={colors.onPrimary} />
+                        </TouchableOpacity>
                     )}
                 </View>
             </KeyboardAvoidingView>
-            <SignInRequiredModal
-                visible={showGate}
-                title={fromDaySummary
-                    ? t('dayRecap.signInTitle', 'Sign in for your summary of the day')
-                    : t('alerts.aiLockedTitle', 'Sign in to use AI — it’s free')}
-                message={fromDaySummary
-                    ? t('dayRecap.signInText', 'The summary of the day is written by Vaulto AI with a free account; sign in and it is written right away. Or set up AI on this device — offline and private.')
-                    : t('ask.gateText', 'Ask your notes works with a free account, or with AI that runs on this device — offline and private.')}
-                onClose={() => setShowGate(false)}
-                onSignIn={() => {
-                    setShowGate(false);
-                    // Sign-in returns here with the question, not to the library.
-                    rememberAuthReturn('AskNotes', input);
-                    navigation.navigate('SignIn');
-                }}
-                secondaryLabel={canSetUpOnDevice ? t('alerts.aiSetUpOnDevice', 'Set up AI on this device') : undefined}
-                onSecondary={() => {
-                    setShowGate(false);
-                    navigation.navigate('Settings', { section: 'voice' });
-                }}
-            />
             <LimitModal />
         </ScreenContainer>
     );
@@ -766,9 +921,6 @@ const styles = createStyles(() => ({
         lineHeight: 22,
         color: colors.text,
     },
-    exampleTextLocked: {
-        color: colors.textTertiary,
-    },
     userBubble: {
         alignSelf: 'flex-end',
         maxWidth: '85%',
@@ -826,17 +978,6 @@ const styles = createStyles(() => ({
         fontSize: 13,
         color: colors.text,
     },
-    errorBubble: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: spacing.s,
-        padding: spacing.m,
-        borderRadius: 12,
-        backgroundColor: colors.errorLight,
-    },
-    errorHint: {
-        color: colors.textSecondary,
-    },
     limitBubble: {
         gap: spacing.m,
         padding: spacing.m,
@@ -873,10 +1014,26 @@ const styles = createStyles(() => ({
         fontSize: 14,
         fontWeight: '600',
     },
-    errorText: {
+    offerHint: {
+        color: colors.textSecondary,
+    },
+    progressRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: spacing.s,
+        marginVertical: -spacing.s,
+    },
+    progressTrack: {
         flex: 1,
-        color: colors.error,
-        fontSize: 14,
+        height: 4,
+        borderRadius: 2,
+        overflow: 'hidden',
+        backgroundColor: colors.border,
+    },
+    progressFill: {
+        height: '100%',
+        borderRadius: 2,
+        backgroundColor: colors.primary,
     },
     signInButton: {
         minHeight: 48,
@@ -969,15 +1126,5 @@ const styles = createStyles(() => ({
     },
     sendButtonDisabled: {
         opacity: 0.4,
-    },
-    lockedInput: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: spacing.s,
-    },
-    lockedInputText: {
-        flex: 1,
-        fontSize: 15,
-        color: colors.textTertiary,
     },
 }));

@@ -190,10 +190,29 @@ test('a join that was stored before its parts were marked still hides them', () 
     assert.deepEqual(findRecoveryGroups(twoParts, state, NOW), []);
 });
 
-test('a session with one part already decided about is not offered on its own', () => {
+test('only the undecided remainder of a partially stored session is offered', () => {
     const state = withSessionFile(withHandled(emptyRecoveryState(), ['recording-p1.m4a'], NOW), noteSession, 'recording-p1.m4a');
     const withSecond = withSessionFile(state, noteSession, 'recording-p2.m4a');
-    assert.deepEqual(findRecoveryGroups(twoParts, withSecond, NOW), []);
+    const groups = findRecoveryGroups(twoParts, withSecond, NOW);
+    assert.deepEqual(groups.map((g) => g.files), [['recording-p2.m4a']]);
+    assert.deepEqual(findRecoveryGroups(twoParts, withHandled(withSecond, ['recording-p2.m4a'], NOW), NOW), []);
+});
+
+test('a stored join covers all its parts even after pruning its external output', () => {
+    let state = withJoin(switchedToMeeting(), 'meeting_1.m4a', twoParts.map((f) => f.name), NOW);
+    // Simulate a crash after marking the join but before marking its sources.
+    state = { ...state, handled: { 'meeting_1.m4a': NOW } };
+    state = pruneRecoveryState(parseRecoveryState(JSON.stringify(state)), new Set(twoParts.map((f) => f.name)), NOW);
+    assert.equal(state.handled['meeting_1.m4a'], NOW);
+    assert.deepEqual(findRecoveryGroups(twoParts, state, NOW), []);
+});
+
+test('a stored join covering only the prefix does not hide the unsaved tail', () => {
+    let state = meetingState();
+    state = withJoin(state, 'meeting_1.m4a', ['recording-a.m4a'], NOW);
+    state = withHandled(state, ['meeting_1.m4a'], NOW);
+    const files = ['recording-a.m4a', 'recording-b.m4a', 'recording-c.m4a'].map((name) => ({ name, modifiedMs: NOW - HOUR }));
+    assert.deepEqual(findRecoveryGroups(files, state, NOW).map((g) => g.files), [['recording-b.m4a', 'recording-c.m4a']]);
 });
 
 test('note -> meeting -> 2 parts -> deleted: not offered again', () => {
@@ -239,4 +258,15 @@ test('the recorder folder is the one expo-audio writes to on each platform', () 
     const { recorderFolder } = require('../.test-build/recorderAudio/recordingRecovery.js');
     assert.equal(recorderFolder('ios'), 'ExpoAudio/');
     assert.equal(recorderFolder('android'), 'Audio/');
+});
+
+test('the journal keeps how private the note is, for every part', () => {
+    const note = { protected: true, scope: 'local_only', privacy: 'hidden' };
+    const session = { id: 's', startedAt: 1, mode: 'note', note };
+    let state = withSessionFile(emptyRecoveryState(), session, 'recording-1.m4a');
+    state = parseRecoveryState(JSON.stringify(withSessionFile(state, { ...session }, 'recording-2.m4a')));
+    assert.deepEqual(state.sessions[0].note, note);
+    const files = ['recording-1.m4a', 'recording-2.m4a'].map((name) => ({ name, modifiedMs: 1 }));
+    assert.deepEqual(findRecoveryGroups(files, state, 60 * 60 * 1000)[0].note, note);
+    assert.equal(parseRecoveryState('{"sessions":[{"id":"a","files":[]}]}').sessions[0].note, undefined);
 });

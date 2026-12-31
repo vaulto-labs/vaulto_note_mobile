@@ -7,7 +7,7 @@ import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { createStyles } from '../theme/createStyles';
 import { formatModelSize } from './OnDeviceModelSection';
-import { getModelChoices, ModelChoice, ModelTier, OfflinePlan, planModelSwitch } from '../services/offlineMode';
+import { getModelChoices, ModelChoice, ModelTier, OfflinePlan, planModelSwitch, planOfflineModels } from '../services/offlineMode';
 import type { LocalWhisperModelKey } from '../services/LocalWhisperService';
 import type { LocalLLMModelKey } from '../services/LocalLLMService';
 import { modelUnderstandsRequests } from '../services/voiceAgent';
@@ -30,9 +30,11 @@ interface ModelPickerSheetProps {
 }
 
 /**
- * Any model may be picked. The one that suits the phone is marked; a heavier one
- * gets a calm note in place (no alert), and with "Only on this phone" on, the
- * cloud is offered as the faster option.
+ * One line on what the download gives and one button with its size: the pair that
+ * suits this device is already chosen. Any other one may be picked under "More
+ * options"; the one that suits the phone is marked, a heavier one gets a calm note
+ * in place (no alert), and with "Only on this phone" on, the cloud is offered as the
+ * faster option.
  */
 export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUseCloud, removableBytes = 0, onRemove, preferAI = false }: ModelPickerSheetProps) => {
     const { t } = useTranslation();
@@ -43,7 +45,7 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
     const [plan, setPlan] = useState<OfflinePlan | null | undefined>(undefined);
     const [loadFailed, setLoadFailed] = useState(false);
     const [reload, setReload] = useState(0);
-    // Every model by quality and size: only for someone who asks for it.
+    // Every option by quality and size: only for someone who asks for it.
     const [showAll, setShowAll] = useState(false);
 
     useEffect(() => {
@@ -55,14 +57,16 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
         setPlan(undefined);
         setLoadFailed(false);
         setShowAll(false);
-        void getModelChoices().then((result) => {
+        void Promise.all([getModelChoices(), planOfflineModels().catch(() => null)]).then(([result, best]) => {
             if (!active) return;
             setChoices(result);
-            setSpeechKey((result.speech.find((c) => c.current) ?? result.speech.find((c) => c.recommended && c.supported))?.key ?? null);
-            // Asked for AI: the recommended model, else the lightest one that loads here
-            // (the list is lightest first; a heavy pick shows its note below).
-            const suggestedAI = result.ai.find((c) => c.recommended && c.supported)
-                ?? (preferAI ? result.ai.find((c) => c.supported) : undefined);
+            const suits = (list: ModelChoice[]) => list.find((c) => c.recommended && c.supported);
+            // In use, else the plan the rest of the app names a size for (it knows the
+            // free space), else what suits the device.
+            setSpeechKey((result.speech.find((c) => c.current) ?? result.speech.find((c) => c.key === best?.whisperKey) ?? suits(result.speech))?.key ?? null);
+            // Asked for AI: one that loads here, even if there is no room for it (the button says so).
+            const suggestedAI = result.ai.find((c) => c.key === best?.llmKey)
+                ?? (preferAI ? suits(result.ai) ?? result.ai.find((c) => c.supported) : best ? undefined : suits(result.ai));
             setAiKey((result.ai.find((c) => c.current) ?? suggestedAI)?.key ?? null);
         }).catch(() => { if (active) setLoadFailed(true); });
         return () => { active = false; };
@@ -86,45 +90,6 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
     const unchanged = !!selected.speech?.current && (aiKey === null
         ? !choices?.ai.some((choice) => choice.current)
         : !!selected.ai?.current);
-
-    // The short choice: the pair in use, else the one that suits this device.
-    const simple = useMemo(() => {
-        if (!choices) return null;
-        const speech = choices.speech.find((c) => c.current) ?? choices.speech.find((c) => c.recommended && c.supported);
-        if (!speech) return null;
-        const ai = choices.ai.find((c) => c.current)
-            ?? choices.ai.find((c) => c.recommended && c.supported)
-            ?? (preferAI ? choices.ai.find((c) => c.supported) : undefined);
-        return { speech, ai, aiInUse: !!ai?.current };
-    }, [choices, preferAI]);
-
-    const renderSimpleRow = (withAI: boolean) => {
-        if (!simple) return null;
-        const isSelected = withAI ? aiKey !== null : aiKey === null;
-        const bytes = simple.speech.sizeBytes + (withAI ? simple.ai?.sizeBytes ?? 0 : 0);
-        const title = withAI ? t('settings.models.both', 'Speech and AI') : t('settings.models.onlySpeech', 'Speech only');
-        const inUse = simple.speech.current && (withAI ? simple.aiInUse : !choices?.ai.some((c) => c.current));
-        const meta = `${formatModelSize(bytes, t)}${inUse ? ` · ${t('settings.models.inUse', 'in use')}` : ''}`;
-        return (
-            <TouchableOpacity
-                style={[styles.row, isSelected && styles.rowSelected]}
-                onPress={() => setAiKey(withAI ? simple.ai?.key ?? null : null)}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: isSelected, checked: isSelected }}
-                accessibilityLabel={`${title}, ${meta}`}
-            >
-                <MaterialIcons
-                    name={isSelected ? 'radio-button-checked' : 'radio-button-unchecked'}
-                    size={22}
-                    color={isSelected ? colors.primary : colors.textTertiary}
-                />
-                <View style={styles.rowText}>
-                    <Text style={styles.rowTitle}>{title}</Text>
-                    <Text style={styles.rowMeta}>{meta}</Text>
-                </View>
-            </TouchableOpacity>
-        );
-    };
 
     const tierLabel = (kind: 'speech' | 'ai', tier: ModelTier) => {
         if (tier === 'fast') return t('settings.models.fast', 'Fast');
@@ -189,21 +154,25 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
 
     return (
         <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-            <TouchableWithoutFeedback onPress={onClose}>
+            <TouchableWithoutFeedback accessible={false} onPress={onClose}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.m) }]}>
                             <View style={styles.header}>
-                                <Text style={styles.title}>{t('settings.models.title', 'Models on this device')}</Text>
+                                <Text style={styles.title}>{t('settings.models.title', 'AI on this device')}</Text>
                                 <TouchableOpacity onPress={onClose} style={styles.closeButton} accessibilityRole="button" accessibilityLabel={t('a11y.close', 'Close')}>
                                     <MaterialIcons name="close" size={22} color={colors.textSecondary} />
                                 </TouchableOpacity>
                             </View>
                             <ScrollView style={styles.list} contentContainerStyle={{ paddingBottom: spacing.s }}>
-                                {/* In private mode the switch in Settings already said where things run. */}
-                                {!privateMode && (
+                                {!!choices && (
                                     <Text style={styles.subtitle}>
-                                        {t('settings.models.subtitle', 'Work without internet')}
+                                        {aiKey !== null
+                                            ? t('settings.models.givesAll', 'Turns speech into text, tidies it up and answers questions about your notes. Works without internet.')
+                                            : t('settings.models.givesSpeech', 'Turns speech into text without internet.')}
+                                        {unchanged ? `\n${aiKey !== null
+                                            ? t('settings.voice.offlineReadyAll', 'Transcription and AI ready')
+                                            : t('settings.voice.offlineReadySpeech', 'Transcription ready')}` : ''}
                                     </Text>
                                 )}
 
@@ -218,15 +187,16 @@ export const ModelPickerSheet = ({ visible, privateMode, onClose, onApply, onUse
                                     ) : <ActivityIndicator style={{ marginVertical: spacing.xl }} color={colors.primary} />
                                 ) : (
                                     <>
-                                        {simple && !showAll ? (
-                                            <>
-                                                {!!simple.ai && renderSimpleRow(true)}
-                                                {!simple.aiInUse && renderSimpleRow(false)}
-                                                <TouchableOpacity onPress={() => setShowAll(true)} accessibilityRole="button" style={styles.retryButton}>
-                                                    <Text style={styles.noteAction}>{t('settings.models.other', 'Other models')}</Text>
-                                                </TouchableOpacity>
-                                            </>
-                                        ) : (<>
+                                        <TouchableOpacity
+                                            onPress={() => setShowAll((value) => !value)}
+                                            accessibilityRole="button"
+                                            accessibilityState={{ expanded: showAll }}
+                                            style={styles.moreRow}
+                                        >
+                                            <Text style={styles.moreText}>{t('settings.models.other', 'More options')}</Text>
+                                            <MaterialIcons name={showAll ? 'expand-less' : 'expand-more'} size={20} color={colors.textTertiary} />
+                                        </TouchableOpacity>
+                                        {showAll && (<>
                                         <Text style={styles.section}>{t('settings.models.speech', 'Speech to text')}</Text>
                                         {choices.speech.filter((c) => c.supported || c.current).map((c) => renderRow('speech', c))}
                                         {choices.ai.some((c) => c.supported || c.current) && (
@@ -480,6 +450,18 @@ const styles = createStyles(() => ({
     },
     loadError: {
         paddingVertical: spacing.l,
+    },
+    moreRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        alignSelf: 'flex-start',
+        gap: spacing.xxs,
+        minHeight: 48,
+        paddingHorizontal: spacing.s,
+    },
+    moreText: {
+        fontSize: 14,
+        color: colors.textSecondary,
     },
     retryButton: {
         minHeight: 48,

@@ -17,7 +17,7 @@
     }
   },
   "vaultoAI": {
-    "modelMissing": "Vaulto AI runs on this device. Download its text model once ({{size}}) in Settings → Voice & AI.",
+    "modelMissing": "Vaulto AI works right on this device. It needs one download first.",
     "onDevice": "Runs on this device. Nothing is sent to other AI services."
   },
   "cloudAI": {
@@ -407,7 +407,6 @@
       "offlineAIMissing": "Transcription ready · tap to add AI ({{size}})",
       "offlineNoSpace": "Not enough free space on this device",
       "offlineNoSpaceTitle": "Not enough space",
-      "offlineConfirmTitle": "Download models?",
       "offlineConfirmDesc": "{{size}} · one-time download",
       "offlineSpeechOnly": "Transcription only · {{size}}",
       "offlineModeOffTitle": "Remove downloaded models?",
@@ -416,11 +415,6 @@
       "offlineHintSpeech": "Transcription · {{size}}",
       "offlineOffKept": "Models downloaded",
       "removeModelsDesc": "Frees {{size}}. You can download them again later.",
-      "commands": "Voice commands",
-      "commandsDesc": "Say “make a checklist” or “rename it…”",
-      "commandsSignIn": "Sign in to use",
-      "commandsUnavailable": "Not available with this AI setup",
-      "commandsNeedAI": "Needs AI on this device",
       "cleanup": "Clean up dictation",
       "cleanupDesc": "Drops “um”, “like” and slips; spoken lists become checklists",
       "vocabulary": "Words to recognize",
@@ -430,9 +424,7 @@
       "vocabularyDropped": "Won’t fit and won’t be saved: {{words}}"
     },
     "models": {
-      "row": "Models",
-      "title": "Models on this device",
-      "subtitle": "Work without internet",
+      "title": "AI on this device",
       "subtitlePrivate": "Voice and AI run only on this device.",
       "speech": "Speech to text",
       "ai": "AI assistant",
@@ -462,9 +454,9 @@
       "summarySpeech": "Speech: {{tier}}",
       "summaryAI": "AI: {{tier}}",
       "aiReadyGuestOff": "Without an account, AI runs on this device. Downloaded models are switched off; turn them on to use it.",
-      "both": "Speech and AI",
-      "onlySpeech": "Speech only",
-      "other": "Other models"
+      "other": "More options",
+      "givesAll": "Turns speech into text, tidies it up and answers questions about your notes. Works without internet.",
+      "givesSpeech": "Turns speech into text without internet."
     },
     "privacySummary": {
       "title": "Does my recording leave the phone?",
@@ -519,7 +511,8 @@
     "pages": {
       "ai": "Where AI works",
       "reminders": "Reminders and summaries",
-      "transfer": "Import and export"
+      "transfer": "Import and export",
+      "advanced": "More settings"
     }
   },
   "languages": {
@@ -536,7 +529,6 @@
   },
   "auth": {
     "welcomeBack": "Welcome back",
-    "signInToContinue": "Sign in to continue",
     "email": "Email",
     "password": "Password",
     "forgotPassword": "Forgot password?",
@@ -582,8 +574,6 @@
     "andThe": "and",
     "locallyStoredUnaffected": "Your locally stored notes remain unaffected and fully accessible.",
     "signUpPerk": "30 minutes of transcription free",
-    "newUserTitle": "Keep your notes and get {{minutes}} free minutes",
-    "newUserSubtitle": "A free account. The minutes come with a new one.",
     "benefitAI": "AI tidies up text, finds tasks and answers questions about your notes",
     "benefitSync": "Sync across your devices with end-to-end encryption",
     "benefitKeepNotes": "Notes you made without an account come with you",
@@ -592,7 +582,8 @@
     "sessionExpiredText": "Sign in again to keep using AI and sync. Your notes stay on this phone.",
     "signInAgain": "Sign in again",
     "showPassword": "Show password",
-    "hidePassword": "Hide password"
+    "hidePassword": "Hide password",
+    "benefitMinutes": "{{minutes}} free minutes of transcription with a new account"
   },
   "edit": {
     "visualEditor": "Visual editor",
@@ -655,13 +646,8 @@
       "addedToImproved": "Added to improved",
       "savedRecording": "Saved recording",
       "cancelled": "Change cancelled",
-      "commandLimit": "AI limit reached · command not run",
-      "commandFailed": "Didn’t work: “{{text}}”",
       "limitNotice": "AI limit reached · added as text",
-      "insertAsText": "Insert as text",
-      "guestRequestHint": "Sign in to make checklists by voice",
-      "guestRequestHintTitle": "Sign in to rename notes by voice",
-      "guestRequestHintEdit": "Sign in to use voice commands"
+      "guestRequestHintEdit": "Sign in to rewrite notes by voice"
     },
     "improvePreview": {
       "title": "AI suggestion",
@@ -691,7 +677,7 @@
       "cancelDownload": "Cancel download",
       "downloadFailed": "Download failed",
       "offlineTitle": "Speech without internet",
-      "offlineDesc": "Download once and recordings and dictation turn into text even without internet. The best model for this device, {{size}}."
+      "offlineDesc": "Download once ({{size}}), and recordings and dictation turn into text even without internet."
     },
     "titlePlaceholder": "Title",
     "charactersCount": "{{count}} characters",
@@ -801,6 +787,7 @@
       "retry": "Try again",
       "none": "No tasks found in this note.",
       "inNote": "Already in the note",
+      "needsModel": "To find tasks in this text, AI needs one download.",
       "alreadyInNote": "These tasks are already in the note",
       "addToCalendar": "Add to calendar",
       "addToNote": "Add to note as checklist ({{count}})",
@@ -827,7 +814,7 @@
       "protectNote": "Protect note",
       "protect": "Protect",
       "protectTitle": "Protect this note?",
-      "protectDesc": "The text never leaves this device unencrypted: AI features and cloud voice transcription are turned off for this note. Voice is transcribed on the device.",
+      "protectDesc": "The text never leaves this device unencrypted: for this note, AI and voice transcription work only on the device.",
       "protectNoE2ee": "End-to-end encryption is off, so the note is removed from the server and your other devices and stays on this device until you turn encryption on.",
       "unprotect": "Remove protection",
       "unprotectTitle": "Remove protection?",
@@ -843,8 +830,6 @@
       "syncWaitsTitle": "Sync waits for encryption",
       "syncWaitsE2ee": "Protected notes sync only end-to-end encrypted. Turn on encryption in Settings → Cloud Sync and the note syncs.",
       "syncWaitsSignIn": "Without an account notes stay on this device. Sign in and turn on end-to-end encryption to sync.",
-      "aiBlockedTitle": "Protected note",
-      "aiBlockedDesc": "AI features send the text to a server, so they are off for protected notes. Remove protection to use them.",
       "modelTitle": "Recording saved without text",
       "modelDesc": "Protected notes are transcribed only on the device. Download the speech model once to get text from recordings.",
       "modelDownload": "Download model",
@@ -935,7 +920,8 @@
       "audioLocked": "The key for this recording is not available right now. If encryption is locked, unlock it in Settings, then try again.",
       "audioUnreadable": "The recording could not be read: its file is damaged or encrypted with another key.",
       "audioTooLarge": "This recording is too large to send from this device.",
-      "audioSkippedCount": "Recordings not sent: {{count}}. They could not be read or are too large to send from this device."
+      "audioSkippedCount": "Recordings not sent: {{count}}. They could not be read or are too large to send from this device.",
+      "more": "More ways"
     },
     "firstActions": {
       "findTasks": "Find tasks",
@@ -990,6 +976,7 @@
     "discardConfirmHint": "Tap again to delete",
     "instructionHint": "When you finish, the instruction appears in the field",
     "retryingTranscription": "No connection · retrying…",
+    "liveTextPartial": "Text may be incomplete · recording saved",
     "savedUnreachable": "Saved · text will appear later",
     "savedConnecting": "Saved · connecting to Vaulto, text will follow",
     "noSpeechDetected": "No speech · recording saved",
@@ -1014,20 +1001,11 @@
       "later": "Will save · text once online",
       "modelMissing": "Will save · download the speech model for text",
       "dictate": "Word for word",
-      "editDevice": "Commands: checklist, list, rename",
-      "editCloud": "Try: “make a checklist”, “rename it Trip”"
+      "editCloud": "Just say: “shopping list: milk, bread” or “remind me tomorrow at nine to call mom”"
     },
     "mode": {
-      "dictate": "Dictate",
-      "edit": "Commands",
-      "label": "Microphone mode",
-      "dictateHint": "Word for word",
-      "editHint": "Commands change the note, other speech becomes text",
-      "micHintEdit": "Commands on · hold to just dictate",
-      "micHintDictate": "Dictate · word for word",
       "dictateOnce": "Dictate once",
-      "stateOn": "Commands on for this note",
-      "stateOffHint": "Double tap to dictate again"
+      "micHint": "Hold to write word for word"
     },
     "routeShort": {
       "audioOnly": "Audio only",
@@ -1063,14 +1041,13 @@
       "over": "Longer than the {{minutes}} cloud min left",
       "usedUp": "Cloud minutes used up",
       "thenPhone": "then on the phone",
-      "thenSignInOrModel": "then sign in or get the phone model",
-      "thenModelOrPro": "then the phone model or Pro",
-      "thenModel": "then the phone model",
       "textOnPhone": "text on the phone",
       "savedNoText": "saved without text"
     },
     "tooLongForCloudTitle": "Too long for cloud transcription",
-    "tooLongForCloudDesc": "The recording is saved. Cloud transcription takes up to 30 minutes or 25 MB at once. Download the speech model to transcribe this recording on your phone."
+    "tooLongForCloudDesc": "The recording is saved. Cloud transcription takes up to 30 minutes or 25 MB at once. Download the speech model to transcribe this recording on your phone.",
+    "paused": "Paused",
+    "notDone": "Didn’t catch what to do · kept your words as text"
   },
   "aux": {
     "emailVerified": "Email verified!",
@@ -1157,7 +1134,6 @@
     "connectionWorking": "Connection working.",
     "connectionFailed": "Connection failed. Check API URL and Key.",
     "downloadFailed": "Download failed",
-    "unableDownloadWhisper": "Unable to download the Whisper model.",
     "purchaseProRequired": "Create an account to purchase Pro.",
     "unlimitedCloudSync": "Unlimited cloud sync",
     "minsMonthTranscription": "{{minutes}} minutes of speech to text every month",
@@ -1311,7 +1287,7 @@
   },
   "ask": {
     "title": "Ask your notes",
-    "askAbout": "Ask AI: “{{query}}”",
+    "askAbout": "Ask your notes: “{{query}}”",
     "privacyNote": "Notes are searched on this device; only the matching excerpts are sent to AI.",
     "emptyTitle": "Ask anything about your notes",
     "example1": "What did I plan for this week?",
@@ -1322,17 +1298,12 @@
     "thinking": "Looking through your notes…",
     "noNotes": "There are no notes to search yet.",
     "emptyAnswer": "No answer came back. Try rephrasing the question.",
-    "failed": "Could not get an answer. Check your connection and try again.",
     "untitled": "Untitled",
     "signInRequired": "Sign in to ask AI about your notes.",
     "signIn": "Sign in",
     "privacyNoteLocal": "Runs entirely on this device, offline — nothing is sent anywhere.",
-    "offlineHint": "AI on this device works without internet.",
-    "setUpOnDevice": "Set up",
     "subtitle": "Answers from everything you have written down, with links to the notes.",
     "examplesLabel": "Try asking",
-    "gateText": "Ask your notes works with a free account, or with AI that runs on this device — offline and private.",
-    "lockedPlaceholder": "Sign in or set up AI to ask",
     "limitGeneric": "A usage limit was reached, so this question was not answered. Try again later.",
     "aiLimitDate": "This month's AI allowance is used up, so this question was not answered. It resets on {{date}}.",
     "aiLimit": "This month's AI allowance is used up, so this question was not answered. It resets at the start of your next period.",
@@ -1342,16 +1313,22 @@
     "stopped": "Stopped",
     "stop": "Stop",
     "readingOnDevice": "Reading these notes on this device…",
-    "fragmentsIntro": "Here is what your notes say. The on-device model is too small to write answers; a larger one can."
+    "mentions": "These notes mention it:",
+    "latestNotes": "Your latest notes:",
+    "subtitleSearch": "Finds the notes that mention what you ask about.",
+    "offerSignIn": "Sign in for free, and AI will write the answer from your notes.",
+    "offerDownload": "Download AI once, and it will write the answer from your notes right on this device.",
+    "noAnswerNow": "AI could not answer just now."
   },
   "localAI": {
-    "modelMissingTitle": "Download the AI model",
-    "modelMissingDesc": "On-device AI needs its model ({{model}}, {{size}}). Turn on \"AI without internet\" in Settings → Voice & AI; after that everything works offline.",
+    "modelMissingTitle": "Download AI",
+    "modelMissingDesc": "AI on this device needs one download. After that it works without internet.",
     "openSettings": "Open settings",
     "downloadTitle": "Download {{model}}?",
     "downloadDesc": "The model is {{size}}. It is downloaded once; after that AI works on this device without internet and nothing is sent anywhere.",
     "downloadCellular": "You are on mobile data — Wi-Fi is recommended.",
-    "download": "Download"
+    "download": "Download",
+    "downloadStopped": "The download stopped. Check your connection and free space, then try again."
   },
   "localModels": {
     "gb": "{{value}} GB",
@@ -1380,7 +1357,6 @@
     "llm2": "Fast, good for short notes",
     "llm4": "Best answers, needs 8 GB+ RAM",
     "runtimeMissing": "This build of the app cannot run on-device AI. Update the app to use it.",
-    "useModel": "Use this model",
     "downloadSize": "Download · {{size}}",
     "progressShort": "{{loaded}} of {{total}}",
     "downloadInterrupted": "The download was interrupted. What has been downloaded is kept: start it again to continue.",
@@ -1389,7 +1365,7 @@
   "welcome": {
     "title": "Your notes will live here",
     "simpleTitle": "Record your first thought",
-    "simpleBody": "Get text, tasks and searchable notes. Start with the microphone below.",
+    "simpleBody": "Just talk. Your words become a note, a list or a reminder.",
     "voiceTitle": "Speak, get text",
     "voiceText": "Recordings turn into text, even without internet.",
     "aiTitle": "AI tidies it up",
@@ -1407,7 +1383,7 @@
     "transcriptionProvider": "Could not transcribe the audio. Please try again.",
     "serverUnavailable": "The server is temporarily unavailable. Your notes are safe; try again in a minute.",
     "timeout": "The request took too long. Check your connection and try again.",
-    "localAIMemory": "Not enough memory for AI on this device. Choose a lighter model or cloud AI in Settings.",
+    "localAIMemory": "Not enough memory for this AI model. Choose a lighter one in Settings.",
     "unreachable": "Could not reach the server. Try again in a moment.",
     "guestSessionUnavailable": "Couldn't connect to Vaulto yet. The audio is saved; try again in a moment.",
     "sessionExpired": "Your session has expired. Sign in again to continue.",
@@ -1506,25 +1482,19 @@
     "importNothing": "No notes found in these files. Supported: .md, .txt, .zip and Google Keep (Takeout).",
     "importDone": "Imported notes: {{count}}",
     "importFailed": "Could not import the notes.",
-    "exportDesc": "Markdown files in a ZIP",
-    "importDesc": ".md, .txt, .zip or Google Keep (Takeout)",
-    "exportSummaryCount": "Notes in the ZIP: {{count}}, as Markdown text of the version shown in the app.",
-    "exportSummaryExcluded": "Not included: recordings and other versions of notes. They stay in the app.",
+    "exportDesc": "All notes in one file, to keep or to send",
+    "importDesc": "Text files (.txt, .md), .zip or Google Keep",
     "exportSkippedProtectedCount": "Protected notes skipped: {{count}}. They never leave the device unencrypted.",
     "exportSkippedLockedCount": "Notes not unlocked on this device skipped: {{count}}.",
     "exportNothingReadable": "Nothing can be exported: every note is protected or not unlocked on this device.",
-    "exportAudioOption": "Recordings on this device: {{count}}, about {{size}}. They are added only with “With recordings”. Other versions of notes stay in the app.",
     "exportWithAudio": "With recordings ({{size}})",
-    "exportDrawingsCount": "Drawings: {{count}}, as PNG pictures in the drawings folder.",
-    "exportVoiceOnlyCount": "Voice notes without text: {{count}}. They have no text to write, so only their recordings can be exported, with “With recordings”.",
+    "exportVoiceOnlyCount": "Voice notes without text: {{count}}. Only their recordings can be exported.",
     "exportSkippedNoContentCount": "Notes with no text, drawing or recording on this device skipped: {{count}}.",
     "exportNothingWritable": "Nothing can be exported yet.",
     "vaultTitle": "Export for Obsidian",
-    "vaultDesc": "All notes as Markdown files: for Obsidian or your own AI tools",
-    "vaultIntro": "Each note becomes a Markdown file with properties (title, dates, tags) in one folder of a ZIP. Unpack it and open the folder as a vault in Obsidian, or give it to any app or AI on your own device. Nothing is sent to a server.",
-    "vaultSummaryCount": "Notes: {{count}}, with transcripts. Drawings are linked as pictures from the attachments folder.",
+    "vaultDesc": "A folder with a text file for each note",
+    "vaultIntro": "A folder with a text file for each note. Unzip it and open the folder in Obsidian.",
     "vaultWithVersions": "With AI versions",
-    "vaultAudioAsk": "Recordings on this device: {{count}}, about {{size}}. Copy them into the attachments folder, linked from their notes?",
     "vaultWithoutAudio": "Without recordings",
     "vaultRecording": "Recording",
     "vaultDrawing": "Drawing",
@@ -1550,7 +1520,8 @@
     "exportPicturesSkippedCount": "Drawings and pictures not included in the export: {{count}}. They stay in Vaulto on this device.",
     "exportPicturesSkippedNoteCount": "“{{note}}” (pictures: {{count}})",
     "importUnreadable": "“{{name}}” could not be read.",
-    "importNotImported": "Notes or files not imported: {{count}}."
+    "importNotImported": "Notes or files not imported: {{count}}.",
+    "exportAudioAsk": "Add the recordings too?"
   },
   "notify": {
     "remindersChannel": "Task reminders",
@@ -1655,6 +1626,9 @@
     "restoreFailed": "Could not restore purchases. Check your connection and store account, then try again."
   },
   "drawing": {
+    "saveFailedTitle": "Drawing not saved",
+    "ownerChanged": "The account changed while this drawing was open. Sign in to the account you started it in, then tap Done again.",
+    "recordInterrupted": "Recording interrupted. Reopen the app to check for recoverable audio.",
     "done": "Done",
     "eraser": "Eraser",
     "erasePartial": "Erase part",
@@ -1679,6 +1653,8 @@
     "paste": "Paste",
     "copied": "Copied. Paste it here or in another drawing with the lasso.",
     "share": "Share drawing",
+    "pngResolutionTitle": "Large drawing",
+    "pngResolutionBody": "A single image will be reduced to fit. A PDF keeps pages separate and easier to read.",
     "sharePdf": "PDF document",
     "sharePng": "Image (PNG)",
     "shareFailedTitle": "Can’t share the drawing",
@@ -1698,6 +1674,7 @@
     "recordFailed": "Allow microphone access for Vaulto Note and try again.",
     "recognizeUnavailableTitle": "Can’t read handwriting",
     "recognizeUnavailable": "The handwriting model for your language could not be downloaded. Check the connection and try again.",
+    "recognizeUnsupported": "This device cannot read handwriting in this language yet: {{language}}. Choose another one in Paper → Handwriting language.",
     "recognizeNothing": "No text found in the selection",
     "handwriting": {
       "language": "Handwriting language",
@@ -1749,6 +1726,9 @@
       "dark": "Dark {{color}}"
     },
     "paper": {
+      "fitTitle": "Fit the drawing on one page?",
+      "fitBody": "Some content would be cut off. Fit everything on one page, or keep the canvas. You can undo this change.",
+      "fitAction": "Fit on page",
       "title": "Paper",
       "pattern": "Pattern",
       "color": "Paper color",
@@ -2073,8 +2053,7 @@
     "body": "Main points and open tasks from today.",
     "settingTitle": "Summary of the day",
     "settingDesc": "In the evening, only on days with notes",
-    "signInTitle": "Sign in for your summary of the day",
-    "signInText": "The summary of the day is written by Vaulto AI with a free account; sign in and it is written right away. Or set up AI on this device — offline and private.",
-    "settingNeedsAccount": "Comes after you sign in (free) or set up AI on this device"
+    "settingNeedsSignIn": "Written by AI · sign in for free",
+    "settingNeedsDownload": "Written by AI on this device · download {{size}}"
   }
 }

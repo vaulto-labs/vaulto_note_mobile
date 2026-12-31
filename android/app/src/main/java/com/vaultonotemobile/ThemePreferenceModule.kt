@@ -72,4 +72,23 @@ class ThemePreferenceModule(private val reactContext: ReactApplicationContext) :
         val value = if (preference == "dark" || preference == "light") preference else "system"
         ThemePreferenceStore.apply(reactContext.applicationContext, value)
     }
+
+    /**
+     * The lines of the field being typed in as far apart as on the note's page:
+     * `ratio` text sizes from line to line, the letters in the middle of the line.
+     * React Native gives its lineHeight on Android only to text set from JS, so
+     * typed lines stood closer, and jumped when the page took the text over.
+     */
+    @ReactMethod
+    fun spaceFocusedField(ratio: Double) {
+        val activity = reactApplicationContext.currentActivity ?: return
+        activity.runOnUiThread {
+            val field = activity.currentFocus as? android.widget.EditText ?: return@runOnUiThread
+            val metrics = field.paint.fontMetrics
+            val extra = (field.textSize * ratio - (metrics.descent - metrics.ascent)).toFloat()
+            if (extra <= 0f || field.lineSpacingExtra == extra) return@runOnUiThread
+            field.setLineSpacing(extra, 1f)
+            field.translationY = extra / 2
+        }
+    }
 }

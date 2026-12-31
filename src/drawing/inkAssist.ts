@@ -1,5 +1,7 @@
-import { InkStroke, InkText, strokeBounds } from './ink';
+import { INK_TEXT_LINE_HEIGHT, InkStroke, InkText, strokeBounds } from './ink';
 import type { DrawingContent, TextBox } from './drawingModel';
+import { hasInkText } from './inkAnswer';
+import { pageHeight, pagePitch } from './paper';
 
 // The drawing assistant, the pure part: what the app tells the model about the
 // page, and how the model's answer becomes an edit of the drawing. The model
@@ -361,6 +363,147 @@ export type InkApplyResult = {
     added: { strokes: InkStroke[]; texts: InkText[] };
 };
 
+type Placement = { docWidth: number; textBoxes?: TextBox[] };
+type Rect = { minX: number; minY: number; maxX: number; maxY: number };
+
+// Use measured boxes for existing labels where available. New labels have not
+// reached the native text layout yet, so allow extra room for wide characters.
+const labelBox = (item: InkText): Rect => {
+    const lines = item.text.split('\n');
+    const width = Math.max(item.size * 0.6, ...lines.map((line) =>
+        [...line].reduce((sum, char) => sum + (/[\u2e80-\uffff]/u.test(char) ? 1.2 : 0.8) * item.size, 0)));
+    return { minX: item.x, minY: item.y, maxX: item.x + width, maxY: item.y + lines.length * item.size * INK_TEXT_LINE_HEIGHT };
+};
+
+const overlap = (a: Rect, b: Rect, gap: number): boolean =>
+    a.minX < b.maxX + gap && a.maxX + gap > b.minX && a.minY < b.maxY + gap && a.maxY + gap > b.minY;
+
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+
+// A page has a fixed width and a gap before the next sheet. Canvas drawings
+// have no such edges. The picture frame can extend beyond a page (selection
+// padding or viewport), so it cannot be used as the page boundary.
+const pageFor = (y: number, width: number): { top: number; bottom: number } => {
+    const pitch = pagePitch(width);
+    const page = Math.max(0, Math.floor((y + (pitch - pageHeight(width)) / 2) / pitch));
+    const top = page * pitch;
+    return { top, bottom: top + pageHeight(width) };
+};
+
+const isCorrectionColor = (color: string): boolean => color.toLowerCase() === '#e5484d';
+
+/**
+ * Only red underlines paired with red labels are corrections. Other paths and
+ * text retain the coordinates the assistant requested. If space is limited,
+ * keep the line and label rather than dropping an action.
+ */
+const placeAnnotations = (
+    content: DrawingContent,
+    original: DrawingContent,
+    added: { strokes: InkStroke[]; texts: InkText[] },
+    placement?: Placement,
+): void => {
+    const redLabels = added.texts.filter((t) => isCorrectionColor(t.color));
+    if (!redLabels.length) return;
+    const lines = added.strokes.flatMap((stroke) => {
+        if (!isCorrectionColor(stroke.color)) return [];
+        const box = strokeBounds([stroke]);
+        if (!box) return [];
+        const length = box.maxX - box.minX;
+        if (length < 8 || box.maxY - box.minY - 2 * stroke.size > Math.max(2, length * 0.03)) return [];
+        return [{ stroke, box, length }];
+    });
+    if (!lines.length) return;
+
+    const width = content.paper.layout === 'pages' && placement && placement.docWidth > 0
+        ? placement.docWidth : null;
+    const addedStrokes = new Set(added.strokes);
+    const addedTexts = new Set(added.texts);
+    const textIndices = new Map(original.texts.map((t, i) => [t, i]));
+    const source: Rect[] = content.strokes.filter((s) => !addedStrokes.has(s)).flatMap((s) => {
+        const box = strokeBounds([s]);
+        return box ? [box] : [];
+    });
+    content.texts.filter((t) => !addedTexts.has(t)).forEach((t) => {
+        const index = textIndices.get(t);
+        const measured = index === undefined ? undefined : placement?.textBoxes?.[index];
+        source.push(measured
+            ? { minX: t.x, minY: t.y, maxX: t.x + measured.width, maxY: t.y + measured.height }
+            : labelBox(t));
+    });
+
+    const used = new Set<InkStroke>();
+    for (const label of redLabels) {
+        let best: (typeof lines)[number] | undefined;
+        let distance = Infinity;
+        for (const line of lines) {
+            if (used.has(line.stroke)) continue;
+            const dx = Math.max(line.box.minX - label.x, 0, label.x - line.box.maxX);
+            const dy = Math.abs(label.y - (line.box.minY + line.box.maxY) / 2);
+            const d = Math.hypot(dx, dy);
+            if (d < distance && d <= Math.max(line.length * 0.65, label.size * 6)) {
+                best = line;
+                distance = d;
+            }
+        }
+        if (!best) continue;
+        const line = best;
+        used.add(line.stroke);
+        const y = (line.box.minY + line.box.maxY) / 2;
+        const nearby = source.filter((b) => b.minX < line.box.maxX && b.maxX > line.box.minX &&
+            b.minY < y && Math.abs(y - b.maxY) <= Math.max(24, line.length * 0.3));
+        // A red line and red label may also be part of a diagram.
+        if (!nearby.length) continue;
+
+        const gap = Math.max(4, label.size * 0.25);
+        const page = width ? pageFor(y, width) : null;
+        const inkBottom = Math.max(...nearby.map((b) => b.maxY));
+        const dy = Math.max(0, inkBottom + gap - line.box.minY);
+        const dx = width && line.length <= width
+            ? (line.box.minX < 0 ? -line.box.minX : Math.min(0, width - line.box.maxX)) : 0;
+        if ((dx || dy) && (!page || line.box.maxY + dy <= page.bottom)) {
+            const moved = shift(line.stroke, dx, dy);
+            const index = content.strokes.indexOf(line.stroke);
+            const addedIndex = added.strokes.indexOf(line.stroke);
+            if (index >= 0 && addedIndex >= 0) {
+                content.strokes[index] = moved;
+                added.strokes[addedIndex] = moved;
+                line.stroke = moved;
+                line.box = strokeBounds([moved])!;
+            }
+        }
+
+        const box = labelBox(label);
+        const w = box.maxX - box.minX;
+        const h = box.maxY - box.minY;
+        const center = (line.box.minX + line.box.maxX - w) / 2;
+        const x = width ? clamp(center, 0, width - w) : center;
+        const bottom = Math.max(line.box.maxY, inkBottom);
+        const top = Math.min(line.box.minY, ...nearby.map((b) => b.minY));
+        const occupied = [...source, ...added.strokes.flatMap((s) => {
+            const b = strokeBounds([s]);
+            return b ? [b] : [];
+        }), ...added.texts.filter((t) => t !== label).map(labelBox)];
+        const candidates = [
+            { x, y: bottom + gap },
+            { x, y: top - gap - h },
+            { x: line.box.minX - gap - w, y: bottom + gap },
+            { x: line.box.maxX + gap, y: bottom + gap },
+        ];
+        const position = candidates.find((p) =>
+            (!page || (p.x >= 0 && p.x + w <= width! && p.y >= page.top && p.y + h <= page.bottom)) &&
+            !occupied.some((b) => overlap({ minX: p.x, minY: p.y, maxX: p.x + w, maxY: p.y + h }, b, gap)));
+        if (position) {
+            label.x = position.x;
+            label.y = position.y;
+        } else if (page && width) {
+            // Keep the model's position where possible, within the sheet.
+            label.x = clamp(label.x, 0, width - w);
+            label.y = clamp(label.y, page.top, page.bottom - h);
+        }
+    }
+};
+
 /**
  * The drawing after the model's actions. Strokes and labels are found by
  * identity, so ink drawn while the request ran is kept and nothing else is hit;
@@ -372,6 +515,7 @@ export const applyInkActions = (
     frame: InkFrame,
     refs: InkRefs,
     defaultColor: string,
+    placement?: Placement,
 ): InkApplyResult => {
     const inv = 1 / frame.scale;
     const toDocX = (px: number) => frame.area.x + px * inv;
@@ -417,6 +561,7 @@ export const applyInkActions = (
                 });
                 break;
             case 'move': {
+                if (!action.dx && !action.dy) break;
                 const dx = action.dx * inv;
                 const dy = action.dy * inv;
                 action.ids.forEach((id) => {
@@ -442,7 +587,7 @@ export const applyInkActions = (
             case 'recolor':
                 action.ids.forEach((id) => {
                     const stroke = liveStroke.get(id);
-                    if (stroke) {
+                    if (stroke && stroke.color.toLowerCase() !== action.color.toLowerCase()) {
                         const next = { ...stroke, color: action.color };
                         if (replaceStroke(stroke, next)) {
                             liveStroke.set(id, next);
@@ -450,7 +595,7 @@ export const applyInkActions = (
                         }
                     }
                     const text = liveText.get(id);
-                    if (text) {
+                    if (text && text.color.toLowerCase() !== action.color.toLowerCase()) {
                         const next = { ...text, color: action.color };
                         if (replaceText(text, next)) {
                             liveText.set(id, next);
@@ -501,13 +646,16 @@ export const applyInkActions = (
                 });
                 break;
             case 'write_note':
-                if (action.markdown.trim()) {
+                if (hasInkText(action.markdown)) {
                     notes.push({ markdown: action.markdown.trim(), mode: action.mode === 'replace' ? 'replace' : 'append' });
                 }
                 break;
             default:
                 break;
         }
+    }
+    if (added.texts.length) {
+        placeAnnotations({ ...content, strokes, texts }, content, added, placement);
     }
     return { content: changed ? { ...content, strokes, texts } : content, notes, changed, added };
 };
@@ -522,7 +670,7 @@ export const parseInkActions = (value: unknown): InkAction[] => {
     for (const raw of value) {
         if (!raw || typeof raw !== 'object') continue;
         const a = raw as Record<string, unknown>;
-        if (a.type === 'add_text' && typeof a.text === 'string' && num(a.x) !== null && num(a.y) !== null) {
+        if (a.type === 'add_text' && typeof a.text === 'string' && hasInkText(a.text) && num(a.x) !== null && num(a.y) !== null) {
             const size = a.size === 's' || a.size === 'l' ? a.size : 'm';
             out.push({ type: 'add_text', x: num(a.x)!, y: num(a.y)!, text: a.text, size, color: color(a.color) });
         } else if (a.type === 'add_paths' && Array.isArray(a.paths)) {

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     AppState,
+    GestureResponderEvent,
     Keyboard,
     Modal,
     Platform,
@@ -21,19 +22,21 @@ import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-
 import { useTranslation } from 'react-i18next';
 import { colors, getColorScheme, isDarkScheme } from '../theme/colors';
 import { createStyles } from '../theme/createStyles';
-import { CanvasMode, CanvasView, DrawingCanvas, DrawingCanvasHandle, TextTap } from './DrawingCanvas';
+import { CanvasMode, CanvasView, DrawingCanvas, DrawingCanvasHandle, TextTap, ToolChange } from './DrawingCanvas';
 import { ColorPanel } from './ColorPanel';
+import { useColorLabel } from './useColorLabel';
 import { DrawingDocument, InkRecording } from './drawingFormat';
-import { AudioRecording } from '../services/AudioService';
+import { AudioRecording, AudioService } from '../services/AudioService';
 import { clock, hasTimedInk, playFrom, strokesAhead, timedStrokeAt } from './inkAudio';
 import { InkMoment, SpokenRecording, hasSpokenInk, quoteAt, spokenPhrases } from './inkSpeech';
 import { useInkPlayer, useInkRecorder } from './useInkAudio';
+import { SingleFlight } from './singleFlight';
 import { shareDrawing } from './drawingShare';
 import { PDF_MAX_PAGES, pdfImportAvailable, pickPdf, pickPhoto, placePdfPages } from './insertImages';
-import { drawingBounds, drawingHasContent } from './drawingFormat';
+import { drawingBounds, drawingHasContent, prepareStrokes } from './drawingFormat';
 import { pageCountFor, pageHeight as pageHeightOf, pagePitch } from './paper';
 import { InkImage, InkText } from './ink';
-import { DrawingAction, DrawingState, EMPTY_SELECTION, EraseMode, Selection, SelectionTransform, drawingReducer, emptyContent, initialDrawingState, selectInLasso } from './drawingModel';
+import { DrawingAction, DrawingState, EMPTY_SELECTION, EraseMode, Selection, SelectionTransform, drawingReducer, emptyContent, initialDrawingState, layoutNeedsFit, selectInLasso } from './drawingModel';
 import { INK_COLORS, INK_DEFAULT_COLOR, INK_TEXT_LINE_HEIGHT, INK_TOOL_ORDER, INK_TOOLS, InkStroke, InkTool, invertedInkColor, invertsInDark } from './ink';
 import { DEFAULT_PAPER, PAPER_LAYOUTS, PAPER_PATTERNS, PaperStyle, isDarkPaper } from './paper';
 import { StoredDrawingPrefs, getInkAiHintSeen, loadDrawingPrefs, markStylusSeenEver, saveDrawingPrefs, setInkAiHintSeen } from './drawingPrefs';
@@ -41,23 +44,34 @@ import { PaperPicker } from './PaperPicker';
 import { pushRecentColor } from './colorMath';
 import { measureText } from './textLayout';
 import { RecognizedInk, groupIntoLines, inkSignature, isCurrentReading, labelForRecognized } from './handwriting';
-import { chooseHandwritingLanguage, ensureModel, handwritingTag, recognitionAvailable, recognizeDrawing, recognizeLines } from './recognizer';
+import { handwritingLanguageName } from './handwritingLanguages';
+import { chooseHandwritingLanguage, ensureModel, handwritingTag, languageUnsupported, recognitionAvailable, recognizeDrawing, recognizeLines } from './recognizer';
 import { HandwritingLanguageRow } from './HandwritingLanguageRow';
 import { appAlert } from '../components/AppAlert';
 import { getErrorMessage } from '../utils/errorMessage';
 import { UsageLimitError } from '../utils/aiLimitState';
+import { isOnDeviceAIOnly } from '../utils/onDeviceOnly';
 import { isOnDeviceAI } from '../services/AIService';
+import { getLocalLLMModelStatus } from '../services/LocalLLMService';
 import { InkAssistantSheet } from './InkAssistantSheet';
+import { inkPanelSide } from './inkAnswer';
+import { selectionArea } from './inkAssist';
 import { useInkAssistant } from './useInkAssistant';
 import { drawingHeaderLayout } from './drawingHeaderLayout';
-import { drawingToolRowLayout } from './drawingToolRowLayout';
+import { pressTime } from './toolPick';
+import { drawingToolRowLayout, phoneSwatchCount } from './drawingToolRowLayout';
 import { isTabletWindow } from '../utils/tabletWindow';
+import { DrawingAutosaveSnapshot } from './drawingAutosave';
+import { createDrawingCheckpointTimer } from '../utils/drawingCheckpointQueue';
 
 type Props = {
     visible: boolean;
     /** Existing drawing to edit, or a fresh one (no strokes). */
     document: DrawingDocument | null;
-    onSave: (doc: DrawingDocument) => void;
+    /** False: it could not be kept, the canvas stays open. */
+    onSave: (doc: DrawingDocument) => boolean | void;
+    onCheckpoint: (doc: DrawingDocument, original: DrawingDocument | null) => Promise<void>;
+    onDiscard: (id: string) => void;
     /**
      * Stores the drawing in the note without closing the canvas: called when
      * the app goes to the background, where Android may end it at any time.
@@ -70,6 +84,8 @@ type Props = {
      * Without it the drawing offers no recording.
      */
     onRecordingFinish?: (recording: AudioRecording) => Promise<string | null>;
+    /** The microphone writes `source` for the drawing's recording number `index`. */
+    onRecordingStart?: (index: number, source: string) => Promise<void>;
     /** The note's recordings with their transcripts: tapped ink shows what was being said. */
     noteRecordings?: SpokenRecording[];
     /** The note's text as Markdown, which the drawing assistant reads along with the page. */
@@ -141,13 +157,16 @@ let rememberedToolsHidden = false;
 let rememberedSnapShapes = true;
 
 /**
- * A drawing open while the colour scheme changes: the ThemeProvider remounts the
- * whole app then, and with it this editor and the note screen that opened it.
+ * A drawing open while the note screen is mounted anew (a change of theme did
+ * that until the screen followed it in place), and with it this editor.
  * The session is parked here on unmount and the editor that mounts next takes it
- * back and reopens itself, so a theme switch never loses a drawing.
+ * back and reopens itself, so that never loses a drawing.
  */
 type ParkedDrawing = {
     document: DrawingDocument;
+    originalDocument: DrawingDocument | null;
+    didAutosave: boolean;
+    autosaveSnapshot: DrawingAutosaveSnapshot | null;
     state: DrawingState;
     docWidth: number;
     /** Where the page was scrolled and zoomed to: the new canvas opens there, not at the top. */
@@ -176,6 +195,10 @@ const STROKE_TIME_CAP_MS = 4000;
 
 /** Writing is read this long after the last change (ms). */
 const RECOGNIZE_DELAY_MS = 1500;
+/** The strokes are made ready to be stored this long after the last change, in steps with pauses in between (ms). */
+const PREPARE_DELAY_MS = 600;
+const PREPARE_STEP_MS = 8;
+const PREPARE_PAUSE_MS = 16;
 /** How long Done may wait for the last writing to be read (ms). */
 const SAVE_RECOGNIZE_WAIT_MS = 1200;
 
@@ -261,7 +284,7 @@ const prefsReady = loadDrawingPrefs().then((saved) => {
     prefsLoaded = true;
 });
 
-export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAutosave, onClose, onRecordingFinish, noteRecordings, getNoteText, onWriteNote, aiOnDeviceOnly, aiNeedsAccount }) => {
+export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAutosave, onCheckpoint, onDiscard, onClose, onRecordingStart, onRecordingFinish, noteRecordings, getNoteText, onWriteNote, aiOnDeviceOnly, aiNeedsAccount }) => {
     const { t } = useTranslation();
     const { width, height, fontScale } = useWindowDimensions();
     const insets = useSafeAreaInsets();
@@ -284,10 +307,16 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         recording: !!onRecordingFinish,
     });
     const compactDone = !headerLayout.labelDone;
-    const settingsInToolRow = !headerLayout.actionsInHeader;
+    // A phone shows only what every drawing needs, whole and without scrolling: one pen,
+    // eraser, lasso, text and colours. Kinds of pen and thickness open from the pen,
+    // everything rare from the ⋯ in the header.
+    const phoneToolbar = !isTablet && !inlineTools;
+    const settingsInToolRow = !headerLayout.actionsInHeader && !phoneToolbar;
     // A 600–850dp tablet puts the options in a second row instead of cutting the palette off.
     const toolRowSplit = !inlineTools && drawingToolRowLayout({ width: headerWidth, tablet: isTablet }).twoRows;
+    const phoneSwatches = phoneSwatchCount(headerWidth);
     const dark = isDarkScheme();
+    const colorLabel = useColorLabel();
 
     // A drawing parked by a theme remount (see parkedDrawing) reopens here with
     // its history; the parent knows nothing of it, so `open` covers both cases.
@@ -300,17 +329,30 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     // A theme switch unmounts the editor right after the canvas hands over the
     // stroke under the pen (see DrawingCanvas), and the parked drawing must
     // include it; useReducer would drop an action sent while unmounting.
-    const [state, setRenderedState] = useState<DrawingState>(initialDrawingState);
+    // This counter belongs to a rendered snapshot, never to undo history. Even
+    // a stroke added and undone in one React batch must retire its preview.
+    const strokeRevisionRef = useRef(0);
+    const [{ state, strokeRevision }, setRenderedState] = useState(() => ({ state: initialDrawingState(), strokeRevision: 0 }));
     const stateRef = useRef(state);
+    const autosaveSnapshot = useRef<DrawingAutosaveSnapshot | null>(null);
+    const originalDocument = useRef<DrawingDocument | null>(null);
+    const didAutosave = useRef(false);
     const dispatch = useCallback((action: DrawingAction) => {
-        stateRef.current = drawingReducer(stateRef.current, action);
-        setRenderedState(stateRef.current);
+        const next = drawingReducer(stateRef.current, action);
+        if (next === stateRef.current) return;
+        if (action.type === 'addStroke') strokeRevisionRef.current++;
+        stateRef.current = next;
+        setRenderedState({ state: next, strokeRevision: strokeRevisionRef.current });
     }, []);
     const { strokes, texts, paper } = state.content;
     const [settings, setSettings] = useState<ToolSettings>(() => rememberedSettings || initialSettings());
     const [activeTool, setActiveTool] = useState<ActiveTool>(rememberedTool);
     const [recent, setRecent] = useState<string[]>(rememberedRecent);
     const [eraser, setEraser] = useState<EraserSettings>(rememberedEraser);
+    // What is picked now. Several taps can be handled before one render (a busy
+    // JS thread), and each has to go on from the one before it.
+    const pickedRef = useRef({ tool: activeTool, settings, eraser });
+    pickedRef.current = { tool: activeTool, settings, eraser };
     const [toolsHidden, setToolsHidden] = useState(rememberedToolsHidden);
     const [snapShapes, setSnapShapes] = useState(rememberedSnapShapes);
     /** A short tip over the canvas, e.g. how shapes are drawn. */
@@ -319,7 +361,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     const selectionRef = useRef(selection);
     selectionRef.current = selection;
     const hasSelection = selection.strokes.length > 0 || selection.texts.length > 0 || (selection.images?.length ?? 0) > 0;
-    const [popover, setPopover] = useState<'tool' | 'paper' | null>(null);
+    const [popover, setPopover] = useState<'tool' | 'paper' | 'more' | null>(null);
     const [stylusSeen, setStylusSeen] = useState(false);
     const [stylusOnly, setStylusOnly] = useState(false);
     // 0 until the canvas has measured itself (a new drawing takes its width).
@@ -356,7 +398,8 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         onStoppedByItself: (recording) => {
             const index = recordingIndex.current;
             recordingIndex.current = -1;
-            saveRecordingRef.current(recording, index);
+            // Done/Stop may already have taken ownership of this same stop.
+            if (index >= 0) saveRecordingRef.current(recording, index);
         },
     });
     const player = useInkPlayer();
@@ -380,7 +423,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         let cancelled = false;
         const timer = setTimeout(() => {
             const ink = stateRef.current.content.strokes;
-            recognizeDrawing(ink, recognizedRef.current, reading.current.reread).then((result) => {
+            recognizeDrawing(ink, recognizedRef.current, reading.current.reread, () => !cancelled).then((result) => {
                 if (!cancelled && result && result.sig === inkSignature(stateRef.current.content.strokes)) {
                     recognizedRef.current = result;
                 }
@@ -391,6 +434,23 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             clearTimeout(timer);
         };
     }, [open, strokes, languagePicks]);
+    // Works out in small pieces, while the pen rests, what storing the strokes
+    // takes: Done then only puts it together, however large the drawing is.
+    useEffect(() => {
+        if (!open) {
+            return;
+        }
+        let next = 0;
+        const step = () => {
+            const ink = stateRef.current.content.strokes;
+            next = prepareStrokes(ink, next, PREPARE_STEP_MS);
+            if (next < ink.length) {
+                timer = setTimeout(step, PREPARE_PAUSE_MS);
+            }
+        };
+        let timer = setTimeout(step, PREPARE_DELAY_MS);
+        return () => clearTimeout(timer);
+    }, [open, strokes]);
     // The canvas's handle is gone by the time the editor's unmount effect parks
     // the session (refs detach first); its last one still reads the scroll.
     const lastCanvas = useRef<DrawingCanvasHandle | null>(null);
@@ -413,6 +473,9 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         const parked = peekParkedDrawing();
         parkedDrawing = null;
         if (parked) {
+            originalDocument.current = parked.originalDocument;
+            didAutosave.current = parked.didAutosave;
+            autosaveSnapshot.current = parked.autosaveSnapshot;
             dispatch({ type: 'restore', state: parked.state });
             setDocWidth(parked.docWidth);
             setStylusSeen(parked.stylusSeen);
@@ -437,6 +500,9 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         let cancelled = false;
         // A restored session already holds its content (see above).
         const restoring = !visible;
+        if (!restoring) {
+            autosaveSnapshot.current = null;
+        }
         void prefsReady.then(() => {
             if (cancelled) {
                 return;
@@ -453,6 +519,8 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             if (restoring) {
                 return;
             }
+            originalDocument.current = document;
+            didAutosave.current = false;
             dispatch({
                 type: 'load',
                 content: document
@@ -461,6 +529,12 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                     ? { strokes: document.strokes, texts: document.texts || [], paper: document.paper ?? rememberedPaper, images: document.images || [] }
                     : emptyContent(rememberedPaper),
             });
+            storedContent.current = stateRef.current.content;
+            autosaveSnapshot.current = {
+                content: stateRef.current.content,
+                pendingText: '',
+                recordings: JSON.stringify(recordingsRef.current),
+            };
         });
         setPopover(null);
         setTextEdit(null);
@@ -558,35 +632,51 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         setPopover(null);
     }, [settings, settingsKey]);
 
-    const handleCommit = useCallback((stroke: InkStroke) => {
-        // Written during a recording: remember when, so a tap on it plays that moment.
+    /** Written during a recording: remember when, so a tap on it plays that moment. */
+    const timedStroke = (stroke: InkStroke): InkStroke => {
         // The stroke is committed as the pen lifts; its start is a little earlier.
         const position = recorder.positionMs();
-        const timed = position !== null && recordingIndex.current >= 0
+        return position !== null && recordingIndex.current >= 0
             ? { ...stroke, rec: recordingIndex.current, at: Math.max(0, Math.round(position - Math.min(STROKE_TIME_CAP_MS, (stroke.points.length / 3) * SAMPLE_MS))) }
             : stroke;
-        dispatch({ type: 'addStroke', stroke: timed });
+    };
+    const handleCommit = useCallback((stroke: InkStroke) => {
+        dispatch({ type: 'addStroke', stroke: timedStroke(stroke) });
         closePopover();
+        return strokeRevisionRef.current;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [closePopover, recorder.positionMs]);
 
     const handleErase = useCallback((x: number, y: number, radius: number, path?: number[]) => {
         setSelection(EMPTY_SELECTION);
-        dispatch({ type: 'eraseAt', x, y, path, radius, boxes: textBoxes, mode: eraser.mode });
-    }, [textBoxes, eraser.mode]);
+        dispatch({ type: 'eraseAt', x, y, path, radius, boxes: textBoxes, mode: pickedRef.current.eraser.mode });
+    }, [textBoxes]);
 
     const handleEraseEnd = useCallback(() => dispatch({ type: 'eraseEnd' }), []);
+    // A fit changes both the coordinates and the viewport. Track only those
+    // history entries so ordinary undo never interrupts a student's scrolling.
+    const fitViews = useRef(new WeakMap<DrawingState['content'], CanvasView>());
     // Indices in a selection stop meaning the same items once history moves.
     const handleUndo = useCallback(() => {
         setSelection(EMPTY_SELECTION);
+        const before = stateRef.current.content;
         dispatch({ type: 'undo' });
+        const saved = fitViews.current.get(before);
+        if (saved && stateRef.current.content !== before) canvasRef.current?.restoreView(saved);
     }, []);
     const handleRedo = useCallback(() => {
         setSelection(EMPTY_SELECTION);
+        const before = stateRef.current.content;
         dispatch({ type: 'redo' });
+        if (stateRef.current.content !== before && fitViews.current.has(stateRef.current.content)) {
+            canvasRef.current?.showFirstPage();
+        }
     }, []);
 
     const handleLasso = useCallback((polygon: number[]) => {
-        setSelection(selectInLasso(stateRef.current.content, textBoxes, polygon));
+        const picked = selectInLasso(stateRef.current.content, textBoxes, polygon);
+        setSelection(picked);
+        return picked;
     }, [textBoxes]);
     const handleSelectionTransform = useCallback((transform: SelectionTransform) => {
         dispatch({ type: 'transformSelection', selection: selectionRef.current, transform, boxes: textBoxes });
@@ -607,21 +697,42 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             images: Array.from({ length: copied.images }, (_, i) => allImages.length + i),
         });
     };
-    const startRecording = async () => {
-        if (!onRecordingFinish || recorder.state !== 'idle') {
-            return;
-        }
-        await player.close();
-        setListening(false);
-        if (await recorder.start()) {
-            recordingIndex.current = recordingsRef.current.length;
-            recordingsRef.current.push({ path: '', duration: 0 });
-            setRecordingsVersion((v) => v + 1);
-            setTip(t('drawing.recordingTip', 'Recording. Later, tap any ink to hear what was said as it was written.'));
-        } else {
-            appAlert(t('drawing.recordFailedTitle', 'Can’t record'), t('drawing.recordFailed', 'Allow microphone access for Vaulto Note and try again.'));
-        }
+    const recordingRequest = useRef(0);
+    const startingRecording = useRef<Promise<void> | null>(null);
+    const savingDrawing = useRef(false);
+    const finishingRecording = useRef(new SingleFlight<void>());
+    const startRecording = () => {
+        if (!onRecordingFinish || recorder.state !== 'idle' || startingRecording.current || savingDrawing.current || finishingRecording.current.isRunning) return;
+        const request = ++recordingRequest.current;
+        const pending = (async () => {
+            await player.close();
+            if (request !== recordingRequest.current) return;
+            setListening(false);
+            const started = await recorder.start();
+            if (request !== recordingRequest.current) {
+                if (started) await recorder.cancel();
+                return;
+            }
+            if (started) {
+                recordingIndex.current = recordingsRef.current.length;
+                recordingsRef.current.push({ path: '', duration: 0 });
+                const source = AudioService.inkSource;
+                if (source) {
+                    void onRecordingStart?.(recordingIndex.current, source).catch((error) => {
+                        console.warn('[Drawing] Could not link the recording', error);
+                    });
+                }
+                setRecordingsVersion((v) => v + 1);
+                setTip(t('drawing.recordingTip', 'Recording. Later, tap any ink to hear what was said as it was written.'));
+            } else {
+                appAlert(t('drawing.recordFailedTitle', 'Can’t record'), t('drawing.recordFailed', 'Allow microphone access for Vaulto Note and try again.'));
+            }
+        })();
+        startingRecording.current = pending;
+        const clear = () => { if (startingRecording.current === pending) startingRecording.current = null; };
+        void pending.then(clear, clear);
     };
+    useEffect(() => () => { recordingRequest.current += 1; }, []);
     saveRecordingRef.current = (recording, index) => {
         // The list of the drawing it was made in: a save that ends after another
         // drawing was opened must not write into that one.
@@ -635,6 +746,9 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         };
         if (!recording || !onRecordingFinish) {
             forget();
+            if (!recording && index >= 0) {
+                appAlert(t('voice.finishError'), t('drawing.recordInterrupted', 'Recording interrupted. Reopen the app to check for recoverable audio.'));
+            }
             return;
         }
         const saving: Promise<void> = onRecordingFinish(recording).then((path) => {
@@ -649,15 +763,18 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         });
         recordingsSaving.current.add(saving);
     };
-    /** Stops the recording in progress and saves it to the note in the background. */
-    const finishRecording = async () => {
+    // A stop includes both closing the recorder and storing the resulting file.
+    // Done can be pressed while either step is still in progress.
+    const finishRecording = (): Promise<void> => finishingRecording.current.run(async () => {
         const index = recordingIndex.current;
-        if (recorder.state !== 'recording' || index < 0) {
+        if (index < 0) {
+            await Promise.all([...recordingsSaving.current]);
             return;
         }
         recordingIndex.current = -1;
         saveRecordingRef.current(await recorder.stop(), index);
-    };
+        await Promise.all([...recordingsSaving.current]);
+    });
     // What was said, read only while listening: drawing does not pay for it.
     const spoken = useMemo(
         () => (listening && noteRecordings ? spokenPhrases(recordingsRef.current, noteRecordings) : []),
@@ -689,17 +806,18 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         // The words appear under the page and the sound plays from there at once.
         playMoment(tapped);
     }, [playMoment, t]);
-    const toggleListening = () => {
+    const toggleListening = (event?: GestureResponderEvent) => {
         if (listening) {
             setListening(false);
             void player.close();
+            canvasRef.current?.applyTool(canvasTool(pickedRef.current.tool), pressTime(event));
             return;
         }
         closePopover();
         setSelection(EMPTY_SELECTION);
         setMoment(null);
         setListening(true);
-        canvasRef.current?.applyTool({ mode: 'listen', tool: inkTool, color: current.color, size });
+        canvasRef.current?.applyTool({ mode: 'listen', tool: inkTool, color: current.color, size, blocked: false }, pressTime(event));
         // With a transcript the bar under the page says what a tap does.
         if (!noteRecordings || !hasSpokenInk(strokes, spokenPhrases(recordingsRef.current, noteRecordings))) {
             setTip(t('drawing.listenTip', 'Tap ink to hear that moment'));
@@ -730,7 +848,12 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             if (!(await ensureModel(true))) {
                 appAlert(
                     t('drawing.recognizeUnavailableTitle', 'Can’t read handwriting'),
-                    t('drawing.recognizeUnavailable', 'The handwriting model for your language could not be downloaded. Check the connection and try again.')
+                    await languageUnsupported()
+                        ? t('drawing.recognizeUnsupported', {
+                            language: handwritingLanguageName(handwritingTag()),
+                            defaultValue: 'This device cannot read handwriting in this language yet: {{language}}. Choose another one in Paper → Handwriting language.',
+                        })
+                        : t('drawing.recognizeUnavailable', 'The handwriting model for your language could not be downloaded. Check the connection and try again.')
                 );
                 return;
             }
@@ -934,7 +1057,23 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         setDocWidth((value) => value || Math.round(canvasWidth));
     }, []);
 
-    const selectTool = (next: ActiveTool) => {
+    /** What the canvas draws with for a tool; mirrors the values derived above, before the re-render lands. */
+    const canvasTool = (next: ActiveTool): ToolChange => {
+        const nextInk: InkTool = next === 'text' || next === 'eraser' || next === 'lasso' ? 'fountain' : next;
+        const nextSizes = next === 'text' ? TEXT_SIZES : INK_TOOLS[nextInk].sizes;
+        const picked = pickedRef.current.settings[next === 'text' ? 'text' : nextInk];
+        return {
+            mode: next === 'eraser' ? 'erase' : next === 'text' ? 'text' : next === 'lasso' ? 'select' : 'ink',
+            tool: nextInk,
+            color: picked.color,
+            size: nextSizes[picked.sizeIndex] ?? nextSizes[1],
+        };
+    };
+
+    /** `at`: when the finger lifted from the button, for a stroke begun before this ran (see applyTool). */
+    const selectTool = (next: ActiveTool, at?: number, keepsPopover = false) => {
+        // Nothing covers the canvas any more, as the next render will say.
+        const uncovered: ToolChange = keepsPopover ? {} : { blocked: false, inkBlocked: aiOpen };
         if (textEdit) {
             commitTextEdit();
         }
@@ -942,7 +1081,9 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             setListening(false);
             void player.close();
         }
-        if (next === activeTool && next !== 'eraser' && next !== 'lasso') {
+        if (next === pickedRef.current.tool && next !== 'eraser' && next !== 'lasso') {
+            // (Back from listening: the canvas has to draw again.)
+            canvasRef.current?.applyTool({ ...canvasTool(next), ...(popover === 'tool' ? uncovered : {}) }, at);
             if (popover === 'tool') {
                 closePopover();
             } else {
@@ -953,43 +1094,79 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         closePopover();
         setSelection(EMPTY_SELECTION);
         setActiveTool(next);
-        // Mirrors the derived values below, for the canvas to use before the re-render lands.
-        const nextInk: InkTool = next === 'text' || next === 'eraser' || next === 'lasso' ? 'fountain' : next;
-        const nextKey: SettingsKey = next === 'text' ? 'text' : nextInk;
-        const nextSizes = next === 'text' ? TEXT_SIZES : INK_TOOLS[nextInk].sizes;
-        canvasRef.current?.applyTool({
-            mode: next === 'eraser' ? 'erase' : next === 'text' ? 'text' : next === 'lasso' ? 'select' : 'ink',
-            tool: nextInk,
-            color: settings[nextKey].color,
-            size: nextSizes[settings[nextKey].sizeIndex] ?? nextSizes[1],
-        });
+        pickedRef.current = { ...pickedRef.current, tool: next };
+        canvasRef.current?.applyTool({ ...canvasTool(next), ...uncovered }, at);
     };
 
-    const setColor = (color: string, source: 'swatch' | 'custom') => {
+    /** A colour or thickness for the tool in hand. */
+    const changeSettings = (patch: Partial<ToolSettings[SettingsKey]>, at?: number) => {
+        const { tool, settings: before } = pickedRef.current;
+        const key: SettingsKey = tool === 'eraser' || tool === 'lasso' ? 'fountain' : tool;
+        pickedRef.current = { ...pickedRef.current, settings: { ...before, [key]: { ...before[key], ...patch } } };
+        setSettings((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
+        const { tool: ink, color, size: thickness } = canvasTool(tool);
+        canvasRef.current?.applyTool({ tool: ink, color, size: thickness }, at);
+    };
+
+    const changeEraser = (patch: Partial<EraserSettings>, at?: number) => {
+        const next = { ...pickedRef.current.eraser, ...patch };
+        pickedRef.current = { ...pickedRef.current, eraser: next };
+        setEraser((prev) => ({ ...prev, ...patch }));
+        canvasRef.current?.applyTool({ eraserRadius: ERASER_SIZES[next.sizeIndex] ?? ERASER_SIZES[1] }, at);
+    };
+
+    const toggleStylusOnly = () => {
+        const next = !stylusOnly;
+        setStylusOnly(next);
+        canvasRef.current?.applyTool({ stylusOnly: next });
+    };
+
+    const setColor = (color: string, source: 'swatch' | 'custom', at?: number) => {
         if (source === 'custom') {
             customColorUsed.current = true;
         } else {
             setRecent((list) => (INK_COLOR_SET.has(color) ? list : pushRecentColor(list, color)));
         }
-        setSettings((prev) => ({ ...prev, [settingsKey]: { ...prev[settingsKey], color } }));
-    };
-
-    const setSizeIndex = (index: number) => {
-        setSettings((prev) => ({ ...prev, [settingsKey]: { ...prev[settingsKey], sizeIndex: index } }));
+        changeSettings({ color }, at);
     };
 
     const setPaper = (next: PaperStyle) => {
-        rememberedPaper = next;
-        persistPrefs();
-        dispatch({ type: 'setPaper', paper: next });
+        const sheetWidth = docWidth || width;
+        const fit = paper.layout === 'canvas' && next.layout === 'pages'
+            && layoutNeedsFit(stateRef.current.content, sheetWidth, textBoxes);
+        const apply = () => {
+            rememberedPaper = next;
+            persistPrefs();
+            const previousView = fit && canvasRef.current?.getView();
+            dispatch({ type: 'setPaper', paper: next, docWidth: sheetWidth, boxes: textBoxes });
+            if (fit) {
+                if (previousView) fitViews.current.set(stateRef.current.content, previousView);
+                setSelection(EMPTY_SELECTION);
+                closePopover();
+                canvasRef.current?.showFirstPage();
+            }
+        };
+        if (!fit) {
+            apply();
+            return;
+        }
+        appAlert(
+            t('drawing.paper.fitTitle', 'Fit the drawing on one page?'),
+            t('drawing.paper.fitBody', 'Some content would be cut off. Fit everything on one page, or keep the canvas. You can undo this change.'),
+            [
+                { text: t('common.cancel', 'Cancel'), style: 'cancel' },
+                { text: t('drawing.paper.fitAction', 'Fit on page'), onPress: apply },
+            ],
+        );
     };
 
-    const currentDocument = (): DrawingDocument => {
+    const currentDocument = (pending: InkStroke[] = []): DrawingDocument => {
         // Include the label still being typed: the reducer is pure, so the final
         // content can be computed right here instead of waiting for a render.
         const action = textEditAction(textEdit);
         const latest = stateRef.current;
-        const content = action ? drawingReducer(latest, action).content : latest.content;
+        const edited = action ? drawingReducer(latest, action).content : latest.content;
+        const content = pending.length ? { ...edited, strokes: [...edited.strokes, ...pending] } : edited;
         // Text read from older ink is not kept for writing that has changed since
         // (it would stay findable after the words were erased).
         const read = recognizedRef.current;
@@ -1021,6 +1198,9 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         }
         parkedDrawing = {
             document: currentDocument(),
+            originalDocument: originalDocument.current,
+            didAutosave: didAutosave.current,
+            autosaveSnapshot: autosaveSnapshot.current,
             state: action ? drawingReducer(stateRef.current, action) : stateRef.current,
             docWidth,
             view,
@@ -1033,59 +1213,132 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(() => () => parkSession.current(), []);
 
-    const savedUndoDepth = useRef(0);
+    // Checkpoints stay local and encrypted. The timer has a maximum wait so
+    // continuous drawing cannot indefinitely postpone a disk write.
+    const checkpointRef = useRef<() => void>(() => undefined);
+    /** The drawing this session already has a checkpoint of: erasing everything must reach it too. */
+    const checkpointedId = useRef<string | null>(null);
+    checkpointRef.current = () => {
+        const doc = latestDocument.current(canvasRef.current?.getUncommittedInk().map(timedStroke));
+        if (!doc.id || (!drawingHasContent(doc) && !drawingHasContent(originalDocument.current ?? { strokes: [], width: 0, id: '' }) && checkpointedId.current !== doc.id)) return;
+        checkpointedId.current = doc.id;
+        void onCheckpoint(doc, originalDocument.current).catch(error => {
+            console.warn('[Drawing] Checkpoint failed', error);
+        });
+    };
+    /** The content the note holds: as opened, or as written on the way to the background. */
+    const storedContent = useRef<DrawingState['content'] | null>(null);
+    const autosaveRef = useRef(onAutosave);
+    autosaveRef.current = onAutosave;
+    const checkpointTimer = useRef<ReturnType<typeof createDrawingCheckpointTimer> | null>(null);
+    if (!checkpointTimer.current) checkpointTimer.current = createDrawingCheckpointTimer(() => checkpointRef.current());
     useEffect(() => {
-        if (open) {
-            savedUndoDepth.current = 0;
+        if (open && autosaveSnapshot.current && state.content !== autosaveSnapshot.current.content) {
+            autosaveSnapshot.current = { content: state.content, pendingText: '', recordings: '' };
+            checkpointTimer.current?.schedule();
         }
-    }, [open, activeDocument]);
+    }, [open, state.content]);
     useEffect(() => {
-        if (!open) {
-            return;
-        }
-        const subscription = AppState.addEventListener('change', (next) => {
-            if (next !== 'background') {
-                return;
-            }
-            const doc = latestDocument.current();
-            const hasContent = drawingHasContent(doc);
-            // Only when something changed since opening (or since the last
-            // autosave), and never to delete: an empty canvas is not a draft.
-            if (hasContent && stateRef.current.undo.length !== savedUndoDepth.current) {
-                savedUndoDepth.current = stateRef.current.undo.length;
-                onAutosave(doc);
+        if (open && textEdit) checkpointTimer.current?.schedule();
+    }, [open, textEdit]);
+    useEffect(() => {
+        if (open) checkpointTimer.current?.schedule();
+    }, [open, recordingsVersion]);
+    useEffect(() => {
+        if (!open) return;
+        const flush = () => checkpointTimer.current?.flush();
+        const change = AppState.addEventListener('change', next => {
+            if (next === 'background' || next === 'inactive') flush();
+            // Once per trip to the background the note itself gets the drawing, if
+            // it changed: the note is in the list even if the app never comes back.
+            // Never to delete: an empty canvas is not a draft.
+            if (next === 'background' && stateRef.current.content !== storedContent.current) {
+                const doc = latestDocument.current();
+                if (!drawingHasContent(doc)) return;
+                storedContent.current = stateRef.current.content;
+                didAutosave.current = true;
+                autosaveRef.current(doc);
             }
         });
-        return () => subscription.remove();
-    }, [open, onAutosave]);
+        const blur = AppState.addEventListener('blur', flush);
+        // A single long stroke may not dispatch a reducer action until pen-up.
+        let lastPending = '';
+        const live = setInterval(() => {
+            const pending = canvasRef.current?.getUncommittedInk() ?? [];
+            const signature = pending.map(stroke => {
+                const p = stroke.points;
+                return [p.length, ...p.slice(-3)].join(',');
+            }).join('|');
+            if (signature && signature !== lastPending) checkpointTimer.current?.flush();
+            lastPending = signature;
+        }, 1000);
+        return () => {
+            clearInterval(live);
+            change.remove();
+            blur.remove();
+            checkpointTimer.current?.cancel();
+        };
+    }, [open]);
 
     const handleDone = async () => {
-        await finishRecording();
-        await Promise.all([...recordingsSaving.current]);
-        await player.close();
-        setListening(false);
-        // Writing added in the last moment is read before saving (briefly; a
-        // missing model or a slow read never holds the save up for long).
-        const ink = stateRef.current.content.strokes;
-        const { reread } = reading.current;
-        if (recognitionAvailable() && !isCurrentReading(recognizedRef.current, inkSignature(ink), reread ? handwritingTag() : undefined)) {
-            const result = await Promise.race([
-                recognizeDrawing(ink, recognizedRef.current, reread),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), SAVE_RECOGNIZE_WAIT_MS)),
-            ]);
-            if (result) {
-                recognizedRef.current = result;
+        if (savingDrawing.current) return;
+        savingDrawing.current = true;
+        // Closing the recording takes a while: the last strokes are safe before it.
+        checkpointTimer.current?.flush();
+        const request = recordingRequest.current;
+        try {
+            if (startingRecording.current) await startingRecording.current;
+            if (request !== recordingRequest.current) return;
+            await finishRecording();
+            await Promise.all([...recordingsSaving.current]);
+            await player.close();
+            setListening(false);
+            // Writing added in the last moment is read before saving (briefly; a
+            // missing model or a slow read never holds the save up for long).
+            const ink = stateRef.current.content.strokes;
+            const { reread } = reading.current;
+            if (recognitionAvailable() && !isCurrentReading(recognizedRef.current, inkSignature(ink), reread ? handwritingTag() : undefined)) {
+                const result = await Promise.race([
+                    recognizeDrawing(ink, recognizedRef.current, reread),
+                    new Promise<null>((resolve) => setTimeout(() => resolve(null), SAVE_RECOGNIZE_WAIT_MS)),
+                ]);
+                if (result) {
+                    recognizedRef.current = result;
+                }
             }
+            if (request !== recordingRequest.current) return;
+            // Do not wait for unmount to catch up with a last pen lift.
+            const doc = currentDocument(canvasRef.current?.getUncommittedInk());
+            checkpointTimer.current?.cancel();
+            // Queue the final pen-up snapshot before the note save and cleanup.
+            void onCheckpoint(doc, originalDocument.current).catch(error => {
+                console.warn('[Drawing] Final checkpoint failed', error);
+            });
+            if (onSave(doc) === false) return;
+            setRestored(null);
+        } finally {
+            savingDrawing.current = false;
         }
-        const doc = currentDocument();
-        setRestored(null);
-        onSave(doc);
     };
 
     const closeEditor = () => {
+        checkpointTimer.current?.cancel();
+        const id = activeDocument?.id;
+        if (id) onDiscard(id);
+        // Background saves are recovery points. Discarding the editing session
+        // also restores the drawing that was in the note when it was opened.
+        if (didAutosave.current) {
+            didAutosave.current = false;
+            const original = originalDocument.current;
+            if (original) {
+                onAutosave(original);
+            }
+        }
         // Leaving without saving drops a recording still running; a finished
         // one is already in the note (its audio card stays).
-        void recorder.cancel();
+        recordingRequest.current += 1;
+        // A manual stop already owns the file and is saving it to the note.
+        if (!finishingRecording.current.isRunning) void recorder.cancel();
         if (recordingIndex.current >= 0) {
             recordingsRef.current.splice(recordingIndex.current, 1);
             recordingIndex.current = -1;
@@ -1096,7 +1349,12 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         onClose();
     };
 
-    const hasChanges = () => state.undo.length > 0 || !!textEdit?.value.trim();
+
+    const hasChanges = () => {
+        const latest = stateRef.current;
+        const action = textEditAction(textEdit);
+        return latest.undo.length > 0 || !!action && drawingReducer(latest, action).content !== latest.content;
+    };
 
     const handleClose = () => {
         if (!hasChanges()) {
@@ -1198,14 +1456,20 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     // from the full palette takes the last one); the palette opens from the button after them.
     const quickColors = quickBase.includes(current.color) ? quickBase : [...quickBase.slice(0, -1), current.color];
 
-    const toolButtons = (
-        <>
-            {INK_TOOL_ORDER.map((inkToolOption) => {
+    // Fewer on a phone: the colour in hand is always among them, the rest are in the palette.
+    const phoneColors = quickColors.indexOf(current.color) < phoneSwatches
+        ? quickColors.slice(0, phoneSwatches)
+        : [...quickColors.slice(0, phoneSwatches - 1), current.color];
+    // The one pen of the phone's row: the pen in hand, else the last one used.
+    const lastPenRef = useRef<InkTool>(rememberedInkTool);
+    if (INK_TOOL_ORDER.includes(activeTool as InkTool)) lastPenRef.current = activeTool as InkTool;
+
+    const penButton = (inkToolOption: InkTool, onPress = (event?: GestureResponderEvent) => selectTool(inkToolOption, pressTime(event))) => {
                 const active = activeTool === inkToolOption;
                 return (
                     <TouchableOpacity
                         key={inkToolOption}
-                        onPress={() => selectTool(inkToolOption)}
+                        onPress={onPress}
                         style={[styles.toolButton, active && styles.toolButtonActive]}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
@@ -1215,9 +1479,10 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                         <View style={[styles.toolInk, { backgroundColor: shownAs(settings[inkToolOption].color, inkToolOption), borderColor: outlineOf(settings[inkToolOption].color, inkToolOption) }]} />
                     </TouchableOpacity>
                 );
-            })}
+    };
+    const textButton = (
             <TouchableOpacity
-                onPress={() => selectTool('text')}
+                onPress={(event) => selectTool('text', pressTime(event))}
                 style={[styles.toolButton, activeTool === 'text' && styles.toolButtonActive]}
                 accessibilityRole="button"
                 accessibilityState={{ selected: activeTool === 'text' }}
@@ -1226,8 +1491,11 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                 <MaterialCommunityIcons name="format-text" size={22} color={activeTool === 'text' ? colors.primary : colors.textSecondary} />
                 <View style={[styles.toolInk, { backgroundColor: shownAs(settings.text.color, 'text'), borderColor: outlineOf(settings.text.color, 'text') }]} />
             </TouchableOpacity>
+    );
+    const eraserAndLassoButtons = (
+        <>
             <TouchableOpacity
-                onPress={() => selectTool('eraser')}
+                onPress={(event) => selectTool('eraser', pressTime(event))}
                 style={[styles.toolButton, activeTool === 'eraser' && styles.toolButtonActive]}
                 accessibilityRole="button"
                 accessibilityState={{ selected: activeTool === 'eraser' }}
@@ -1236,7 +1504,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                 <MaterialCommunityIcons name="eraser" size={22} color={activeTool === 'eraser' ? colors.primary : colors.textSecondary} />
             </TouchableOpacity>
             <TouchableOpacity
-                onPress={() => selectTool('lasso')}
+                onPress={(event) => selectTool('lasso', pressTime(event))}
                 style={[styles.toolButton, activeTool === 'lasso' && styles.toolButtonActive]}
                 accessibilityRole="button"
                 accessibilityState={{ selected: activeTool === 'lasso' }}
@@ -1244,15 +1512,24 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             >
                 <MaterialCommunityIcons name="lasso" size={22} color={activeTool === 'lasso' ? colors.primary : colors.textSecondary} />
             </TouchableOpacity>
+        </>
+    );
+    const toggleShapes = () => {
+        const next = !snapShapes;
+        setSnapShapes(next);
+        canvasRef.current?.applyTool({ snapShapes: next });
+        setTip(next ? t('drawing.shapesOn', 'Draw a shape and hold the pen still to straighten it') : t('drawing.shapesOff', 'Shapes stay as drawn'));
+    };
+    const toolButtons = (
+        <>
+            {INK_TOOL_ORDER.map((tool) => penButton(tool))}
+            {textButton}
+            {eraserAndLassoButtons}
             {/* A setting, not a tool: set apart, and no tool's highlight, so it is
                 never read as a second tool in hand. The icon's colour says on/off. */}
             <View style={styles.paletteDivider} />
             <TouchableOpacity
-                onPress={() => {
-                    const next = !snapShapes;
-                    setSnapShapes(next);
-                    setTip(next ? t('drawing.shapesOn', 'Draw a shape and hold the pen still to straighten it') : t('drawing.shapesOff', 'Shapes stay as drawn'));
-                }}
+                onPress={toggleShapes}
                 style={styles.toolButton}
                 accessibilityRole="switch"
                 accessibilityState={{ checked: snapShapes }}
@@ -1270,7 +1547,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             return (
                 <TouchableOpacity
                     key={value}
-                    onPress={() => setEraser((prev) => ({ ...prev, sizeIndex: index }))}
+                    onPress={(event) => changeEraser({ sizeIndex: index }, pressTime(event))}
                     style={[styles.sizeButton, active && styles.toolButtonActive]}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
@@ -1286,7 +1563,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             return (
                 <TouchableOpacity
                     key={value}
-                    onPress={() => setSizeIndex(index)}
+                    onPress={(event) => changeSettings({ sizeIndex: index }, pressTime(event))}
                     style={[styles.sizeButton, active && styles.toolButtonActive]}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
@@ -1318,7 +1595,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             return (
                 <TouchableOpacity
                     key={value}
-                    onPress={() => setEraser((prev) => ({ ...prev, mode: value }))}
+                    onPress={(event) => changeEraser({ mode: value }, pressTime(event))}
                     style={[styles.modeButton, active && styles.toolButtonActive]}
                     accessibilityRole="radio"
                     accessibilityState={{ selected: active }}
@@ -1332,16 +1609,16 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         })
         : (
             <>
-                {quickColors.map((value) => {
+                {(phoneToolbar ? phoneColors : quickColors).map((value) => {
                     const active = value === current.color;
                     return (
                         <TouchableOpacity
                             key={value}
-                            onPress={() => setColor(value, 'swatch')}
+                            onPress={(event) => setColor(value, 'swatch', pressTime(event))}
                             style={styles.swatchButton}
                             accessibilityRole="button"
                             accessibilityState={{ selected: active }}
-                            accessibilityLabel={value}
+                            accessibilityLabel={colorLabel(value)}
                         >
                             <View style={[styles.swatch, { backgroundColor: shown(value), borderColor: outlineOf(value) }, active && { borderColor: colors.primary, borderWidth: 2.5 }]} />
                         </TouchableOpacity>
@@ -1367,7 +1644,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             disabled={!hasSelection}
             style={[styles.swatchButton, !hasSelection && styles.disabled]}
             accessibilityRole="button"
-            accessibilityLabel={value}
+            accessibilityLabel={colorLabel(value)}
         >
             <View style={[styles.swatch, { backgroundColor: shown(value), borderColor: outlineOf(value) }]} />
         </TouchableOpacity>
@@ -1375,6 +1652,12 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
 
     // The drawing assistant: one panel, any request in the user's words.
     const [aiOpen, setAiOpen] = useState(false);
+    const [aiSide, setAiSide] = useState<'left' | 'right'>('right');
+    const modelRequiredText = aiNeedsAccount
+        ? t('drawing.ai.needsAccount', 'Sign in to use AI on drawings. Without an account it works only with a model downloaded in Settings.')
+        : isOnDeviceAIOnly()
+            ? t('vaultoAI.modelMissing', 'Vaulto AI works right on this device. It needs one download first.')
+            : t('drawing.ai.needsModel', 'This note stays on the device, so AI runs here too. Download the on-device model in Settings.');
     const [aiInset, setAiInset] = useState(0);
     const assistant = useInkAssistant({
         stateRef,
@@ -1391,16 +1674,13 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         labels: {
             done: t('drawing.ai.done', 'Done.'),
             noted: t('drawing.ai.noted', 'Added to the note.'),
-            nothing: t('drawing.ai.nothing', 'I have nothing to add here.'),
             failed: (error) => {
                 // On the device without a downloaded model: say what to do, not the engine's error.
                 // The limit sheet tells the rest (reset date, Pro).
                 if (error instanceof UsageLimitError) return t('aux.aiLimitTitle', 'AI limit reached');
                 const message = error instanceof Error ? error.message : String(error ?? '');
                 if (/not downloaded/i.test(message)) {
-                    return aiNeedsAccount
-                        ? t('drawing.ai.needsAccount', 'Sign in to use AI on drawings. Without an account it works only with a model downloaded in Settings.')
-                        : t('drawing.ai.needsModel', 'This note stays on the device, so AI runs here too. Download the on-device model in Settings.');
+                    return modelRequiredText;
                 }
                 return getErrorMessage(error, t('drawing.ai.failed', 'Could not get an answer. Try again.'));
             },
@@ -1425,6 +1705,11 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     const openAssistant = () => {
         closePopover();
         setListening(false);
+        setAiSide(inkPanelSide(
+            selectionArea(stateRef.current.content, textBoxesRef.current, selectionRef.current),
+            canvasRef.current?.getVisibleArea(),
+        ));
+        setAiRoute(null);
         setAiOpen(true);
         dismissAiHint();
     };
@@ -1451,36 +1736,23 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
 
     // The phone's own model reads the handwriting but cannot change the page;
     // the panel says so instead of quietly not drawing.
-    const [aiOnDevice, setAiOnDevice] = useState(!!aiOnDeviceOnly);
+    // Check availability before opening the microphone. A guest without a
+    // local model should see setup instructions before speaking or typing.
+    const [aiRoute, setAiRoute] = useState<'remote' | 'local' | 'missing' | null>(null);
     useEffect(() => {
-        if (!open) return;
-        if (aiOnDeviceOnly) {
-            setAiOnDevice(true);
-            return;
-        }
+        if (!open || !aiOpen) return;
         let cancelled = false;
-        void isOnDeviceAI().then((local) => {
-            if (!cancelled) setAiOnDevice(local);
-        }).catch(() => undefined);
+        void (async () => {
+            const local = aiOnDeviceOnly || await isOnDeviceAI().catch(() => true);
+            const model = local ? await getLocalLLMModelStatus().catch(() => null) : null;
+            if (!cancelled) setAiRoute(!local ? 'remote' : model?.isDownloaded === false ? 'missing' : 'local');
+        })();
         return () => {
             cancelled = true;
         };
-    }, [open, aiOnDeviceOnly]);
+    }, [open, aiOpen, aiOnDeviceOnly]);
 
-    const inputAndPaperButtons = (
-        <>
-            {stylusSeen && (
-                <TouchableOpacity
-                    onPress={() => setStylusOnly((value) => !value)}
-                    style={[styles.headerButton, !stylusOnly && styles.toolButtonActive]}
-                    accessibilityRole="switch"
-                    accessibilityState={{ checked: !stylusOnly }}
-                    accessibilityLabel={t('drawing.fingerDrawing', 'Draw with finger')}
-                >
-                    <MaterialCommunityIcons name={stylusOnly ? 'hand-back-right-off' : 'hand-back-right'} size={22} color={stylusOnly ? colors.textSecondary : colors.primary} />
-                </TouchableOpacity>
-            )}
-            {onRecordingFinish && (
+    const recordButton = onRecordingFinish && (
                 <TouchableOpacity
                     onPress={recorder.state === 'recording' ? finishRecording : startRecording}
                     disabled={recorder.state === 'starting' || recorder.state === 'stopping'}
@@ -1499,7 +1771,22 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                         <MaterialCommunityIcons name="microphone-outline" size={22} color={colors.textSecondary} />
                     )}
                 </TouchableOpacity>
+            );
+
+    const inputAndPaperButtons = (
+        <>
+            {stylusSeen && (
+                <TouchableOpacity
+                    onPress={toggleStylusOnly}
+                    style={[styles.headerButton, !stylusOnly && styles.toolButtonActive]}
+                    accessibilityRole="switch"
+                    accessibilityState={{ checked: !stylusOnly }}
+                    accessibilityLabel={t('drawing.fingerDrawing', 'Draw with finger')}
+                >
+                    <MaterialCommunityIcons name={stylusOnly ? 'hand-back-right-off' : 'hand-back-right'} size={22} color={stylusOnly ? colors.textSecondary : colors.primary} />
+                </TouchableOpacity>
             )}
+            {recordButton}
             {canListen && recorder.state === 'idle' && (
                 <TouchableOpacity
                     onPress={toggleListening}
@@ -1561,6 +1848,47 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             <View style={styles.paletteDivider} />
             {toolOptions}
         </>
+    );
+
+    // The tool's colours only: thickness is in the panel the pen opens. The eraser and
+    // the lasso keep their own options, which have no panel.
+    const phoneToolBar = (
+        <>
+            {penButton(lastPenRef.current)}
+            {eraserAndLassoButtons}
+            {textButton}
+            <View style={styles.paletteDivider} />
+            {activeTool === 'eraser' || activeTool === 'lasso' ? toolOptions : colorButtons}
+        </>
+    );
+    const moreRow = (icon: keyof typeof MaterialCommunityIcons.glyphMap, label: string, onPress: () => void, checked?: boolean, disabled = false) => (
+        <TouchableOpacity
+            key={label}
+            onPress={() => {
+                closePopover();
+                onPress();
+            }}
+            disabled={disabled}
+            style={[styles.moreRow, disabled && styles.disabled]}
+            accessibilityRole={checked === undefined ? 'button' : 'switch'}
+            accessibilityState={checked === undefined ? { disabled } : { checked, disabled }}
+        >
+            <MaterialCommunityIcons name={icon} size={22} color={checked ? colors.primary : colors.textSecondary} />
+            <Text style={[styles.moreText, { color: colors.text }]}>{label}</Text>
+            {checked && <MaterialIcons name="check" size={20} color={colors.primary} />}
+        </TouchableOpacity>
+    );
+    const morePanel = (
+        <View>
+            {onRecordingFinish && moreRow('microphone-outline', t('drawing.record', 'Record while writing'), () => void startRecording(), undefined, recorder.state !== 'idle')}
+            {canListen && recorder.state === 'idle' && moreRow('headphones', t('drawing.listen', 'Listen to the ink'), () => void toggleListening(), listening)}
+            {moreRow('image-plus', t('drawing.insert', 'Insert'), openInsert, undefined, inserting)}
+            {moreRow('export-variant', t('drawing.share', 'Share drawing'), openShare, undefined, sharing)}
+            {moreRow('notebook-outline', t('drawing.paper.title', 'Paper'), () => setPopover('paper'))}
+            {moreRow('shape-outline', t('drawing.shapes', 'Shapes'), toggleShapes, snapShapes)}
+            {stylusSeen && moreRow('hand-back-right', t('drawing.fingerDrawing', 'Draw with finger'), toggleStylusOnly, !stylusOnly)}
+            {moreRow('chevron-up', t('drawing.showTools', 'Show tools'), () => setToolsHidden((value) => !value), !toolsHidden)}
+        </View>
     );
 
     const playerBar = listening && (
@@ -1658,7 +1986,28 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
     );
 
     const popoverContent = popover === 'tool' && activeTool !== 'eraser'
-        ? <ColorPanel color={current.color} recent={recent} onChange={setColor} display={shown} />
+        ? (
+            <>
+                {phoneToolbar && activeTool !== 'lasso' && (
+                    <>
+                        {activeTool !== 'text' && (
+                            <View style={styles.panelRow}>
+                                {INK_TOOL_ORDER.map((tool) => penButton(tool, (event) => {
+                                    // Another pen, with the panel left open for its thickness.
+                                    if (tool === activeTool) return;
+                                    selectTool(tool, pressTime(event), true);
+                                    setPopover('tool');
+                                }))}
+                            </View>
+                        )}
+                        <View style={styles.panelRow}>{sizeButtons}</View>
+                    </>
+                )}
+                <ColorPanel color={current.color} recent={recent} onChange={setColor} display={shown} />
+            </>
+        )
+        : popover === 'more'
+            ? morePanel
         : popover === 'paper'
             ? (
                 <>
@@ -1711,11 +2060,30 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                                 <MaterialIcons name="redo" size={24} color={state.redo.length ? colors.text : colors.textMuted} />
                             </TouchableOpacity>
                             {inlineTools ? (
-                                <View style={styles.headerTools}>{toolBarContent}</View>
+                                <ScrollView
+                                    horizontal
+                                    style={styles.headerTools}
+                                    contentContainerStyle={styles.headerToolContent}
+                                    keyboardShouldPersistTaps="handled"
+                                >
+                                    {toolBarContent}
+                                </ScrollView>
                             ) : (
                                 <View style={styles.headerSpacer} />
                             )}
-                            {!inlineTools && (
+                            {phoneToolbar && recorder.state === 'recording' && recordButton}
+                            {phoneToolbar && (
+                                <TouchableOpacity
+                                    onPress={() => (popover === 'more' ? closePopover() : setPopover('more'))}
+                                    style={[styles.headerButton, popover === 'more' && styles.toolButtonActive]}
+                                    accessibilityRole="button"
+                                    accessibilityState={{ expanded: popover === 'more' }}
+                                    accessibilityLabel={t('a11y.moreOptions', 'More options')}
+                                >
+                                    <MaterialIcons name="more-horiz" size={24} color={popover === 'more' ? colors.primary : colors.textSecondary} />
+                                </TouchableOpacity>
+                            )}
+                            {!inlineTools && !phoneToolbar && (
                                 <TouchableOpacity
                                     onPress={() => setToolsHidden((value) => !value)}
                                     style={[styles.headerButton, toolsHidden && styles.toolButtonActive]}
@@ -1730,7 +2098,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                                     />
                                 </TouchableOpacity>
                             )}
-                            {!settingsInToolRow && inputAndPaperButtons}
+                            {!phoneToolbar && !settingsInToolRow && inputAndPaperButtons}
                             {/* In the header, not over the canvas: the native ink layer takes touches there. */}
                             <TouchableOpacity
                                 onPress={() => (aiOpen ? setAiOpen(false) : openAssistant())}
@@ -1755,7 +2123,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                             <View style={[styles.toolRow, { borderBottomColor: colors.border }]}>
                                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.toolRowContent} keyboardShouldPersistTaps="handled">
                                     {settingsInToolRow && inputAndPaperButtons}
-                                    {!toolsHidden && (toolRowSplit ? toolButtons : toolBarContent)}
+                                    {!toolsHidden && (phoneToolbar ? phoneToolBar : toolRowSplit ? toolButtons : toolBarContent)}
                                 </ScrollView>
                             </View>
                         )}
@@ -1795,6 +2163,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                                 themePaperColor={colors.background}
                                 themeLineColor={colors.border}
                                 deskColor={colors.backgroundSecondary}
+                                strokeRevision={strokeRevision}
                                 onCommit={handleCommit}
                                 onErase={handleErase}
                                 onEraseEnd={handleEraseEnd}
@@ -1831,11 +2200,12 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                                     ]}
                                 />
                             )}
-                            {selectionBar}
+                            {!aiOpen && selectionBar}
                             {playerBar}
-                            {pasteBar}
-                            {aiOpen && (
+                            {!aiOpen && pasteBar}
+                            {aiOpen && aiRoute && (
                                 <InkAssistantSheet
+                                    side={width >= 760 ? aiSide : undefined}
                                     turns={assistant.turns}
                                     busy={assistant.busy}
                                     hasSelection={hasSelection}
@@ -1846,8 +2216,9 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                                     onClose={() => setAiOpen(false)}
                                     canTakeBack={assistant.canTakeBack}
                                     onTakeBack={assistant.takeBack}
-                                    onDevice={aiOnDevice}
-                                    autoListen
+                                    onDevice={aiRoute !== 'remote'}
+                                    unavailable={aiRoute === 'missing' ? modelRequiredText : undefined}
+                                    autoListen={aiRoute !== 'missing'}
                                 />
                             )}
                             {tip && (
@@ -1904,7 +2275,8 @@ const styles = createStyles(() => ({
     doneButton: { paddingHorizontal: 18, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginLeft: 4 },
     doneText: { fontSize: 15, fontWeight: '600' },
     // Left-aligned: the tools keep their places when the options after them change.
-    headerTools: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', gap: 2, paddingStart: 16 },
+    headerTools: { flex: 1, height: 50 },
+    headerToolContent: { alignItems: 'center', gap: 2, paddingStart: 16, paddingEnd: 4 },
     toolRow: { height: 50, borderBottomWidth: StyleSheet.hairlineWidth, backgroundColor: colors.surface },
     toolRowContent: { flexGrow: 1, alignItems: 'center', justifyContent: 'flex-start', paddingHorizontal: 8, gap: 2 },
     paletteDivider: { width: StyleSheet.hairlineWidth, height: 26, backgroundColor: colors.border, marginHorizontal: 6 },
@@ -1987,6 +2359,9 @@ const styles = createStyles(() => ({
     aiHintText: { flex: 1, fontSize: 14, lineHeight: 19 },
     aiHintClose: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
     modeButton: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 44, borderRadius: 12, paddingHorizontal: 10 },
+    panelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    moreRow: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 48, paddingHorizontal: 6 },
+    moreText: { flex: 1, fontSize: 16 },
     modeText: { fontSize: 14, fontWeight: '600' },
     sizeButton: { width: 36, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
     textField: {

@@ -8,7 +8,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { ThemeProvider, themePreferenceLoaded } from './src/theme/ThemeContext';
+import { ThemeProvider, themePreferenceLoaded, ThemeRemount } from './src/theme/ThemeContext';
 import { AuthProvider } from './src/context/AuthContext';
 import { SubscriptionProvider } from './src/context/SubscriptionContext';
 import { EncryptionProvider } from './src/context/EncryptionContext';
@@ -211,11 +211,15 @@ export default function App() {
                                     <ThemeProvider>
                                         <EncryptionGate>
                                             <RootNavigator />
-                                            <RecoveryKeyPrompt />
-                                            <ProtectedNotesPrompt />
-                                            <KeyRescuePrompt />
+                                            <ThemeRemount>
+                                                <RecoveryKeyPrompt />
+                                                <ProtectedNotesPrompt />
+                                                <KeyRescuePrompt />
+                                            </ThemeRemount>
                                         </EncryptionGate>
-                                        <AppAlertHost />
+                                        <ThemeRemount>
+                                            <AppAlertHost />
+                                        </ThemeRemount>
                                     </ThemeProvider>
                                 </AppBootstrap>
                             </NotesProvider>

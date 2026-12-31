@@ -34,9 +34,9 @@ export const DeleteConfirmationDialog = ({
             onRequestClose={onCancel}
             statusBarTranslucent
         >
-            <TouchableWithoutFeedback onPress={onCancel}>
+            <TouchableWithoutFeedback accessible={false} onPress={onCancel}>
                 <View style={styles.overlay}>
-                    <TouchableWithoutFeedback>
+                    <TouchableWithoutFeedback accessible={false}>
                         <View style={styles.card} accessibilityViewIsModal>
                             <ScrollView bounces={false} style={styles.body} contentContainerStyle={styles.bodyContent}>
                                 <Text style={styles.title} accessibilityRole="header">

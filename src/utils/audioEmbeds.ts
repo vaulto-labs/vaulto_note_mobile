@@ -349,7 +349,18 @@ export const buildAudioEmbedPreviewSrc = (
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}${AUDIO_PREVIEW_MARKER}${metadata}`;
 };
 
+/**
+ * What every form of an embedded recording has in it. Looked for first: most
+ * texts have none, and this runs on the whole note at every step of an edit.
+ */
+const mayHoldAudioEmbed = (html: string): boolean =>
+    html.includes('vaulto-audio') || html.includes('data-audio-') || html.includes(AUDIO_PREVIEW_ALT);
+
 const normalizeLegacyAudioEmbeds = (content: string): string => {
+    if (!mayHoldAudioEmbed(content)) {
+        return content;
+    }
+
     let nextContent = content.replace(LEGACY_AUDIO_PREVIEW_IMAGE_REGEX, (match) => {
         const attrs = getAudioEmbedAttributesFromHtml(match);
         return attrs ? buildAudioEmbedHtml(attrs) : '';
@@ -398,6 +409,11 @@ export const buildAudioEmbedHtml = ({ path, duration }: AudioEmbedAttributes): s
 };
 
 export const getAudioEmbedAttributesFromHtml = (html: string): AudioEmbedAttributes | null => {
+    // A drawing's picture is megabytes long: not decoded to learn it is none.
+    if (!mayHoldAudioEmbed(html)) {
+        return null;
+    }
+
     const imageSrc = getHtmlAttributeValue(html, 'src');
     const imageAttrs = getAudioEmbedAttributesFromImageSrc(imageSrc);
     if (imageAttrs) {
@@ -442,7 +458,7 @@ export const applyAudioSourceMapToHtml = (
 ): string => stripTransientAudioEmbedState(content);
 
 export const extractAudioEmbedPaths = (content: string): string[] => {
-    if (!content) {
+    if (!content || (!mayHoldAudioEmbed(content) && !content.includes('!['))) {
         return [];
     }
 

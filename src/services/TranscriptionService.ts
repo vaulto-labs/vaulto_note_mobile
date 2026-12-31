@@ -42,6 +42,7 @@ import { cleanChecklistMarkdown } from '../utils/checklistCleanup';
 import { AUDIO_TOO_LONG_FOR_CLOUD, exceedsCloudAudioLimit, isTooLongForCloud } from '../utils/cloudAudioLimit';
 import { AUDIO_UNREADABLE, CUSTOM_PROVIDER_REFUSED } from '../utils/audioRejected';
 import { cloudRetryPause, isServerUnavailable, pauseBeforeCloudRetry } from '../utils/transportFailure';
+import type { SpokenReminder } from '../utils/spokenReminder';
 
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000; // 2 seconds
@@ -126,10 +127,18 @@ export interface VoiceNoteResult {
      * Empty for requests, lists, older servers and the on-device agent.
      */
     cleanText?: string;
+    /**
+     * What the phone's model understood, for the note to carry out with the code the
+     * rules use: the list changed as on hearing `phrase`, a task with its reminder, or
+     * (`insert`) `processedText` put where the words would go.
+     */
+    onPhone?: { phrase: string; ticked: boolean } | { reminder: SpokenReminder } | { insert: true };
     success: boolean;
     error?: string;
     /** The server's code when it refused for a usage limit (e.g. `llm_tokens_exhausted`). */
     limitReason?: string;
+    /** Why the cloud gave no answer, for isCloudFailure (./aiFallback): may the phone answer instead. */
+    failure?: unknown;
 }
 
 const parseContentAction = (value: unknown): AgentContentAction => {
@@ -1287,7 +1296,7 @@ export async function processVoiceNote(
     currentContent?: string,
     preTranscribedText?: string,
     recentMessages: string[] = [],
-    options: { onDevice?: boolean; existingTags?: string[] } = {},
+    options: { onDevice?: boolean; existingTags?: string[]; saidAt?: Date; signal?: AbortSignal; /** The phone's model takes over: no limit sheet. */ quietLimit?: boolean } = {},
 ): Promise<VoiceNoteResult> {
     // There is no agent switch: the caller already chose cloud or device
     // (see resolveVoiceAgentRoute); the on-device agent never sends anything.
@@ -1301,7 +1310,7 @@ export async function processVoiceNote(
             text = transResult.text;
         }
         const { processVoiceNoteOnDevice } = await import('./voiceAgent');
-        return processVoiceNoteOnDevice(text, normalizeAgentContextContent(currentContent) || '');
+        return processVoiceNoteOnDevice(text, normalizeAgentContextContent(currentContent) || '', { saidAt: options.saidAt, signal: options.signal });
     }
 
     console.log('[VoiceAgent] Request URL:', BACKEND_PROCESS_NOTE_URL);
@@ -1354,7 +1363,7 @@ export async function processVoiceNote(
                 // The agent spends AI tokens only: remember it so the next
                 // dictations skip it quietly instead of asking again.
                 if (isLlmLimitReason(limitReason, true)) markAiLimitReached();
-                onLimitReached.emit(limitReason);
+                if (!options.quietLimit) onLimitReached.emit(limitReason);
                 return {
                     originalText: transcriptText,
                     processedText: null,
@@ -1362,6 +1371,7 @@ export async function processVoiceNote(
                     success: false,
                     error: 'Usage limit reached',
                     limitReason,
+                    failure: { name: 'UsageLimitError' },
                 };
             }
 
@@ -1390,6 +1400,7 @@ export async function processVoiceNote(
                     error: response.status === 401
                         ? 'Session expired. Please sign in again.'
                         : `Agent request failed (${response.status})`,
+                    failure: { status: response.status },
                     hasInstruction: false
                 };
             }
@@ -1424,7 +1435,7 @@ export async function processVoiceNote(
             };
         } catch (error) {
             if (error instanceof CloudAIDisabled) {
-                return { originalText: transcriptText, success: false, error: error.message, hasInstruction: false };
+                return { originalText: transcriptText, success: false, error: error.message, failure: error, hasInstruction: false };
             }
             const formattedError = formatAgentRequestError(error);
             const shouldRetry = attempt < BACKEND_AGENT_MAX_ATTEMPTS && isRetryableAgentError(error);
@@ -1443,6 +1454,7 @@ export async function processVoiceNote(
                 originalText: transcriptText || preTranscribedText || '',
                 success: false,
                 error: formattedError,
+                failure: error,
                 hasInstruction: false
             };
         }

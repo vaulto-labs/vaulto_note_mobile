@@ -5,7 +5,7 @@ import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { createStyles } from '../theme/createStyles';
 import { useLiveTranscript } from '../hooks/useLiveTranscript';
-import { liveTranscriptTail } from '../utils/liveTranscript';
+import { liveTranscriptTail, liveTranscriptText } from '../utils/liveTranscript';
 
 /** Enough for the panel's few lines; an hour-long meeting is not laid out whole. */
 const SHOWN_CHARS = 1200;
@@ -20,13 +20,15 @@ interface Props {
     large: boolean;
     /** Whether there are words to show, so the recorder can make room for them. */
     onHasTextChange: (hasText: boolean) => void;
+    /** Every word heard so far, for a recording nothing else can transcribe. */
+    onTextChange?: (text: string) => void;
 }
 
 /**
  * The words being said, shown live in the recorder. Owns the recognizer, so
  * its frequent updates re-render only this view, not the whole recorder.
  */
-export const LiveTranscriptView: React.FC<Props> = ({ active, resetKey, hidden, large, onHasTextChange }) => {
+export const LiveTranscriptView: React.FC<Props> = ({ active, resetKey, hidden, large, onHasTextChange, onTextChange }) => {
     const { t } = useTranslation();
     const { height: windowHeight } = useWindowDimensions();
     const transcript = useLiveTranscript(active, resetKey);
@@ -37,6 +39,10 @@ export const LiveTranscriptView: React.FC<Props> = ({ active, resetKey, hidden, 
     useLayoutEffect(() => {
         onHasTextChange(hasText);
     }, [hasText, onHasTextChange]);
+
+    useLayoutEffect(() => {
+        onTextChange?.(liveTranscriptText(transcript).trim());
+    }, [transcript, onTextChange]);
 
     if (hidden || !hasText) return null;
 

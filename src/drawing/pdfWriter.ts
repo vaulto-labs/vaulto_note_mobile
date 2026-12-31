@@ -18,7 +18,9 @@ const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 /** Base64 → "binary string" (one char per byte). */
 export const base64ToBinary = (base64: string): string => {
     const clean = base64.replace(/[^A-Za-z0-9+/]/g, '');
-    let out = '';
+    const parts: string[] = [];
+    const block = new Uint8Array(8192);
+    let used = 0;
     let buffer = 0;
     let bits = 0;
     for (let i = 0; i < clean.length; i += 1) {
@@ -26,28 +28,52 @@ export const base64ToBinary = (base64: string): string => {
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
-            out += String.fromCharCode((buffer >> bits) & 0xff);
+            block[used++] = (buffer >> bits) & 0xff;
+            if (used === block.length) {
+                parts.push(String.fromCharCode(...block));
+                used = 0;
+            }
         }
     }
-    return out;
+    if (used) parts.push(String.fromCharCode(...block.subarray(0, used)));
+    return parts.join('');
 };
 
 /** "Binary string" → base64. */
 export const binaryToBase64 = (binary: string): string => {
     const parts: string[] = [];
+    const block = new Uint8Array(8192);
+    let used = 0;
+    const put = (index: number) => {
+        block[used++] = index === 64 ? 61 : B64.charCodeAt(index);
+        if (used === block.length) {
+            parts.push(String.fromCharCode(...block));
+            used = 0;
+        }
+    };
     let i = 0;
     for (; i + 2 < binary.length; i += 3) {
         const n = (binary.charCodeAt(i) << 16) | (binary.charCodeAt(i + 1) << 8) | binary.charCodeAt(i + 2);
-        parts.push(B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + B64[(n >> 6) & 63] + B64[n & 63]);
+        put((n >> 18) & 63);
+        put((n >> 12) & 63);
+        put((n >> 6) & 63);
+        put(n & 63);
     }
     const rest = binary.length - i;
     if (rest === 1) {
         const n = binary.charCodeAt(i) << 16;
-        parts.push(`${B64[(n >> 18) & 63]}${B64[(n >> 12) & 63]}==`);
+        put((n >> 18) & 63);
+        put((n >> 12) & 63);
+        put(64);
+        put(64);
     } else if (rest === 2) {
         const n = (binary.charCodeAt(i) << 16) | (binary.charCodeAt(i + 1) << 8);
-        parts.push(`${B64[(n >> 18) & 63]}${B64[(n >> 12) & 63]}${B64[(n >> 6) & 63]}=`);
+        put((n >> 18) & 63);
+        put((n >> 12) & 63);
+        put((n >> 6) & 63);
+        put(64);
     }
+    if (used) parts.push(String.fromCharCode(...block.subarray(0, used)));
     return parts.join('');
 };
 
@@ -55,12 +81,48 @@ const num = (value: number): string => (Math.round(value * 100) / 100).toString(
 
 /** The PDF file, base64. */
 export const buildImagePdf = (pages: PdfPage[]): string => {
-    const chunks: string[] = [];
+    // Encode as we write, including JPEGs. The PDF byte offsets are counted
+    // independently of the base64 output, so no full binary PDF is needed.
+    const encoded: string[] = [];
+    const block = new Uint8Array(8192);
+    let used = 0;
+    let bits = 0;
+    let buffer = 0;
+    let characters = 0;
+    const emit = (index: number) => {
+        block[used++] = index === 64 ? 61 : B64.charCodeAt(index);
+        characters += 1;
+        if (used === block.length) {
+            encoded.push(String.fromCharCode(...block));
+            used = 0;
+        }
+    };
+    const byte = (value: number) => {
+        buffer = (buffer << 8) | (value & 0xff);
+        bits += 8;
+        while (bits >= 6) {
+            bits -= 6;
+            emit((buffer >> bits) & 63);
+        }
+    };
     let length = 0;
     const offsets: number[] = [];
     const write = (text: string) => {
-        chunks.push(text);
         length += text.length;
+        for (let i = 0; i < text.length; i += 1) byte(text.charCodeAt(i));
+    };
+    const writeJpeg = (clean: string) => {
+        let inputBuffer = 0;
+        let inputBits = 0;
+        for (let i = 0; i < clean.length; i += 1) {
+            inputBuffer = (inputBuffer << 6) | B64.indexOf(clean[i]);
+            inputBits += 6;
+            if (inputBits >= 8) {
+                inputBits -= 8;
+                byte((inputBuffer >> inputBits) & 0xff);
+                length += 1;
+            }
+        }
     };
     const object = (id: number, body: string) => {
         offsets[id] = length;
@@ -73,11 +135,15 @@ export const buildImagePdf = (pages: PdfPage[]): string => {
     object(2, `<< /Type /Pages /Kids [${pages.map((_p, i) => `${pageId(i)} 0 R`).join(' ')}] /Count ${pages.length} >>`);
     pages.forEach((page, i) => {
         const id = pageId(i);
-        const jpeg = base64ToBinary(page.jpegBase64);
+        const jpeg = page.jpegBase64.replace(/[^A-Za-z0-9+/]/g, '');
+        const jpegLength = Math.floor(jpeg.length * 6 / 8);
         const draw = `q ${num(page.width)} 0 0 ${num(page.height)} 0 0 cm /Im0 Do Q`;
         object(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${num(page.width)} ${num(page.height)}] /Resources << /XObject << /Im0 ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>`);
         object(id + 1, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
-        object(id + 2, `<< /Type /XObject /Subtype /Image /Width ${page.pixelWidth} /Height ${page.pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n${jpeg}\nendstream`);
+        offsets[id + 2] = length;
+        write(`${id + 2} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${page.pixelWidth} /Height ${page.pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegLength} >>\nstream\n`);
+        writeJpeg(jpeg);
+        write('\nendstream\nendobj\n');
     });
     const count = 3 + pages.length * 3;
     const xref = length;
@@ -86,5 +152,8 @@ export const buildImagePdf = (pages: PdfPage[]): string => {
         write(`${String(offsets[id]).padStart(10, '0')} 00000 n \n`);
     }
     write(`trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
-    return binaryToBase64(chunks.join(''));
+    if (bits) emit((buffer << (6 - bits)) & 63);
+    while (characters % 4) emit(64);
+    if (used) encoded.push(String.fromCharCode(...block.subarray(0, used)));
+    return encoded.join('');
 };

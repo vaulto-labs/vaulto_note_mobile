@@ -3,8 +3,8 @@ import i18n from 'i18next';
 import { inkRecognizer } from '../../modules/ink-input';
 import { isDeviceOffline } from '../utils/connectivity';
 import { InkStroke } from './ink';
-import { InkLine, groupIntoLines, inkSignature, isCurrentReading, joinRecognized, toRecognizerLine, RecognizedInk } from './handwriting';
-import { SAME_AS_APP, handwritingTagFor, validHandwritingChoice } from './handwritingLanguages';
+import { InkLine, createLineReadings, groupIntoLines, inkSignature, isCurrentReading, joinRecognized, readingRuns, toRecognizerLine, RecognizedInk } from './handwriting';
+import { HANDWRITING_LANGUAGES, SAME_AS_APP, handwritingTagFor, validHandwritingChoice, type HandwritingLanguage } from './handwritingLanguages';
 
 // Glue between the drawing editor and the on-device recognizer: keeps the
 // language writing is read in, fetches its model once, reads lines of writing.
@@ -18,6 +18,25 @@ const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const CONNECTION_CHECK_MS = 5000;
 
 export const recognitionAvailable = (): boolean => inkRecognizer !== null;
+
+/** False where the languages come with the system (iOS): a pick is in use at once. */
+export const languagesAreDownloaded = !inkRecognizer?.inkLanguages;
+
+/** The languages this device can read writing in: on iOS fewer than ML Kit has, more with every version. */
+export const readableLanguages = async (): Promise<HandwritingLanguage[]> => {
+    if (!inkRecognizer?.inkLanguages) return HANDWRITING_LANGUAGES;
+    const tags = new Set(await inkRecognizer.inkLanguages(HANDWRITING_LANGUAGES.map((language) => language.key)));
+    return HANDWRITING_LANGUAGES.filter((language) => tags.has(language.key));
+};
+
+/** Writing in the current language cannot be read here at all: nothing to download or retry. */
+export const languageUnsupported = async (): Promise<boolean> => {
+    try {
+        return (await inkRecognizer?.inkModelStatus(handwritingTag())) === 'unsupported';
+    } catch {
+        return false;
+    }
+};
 
 export type HandwritingLanguageState = {
     /** The chosen language's tag, or SAME_AS_APP. */
@@ -153,16 +172,36 @@ export const recognizeLines = async (strokes: InkStroke[], lines: InkLine[]): Pr
     return joinRecognized(read);
 };
 
+const lineReadings = createLineReadings();
+
+/** The whole text, reading only the lines not read before; null once `isWanted` says no. */
+const readNewLines = async (strokes: InkStroke[], lines: InkLine[], lang: string, isWanted: () => boolean): Promise<string | null> => {
+    const texts = lines.map((line) => lineReadings.known(strokes, line, lang));
+    for (const { from, to, context } of readingRuns(texts)) {
+        const read = await inkRecognizer!.recognizeInk(lang, lines.slice(from, to).map((line) => toRecognizerLine(strokes, line)));
+        // The line given only as context keeps the text it had.
+        for (let i = context ? from + 1 : from; i < to; i++) {
+            const text = typeof read[i - from] === 'string' ? read[i - from] : '';
+            texts[i] = text;
+            lineReadings.keep(strokes, lines[i], lang, text);
+        }
+        if (!isWanted()) return null;
+    }
+    return joinRecognized(texts.map((text) => text ?? ''));
+};
+
 /**
  * What the whole drawing says, reusing `previous` when the writing is the
  * same. A text read in another language is reused too (opening a drawing must
  * not change it) unless `reread` is set: the user has just picked a language.
- * Null when nothing can be read now (no model yet, no recognizer).
+ * Null when nothing can be read now (no model yet, no recognizer), or when
+ * `isWanted` turned false meanwhile: what was read by then is kept for next time.
  */
 export const recognizeDrawing = async (
     strokes: InkStroke[],
     previous?: RecognizedInk,
     reread = false,
+    isWanted: () => boolean = () => true,
 ): Promise<RecognizedInk | null> => {
     const sig = inkSignature(strokes);
     await choiceLoaded;
@@ -174,7 +213,8 @@ export const recognizeDrawing = async (
     // Switched while the model was checked: the caller reads again for the new language.
     if (handwritingTag() !== lang) return null;
     try {
-        return { sig, text: await recognizeLines(strokes, lines), lang };
+        const text = await readNewLines(strokes, lines, lang, isWanted);
+        return text === null ? null : { sig, text, lang };
     } catch {
         return null;
     }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useContext } from 'react';
+import React, { useCallback, useState, useEffect, useRef, useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import {
@@ -33,7 +33,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { createStyles } from '../theme/createStyles';
 import { haptics } from '../utils/haptics';
 import { LiveTranscriptView } from './LiveTranscriptView';
-import { prepareLiveTranscription } from '../services/liveTranscription';
+import { isLiveTranscriptionSupported, prepareLiveTranscription } from '../services/liveTranscription';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { appAlert } from './AppAlert';
 import { showMicPermissionDenied } from '../utils/micPermission';
@@ -48,18 +48,17 @@ import NetInfo from '@react-native-community/netinfo';
 import { MicRoute, readMicRoute } from '../services/micRouteState';
 import { AuthContext } from '../context/AuthContext';
 import { cloudMinutesNotice, type CloudMinutesNotice } from '../utils/cloudMinutes';
-import type { VoiceInputMode } from '../utils/micRoute';
+import { recorderMode } from '../utils/micRoute';
 import {
     MicRouteNote,
     routeIsNotable,
     micHintKind,
-    modeLabel,
     OptionSwitchRow,
     outcomeText,
     routeLabel,
     routeShortLabel,
-    VoiceModeSwitch,
 } from './MicModeControls';
+import type { RecordedNote } from '../utils/recordingRecovery';
 
 interface VoiceRecorderProps {
     visible: boolean;
@@ -78,12 +77,12 @@ interface VoiceRecorderProps {
      * read the way the recording flow reads it.
      */
     routeContext?: { protectedNote: boolean; signedIn: boolean };
-    /** The editor's "Dictate / Edit by voice" choice; switchable while recording. */
-    voiceMode?: VoiceInputMode;
-    onVoiceModeChange?: (mode: VoiceInputMode) => void;
-    /** A voice agent exists for this note, so the choice means something. */
-    voiceModeAvailable?: boolean;
+    /** The privacy of the note recorded for: a recording cut off by a kill comes back with it. */
+    recordedNote?: RecordedNote;
+    /** Set once the finger that opened the recorder by holding the microphone lets go. */
+    holdReleased?: boolean;
 }
+
 
 
 const BAR_COUNT = 20;
@@ -101,6 +100,8 @@ const MAX_MEETING_DURATION_SECONDS = Math.floor(MAX_MEETING_DURATION_MS / 1000);
 const MEETING_SEGMENT_SECONDS = Math.floor(MEETING_SEGMENT_MS / 1000);
 /** The timer reads the recorder's clock this often (it shows whole seconds). */
 const TIMER_TICK_MS = 250;
+/** Held and let go sooner than this, the recorder stays open as after a tap. */
+const HOLD_TO_TALK_MIN_MS = 1000;
 const DISCARD_RING_SIZE = 40;
 const DISCARD_RING_STROKE = 2.5;
 const DISCARD_RING_RADIUS = (DISCARD_RING_SIZE - DISCARD_RING_STROKE) / 2;
@@ -118,15 +119,10 @@ const cloudMinutesText = (t: TFunction, notice: CloudMinutesNotice): string => {
         : notice.kind === 'over'
             ? t('voice.cloudMinutes.over', { minutes, defaultValue: 'Longer than the {{minutes}} cloud min left' })
             : t('voice.cloudMinutes.usedUp', 'Cloud minutes used up');
-    // Before the limit: what takes over. At it: what happens to this recording.
+    // Before the limit only what goes on by itself: the line has room for no more.
+    if (notice.kind === 'low' && notice.next !== 'device') return head;
     const tail = notice.kind === 'low'
-        ? (notice.next === 'device'
-            ? t('voice.cloudMinutes.thenPhone', 'then on the phone')
-            : notice.next === 'model_or_sign_in'
-                ? t('voice.cloudMinutes.thenSignInOrModel', 'then sign in or get the phone model')
-                : notice.next === 'model_or_pro'
-                    ? t('voice.cloudMinutes.thenModelOrPro', 'then the phone model or Pro')
-                    : t('voice.cloudMinutes.thenModel', 'then the phone model'))
+        ? t('voice.cloudMinutes.thenPhone', 'then on the phone')
         : notice.next === 'device'
             ? t('voice.cloudMinutes.textOnPhone', 'text on the phone')
             : t('voice.cloudMinutes.savedNoText', 'saved without text');
@@ -142,12 +138,11 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     isMainScreen = false,
     purpose = 'note',
     routeContext,
-    voiceMode,
-    onVoiceModeChange,
-    voiceModeAvailable = false,
+    recordedNote,
+    holdReleased = false,
 }) => {
     const isInstruction = purpose === 'instruction';
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const insets = useSafeAreaInsets();
     const { height: windowHeight, fontScale } = useWindowDimensions();
     const bigText = fontScale >= 1.3;
@@ -178,6 +173,8 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     // A new value for every recording: its live text starts over.
     const [liveResetKey, setLiveResetKey] = useState(0);
     const [liveHasText, setLiveHasText] = useState(false);
+    const liveTextRef = useRef('');
+    const rememberLiveText = useCallback((text: string) => { liveTextRef.current = text; }, []);
     // The view unmounts with the modal; the next recording starts without text.
     useEffect(() => {
         if (!visible) setLiveHasText(false);
@@ -421,6 +418,23 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         }
     }, [isRecording, isPaused, barCount, frozenSeconds]);
 
+    // iOS: a call or Siri has the microphone. What was said is kept, the clock
+    // stands still, and the recording goes on by itself afterwards (or on the
+    // pause button's tap).
+    const [microphoneTaken, setMicrophoneTaken] = useState(false);
+    useEffect(() => {
+        if (!visible || !isRecording) {
+            setMicrophoneTaken(false);
+            return;
+        }
+        AudioService.onInterruption((interrupted) => {
+            setMicrophoneTaken(interrupted);
+            setIsPaused(interrupted);
+            if (interrupted) AccessibilityInfo.announceForAccessibility(t('voice.recordingInterrupted', 'Recording interrupted'));
+        });
+        return () => AudioService.onInterruption(null);
+    }, [visible, isRecording]);
+
     const promptRecordingInterruption = (message: string) => {
         if (interruptionHandledRef.current) {
             return;
@@ -557,14 +571,12 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     }, [limitWarningShown, limitSeconds]);
 
     // A note near its 5 minutes can go on as a meeting: the same recorder
-    // continues in parts (see the effect below), up to an hour. Android only,
-    // like the Meeting switch (the parts are joined natively). Not offered
+    // continues in parts (see the effect below), up to an hour. Not offered
     // for audio-only notes: a meeting is always transcribed and summarised.
     const canContinueAsMeeting = !meetingMode
         && !meetingLocked
         && !isInstruction
         && micMode !== 'force_text'
-        && Platform.OS === 'android'
         && transcribe;
     const continueAsMeeting = () => {
         haptics.selection();
@@ -580,9 +592,9 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         rollingRef.current = true;
         void (async () => {
             try {
-                const { uri: finished, restarted } = await AudioService.rollSegment();
+                const { uri: finished, restarted, earlier } = await AudioService.rollSegment();
                 if (finished) {
-                    meetingSegmentsRef.current.push(finished);
+                    meetingSegmentsRef.current.push(...(earlier ?? []), finished);
                     setMeetingLocked(true);
                 }
                 segmentStartRef.current = duration;
@@ -653,7 +665,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
                 if (level > SILENCE_THRESHOLD_DB) {
                     voiceSamples.current += 1;
                 }
-            }, meetingMode ? 'meeting' : 'note', { permissionGranted: true });
+            }, meetingMode ? 'meeting' : 'note', { permissionGranted: true, note: recordedNote ?? {} });
             if (startCancelledRef.current) {
                 await AudioService.cancelRecording().catch(() => undefined);
                 return;
@@ -695,7 +707,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
 
     /** Joins the meeting's parts (plus the last one, if any) and hands them on. */
     const finishMeeting = async (last: AudioRecording | null, shownSeconds?: number) => {
-        const segments = [...meetingSegmentsRef.current, ...(last?.uri ? [last.uri] : [])];
+        const segments = [...meetingSegmentsRef.current, ...(last?.segments ?? (last?.uri ? [last.uri] : []))];
         meetingSegmentsRef.current = [];
         setIsRecording(false);
         setIsPaused(false);
@@ -752,7 +764,11 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
                 return;
             }
             // Stored as shown: the chip and the player say what the timer said.
-            const recording: AudioRecording = { ...stopped, duration: shownSeconds || stopped.duration };
+            const recording: AudioRecording = {
+                ...stopped,
+                duration: shownSeconds || stopped.duration,
+                ...(liveTextRef.current ? { liveText: liveTextRef.current } : {}),
+            };
 
             const hasMetering = meteringSamples.current > 0;
             const hasVoiceSignal = !hasMetering || voiceSamples.current >= MIN_VOICE_SAMPLES;
@@ -873,6 +889,14 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     const latestActionsRef = useRef({ stop: handleStopRecording, cancel: handleCancel, finishMeeting, start: handleStartRecording, isRecording });
     latestActionsRef.current = { stop: handleStopRecording, cancel: handleCancel, finishMeeting, start: handleStartRecording, isRecording };
 
+    // Hold, talk, let go: the way messengers record.
+    useEffect(() => {
+        if (!holdReleased || !visible) return;
+        if (latestActionsRef.current.isRecording && AudioService.getRecordedMs() >= HOLD_TO_TALK_MIN_MS) {
+            void latestActionsRef.current.stop();
+        }
+    }, [holdReleased, visible]);
+
     // Android Back / back gesture: "close the panel" must not mean "delete the
     // recording". A short take is still just dropped; anything longer, or a
     // meeting with finished parts, asks: continue, save or delete.
@@ -920,21 +944,13 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         );
     };
 
-    // The mode choice only means something when an agent can act on requests.
-    const showModeSwitch = !!voiceMode
-        && voiceModeAvailable
-        && micMode !== 'force_text'
-        && !isInstruction
-        && !meetingMode
-        && transcribe
-        && (route === null || route.agent !== null);
-    const shownMode: VoiceInputMode | null = micMode === 'force_text'
-        ? 'dictate'
-        : showModeSwitch
-            ? voiceMode ?? null
-            : voiceMode && route && route.agent === null
-                ? 'dictate'
-                : null;
+    // What the words become is worked out from the words themselves: no mode to
+    // choose. Holding the mic dictates word for word.
+    const shownMode = recorderMode({
+        dictateOnly: micMode === 'force_text',
+        agent: route?.agent ?? null,
+        language: i18n.language,
+    });
 
     const hintKind = micHintKind({
         route,
@@ -964,15 +980,15 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     // plain dictation ("Edit by voice · Vaulto cloud", "Meeting · On this phone").
     const captionMode = meetingMode
         ? t("voice.chipMeeting", "Meeting")
-        : shownMode === 'edit'
-            ? modeLabel(t, 'edit')
-            : micMode === 'force_text' && voiceMode === 'edit'
-                ? t('voice.mode.dictateOnce', 'Dictate once')
-                : showModeSwitch && shownMode === 'dictate'
-                    ? modeLabel(t, 'dictate')
-                    : null;
+        : micMode === 'force_text' && !isInstruction && !isMainScreen
+            ? t('voice.mode.dictateOnce', 'Dictate once')
+            : null;
     // The usual route (Vaulto cloud) goes unsaid; only a different one is named.
-    const captionRoute = route && routeIsNotable(route.transcription) ? routeShortLabel(t, route.transcription) : null;
+    // Nothing else can transcribe, but the phone hears the words itself: they become
+    // the note's text. A warning here would only frighten; if no words came, the note says so.
+    const liveIsText = route?.transcription === 'device_model_missing' && !meetingMode
+        && isLiveTranscriptionSupported();
+    const captionRoute = route && !liveIsText && routeIsNotable(route.transcription) ? routeShortLabel(t, route.transcription) : null;
     // Cloud minutes, only when few are left or this recording outgrows them:
     // the cloud route is otherwise unsaid, so the line is free for it.
     const cloudNotice = hasRouteContext && !isInstruction && !captionRoute
@@ -1000,7 +1016,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     }, [visible, cloudNoticeKind]);
     // A warning colour once the cloud will refuse and nothing takes over.
     const cloudWarning = !!cloudNotice && cloudNotice.kind !== 'low' && cloudNotice.next !== 'device';
-    const captionText = [captionMode, captionRoute ?? cloudLine]
+    const captionText = [microphoneTaken ? t('voice.recordingInterrupted', 'Recording interrupted') : isPaused ? t('voice.paused', 'Paused') : null, captionMode, captionRoute ?? cloudLine]
         .filter(Boolean)
         .join(' · ');
 
@@ -1017,7 +1033,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         // Offline is said once, by the caption under the timer ("Text when
         // online"); a box repeating it twice more was noise. No speech model
         // still gets the box: there is something to do about it.
-        || (routeInfo?.tone === 'warning' && route?.transcription !== 'later')
+        || (routeInfo?.tone === 'warning' && route?.transcription !== 'later' && !liveIsText)
     );
     const recorderDetailsShown = panelOpen || confirmDiscard || showModelMissingWarning || explanationShown || liveShown || limitWarningShown;
     // What Done does, unless the To text row already carries the generic line.
@@ -1039,7 +1055,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         ? null
         : t("voice.audioOnlyHint", "Saved as audio only, without text");
     // The usual route (Vaulto cloud, this device) goes unsaid in the panel too.
-    const panelRouteShown = hasRouteContext && !!route && routeIsNotable(route.transcription);
+    const panelRouteShown = hasRouteContext && !!route && !liveIsText && routeIsNotable(route.transcription);
     const togglePanel = () => {
         haptics.selection();
         setPanelOpen((prev) => !prev);
@@ -1139,16 +1155,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
                                         </View>
                                     )}
 
-                                    {/* Dictate / Edit by voice: applies when the recording finishes,
-                                        so it can still be switched while speaking. */}
-                                    {showModeSwitch && voiceMode && onVoiceModeChange && (
-                                        <View style={styles.panelMode}>
-                                            <VoiceModeSwitch value={voiceMode} onChange={onVoiceModeChange} flat />
-                                        </View>
-                                    )}
-
-                                    {/* Joining meeting parts is Android-only for now (native AudioConcat). */}
-                                    {micMode !== 'force_text' && Platform.OS === 'android' && (
+                                    {micMode !== 'force_text' && (
                                         <OptionSwitchRow
                                             icon="groups"
                                             label={t("voice.chipMeeting", "Meeting")}
@@ -1202,6 +1209,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
                             hidden={liveHidden}
                             large={isMainScreen}
                             onHasTextChange={setLiveHasText}
+                            onTextChange={rememberLiveText}
                         />
 
                         {/* The bar and everything above it share one surface. */}
@@ -1283,17 +1291,14 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
                                                 styles.timerCompact,
                                                 isMainScreen && styles.timerCompactLarge,
                                                 limitWarningShown && styles.timerWarning,
-                                                isPaused && { color: colors.error },
+                                                // Red reads as "recording": a stopped clock is grey.
+                                                isPaused && { color: colors.textSecondary },
                                             ]}
                                             numberOfLines={1}
+                                            maxFontSizeMultiplier={1.3}
                                         >
+                                            {/* The limit is told half a minute before it (limitWarning). */}
                                             {formatDuration(frozenSeconds ?? duration)}
-                                            {/* The limit, quietly: "4:12 / 5:00". */}
-                                            {frozenSeconds === null && (
-                                                <Text style={[styles.timerLimit, isMainScreen && styles.timerLimitLarge]}>
-                                                    {` / ${formatDuration(limitSeconds)}`}
-                                                </Text>
-                                            )}
                                         </Text>
                                     )}
                                     <View
@@ -1325,7 +1330,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
                                     // Nothing to say on the usual route: the line stays empty (same height).
                                     <View style={[styles.routeCaption, (!routeInfo || !captionText) && styles.invisible]}>
                                         {/* An icon only for a route worth naming; "Commands" alone needs none. */}
-                                        {(!!captionRoute || !!cloudLine) && <MaterialIcons
+                                        {(!!captionRoute || !!cloudLine) && !isPaused && <MaterialIcons
                                             name={captionRoute ? (routeInfo?.icon ?? 'cloud-queue') : 'cloud-queue'}
                                             size={13}
                                             color={(captionRoute ? routeInfo?.tone === 'warning' : cloudWarning) ? colors.warning : colors.textSecondary}
@@ -1371,9 +1376,10 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
                                     : t("a11y.pauseRecording", "Pause recording")}
                             >
                                 <MaterialIcons
-                                    name={isPaused ? "play-arrow" : "pause"}
+                                    // A "play" arrow would promise to play it back.
+                                    name={isPaused ? "mic" : "pause"}
                                     size={iconSize}
-                                    color={isRecording && frozenSeconds === null ? colors.textSecondary : colors.textTertiary}
+                                    color={isPaused ? colors.primary : isRecording && frozenSeconds === null ? colors.textSecondary : colors.textTertiary}
                                 />
                             </TouchableOpacity>
 
@@ -1542,17 +1548,10 @@ const styles = createStyles(() => ({
     },
     timerCompactLarge: {
         fontSize: 28,
+        lineHeight: 36,
     },
     timerWarning: {
         color: colors.warning,
-    },
-    timerLimit: {
-        ...typography.caption,
-        color: colors.textTertiary,
-        fontWeight: '400',
-    },
-    timerLimitLarge: {
-        fontSize: 16,
     },
     limitWarningBody: {
         flex: 1,

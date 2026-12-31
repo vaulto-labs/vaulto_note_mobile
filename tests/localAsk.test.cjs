@@ -23,6 +23,8 @@ const {
     stripPromptLabels,
     isWordyNotFound,
     sourcesToShow,
+    planPlainAnswer,
+    readableFragment,
 } = require('../.test-build/localAsk/localAsk');
 
 // 10 realistic RU/EN notes and 20 reference questions with the note that answers each
@@ -284,4 +286,80 @@ test('cloud answers use every note but a protected one, as the note screen does'
     assert.match(source, /const cloudAllowed = mayAskCloudAbout\(note\);/);
     const storage = fs.readFileSync(path.join(__dirname, '../src/utils/storage.ts'), 'utf8');
     assert.doesNotMatch(storage, /PrivateAIAllowed/);
+});
+
+const plainNotes = [
+    { id: 'trip', title: 'Trip', text: 'Trip\nBook the hotel in Lisbon', updatedAt: '2026-12-20' },
+    { id: 'shop', title: 'Shopping', text: 'Shopping\n- [ ] milk\n- [x] bread', updatedAt: '2026-12-22' },
+    { id: 'work', title: 'Work', text: 'Quarterly report is due in January', updatedAt: '2026-12-21' },
+];
+
+test('without AI a question finds the notes that mention it', () => {
+    const found = planPlainAnswer(plainNotes, 'Which hotel in Lisbon?');
+    assert.equal(found.kind, 'matches');
+    assert.deepEqual(found.sources.map((source) => source.id), ['trip']);
+    assert.equal(planPlainAnswer(plainNotes, 'Where is my passport?').kind, 'not-found');
+    assert.equal(planPlainAnswer([], 'Which hotel in Lisbon?').kind, 'no-notes');
+    // The Arabic question mark is not part of the last word.
+    const arabic = [{ id: 'pass', title: '', text: 'جواز السفر في الدرج', updatedAt: '2026-12-20' }];
+    assert.equal(planPlainAnswer(arabic, 'أين السفر؟').kind, 'matches');
+});
+
+test('without AI a summary of a period shows the latest notes, newest first', () => {
+    const recent = planPlainAnswer(plainNotes, 'Summarize my day', { recentOnly: true });
+    assert.equal(recent.kind, 'recent');
+    assert.deepEqual(recent.sources.map((source) => source.id), ['shop', 'work', 'trip']);
+    assert.equal(planPlainAnswer([], 'Summarize my day', { recentOnly: true }).kind, 'no-notes');
+});
+
+test('the suggested question about open tasks is answered without AI in every language', () => {
+    for (const lang of ['en', 'ru', 'de', 'es', 'fr', 'pt', 'hi', 'ja', 'zh', 'ar']) {
+        const locale = JSON.parse(fs.readFileSync(path.join(__dirname, `../src/i18n/locales/${lang}.json`), 'utf8'));
+        const plan = planPlainAnswer(plainNotes, locale.ask.example3);
+        assert.equal(plan.kind, 'tasks', lang);
+        assert.equal(plan.tasks.length, 1, lang);
+    }
+});
+
+test('a found passage reads as text, without marks or the title twice', () => {
+    assert.equal(readableFragment('Shopping\n- [ ] milk\n- [x] bread', 'Shopping'), '☐ milk\n☑ bread');
+    assert.equal(readableFragment('## Plan\n**Call** [Anna](https://a.b)\n\n- one'), 'Plan\nCall Anna\n• one');
+});
+
+test('Ask your notes never shows an error or a model name', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../src/screens/AskNotesScreen.tsx'), 'utf8');
+    assert.doesNotMatch(source, /role: 'error'|Qwen|Whisper/);
+    assert.doesNotMatch(source, /SignInRequiredModal/);
+});
+
+test('"What do I need to buy?" without a model: open shopping lists first, not an essay with "need" in it', () => {
+    const list = (id, title, text, day) => ({ id, title, text, updatedAt: `2026-12-${day}` });
+    const notes = [
+        list('essay', 'On needs', 'People need a purpose. What we need is often not what we buy, and the need to belong is older than money.', '29'),
+        list('shopping', 'Shopping list', '- [ ] Milk\n- [ ] Bread\n- [x] Eggs', '10'),
+        list('done', 'Shopping for the party', '- [x] Cake\n- [x] Candles', '20'),
+        list('call', 'Call mom', 'Call mom tomorrow at 10:00', '28'),
+        list('birthday', 'Birthday of Nina', 'Gift: a book. Buy a cake.', '18'),
+        list('trip', 'Porto', 'We fly on April 5.', '15'),
+    ];
+    for (const question of [
+        'What do I need to buy?', 'Что мне нужно купить?', 'Was muss ich kaufen?', '¿Qué tengo que comprar?', "Qu'est-ce que je dois acheter ?",
+        'O que preciso comprar?', 'ماذا أحتاج أن أشتري؟', 'मुझे क्या खरीदना है?', '何を買えばいい？', '我需要买什么？',
+    ]) {
+        const answer = planPlainAnswer(notes, question);
+        assert.equal(answer.kind, 'matches', question);
+        assert.deepEqual(answer.sources.map((source) => source.id), ['shopping', 'birthday', 'done'], question);
+    }
+    // A subject of its own, and the past, are searched for as before.
+    assert.equal(planPlainAnswer(notes, 'What should I buy for the birthday?').sources[0].id, 'birthday');
+    assert.equal(planPlainAnswer(notes, 'What did I buy for the party?').sources[0].id, 'done');
+    // Nothing to buy anywhere: an honest answer, not the essay's "need".
+    assert.equal(planPlainAnswer([notes[3], notes[5]], 'What do I need to buy?').kind, 'not-found');
+});
+
+test('"What do I need to do?" lists the open tasks', () => {
+    const notes = [{ id: 'a', title: 'Home', text: '- [ ] Fix the sink\n- [x] Paint', updatedAt: '2026-12-01' }];
+    for (const question of ['What do I need to do today?', 'What should I do?', 'Что мне надо сделать?', 'Was muss ich heute tun?', '¿Qué tengo que hacer hoy?', 'O que preciso fazer?', '我要做什么？']) {
+        assert.equal(planPlainAnswer(notes, question).kind, 'tasks', question);
+    }
 });

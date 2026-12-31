@@ -20,9 +20,9 @@ const probeServer = async (): Promise<boolean> => {
     }
 };
 
-/** Our own server answers; remembered briefly, since every voice and AI step asks. */
-const canReachServer = async (): Promise<boolean> => {
-    if (lastProbe && Date.now() - lastProbe.at < PROBE_TTL_MS) return lastProbe.reachable;
+/** Our own server answers; remembered briefly, since every voice and AI step asks (`fresh`: asked again). */
+export const canReachServer = async (fresh = false): Promise<boolean> => {
+    if (!fresh && lastProbe && Date.now() - lastProbe.at < PROBE_TTL_MS) return lastProbe.reachable;
     if (!probeInFlight) {
         probeInFlight = probeServer()
             .then((reachable) => {

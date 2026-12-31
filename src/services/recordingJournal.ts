@@ -5,6 +5,7 @@ import {
     withHandled,
     withJoin,
     withSessionFile,
+    type RecordingSession,
     withSessionMode,
     type RecordingMode,
     type RecoveryState,
@@ -36,7 +37,7 @@ export const updateRecoveryState = (change: (state: RecoveryState) => RecoverySt
 
 /** The recorder started writing a file (a new recording, or a meeting's next part). */
 export const noteRecordingPart = (
-    session: { id: string; startedAt: number; mode: RecordingMode },
+    session: Omit<RecordingSession, 'files'>,
     uri: string,
 ): Promise<void> => updateRecoveryState((state) => withSessionFile(state, session, fileNameOf(uri)));
 

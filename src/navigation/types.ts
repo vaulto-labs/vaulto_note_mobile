@@ -32,7 +32,7 @@ export type RootStackParamList = {
     /** page: one group of settings (none: the list of them); section 'voice': set up AI on this device. */
     Settings: {
         section?: 'voice';
-        page?: 'main' | 'account' | 'voice' | 'ai' | 'sync' | 'reminders' | 'transfer';
+        page?: 'main' | 'account' | 'voice' | 'ai' | 'sync' | 'reminders' | 'transfer' | 'advanced';
     } | undefined;
     Trash: undefined;
     AskNotes: { question?: string; recentDays?: number } | undefined;

@@ -102,27 +102,27 @@ export const SignInScreen = () => {
                     </TouchableOpacity>
 
                     <View style={styles.content}>
-                        {returning ? (
-                            <>
-                                <Text style={styles.title}>{t("auth.welcomeBack", "Welcome Back")}</Text>
-                                <Text style={styles.subtitle}>{t("auth.signInToContinue", "Sign in to continue")}</Text>
-                            </>
-                        ) : (
-                            <>
-                                <Text style={styles.title}>
-                                    {isOnDeviceAIOnly()
-                                        ? t("auth.createAccount", "Create Account")
-                                        : t("auth.newUserTitle", "Keep your notes and get {{minutes}} free minutes", { minutes: NEW_ACCOUNT_MINUTES })}
-                                </Text>
-                                {!isOnDeviceAIOnly() && <Text style={styles.subtitleTight}>
-                                    {t("auth.newUserSubtitle", "A free account. The minutes come with a new one.")}
-                                </Text>}
-                                <View style={styles.benefits}>
-                                    {!isOnDeviceAIOnly() && <Benefit icon="auto-awesome" text={t("auth.benefitAI", "AI tidies up text, finds tasks and answers questions about your notes")} />}
-                                    <Benefit icon="lock-outline" text={t("auth.benefitSync", "Sync across your devices with end-to-end encryption")} />
-                                    <Benefit icon="move-to-inbox" text={t("auth.benefitKeepNotes", "Notes you made without an account come with you")} />
-                                </View>
-                            </>
+                        <Text style={styles.title} accessibilityRole="header">
+                            {returning ? t("auth.welcomeBack", "Welcome Back") : t("auth.signIn", "Sign In")}
+                        </Text>
+                        {/* Under the title, not after the form: on a landscape tablet the end
+                            of the form is below the screen, and a new person needs this first. */}
+                        <TouchableOpacity
+                            style={styles.signUpButton}
+                            onPress={() => navigation.navigate('SignUp')}
+                            accessibilityRole="button"
+                        >
+                            <Text style={styles.signUpText}>
+                                {t("auth.dontHaveAccount", "Don't have an account?")} <Text style={styles.signUpLink}>{t("auth.signUp", "Sign Up")}</Text>
+                            </Text>
+                        </TouchableOpacity>
+                        {!returning && (
+                            <View style={styles.benefits}>
+                                {!isOnDeviceAIOnly() && <Benefit icon="schedule" text={t("auth.benefitMinutes", "{{minutes}} free minutes of transcription with a new account", { minutes: NEW_ACCOUNT_MINUTES })} />}
+                                {!isOnDeviceAIOnly() && <Benefit icon="auto-awesome" text={t("auth.benefitAI", "AI tidies up text, finds tasks and answers questions about your notes")} />}
+                                <Benefit icon="lock-outline" text={t("auth.benefitSync", "Sync across your devices with end-to-end encryption")} />
+                                <Benefit icon="move-to-inbox" text={t("auth.benefitKeepNotes", "Notes you made without an account come with you")} />
+                            </View>
                         )}
 
                         <View style={styles.buttonContainer}>
@@ -209,15 +209,6 @@ export const SignInScreen = () => {
                                 </Text>
                             </TouchableOpacity>
 
-                            <TouchableOpacity
-                                style={styles.signUpButton}
-                                onPress={() => navigation.navigate('SignUp')}
-                            >
-                                <Text style={styles.signUpText}>
-                                    {t("auth.dontHaveAccount", "Don't have an account?")} <Text style={styles.signUpLink}>{t("auth.signUp", "Sign Up")}</Text>
-                                </Text>
-                            </TouchableOpacity>
-
                             {/* Without an account the app keeps working: say so plainly. */}
                             <TouchableOpacity
                                 style={styles.notNowButton}
@@ -261,7 +252,7 @@ const styles = createStyles(() => ({
     content: {
         flex: 1,
         paddingHorizontal: spacing.m,
-        paddingTop: spacing.l,
+        paddingTop: spacing.s,
         paddingBottom: spacing.xxl,
     },
     formContent: {
@@ -281,21 +272,9 @@ const styles = createStyles(() => ({
         color: colors.text,
         marginBottom: 6,
     },
-    subtitle: {
-        fontSize: 16,
-        lineHeight: 22,
-        color: colors.textSecondary,
-        marginBottom: spacing.xl,
-    },
-    subtitleTight: {
-        fontSize: 15,
-        lineHeight: 21,
-        color: colors.textSecondary,
-        marginBottom: spacing.l,
-    },
     benefits: {
         gap: spacing.s,
-        marginBottom: spacing.xl,
+        marginBottom: spacing.l,
     },
     benefitRow: {
         flexDirection: 'row',
@@ -401,10 +380,10 @@ const styles = createStyles(() => ({
         paddingHorizontal: spacing.m,
     },
     signUpButton: {
-        marginTop: spacing.xs,
-        minHeight: 48,
+        alignSelf: 'flex-start',
+        minHeight: 44,
         justifyContent: 'center',
-        alignItems: 'center',
+        marginBottom: spacing.s,
     },
     signUpText: {
         fontSize: 15,

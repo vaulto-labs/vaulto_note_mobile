@@ -27,19 +27,20 @@ test('a microphone check is not counted as a note', () => {
     assert.equal(pickReturnPrompt(EMPTY, all, at(17).getTime()), null);
 });
 
-test('the record button is offered after the first real note, once', () => {
+test('the record button is offered on the first day back, once', () => {
     const first = recordTranscription(EMPTY, NOTE, at(17));
     assert.deepEqual(first.days, ['2026-12-17']);
-    assert.equal(pickReturnPrompt(first, all, at(17).getTime()), 'quickAccess');
-    const shown = markReturnPromptShown(first, 'quickAccess', at(17).getTime());
-    assert.equal(pickReturnPrompt(shown, all, at(17, 11).getTime()), null);
-    assert.equal(pickReturnPrompt(notes(shown, [17, 17]), all, at(17, 12).getTime()), null);
+    assert.equal(pickReturnPrompt(first, all, at(17).getTime()), null, 'nothing is asked on the first day');
+    assert.equal(pickReturnPrompt(first, all, at(18).getTime()), 'quickAccess');
+    const shown = markReturnPromptShown(first, 'quickAccess', at(18).getTime());
+    assert.equal(pickReturnPrompt(shown, all, at(18, 11).getTime()), null);
+    assert.equal(pickReturnPrompt(notes(shown, [18, 18]), all, at(18, 12).getTime()), null);
 });
 
 test('no offer when neither the widget nor the tile can be requested', () => {
     const first = recordTranscription(EMPTY, NOTE, at(17));
-    assert.equal(pickReturnPrompt(first, { canPinWidget: false, canAddTile: false, canReview: true }, at(17).getTime()), null);
-    assert.equal(pickReturnPrompt(first, { canPinWidget: false, canAddTile: true, canReview: false }, at(17).getTime()), 'quickAccess');
+    assert.equal(pickReturnPrompt(first, { canPinWidget: false, canAddTile: false, canReview: true }, at(18).getTime()), null);
+    assert.equal(pickReturnPrompt(first, { canPinWidget: false, canAddTile: true, canReview: false }, at(18).getTime()), 'quickAccess');
 });
 
 test('a rating is asked for only after four notes on two different days', () => {
@@ -103,10 +104,10 @@ test('no prompt while a share is imported or just after it', () => {
 
 const nudge = { ...all, canNudge: true };
 
-test('the daily reminder card comes first, right after the first note, once that day', () => {
-    // A typed note: no transcription counted, still a reason to offer the reminder.
-    assert.equal(pickReturnPrompt(EMPTY, nudge, at(17).getTime()), 'dailyNudge');
-    const first = recordTranscription(EMPTY, NOTE, at(17));
+test('the daily reminder card comes first on the first day back, never on the first day, once that day', () => {
+    assert.equal(pickReturnPrompt(EMPTY, nudge, at(17).getTime()), null);
+    const first = recordTranscription(EMPTY, NOTE, at(16));
+    assert.equal(pickReturnPrompt(first, nudge, at(16).getTime()), null);
     assert.equal(pickReturnPrompt(first, nudge, at(17).getTime()), 'dailyNudge');
     const shown = markReturnPromptShown(first, 'dailyNudge', at(17).getTime());
     assert.equal(shown.dailyNudgeOfferedAt, at(17).getTime());
@@ -115,7 +116,7 @@ test('the daily reminder card comes first, right after the first note, once that
 });
 
 test('closed by back or a tap outside, the reminder card comes back on a later day, three times at most', () => {
-    let state = recordTranscription(EMPTY, NOTE, at(17));
+    let state = recordTranscription(EMPTY, NOTE, at(16));
     for (let i = 0; i < DAILY_NUDGE_MAX_SHOWS; i += 1) {
         const now = at(17 + i, 21).getTime();
         assert.equal(pickReturnPrompt(state, nudge, now), 'dailyNudge', `show ${i + 1}`);
@@ -149,19 +150,19 @@ test('the record button waits for a later visit after the reminder card, and is 
     const first = recordTranscription(EMPTY, NOTE, at(17));
     const shown = markReturnPromptShown(first, 'dailyNudge', at(17).getTime());
     assert.equal(pickReturnPrompt(shown, all, at(17).getTime() + 5 * 60_000), null);
-    assert.equal(pickReturnPrompt(shown, all, at(17).getTime() + PROMPT_GAP_MS), 'quickAccess');
+    assert.equal(pickReturnPrompt(shown, all, at(18).getTime() + PROMPT_GAP_MS), 'quickAccess');
 });
 
 test('the reminder card does not follow another prompt in the same visit', () => {
     const first = recordTranscription(EMPTY, NOTE, at(17));
     const quick = markReturnPromptShown(first, 'quickAccess', at(17).getTime());
     assert.equal(pickReturnPrompt(quick, nudge, at(17).getTime() + 60_000), null);
-    assert.equal(pickReturnPrompt(quick, nudge, at(17).getTime() + PROMPT_GAP_MS), 'dailyNudge');
+    assert.equal(pickReturnPrompt(quick, nudge, at(18).getTime() + PROMPT_GAP_MS), 'dailyNudge');
 });
 
 test('without a fresh note (start-up) or with the reminder already on, the old order holds', () => {
     const first = recordTranscription(EMPTY, NOTE, at(17));
-    assert.equal(pickReturnPrompt(first, { ...all, canNudge: false }, at(17).getTime()), 'quickAccess');
+    assert.equal(pickReturnPrompt(first, { ...all, canNudge: false }, at(18).getTime()), 'quickAccess');
     assert.equal(pickReturnPrompt(EMPTY, { ...all, canNudge: false }, at(17).getTime()), null);
 });
 

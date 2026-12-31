@@ -141,12 +141,13 @@ const stub = (known = {}) => new Proxy(known, {
 const paragraphs = (html) => (html.match(/<(p|h[1-6]|ul|ol|blockquote)\b[\s\S]*?<\/\1>|<img\b[^>]*>/g) ?? ['<p></p>']);
 
 /**
+ * `modules`: replaces more modules, by path under src. `app.userId`: who is signed in.
  * `t`: the test (its clock is mocked). `pageLag`: ms the editor page takes for each command.
  * `app.reportLag`: ms until what the page says reaches the app, in order; a number or a function.
  * `app.reactLag`: see smallReact; none unless a test sets it.
  * `app.newEditorEachRender`: as tentap does, so effects that depend on the editor run after every render.
  */
-const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
+const openApp = async (t, { e2ee = false, pageLag = 5, modules = {} } = {}) => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-24T09:00:00Z') });
     const { React, mount } = smallReact(() => app.reactLag);
     const app = {
@@ -219,7 +220,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
             newPage: () => { bridge.page = newPage(); return bridge.page; },
             webviewRef: { current: { requestFocus: never } },
             /** Of the injected scripts only the ones that put a text into the note are run. */
-            injectJS: (js) => { if (js.includes('vaultoAdopted')) bridge.page.queue(() => bridge.page.inject(js)); }, injectCSS: never, setPlaceholder: never, updateScrollThresholdAndMargin: never, setSelection: never,
+            injectJS: (js) => { if (/vaultoAdopted|vaultoStep/.test(js)) bridge.page.queue(() => bridge.page.inject(js)); }, injectCSS: never, setPlaceholder: never, updateScrollThresholdAndMargin: never, setSelection: never,
             focus: never,
             blur: () => bridge.page.queue(() => { if (bridge.page.focused) bridge.page.focus(false); }),
             setContent: (html) => bridge.page.queue(() => bridge.page.load(html)),
@@ -261,12 +262,21 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
     const animation = { start: (done) => done?.({ finished: true }), stop: never };
     class AnimatedValue { constructor(value) { this.value = value; } setValue(value) { this.value = value; } interpolate() { return this; } addListener() { return 'id'; } removeListener() {} stopAnimation() {} }
     const appStateListeners = new Set();
+    const keyboardListeners = new Set();
     const reactNative = {
         Platform: { OS: 'android', select: (options) => options.android ?? options.default },
         NativeModules: {}, PermissionsAndroid: {},
         AppState: { currentState: 'active', addEventListener: (_type, run) => { appStateListeners.add(run); return { remove: () => appStateListeners.delete(run) }; } },
         StyleSheet: { create: (styles) => styles, absoluteFillObject: {}, hairlineWidth: 1, flatten: (style) => style },
-        Keyboard: { dismiss: never, addListener: () => ({ remove: never }) },
+        Keyboard: {
+            dismiss: never,
+            isVisible: () => false,
+            addListener: (name, listener) => {
+                const entry = { name, listener };
+                keyboardListeners.add(entry);
+                return { remove: () => keyboardListeners.delete(entry) };
+            },
+        },
         Dimensions: { get: () => ({ width: 400, height: 800 }), addEventListener: () => ({ remove: never }) },
         useWindowDimensions: () => ({ width: 400, height: 800, scale: 2, fontScale: 1 }),
         Animated: { Value: AnimatedValue, View: 'Animated.View', timing: () => animation, spring: () => animation, sequence: () => animation, parallel: () => animation, loop: () => animation },
@@ -296,8 +306,9 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
         'expo-file-system/legacy': stub({ cacheDirectory: 'file:///cache/', documentDirectory: 'file:///docs/', getInfoAsync: async () => ({ exists: true, size: 1000 }) }),
         'theme/colors.ts': { colors, isDarkScheme: () => false, onColorSchemeChange: () => never },
         'theme/createStyles.ts': { createStyles: (make) => make() },
+        'theme/ThemeContext.tsx': { useTheme: () => ({ scheme: 'light', preference: 'system' }) },
         'contexts/NotesContext.tsx': { useNotesContext: () => app.notes() },
-        'hooks/useAuth.ts': { useAuth: () => ({ userId: USER, isAuthenticated: false, isGuest: false, isLoading: false, user: null }) },
+        'hooks/useAuth.ts': { useAuth: () => ({ userId: app.userId ?? USER, isAuthenticated: false, isGuest: false, isLoading: false, user: null }) },
         'services/AudioService.ts': { AudioService: stub({
             saveAudioFile: () => app.saveAudio(), getFileSize: async () => 1000, markRecordingHandled: async () => {}, cleanupTempFiles: async () => {}, sweepStaleRawAudio: async () => {},
         }) },
@@ -311,7 +322,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
         'services/recordingIntake.ts': stub({ isIntakeInFlight: () => false }),
         'services/voiceAgent.ts': stub({ resolveVoiceAgentRoute: async () => null, isDeviceAgentCandidate: () => false }),
         'services/AIService.ts': stub({ loadImprovementOptions: async () => [], DEFAULT_IMPROVEMENT_OPTIONS: [], optionExpectsJson: () => false, ensureTemplateHasPlaceholder: (template) => template }),
-        'services/LocalWhisperService.ts': stub(), 'services/LocalLLMService.ts': stub({ isLocalLLMRuntimeAvailable: () => false }),
+        'services/LocalWhisperService.ts': stub({ subscribeLocalWhisperModelDownloaded: () => never }), 'services/LocalLLMService.ts': stub({ isLocalLLMRuntimeAvailable: () => false }),
         'services/audioPlayback.ts': stub(), 'services/notesTransfer.ts': stub(), 'services/shareText.ts': stub(),
         'services/noteShortcuts.ts': { noteShortcuts: null, shortcutLabel: () => '' },
         'services/returnPrompts.ts': stub({ noteTranscribed: never }), 'services/dailyNudges.ts': stub({ isDailyNudgeOn: async () => false }), 'services/firstAiCard.ts': stub({ claimFirstAiCard: async () => false }),
@@ -332,7 +343,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
         'utils/storage.ts': stub({
             storage: stub({ getUserId: async () => USER, getDeviceKey: async () => app.deviceKey ?? null, setDeviceKey: async (key) => { app.deviceKey = key; }, getKeyEpoch: async () => 0, getVaultGeneration: async () => 0, getEncryptionMigrationState: async () => null, getEncryptionTransitionToken: async () => null }),
             hasPendingDecryptSync: async () => false,
-            getFontSize: async () => 16, getAutoScalingEnabled: async () => false, getChecklistScaleLocks: async () => ({}), getTranscriptionEnabled: async () => true,
+            peekTextAppearance: () => null, getFontSize: async () => 16, getAutoScalingEnabled: async () => false, getChecklistScaleLocks: async () => ({}), getTranscriptionEnabled: async () => true,
             getOnDeviceTranscription: async () => false, getAIProvider: async () => 'vaulto_ai', getAgentModeEnabled: async () => false, getAgentModeEnabledCached: () => false,
             getDictationCleanupEnabledCached: () => false, getVersionSwipeHintSeen: async () => true, getMicHintSeen: async () => true, incrementRecordingsCount: async () => 0,
         }),
@@ -340,6 +351,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
         'components/statusPill.ts': stub({ useSettledVisibility: (visible) => visible }),
         'i18n/index.ts': { __esModule: true, default: i18n },
         'drawing/DrawingEditor.tsx': stub(),
+        ...modules,
     };
     // Every other component only by its name.
     const components = path.join(root, 'src/components');
@@ -418,11 +430,22 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
             page: () => screen.bridge.page,
             /** The text on the editor's page. */
             text: () => screen.bridge.page.html().replace(/<\/(p|li|h[1-6])>/g, '\n').replace(/<[^>]+>/g, '').trim(),
+            noteId: () => route.params.noteId,
+            setParams: (params) => navigation.dispatch({ type: 'SET_PARAMS', payload: { params } }),
             back: async () => { navigation.goBack(); await settle(); },
             ready: async () => { screen.page().becomeReady(); await settle(); },
             focus: async (on = true) => { screen.page().focus(on); await settle(); },
             type: async (text, at) => { if (!screen.page().focused) await screen.focus(); screen.page().type(text, at); await settle(); },
             edit: async (html) => { if (!screen.page().focused) await screen.focus(); screen.page().edit(html); await settle(); },
+            /** Hide keyboard, on the toolbar over the keyboard. */
+            done: async () => {
+                for (const { name, listener } of [...keyboardListeners]) if (name === 'keyboardDidShow') listener({ endCoordinates: { height: 300, screenY: 500 } });
+                await settle();
+                const toolbar = () => findBy(screen.instance.output, (item) => item.props?.onHeightChange && item.props.onFormat);
+                for (let i = 0; i < 100 && !toolbar(); i += 1) await app.run(100);
+                toolbar().props.onFormat('dismiss');
+                for (const { name, listener } of [...keyboardListeners]) if (name === 'keyboardDidHide') listener();
+            },
             find: (type) => find(screen.instance.output, type),
             button: (label) => findBy(screen.instance.output, (item) => item.props?.accessibilityLabel === label).props,
         });
@@ -432,6 +455,8 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
 
     Object.assign(app, {
         open,
+        /** The hook reads who is signed in again (app.userId). */
+        signedInAs: async (userId) => { app.userId = userId; provider.update(); await settle(); },
         run: async (ms, step = 50) => { for (let i = 0; i < ms; i += step) { t.mock.timers.tick(step); await settle(); } },
         appState: async (state) => { reactNative.AppState.currentState = state; appStateListeners.forEach((run) => run(state)); await settle(); },
         list: () => app.notes().notes,
@@ -445,4 +470,4 @@ const openApp = async (t, { e2ee = false, pageLag = 5 } = {}) => {
     return app;
 };
 
-module.exports = { openApp, settle };
+module.exports = { openApp, settle, stub };

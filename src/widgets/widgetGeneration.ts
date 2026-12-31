@@ -4,6 +4,7 @@
  * validator. AI is needed only here; the saved widget never calls it again.
  */
 import { generateWidgetJson } from '../services/AIService';
+import { isCloudFailure } from '../services/aiFallback';
 import { getEffectiveAIProvider, isLocalLLMReady } from '../services/effectiveProvider';
 import { getErrorMessage } from '../utils/errorMessage';
 import i18n from 'i18next';
@@ -43,6 +44,8 @@ export async function generateWidget(
         try {
             raw = await generateWidgetJson(instruction, request, { jsonSchema: WIDGET_JSON_SCHEMA, onDeviceOnly: onDevice });
         } catch (error) {
+            // The cloud cannot answer now: the model on the phone builds it, without asking.
+            if (canTryOnDevice && isCloudFailure(error)) return generateWidget(description, { ...options, onDeviceOnly: true });
             const { name, status } = (error ?? {}) as { name?: string; status?: number };
             return {
                 ok: false,

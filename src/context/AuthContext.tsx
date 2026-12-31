@@ -43,6 +43,14 @@ export const AuthContext = createContext<AuthContextType>({
     refreshProfile: async () => null,
 });
 
+/** The stored id stays the owner of the notes on this phone: "keep notes on this
+ *  device" was chosen at sign-out, or the account's session only expired. */
+const keepsLocalOwner = async (): Promise<boolean> => {
+    if (await storage.getKeepLocalNotes()) return true;
+    const [owner, userId] = await Promise.all([storage.getExpiredSessionOwner(), storage.getUserId()]);
+    return !!owner && owner.localId === userId;
+};
+
 interface AuthProviderProps {
     children: ReactNode;
 }
@@ -149,6 +157,12 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 has_llm_access: guestData.has_llm_access ?? true,
             };
 
+            // A 401 can refresh the online guest without changing the owner
+            // of an open local lecture. Persist that exact pair across restarts.
+            if (shouldPreserveLocalUserId && !adoptProvisional && existingLocalUserId) {
+                await storage.setExpiredSessionOwner(existingLocalUserId !== guestData.user_id
+                    ? { localId: existingLocalUserId, guestId: guestData.user_id } : null);
+            }
             await storage.setUserProfile(guestUser);
 
             setIsGuest(true);
@@ -208,7 +222,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         const ensureSession = async (): Promise<boolean> => {
             if (await storage.getToken()) return true;
             warmUpGuestAttestation();
-            return createGuestSession({ preserveLocalUserId: await storage.getKeepLocalNotes() });
+            return createGuestSession({ preserveLocalUserId: await keepsLocalOwner() });
         };
         const retry = () => {
             if (tokenRef.current || isRecreatingSessionRef.current) return;
@@ -260,6 +274,9 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
             const handleUnauthorized = async () => {
                 console.log('[AuthContext] Received unauthorized event, recreating guest session...');
                 const previousUserId = await storage.getUserId();
+                // Written down before the server is asked: when that fails, the
+                // retry or the next launch must still show these notes.
+                if (previousUserId) await storage.setExpiredSessionOwner({ localId: previousUserId, guestId: '' });
                 setUserId(previousUserId ?? null);
                 setToken(null);
                 setUser(null);
@@ -288,13 +305,16 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 await storage.setPendingNotesMove(null);
             }
             // Read at once (two of them from the keystore): the first screen waits for these.
-            const [storedToken, storedRefreshToken, storedUserId, storedProfile, keepLocalNotes] = await Promise.all([
+            const [storedToken, storedRefreshToken, storedUserId, storedProfile, keepLocalNotes, expiredOwner] = await Promise.all([
                 storage.getToken(),
                 storage.getRefreshToken(),
                 storage.getUserId(),
                 storage.getUserProfile(),
                 storage.getKeepLocalNotes(),
+                storage.getExpiredSessionOwner(),
             ]);
+            const ownsLocalNotes = (profile: UserProfile) => profile.provider === 'anonymous' && !!storedUserId
+                && (keepLocalNotes || (expiredOwner?.localId === storedUserId && expiredOwner.guestId === profile.id));
 
             if (storedToken && storedProfile) {
                 console.log('[AuthContext] cached profile found, loading immediately...');
@@ -302,7 +322,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 if (storedRefreshToken) {
                     setRefreshToken(storedRefreshToken);
                 }
-                const preserveLocalUserId = keepLocalNotes && storedProfile.provider === 'anonymous' && !!storedUserId;
+                const preserveLocalUserId = ownsLocalNotes(storedProfile);
                 setUserId(preserveLocalUserId ? storedUserId : storedProfile.id);
                 setUser(storedProfile);
                 setIsGuest(!storedProfile.is_verified && storedProfile.provider === 'anonymous');
@@ -316,7 +336,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                     const profile = await authApi.getProfile();
                     setUser(profile);
                     setIsGuest(!profile.is_verified && profile.provider === 'anonymous');
-                    const preserveOnRefresh = keepLocalNotes && profile.provider === 'anonymous' && !!storedUserId;
+                    const preserveOnRefresh = ownsLocalNotes(profile);
                     if (preserveOnRefresh) {
                         setUserId(storedUserId);
                     } else {
@@ -324,7 +344,10 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                         await storage.setUserId(profile.id);
                     }
                     await storage.setUserProfile(profile);
-                    await syncService.setCurrentUser(preserveOnRefresh ? storedUserId : profile.id, storedUserId);
+                    // The second argument requests a migration. A guest refresh
+                    // must never move an account's notes into the guest profile.
+                    await syncService.setCurrentUser(preserveOnRefresh ? storedUserId : profile.id,
+                        profile.provider === 'anonymous' ? null : storedUserId);
                     console.log('[AuthContext] Profile refreshed:', profile.id);
                 } catch (err: any) {
                     if (err?.response?.status === 401) {
@@ -345,24 +368,22 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 setIsLoading(false);
                 try {
                     const profile = await authApi.getProfile();
-                    setUserId(profile.id);
+                    const localId = ownsLocalNotes(profile) ? storedUserId! : profile.id;
+                    setUserId(localId);
                     setUser(profile);
                     setIsGuest(!profile.is_verified && profile.provider === 'anonymous');
-                    await storage.setUserId(profile.id);
+                    await storage.setUserId(localId);
                     await storage.setUserProfile(profile);
-                    await syncService.setCurrentUser(profile.id, storedUserId);
+                    await syncService.setCurrentUser(localId, profile.provider === 'anonymous' ? null : storedUserId);
                     console.log('[AuthContext] Profile loaded:', profile.id, 'isGuest:', !profile.is_verified);
                 } catch (err: any) {
                     const status = err?.response?.status;
                     if (status === 401) {
                         console.error('[AuthContext] Profile unauthorized, creating guest session', err);
-                        if (keepLocalNotes && storedUserId) {
-                            setUserId(storedUserId);
-                        } else {
-                            setUserId(null);
-                        }
+                        if (storedUserId) await storage.setExpiredSessionOwner({ localId: storedUserId, guestId: '' });
+                        setUserId(storedUserId ?? null);
                         // Don't block UI on guest session creation (may fail offline)
-                        void createGuestSession({ preserveLocalUserId: keepLocalNotes });
+                        void createGuestSession({ preserveLocalUserId: !!storedUserId });
                     } else {
                         console.error('[AuthContext] Failed to load profile (keeping existing token state)', err);
                         if (storedUserId) {
@@ -379,7 +400,9 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 if (storedUserId) {
                     // Kept notes, or a provisional id from an earlier launch that
                     // never reached the server: notes stay where they are.
-                    setUserId(keepLocalNotes || storedUserId === await storage.getProvisionalUserId() ? storedUserId : null);
+                    // So do those of a session that expired and got no guest yet.
+                    setUserId(keepLocalNotes || expiredOwner?.localId === storedUserId
+                        || storedUserId === await storage.getProvisionalUserId() ? storedUserId : null);
                 } else {
                     // First launch: notes must save at once, before (or without)
                     // the server; the guest session adopts them when it arrives.
@@ -393,7 +416,9 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 // request is on the wire, not after the server asks for it.
                 warmUpGuestAttestation();
                 // Don't block UI on guest session creation (may fail offline)
-                void createGuestSession({ preserveLocalUserId: keepLocalNotes });
+                void createGuestSession({
+                    preserveLocalUserId: keepLocalNotes || (!!storedUserId && expiredOwner?.localId === storedUserId),
+                });
             }
         };
         loadSession();
@@ -439,6 +464,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
             }
             await storage.setUserId(profile.id);
             await storage.setUserProfile(profile);
+            await storage.setExpiredSessionOwner(null);
             // Back in: a key left from the last sign-out is this account's again.
             if (await storage.getMasterKeyToForget() === profile.id) await storage.setMasterKeyToForget(null);
             // All at once: nothing may see "signed in" with the guest's id.
@@ -525,6 +551,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         setUser(null);
         setIsGuest(false);
         await storage.setKeepLocalNotes(keepLocalNotes);
+        await storage.setExpiredSessionOwner(null);
         // A guest id comes back on this phone: later notes under it are the guest's.
         await storage.setPendingNotesMove(null);
         await syncService.setCurrentUser(null);

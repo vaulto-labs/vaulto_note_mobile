@@ -20,6 +20,19 @@
 		F1A0DE0100000000000B0004 /* DeviceCapabilitiesModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0004 /* DeviceCapabilitiesModule.m */; };
 		F1A0DE0100000000000B0005 /* KeyBackupModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0005 /* KeyBackupModule.swift */; };
 		F1A0DE0100000000000B0006 /* KeyBackupModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0006 /* KeyBackupModule.m */; };
+		F1A0DE0100000000000B0007 /* AudioPartsJoiner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0007 /* AudioPartsJoiner.swift */; };
+		F1A0DE0100000000000B0008 /* AudioConcatModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0008 /* AudioConcatModule.swift */; };
+		F1A0DE0100000000000B0009 /* AudioConcatModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0009 /* AudioConcatModule.m */; };
+		F1A0DE0100000000000B000A /* AudioInterruptionModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A000A /* AudioInterruptionModule.swift */; };
+		F1A0DE0100000000000B000B /* AudioInterruptionModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A000B /* AudioInterruptionModule.m */; };
+		F1A0DE0100000000000B000C /* InkTextReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A000C /* InkTextReader.swift */; };
+		F1A0DE0100000000000B000D /* InkRecognizerModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A000D /* InkRecognizerModule.swift */; };
+		F1A0DE0100000000000B000E /* InkRecognizerModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A000E /* InkRecognizerModule.m */; };
+		F1A0DE0100000000000B000F /* ShareIntentModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A000F /* ShareIntentModule.swift */; };
+		F1A0DE0100000000000B0010 /* ShareIntentModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0010 /* ShareIntentModule.m */; };
+		F1A0DE0100000000000B0011 /* AudioFileGcm.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0011 /* AudioFileGcm.swift */; };
+		F1A0DE0100000000000B0012 /* AudioFileCryptoModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0012 /* AudioFileCryptoModule.swift */; };
+		F1A0DE0100000000000B0013 /* AudioFileCryptoModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F1A0DE0100000000000A0013 /* AudioFileCryptoModule.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -41,6 +54,19 @@
 		F1A0DE0100000000000A0004 /* DeviceCapabilitiesModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = DeviceCapabilitiesModule.m; path = VaultoNote/DeviceCapabilitiesModule.m; sourceTree = "<group>"; };
 		F1A0DE0100000000000A0005 /* KeyBackupModule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = KeyBackupModule.swift; path = VaultoNote/KeyBackupModule.swift; sourceTree = "<group>"; };
 		F1A0DE0100000000000A0006 /* KeyBackupModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = KeyBackupModule.m; path = VaultoNote/KeyBackupModule.m; sourceTree = "<group>"; };
+		F1A0DE0100000000000A0007 /* AudioPartsJoiner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AudioPartsJoiner.swift; path = VaultoNote/AudioPartsJoiner.swift; sourceTree = "<group>"; };
+		F1A0DE0100000000000A0008 /* AudioConcatModule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AudioConcatModule.swift; path = VaultoNote/AudioConcatModule.swift; sourceTree = "<group>"; };
+		F1A0DE0100000000000A0009 /* AudioConcatModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = AudioConcatModule.m; path = VaultoNote/AudioConcatModule.m; sourceTree = "<group>"; };
+		F1A0DE0100000000000A000A /* AudioInterruptionModule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AudioInterruptionModule.swift; path = VaultoNote/AudioInterruptionModule.swift; sourceTree = "<group>"; };
+		F1A0DE0100000000000A000B /* AudioInterruptionModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = AudioInterruptionModule.m; path = VaultoNote/AudioInterruptionModule.m; sourceTree = "<group>"; };
+		F1A0DE0100000000000A000C /* InkTextReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InkTextReader.swift; path = VaultoNote/InkTextReader.swift; sourceTree = "<group>"; };
+		F1A0DE0100000000000A000D /* InkRecognizerModule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InkRecognizerModule.swift; path = VaultoNote/InkRecognizerModule.swift; sourceTree = "<group>"; };
+		F1A0DE0100000000000A000E /* InkRecognizerModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = InkRecognizerModule.m; path = VaultoNote/InkRecognizerModule.m; sourceTree = "<group>"; };
+		F1A0DE0100000000000A000F /* ShareIntentModule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ShareIntentModule.swift; path = VaultoNote/ShareIntentModule.swift; sourceTree = "<group>"; };
+		F1A0DE0100000000000A0010 /* ShareIntentModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = ShareIntentModule.m; path = VaultoNote/ShareIntentModule.m; sourceTree = "<group>"; };
+		F1A0DE0100000000000A0011 /* AudioFileGcm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AudioFileGcm.swift; path = VaultoNote/AudioFileGcm.swift; sourceTree = "<group>"; };
+		F1A0DE0100000000000A0012 /* AudioFileCryptoModule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AudioFileCryptoModule.swift; path = VaultoNote/AudioFileCryptoModule.swift; sourceTree = "<group>"; };
+		F1A0DE0100000000000A0013 /* AudioFileCryptoModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = AudioFileCryptoModule.m; path = VaultoNote/AudioFileCryptoModule.m; sourceTree = "<group>"; };
 		F5763492A6145A5986EB593C /* Pods-VaultoNote.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-VaultoNote.debug.xcconfig"; path = "Target Support Files/Pods-VaultoNote/Pods-VaultoNote.debug.xcconfig"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -66,6 +92,19 @@
 				F1A0DE0100000000000A0004 /* DeviceCapabilitiesModule.m */,
 				F1A0DE0100000000000A0005 /* KeyBackupModule.swift */,
 				F1A0DE0100000000000A0006 /* KeyBackupModule.m */,
+				F1A0DE0100000000000A0007 /* AudioPartsJoiner.swift */,
+				F1A0DE0100000000000A0008 /* AudioConcatModule.swift */,
+				F1A0DE0100000000000A0009 /* AudioConcatModule.m */,
+				F1A0DE0100000000000A000A /* AudioInterruptionModule.swift */,
+				F1A0DE0100000000000A000B /* AudioInterruptionModule.m */,
+				F1A0DE0100000000000A000C /* InkTextReader.swift */,
+				F1A0DE0100000000000A000D /* InkRecognizerModule.swift */,
+				F1A0DE0100000000000A000E /* InkRecognizerModule.m */,
+				F1A0DE0100000000000A000F /* ShareIntentModule.swift */,
+				F1A0DE0100000000000A0010 /* ShareIntentModule.m */,
+				F1A0DE0100000000000A0011 /* AudioFileGcm.swift */,
+				F1A0DE0100000000000A0012 /* AudioFileCryptoModule.swift */,
+				F1A0DE0100000000000A0013 /* AudioFileCryptoModule.m */,
 				F11748442D0722820044C1D9 /* VaultoNote-Bridging-Header.h */,
 				BB2F792B24A3F905000567C9 /* Supporting */,
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
@@ -395,6 +434,19 @@
 				F1A0DE0100000000000B0004 /* DeviceCapabilitiesModule.m in Sources */,
 				F1A0DE0100000000000B0005 /* KeyBackupModule.swift in Sources */,
 				F1A0DE0100000000000B0006 /* KeyBackupModule.m in Sources */,
+				F1A0DE0100000000000B0007 /* AudioPartsJoiner.swift in Sources */,
+				F1A0DE0100000000000B0008 /* AudioConcatModule.swift in Sources */,
+				F1A0DE0100000000000B0009 /* AudioConcatModule.m in Sources */,
+				F1A0DE0100000000000B000A /* AudioInterruptionModule.swift in Sources */,
+				F1A0DE0100000000000B000B /* AudioInterruptionModule.m in Sources */,
+				F1A0DE0100000000000B000C /* InkTextReader.swift in Sources */,
+				F1A0DE0100000000000B000D /* InkRecognizerModule.swift in Sources */,
+				F1A0DE0100000000000B000E /* InkRecognizerModule.m in Sources */,
+				F1A0DE0100000000000B000F /* ShareIntentModule.swift in Sources */,
+				F1A0DE0100000000000B0010 /* ShareIntentModule.m in Sources */,
+				F1A0DE0100000000000B0011 /* AudioFileGcm.swift in Sources */,
+				F1A0DE0100000000000B0012 /* AudioFileCryptoModule.swift in Sources */,
+				F1A0DE0100000000000B0013 /* AudioFileCryptoModule.m in Sources */,
 				566E9AD8BFC0939216F617D3 /* ExpoModulesProvider.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

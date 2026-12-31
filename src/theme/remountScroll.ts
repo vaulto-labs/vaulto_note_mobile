@@ -1,5 +1,5 @@
-// Keeps a screen's scroll position across the remount the ThemeProvider does
-// when the color scheme changes (no React Native imports, so it can be unit
+// Keeps a screen's scroll position when it is mounted anew as the color scheme
+// changes (AppNavigator) (no React Native imports, so it can be unit
 // tested in Node).
 //
 // Navigation keeps its stack across that remount (see RootNavigator), so the

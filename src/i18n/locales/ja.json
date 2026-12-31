@@ -17,7 +17,7 @@
     }
   },
   "vaultoAI": {
-    "modelMissing": "Vaulto AIはこのデバイス上で動作します。設定の「音声とAI」でテキスト用モデルを一度だけダウンロードしてください（{{size}}）。",
+    "modelMissing": "Vaulto AI はこの端末上で動作します。最初に一度だけダウンロードが必要です。",
     "onDevice": "このデバイス上で動作します。他のAIサービスには何も送信されません。"
   },
   "cloudAI": {
@@ -406,7 +406,6 @@
       "offlineAIMissing": "文字起こし準備完了 · タップでAIを追加（{{size}}）",
       "offlineNoSpace": "端末の空き容量が足りません",
       "offlineNoSpaceTitle": "容量不足",
-      "offlineConfirmTitle": "モデルをダウンロードしますか？",
       "offlineConfirmDesc": "{{size}} · ダウンロードは一度だけ",
       "offlineSpeechOnly": "文字起こしのみ · {{size}}",
       "offlineModeOffTitle": "ダウンロード済みモデルを削除しますか？",
@@ -415,11 +414,6 @@
       "offlineHintSpeech": "文字起こし · {{size}}",
       "offlineOffKept": "モデルはダウンロード済み",
       "removeModelsDesc": "{{size}} を解放します。後で再ダウンロードできます。",
-      "commands": "音声コマンド",
-      "commandsDesc": "「チェックリストにして」「名前を…に変えて」と話しかけます",
-      "commandsSignIn": "サインインして利用",
-      "commandsUnavailable": "現在のAI設定では使えません",
-      "commandsNeedAI": "端末上のAIが必要です",
       "cleanup": "音声入力を整える",
       "cleanupDesc": "「えーと」などの言いよどみや言い直しを除き、読み上げたリストをチェックリストにします",
       "vocabulary": "認識させたい単語",
@@ -429,9 +423,7 @@
       "vocabularyDropped": "上限を超えるため保存されません：{{words}}"
     },
     "models": {
-      "row": "モデル",
-      "title": "この端末のモデル",
-      "subtitle": "インターネットなしで動作",
+      "title": "この端末の AI",
       "subtitlePrivate": "音声と AI はこの端末だけで動作します。",
       "speech": "音声の文字起こし",
       "ai": "AIアシスタント",
@@ -461,9 +453,9 @@
       "summarySpeech": "音声：{{tier}}",
       "summaryAI": "AI：{{tier}}",
       "aiReadyGuestOff": "アカウントなしでは、AI はこのデバイス上で動作します。ダウンロード済みのモデルがオフになっています。使うにはオンにしてください。",
-      "both": "音声認識とAI",
-      "onlySpeech": "音声認識のみ",
-      "other": "その他のモデル"
+      "other": "その他のオプション",
+      "givesAll": "話した内容を文字にして整え、ノートについての質問に答えます。ネットなしで使えます。",
+      "givesSpeech": "ネットなしで話した内容を文字にします。"
     },
     "privacySummary": {
       "title": "録音は端末の外に出ますか？",
@@ -518,7 +510,8 @@
     "pages": {
       "ai": "AIの実行場所",
       "reminders": "リマインダーとまとめ",
-      "transfer": "インポートとエクスポート"
+      "transfer": "インポートとエクスポート",
+      "advanced": "その他の設定"
     }
   },
   "languages": {
@@ -535,7 +528,6 @@
   },
   "auth": {
     "welcomeBack": "お帰りなさい",
-    "signInToContinue": "続行するにはサインインしてください",
     "email": "メールアドレス",
     "password": "パスワード",
     "forgotPassword": "パスワードをお忘れですか？",
@@ -581,8 +573,6 @@
     "andThe": "と",
     "locallyStoredUnaffected": "端末に保存されたノートはそのまま残り、問題なく利用できます。",
     "signUpPerk": "文字起こし 30 分無料",
-    "newUserTitle": "メモを守って、{{minutes}}分の無料時間を手に入れよう",
-    "newUserSubtitle": "アカウントは無料です。無料時間は新規アカウントに付与されます。",
     "benefitAI": "AI が文章を整え、タスクを見つけ、メモについての質問に答えます",
     "benefitSync": "エンドツーエンド暗号化で端末間を同期",
     "benefitKeepNotes": "アカウントなしで作ったメモもそのまま引き継がれます",
@@ -591,7 +581,8 @@
     "sessionExpiredText": "AI と同期を使い続けるには、もう一度サインインしてください。メモはこのスマートフォンに残ります。",
     "signInAgain": "もう一度サインイン",
     "showPassword": "パスワードを表示",
-    "hidePassword": "パスワードを隠す"
+    "hidePassword": "パスワードを隠す",
+    "benefitMinutes": "新規アカウントで文字起こし {{minutes}} 分無料"
   },
   "edit": {
     "visualEditor": "ビジュアルエディタ",
@@ -654,13 +645,8 @@
       "addedToImproved": "改善版に追加しました",
       "savedRecording": "録音を保存しました",
       "cancelled": "変更をキャンセルしました",
-      "commandLimit": "AI上限 · コマンド未実行",
-      "commandFailed": "できませんでした:「{{text}}」",
       "limitNotice": "AI上限に達しました · テキストとして追加",
-      "insertAsText": "テキストとして挿入",
-      "guestRequestHint": "サインインで音声からチェックリスト作成",
-      "guestRequestHintTitle": "サインインで音声から名前変更",
-      "guestRequestHintEdit": "音声コマンドを使うにはサインインしてください"
+      "guestRequestHintEdit": "声でノートを書き直すにはサインインしてください"
     },
     "improvePreview": {
       "title": "AI の提案",
@@ -690,7 +676,7 @@
       "cancelDownload": "ダウンロードを中止",
       "downloadFailed": "ダウンロードに失敗しました",
       "offlineTitle": "ネットなしで音声認識",
-      "offlineDesc": "一度ダウンロードすれば、ネットなしでも録音や音声入力が文字になります。この端末に最適なモデル、{{size}}。"
+      "offlineDesc": "一度ダウンロードすれば（{{size}}）、ネットなしでも録音や音声入力が文字になります。"
     },
     "titlePlaceholder": "タイトル",
     "charactersCount": "{{count}} 文字",
@@ -818,13 +804,14 @@
       "listen": "聞く",
       "listenA11y": "この内容が話された箇所を聞く：{{quote}}",
       "chip": "タスク",
+      "needsModel": "このテキストからタスクを見つけるには、AI を一度ダウンロードする必要があります。",
       "alreadyInNote": "これらのタスクはすでにノートにあります"
     },
     "protected": {
       "protectNote": "ノートを保護",
       "protect": "保護する",
       "protectTitle": "このノートを保護しますか？",
-      "protectDesc": "テキストが暗号化されずにこの端末から出ることはありません。このノートでは AI 機能とクラウドでの音声文字起こしがオフになり、音声は端末で文字起こしされます。",
+      "protectDesc": "テキストが暗号化されずにこの端末から出ることはありません。このノートの AI と音声文字起こしは端末上だけで動作します。",
       "protectNoE2ee": "エンドツーエンド暗号化がオフのため、このノートはサーバーと他のデバイスから削除され、暗号化をオンにするまでこの端末にだけ保存されます。",
       "unprotect": "保護を解除",
       "unprotectTitle": "保護を解除しますか？",
@@ -840,8 +827,6 @@
       "syncWaitsTitle": "同期は暗号化を待っています",
       "syncWaitsE2ee": "保護されたノートはエンドツーエンド暗号化でのみ同期されます。「設定 → クラウド同期」で暗号化をオンにすると同期されます。",
       "syncWaitsSignIn": "アカウントがない場合、ノートはこの端末にのみ保存されます。同期するにはサインインしてエンドツーエンド暗号化をオンにしてください。",
-      "aiBlockedTitle": "保護されたノート",
-      "aiBlockedDesc": "AI 機能はテキストをサーバーに送信するため、保護されたノートではオフになっています。使うには保護を解除してください。",
       "modelTitle": "テキストなしで録音を保存しました",
       "modelDesc": "保護されたノートは端末でのみ文字起こしされます。録音からテキストを得るには、音声モデルを一度ダウンロードしてください。",
       "modelDownload": "モデルをダウンロード",
@@ -932,7 +917,8 @@
       "audioLocked": "この録音の鍵は現在利用できません。暗号化がロックされている場合は、設定でロックを解除してから、もう一度お試しください。",
       "audioUnreadable": "録音を読み取れませんでした。ファイルが破損しているか、別の鍵で暗号化されています。",
       "audioTooLarge": "この録音は大きすぎるため、この端末から送信できません。",
-      "audioSkippedCount": "送信されなかった録音：{{count}}。読み取れなかったか、大きすぎてこの端末から送信できません。"
+      "audioSkippedCount": "送信されなかった録音：{{count}}。読み取れなかったか、大きすぎてこの端末から送信できません。",
+      "more": "その他の方法"
     },
     "firstActions": {
       "findTasks": "タスクを探す",
@@ -987,6 +973,7 @@
     "discardConfirmHint": "もう一度タップで削除",
     "instructionHint": "終了すると、指示が入力欄に表示されます",
     "retryingTranscription": "接続なし · 再試行中…",
+    "liveTextPartial": "テキストが不完全な場合があります・録音は保存済み",
     "savedUnreachable": "保存済み · テキストは後で表示",
     "savedConnecting": "保存しました · Vaulto に接続中、テキストはまもなく届きます",
     "noSpeechDetected": "音声なし · 録音は保存しました",
@@ -1011,20 +998,11 @@
       "later": "保存されます · オンライン時にテキスト化",
       "modelMissing": "保存されます · テキスト化には音声モデルをダウンロード",
       "dictate": "話した通りに",
-      "editDevice": "コマンド：チェックリスト、リスト、名前変更",
       "editCloud": "例：「チェックリストにして」「名前を旅行に変えて」"
     },
     "mode": {
-      "dictate": "音声入力",
-      "edit": "コマンド",
-      "label": "マイクのモード",
-      "dictateHint": "話した通りに",
-      "editHint": "コマンドはメモを変更、それ以外は文字に",
-      "micHintEdit": "コマンド オン · 長押しで音声入力のみ",
-      "micHintDictate": "音声入力 · 話した通りに",
       "dictateOnce": "1回だけ音声入力",
-      "stateOn": "このメモでコマンドがオン",
-      "stateOffHint": "ダブルタップで音声入力に戻ります"
+      "micHint": "長押しで一字一句そのまま入力"
     },
     "routeShort": {
       "audioOnly": "録音のみ",
@@ -1060,14 +1038,13 @@
       "over": "クラウド残り{{minutes}}分を超えました",
       "usedUp": "クラウドの分数を使い切りました",
       "thenPhone": "以降はスマホで",
-      "thenSignInOrModel": "以降はログインかスマホのモデル",
-      "thenModelOrPro": "以降はスマホのモデルかPro",
-      "thenModel": "以降はスマホのモデル",
       "textOnPhone": "文字起こしはスマホで",
       "savedNoText": "テキストなしで保存"
     },
     "tooLongForCloudTitle": "クラウド文字起こしには長すぎます",
-    "tooLongForCloudDesc": "録音は保存されました。クラウド文字起こしは一度に最大 30 分または 25 MB までです。この録音を端末で文字起こしするには、音声モデルをダウンロードしてください。"
+    "tooLongForCloudDesc": "録音は保存されました。クラウド文字起こしは一度に最大 30 分または 25 MB までです。この録音を端末で文字起こしするには、音声モデルをダウンロードしてください。",
+    "paused": "一時停止中",
+    "notDone": "操作がわかりませんでした · 言葉をそのまま残しました"
   },
   "aux": {
     "emailVerified": "メールを確認しました！",
@@ -1154,7 +1131,6 @@
     "connectionWorking": "接続は正常です。",
     "connectionFailed": "接続に失敗しました。APIのURLとキーを確認してください。",
     "downloadFailed": "ダウンロードに失敗しました",
-    "unableDownloadWhisper": "Whisperモデルをダウンロードできませんでした。",
     "purchaseProRequired": "Proを購入するにはアカウントを作成してください。",
     "unlimitedCloudSync": "無制限のクラウド同期",
     "minsMonthTranscription": "毎月{{minutes}}分の音声文字起こし",
@@ -1304,7 +1280,7 @@
   },
   "ask": {
     "title": "ノートに質問",
-    "askAbout": "AI に質問：「{{query}}」",
+    "askAbout": "ノートに質問：「{{query}}」",
     "privacyNote": "検索はこの端末で行われ、関連する抜粋だけが AI に送信されます。",
     "emptyTitle": "ノートについて何でも質問できます",
     "example1": "今週は何を予定していた？",
@@ -1315,17 +1291,12 @@
     "thinking": "ノートを検索中…",
     "noNotes": "検索できるノートがまだありません。",
     "emptyAnswer": "回答がありませんでした。質問を言い換えてみてください。",
-    "failed": "回答を取得できませんでした。接続を確認して再試行してください。",
     "untitled": "無題",
     "signInRequired": "ノートについて AI に質問するにはサインインしてください。",
     "signIn": "サインイン",
     "privacyNoteLocal": "すべてこの端末上でオフライン動作し、何も送信されません。",
-    "offlineHint": "この端末の AI はインターネットなしで使えます。",
-    "setUpOnDevice": "設定する",
     "subtitle": "書き留めたすべての内容から答え、ノートへのリンクも示します。",
     "examplesLabel": "たとえば",
-    "gateText": "メモへの質問は、無料アカウントか、この端末で動く AI で使えます（オフライン・プライベート）。",
-    "lockedPlaceholder": "質問するにはサインインか AI の設定が必要です",
     "limitGeneric": "利用上限に達したため、この質問には回答できませんでした。しばらくしてからお試しください。",
     "aiLimitDate": "今月の AI 利用枠を使い切ったため、この質問には回答できませんでした。{{date}} にリセットされます。",
     "aiLimit": "今月の AI 利用枠を使い切ったため、この質問には回答できませんでした。次の期間の開始時にリセットされます。",
@@ -1335,16 +1306,22 @@
     "stopped": "停止しました",
     "stop": "停止",
     "readingOnDevice": "このデバイスでノートを読んでいます…",
-    "fragmentsIntro": "ノートにはこう書かれています。デバイス上のモデルは小さすぎて回答を書けません。大きいモデルなら書けます。"
+    "mentions": "次のノートに書かれています：",
+    "latestNotes": "最近のノート：",
+    "subtitleSearch": "質問の内容が書かれたノートを探します。",
+    "offerSignIn": "無料でサインインすると、AI がノートをもとに回答を書きます。",
+    "offerDownload": "AI を一度ダウンロードすると、この端末上でノートをもとに回答を書きます。",
+    "noAnswerNow": "AI は今回答できませんでした。"
   },
   "localAI": {
-    "modelMissingTitle": "AI モデルをダウンロード",
-    "modelMissingDesc": "端末上のAIにはモデル（{{model}}、{{size}}）が必要です。設定 → 音声とAI で「オフラインAI」をオンにすると、以降はオフラインで動作します。",
+    "modelMissingTitle": "AI をダウンロード",
+    "modelMissingDesc": "端末上の AI は一度だけダウンロードが必要です。その後はネットなしで使えます。",
     "openSettings": "設定を開く",
     "downloadTitle": "{{model}} をダウンロードしますか？",
     "downloadDesc": "モデルのサイズは {{size}} です。一度ダウンロードすれば、AI はインターネットなしでこの端末上で動作し、何も送信されません。",
     "downloadCellular": "モバイルデータ通信中です。Wi-Fi をおすすめします。",
-    "download": "ダウンロード"
+    "download": "ダウンロード",
+    "downloadStopped": "ダウンロードが止まりました。接続と空き容量を確認して、もう一度お試しください。"
   },
   "localModels": {
     "gb": "{{value}} GB",
@@ -1373,7 +1350,6 @@
     "llm2": "高速、短いノートに最適",
     "llm4": "最良の回答、8 GB 以上のメモリが必要",
     "runtimeMissing": "このバージョンのアプリは端末上で AI を実行できません。アプリを更新してください。",
-    "useModel": "このモデルを使う",
     "downloadSize": "ダウンロード · {{size}}",
     "progressShort": "{{loaded}} / {{total}}",
     "downloadInterrupted": "ダウンロードが中断されました。ダウンロード済みの分は保存されています。もう一度開始すると続きから再開します。",
@@ -1382,7 +1358,7 @@
   "welcome": {
     "title": "ここにノートが並びます",
     "simpleTitle": "最初の思いつきを録音",
-    "simpleBody": "テキスト、タスク、検索できるノートに。下のマイクから始めましょう。",
+    "simpleBody": "話すだけ。言葉がメモ、リスト、リマインダーになります。",
     "voiceTitle": "話すだけでテキストに",
     "voiceText": "録音はインターネットなしでもテキストになります。",
     "aiTitle": "AI が整えます",
@@ -1397,7 +1373,7 @@
     "transcriptionProvider": "音声を文字に起こせませんでした。もう一度お試しください。",
     "serverUnavailable": "サーバーが一時的に利用できません。ノートは安全です。少し待ってから再度お試しください。",
     "timeout": "リクエストに時間がかかりすぎました。接続を確認して、もう一度お試しください。",
-    "localAIMemory": "このAIモデルにはメモリが不足しています。設定で軽いモデルまたはクラウドAIを選んでください。",
+    "localAIMemory": "このAIモデルに必要なメモリが足りません。設定で軽いモデルを選んでください。",
     "unreachable": "サーバーに接続できませんでした。少ししてからもう一度お試しください。",
     "guestSessionUnavailable": "まだ Vaulto に接続できません。音声は保存されています。少し後でもう一度お試しください。",
     "sessionExpired": "セッションの有効期限が切れました。続けるにはもう一度サインインしてください。",
@@ -1496,25 +1472,19 @@
     "importNothing": "これらのファイルにノートが見つかりません。対応形式：.md、.txt、.zip、Google Keep（Takeout）。",
     "importDone": "インポートしたノート：{{count}}",
     "importFailed": "ノートをインポートできませんでした。",
-    "exportDesc": "Markdown ファイルを ZIP で",
-    "importDesc": ".md、.txt、.zip または Google Keep（Takeout）",
-    "exportSummaryCount": "ZIP に含まれるノート：{{count}} 件（アプリで表示中のバージョンの Markdown テキスト）。",
-    "exportSummaryExcluded": "含まれないもの：録音、ノートの他のバージョン。これらはアプリ内に残ります。",
+    "exportDesc": "すべてのノートを 1 つのファイルに。保存や送信用",
+    "importDesc": "テキストファイル（.txt、.md）、.zip、Google Keep",
     "exportSkippedProtectedCount": "スキップした保護ノート：{{count}} 件。保護ノートは暗号化なしで端末の外に出ることはありません。",
     "exportSkippedLockedCount": "この端末でロック解除されていないためスキップしたノート：{{count}} 件。",
     "exportNothingReadable": "書き出せるノートがありません。すべてのノートが保護されているか、この端末でロック解除されていません。",
-    "exportAudioOption": "この端末の録音：{{count}} 件、約 {{size}}。「録音を含める」を選んだときだけ追加されます。メモの他のバージョンはアプリに残ります。",
     "exportWithAudio": "録音を含める（{{size}}）",
-    "exportDrawingsCount": "手書き：{{count}} 件。drawings フォルダに PNG 画像として保存されます。",
-    "exportVoiceOnlyCount": "テキストのない音声メモ：{{count}} 件。書き出すテキストがないため、「録音を含める」で録音だけを書き出せます。",
+    "exportVoiceOnlyCount": "テキストのない音声メモ：{{count}} 件。書き出せるのは録音だけです。",
     "exportSkippedNoContentCount": "この端末にテキスト・手書き・録音のいずれもないためスキップしたノート：{{count}} 件。",
     "exportNothingWritable": "まだ書き出せるものがありません。",
     "vaultTitle": "Obsidian 向けにエクスポート",
-    "vaultDesc": "すべてのメモを Markdown ファイルに：Obsidian や自分の AI ツール用",
-    "vaultIntro": "各メモはプロパティ（タイトル、日付、タグ）付きの Markdown ファイルとして、ZIP 内の 1 つのフォルダにまとめられます。展開して Obsidian で保管庫として開くか、端末上のアプリや AI に渡せます。サーバーには何も送信されません。",
-    "vaultSummaryCount": "メモ：{{count}} 件（文字起こし付き）。手書きは attachments フォルダの画像としてリンクされます。",
+    "vaultDesc": "ノートごとのテキストファイルが入ったフォルダ",
+    "vaultIntro": "ノートごとに 1 つのテキストファイルが入ったフォルダです。解凍して Obsidian で開いてください。",
     "vaultWithVersions": "AI バージョンを含める",
-    "vaultAudioAsk": "この端末の録音：{{count}} 件、約 {{size}}。attachments フォルダにコピーしてメモからリンクしますか？",
     "vaultWithoutAudio": "録音なし",
     "vaultRecording": "録音",
     "vaultDrawing": "手書き",
@@ -1540,7 +1510,8 @@
     "exportPicturesSkippedCount": "エクスポートに含まれなかった手書きと画像：{{count}}。このデバイスの Vaulto に残っています。",
     "exportPicturesSkippedNoteCount": "「{{note}}」（画像：{{count}}）",
     "importUnreadable": "「{{name}}」を読み取れませんでした。",
-    "importNotImported": "インポートされなかったメモまたはファイル: {{count}}。"
+    "importNotImported": "インポートされなかったメモまたはファイル: {{count}}。",
+    "exportAudioAsk": "録音も追加しますか？"
   },
   "notify": {
     "remindersChannel": "タスクのリマインダー",
@@ -1641,6 +1612,9 @@
     "restoreFailed": "購入を復元できませんでした。接続とストアアカウントを確認して、もう一度お試しください。"
   },
   "drawing": {
+    "saveFailedTitle": "図を保存できませんでした",
+    "ownerChanged": "この図を開いている間にアカウントが変わりました。描き始めたアカウントにサインインして、もう一度「完了」をタップしてください。",
+    "recordInterrupted": "録音が中断されました。アプリを開き直して、音声を復元できるか確認してください。",
     "done": "完了",
     "eraser": "消しゴム",
     "erasePartial": "部分消し",
@@ -1665,6 +1639,8 @@
     "paste": "貼り付け",
     "copied": "コピーしました。投げなわツールでここか別の描画に貼り付けられます。",
     "share": "描画を共有",
+    "pngResolutionTitle": "大きな描画",
+    "pngResolutionBody": "1 枚の画像に収めるため解像度が下がります。PDF ならページが分かれ、読みやすくなります。",
     "sharePdf": "PDF ドキュメント",
     "sharePng": "画像（PNG）",
     "shareFailedTitle": "描画を共有できません",
@@ -1684,6 +1660,7 @@
     "recordFailed": "Vaulto Note にマイクへのアクセスを許可して、もう一度お試しください。",
     "recognizeUnavailableTitle": "手書きを読み取れません",
     "recognizeUnavailable": "お使いの言語の手書きモデルをダウンロードできませんでした。接続を確認してもう一度お試しください。",
+    "recognizeUnsupported": "このデバイスは、この言語の手書き文字をまだ読み取れません：{{language}}。「用紙」→「手書きの言語」で別の言語を選んでください。",
     "recognizeNothing": "選択範囲に文字が見つかりません",
     "handwriting": {
       "language": "手書きの言語",
@@ -1735,6 +1712,9 @@
       "dark": "濃い{{color}}"
     },
     "paper": {
+      "fitTitle": "図を1ページに収めますか？",
+      "fitBody": "このままでは図の一部が切れます。全体を1ページに収めるか、今のキャンバスを維持できます。この変更は取り消せます。",
+      "fitAction": "1ページに収める",
       "title": "用紙",
       "pattern": "パターン",
       "color": "用紙の色",
@@ -2057,8 +2037,7 @@
     "body": "今日の要点と未完了のタスク。",
     "settingTitle": "今日のまとめ",
     "settingDesc": "夜に、ノートがある日だけ",
-    "signInTitle": "今日のまとめを受け取るにはサインイン",
-    "signInText": "今日のまとめは無料アカウントで Vaulto AI が作成します。サインインするとすぐに作成されます。または端末上の AI を設定 — オフラインで、プライベートに。",
-    "settingNeedsAccount": "サインイン（無料）後、または端末上の AI で届きます"
+    "settingNeedsSignIn": "AI が書きます · 無料でサインイン",
+    "settingNeedsDownload": "この端末の AI が書きます · {{size}} をダウンロード"
   }
 }

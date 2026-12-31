@@ -10,10 +10,33 @@ import {
     stripTransientAudioEmbedState,
 } from './audioEmbeds';
 
-const HTML_TAG_REGEX = /<\/?[a-z][\s\S]*>/i;
+const HTML_TAG_START_REGEX = /<\/?[a-z]/i;
 const TRAILING_IMG_TAG_REGEX = /<img\b[^>]*>\s*$/i;
-/** An <li> with no further <li> inside it - i.e. the innermost item. */
-const LEAF_LIST_ITEM_REGEX = /<li\b([^>]*)>((?:(?!<li\b)[\s\S])*?)<\/li>/i;
+
+/** Texts shorter than this are converted faster than they are looked up. */
+const REMEMBER_FROM_LENGTH = 2000;
+/** Longer ones (big drawings) would hold too much memory. */
+const REMEMBER_UP_TO_LENGTH = 1_000_000;
+const REMEMBERED_TEXTS = 4;
+
+/**
+ * One edit of a long note asks for the same conversion several times (is this
+ * the rendering of what was loaded, does it differ from what is stored, …):
+ * the last few answers are kept.
+ */
+const rememberLast = (convert: (content: string) => string): ((content: string) => string) => {
+    const last: Array<{ content: string; result: string }> = [];
+    return (content) => {
+        if (!content || content.length < REMEMBER_FROM_LENGTH || content.length > REMEMBER_UP_TO_LENGTH) {
+            return convert(content);
+        }
+        const at = last.findIndex((entry) => entry.content === content);
+        const entry = at < 0 ? { content, result: convert(content) } : last.splice(at, 1)[0];
+        last.unshift(entry);
+        last.length = Math.min(last.length, REMEMBERED_TEXTS);
+        return entry.result;
+    };
+};
 
 const escapeHtml = (text: string): string =>
     text
@@ -98,14 +121,6 @@ const richHtmlFragmentToRawLines = (html: string): string[] =>
         })
         .filter((line) => line.length > 0);
 
-/** Nesting level of the <li> that starts at `index`, counted in open lists. */
-const listDepthAt = (html: string, index: number): number => {
-    const prefix = html.slice(0, index);
-    const opened = (prefix.match(/<(?:ul|ol)\b/gi) || []).length;
-    const closed = (prefix.match(/<\/(?:ul|ol)>/gi) || []).length;
-    return Math.max(0, opened - closed - 1);
-};
-
 const ITEM_NUMBER_ATTRIBUTE = 'data-md-number';
 
 /**
@@ -138,46 +153,79 @@ const numberOrderedItems = (html: string): string => {
     });
 };
 
+const ITEM_NUMBER_REGEX = new RegExp(`${ITEM_NUMBER_ATTRIBUTE}="(\\d+)"`);
+
+/** One item as Markdown lines; `inner` holds its nested items already rewritten. */
+const listItemToMarkdown = (attributes: string, inner: string, depth: number): string => {
+    const isTask = /data-type=(["'])taskItem\1/i.test(attributes);
+    const checked = /data-checked=(["'])true\1/i.test(attributes);
+    const number = ITEM_NUMBER_REGEX.exec(attributes)?.[1];
+    const marker = isTask ? `- [${checked ? 'x' : ' '}] ` : number ? `${number}. ` : '- ';
+    const indent = '  '.repeat(depth);
+
+    const lines = richHtmlFragmentToRawLines(inner);
+    const ownText = (lines.shift() || '').trim();
+    // Wrapped lines of the same item are indented under its text; lines that
+    // are already list items keep the indentation they were rendered with.
+    const continuation = lines.map((line) => (
+        LIST_LINE_REGEX.test(line) ? line : `${indent}${' '.repeat(marker.length)}${line}`
+    ));
+    return ownText || continuation.length > 0
+        ? [`${indent}${marker}${ownText}`.trimEnd(), ...continuation].join('\n')
+        : '';
+};
+
 /**
  * Rewrites list items innermost-first, so a nested list keeps its own lines and
  * its indentation instead of being glued onto the end of its parent bullet
  * ("- Top Child"), which is what a single flat regex pass produced.
+ *
+ * One walk over the tags. Searching the text from its start again for every
+ * item took seconds on a phone for a few hundred items, and gave up at 2000.
  */
 const convertListItemsToMarkdown = (html: string): string => {
-    let current = numberOrderedItems(html);
+    const numbered = numberOrderedItems(html);
+    const tags = /<li\b([^>]*)>|<(\/?)(?:li>|[uo]l(?:>|\b))/gi;
+    // The items open at this point: what was written before each, and inside it.
+    const open: Array<{ tag: string; attributes: string; lists: number; before: string }> = [];
+    let written = '';
+    let copied = 0;
+    // Lists open before the current place, not counting those inside finished items.
+    let lists = 0;
+    let match: RegExpExecArray | null;
 
-    // Each pass removes one <li>, so the loop always terminates; the bound is
-    // only a backstop for pathological input.
-    for (let guard = 0; guard < 2000; guard += 1) {
-        const match = LEAF_LIST_ITEM_REGEX.exec(current);
-        if (!match) {
-            break;
+    while ((match = tags.exec(numbered))) {
+        const tag = match[0];
+        if (match[1] !== undefined) {
+            written += numbered.slice(copied, match.index);
+            open.push({ tag, attributes: match[1], lists, before: written });
+            written = '';
+            copied = tags.lastIndex;
+        } else if (/^<\/li>$/i.test(tag)) {
+            const item = open.pop();
+            if (!item) {
+                continue;
+            }
+            const inner = written + numbered.slice(copied, match.index);
+            // Leading break only: a trailing one would put a blank line between
+            // every pair of items once the next item is spliced in.
+            written = `${item.before}\n${listItemToMarkdown(item.attributes, inner, Math.max(0, item.lists - 1))}`;
+            copied = tags.lastIndex;
+            lists = item.lists;
+        } else if (match[2] !== '/') {
+            lists += 1;
+        } else if (tag.endsWith('>')) {
+            lists -= 1;
         }
-
-        const [block, attributes, inner] = match;
-        const isTask = /data-type=(["'])taskItem\1/i.test(attributes);
-        const checked = /data-checked=(["'])true\1/i.test(attributes);
-        const number = new RegExp(`${ITEM_NUMBER_ATTRIBUTE}="(\\d+)"`).exec(attributes)?.[1];
-        const marker = isTask ? `- [${checked ? 'x' : ' '}] ` : number ? `${number}. ` : '- ';
-        const indent = '  '.repeat(listDepthAt(current, match.index));
-
-        const lines = richHtmlFragmentToRawLines(inner);
-        const ownText = (lines.shift() || '').trim();
-        // Wrapped lines of the same item are indented under its text; lines that
-        // are already list items keep the indentation they were rendered with.
-        const continuation = lines.map((line) => (
-            LIST_LINE_REGEX.test(line) ? line : `${indent}${' '.repeat(marker.length)}${line}`
-        ));
-        const rendered = ownText || continuation.length > 0
-            ? [`${indent}${marker}${ownText}`.trimEnd(), ...continuation].join('\n')
-            : '';
-
-        // Leading break only: a trailing one would put a blank line between
-        // every pair of items once the next item is spliced in.
-        current = `${current.slice(0, match.index)}\n${rendered}${current.slice(match.index + block.length)}`;
     }
 
-    return current;
+    written += numbered.slice(copied);
+    // An item that is never closed stays as it was.
+    while (open.length > 0) {
+        const item = open.pop()!;
+        written = `${item.before}${item.tag}${written}`;
+    }
+    return written;
 };
 
 export const stripAudioEmbedsFromRichContent = (content: string): string => {
@@ -194,11 +242,14 @@ export const stripAudioEmbedsFromRichContent = (content: string): string => {
     return next.replace(/\n{3,}/g, '\n\n').trim();
 };
 
-export const isRichHtmlContent = (content: string): boolean =>
-    HTML_TAG_REGEX.test(content || '');
+/** A tag opens somewhere and a ">" follows it. */
+export const isRichHtmlContent = (content: string): boolean => {
+    const tag = HTML_TAG_START_REGEX.exec(content || '');
+    return !!tag && content.indexOf('>', tag.index + tag[0].length) >= 0;
+};
 
 export const normalizeRichHighlightColors = (content: string): string =>
-    content.replace(/<mark\b[^>]*>/gi, (tag) => {
+    !content.includes('<mark') && !content.includes('<MARK') ? content : content.replace(/<mark\b[^>]*>/gi, (tag) => {
         let nextTag = tag.replace(
             /data-color=(["'])([^"']+)\1/gi,
             (_match, quote: string, value: string) => `data-color=${quote}${normalizeHighlightColorForCss(value, value)}${quote}`
@@ -247,16 +298,17 @@ export const richContentToEditorHtml = (
     );
 };
 
-export const richContentToPlainText = (content: string): string => {
-    if (!content) {
-        return '';
-    }
+export const richContentToPlainText = rememberLast((content) => (
+    content ? plainTextOf(content, isRichHtmlContent(content)) : ''
+));
 
+const plainTextOf = (content: string, isHtml: boolean): string => {
     let normalized = content;
 
-    if (isRichHtmlContent(normalized)) {
+    if (isHtml) {
         normalized = normalized
-            .replace(/<img\b[^>]*>/gi, (match) => (getAudioEmbedAttributesFromHtml(match) ? '\n' : match))
+            // Without its data (a drawing is megabytes) for the steps below; the tag goes in the last one.
+            .replace(/<img\b[^>]*>/gi, (match) => (getAudioEmbedAttributesFromHtml(match) ? '\n' : '<img>'))
             .replace(/<div\b[^>]*data-audio-player=(["'])true\1[^>]*><\/div>/gi, '\n')
             .replace(/<style[\s\S]*?<\/style>/gi, '')
             .replace(/<script[\s\S]*?<\/script>/gi, '')
@@ -388,7 +440,7 @@ export const richContentToAgentMarkdown = (content: string): string => {
                 const words = drawingWords(src[2]);
                 return words ? `<p>[Handwritten: ${escapeHtml(words).replace(/\n/g, ' / ')}]</p>` : '\n';
             }
-            return match;
+            return '<img>';
         })
         .replace(/<div\b[^>]*data-audio-player=(["'])true\1[^>]*><\/div>/gi, '\n')
         .replace(/<style[\s\S]*?<\/style>/gi, '')
@@ -412,18 +464,54 @@ export const richContentToAgentMarkdown = (content: string): string => {
 const UNDERLINE_OPEN_TOKEN = '\uE000';
 const UNDERLINE_CLOSE_TOKEN = '\uE001';
 
-const convertInlineMarksToMarkdown = (html: string): string =>
-    html
-        .replace(/<a\b[^>]*\bhref=(["'])([^"']*)\1[^>]*>([\s\S]*?)<\/a>/gi, (_match, _quote, href: string, text: string) => (
-            href ? `[${text}](${href})` : text
-        ))
-        .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, '`$1`')
-        .replace(/<mark\b[^>]*>([\s\S]*?)<\/mark>/gi, '==$1==')
-        .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
-        .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, '_$2_')
-        .replace(/<(s|del|strike)\b[^>]*>([\s\S]*?)<\/\1>/gi, '~~$2~~')
+/**
+ * Rewrites every `<name …>inner</name>` of the given names. Two searches per
+ * element instead of one regex with a lazy `[\s\S]*?` in the middle: in Hermes
+ * each match of that one costs as much as the whole text is long.
+ */
+const replaceElements = (html: string, names: string, rewrite: (inner: string) => string): string => {
+    const opening = new RegExp(`<(${names})\\b[^>]*>`, 'gi');
+    const closings = new Map<string, RegExp | null>();
+    let written = '';
+    let copied = 0;
+    let match: RegExpExecArray | null;
+    while ((match = opening.exec(html))) {
+        const name = match[1].toLowerCase();
+        let closing = closings.get(name);
+        if (closing === undefined) {
+            closing = new RegExp(`</${name}>`, 'gi');
+            closings.set(name, closing);
+        }
+        if (!closing) {
+            continue;
+        }
+        const from = opening.lastIndex;
+        closing.lastIndex = from;
+        const end = closing.exec(html);
+        if (!end) {
+            closings.set(name, null);
+            continue;
+        }
+        written += html.slice(copied, match.index) + rewrite(html.slice(from, end.index));
+        copied = closing.lastIndex;
+        opening.lastIndex = copied;
+    }
+    return copied ? written + html.slice(copied) : html;
+};
+
+const convertInlineMarksToMarkdown = (html: string): string => {
+    let text = html.replace(/<a\b[^>]*\bhref=(["'])([^"']*)\1[^>]*>([\s\S]*?)<\/a>/gi, (_match, _quote, href: string, label: string) => (
+        href ? `[${label}](${href})` : label
+    ));
+    text = replaceElements(text, 'code', (inner) => `\`${inner}\``);
+    text = replaceElements(text, 'mark', (inner) => `==${inner}==`);
+    text = replaceElements(text, 'strong|b', (inner) => `**${inner}**`);
+    text = replaceElements(text, 'em|i', (inner) => `_${inner}_`);
+    text = replaceElements(text, 's|del|strike', (inner) => `~~${inner}~~`);
+    return text
         .replace(/<u\b[^>]*>/gi, UNDERLINE_OPEN_TOKEN)
         .replace(/<\/u>/gi, UNDERLINE_CLOSE_TOKEN);
+};
 
 /**
  * Stored rich HTML as Markdown in the adapter's dialect (one line per block, an
@@ -431,7 +519,7 @@ const convertInlineMarksToMarkdown = (html: string): string =>
  * more precisely; this is the fallback for when it is not mounted, e.g. while
  * the raw view is open or when copying a note.
  */
-export const richContentToMarkdown = (content: string): string => {
+export const richContentToMarkdown = rememberLast((content) => {
     if (!content) {
         return '';
     }
@@ -450,13 +538,14 @@ export const richContentToMarkdown = (content: string): string => {
         .replace(/<style[\s\S]*?<\/style>/gi, '')
         .replace(/<script[\s\S]*?<\/script>/gi, '');
 
-    normalized = convertInlineMarksToMarkdown(normalized)
-        .replace(/<h([1-6])\b[^>]*>/gi, (_match, level: string) => `${'#'.repeat(Number(level))} `)
-        .replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_match, inner: string) => (
-            inner
-                .replace(/<p\b[^>]*>/gi, '> ')
-                .replace(/<\/p>/gi, '\n')
-        ));
+    normalized = replaceElements(
+        convertInlineMarksToMarkdown(normalized)
+            .replace(/<h([1-6])\b[^>]*>/gi, (_match, level: string) => `${'#'.repeat(Number(level))} `),
+        'blockquote',
+        (inner) => inner
+            .replace(/<p\b[^>]*>/gi, '> ')
+            .replace(/<\/p>/gi, '\n'),
+    );
 
     normalized = convertListItemsToMarkdown(normalized);
 
@@ -479,6 +568,27 @@ export const richContentToMarkdown = (content: string): string => {
         .replace(/[ \t]+$/gm, '')
         .replace(/\n+$/, '')
         .replace(/^\n+/, '');
+});
+
+/**
+ * The beginning of a long note's HTML, cut after a whole block that is not
+ * inside a list item or a quote, so it converts to the same text as it does in
+ * the full note. Null when there is no such place after `size` characters.
+ */
+const headOfRichHtml = (html: string, size: number): string | null => {
+    if (html.length <= size || ['<style', '<script', '<STYLE', '<SCRIPT'].some((tag) => html.includes(tag))) {
+        return null;
+    }
+    const tags = /<(\/?)(p|li|blockquote|h[1-6]|div|pre)\b[^>]*>/gi;
+    let inside = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tags.exec(html))) {
+        inside += match[1] ? -1 : 1;
+        if (inside <= 0 && match[1] && tags.lastIndex >= size) {
+            return tags.lastIndex < html.length ? html.slice(0, tags.lastIndex) : null;
+        }
+    }
+    return null;
 };
 
 /**
@@ -486,12 +596,27 @@ export const richContentToMarkdown = (content: string): string => {
  * checklist state instead of folding everything into one run-on sentence.
  */
 export const richContentToPreviewText = (content: string, maxLines: number = 8, maxLength: number = 220): string => {
-    const markdown = richContentToMarkdown(content);
+    // A card shows a few lines: the rest of a long note is not converted for them.
+    if (content && content.length > 4 * PREVIEW_HEAD_LENGTH) {
+        const sanitized = stripAudioEmbedsFromRichContent(content);
+        const head = isRichHtmlContent(sanitized) ? headOfRichHtml(sanitized, PREVIEW_HEAD_LENGTH + 4 * maxLength) : null;
+        const preview = head && previewOfMarkdown(richContentToMarkdown(head), maxLines, maxLength);
+        if (preview && preview.full) return preview.text;
+    }
+    return previewOfMarkdown(richContentToMarkdown(content), maxLines, maxLength).text;
+};
+
+const PREVIEW_HEAD_LENGTH = 3000;
+
+/** `full`: the limits were reached, so more text would not change it. */
+const previewOfMarkdown = (markdown: string, maxLines: number, maxLength: number): { text: string; full: boolean } => {
     const lines: string[] = [];
     let length = 0;
+    let full = false;
 
     for (const rawLine of markdown.split('\n')) {
         if (lines.length >= maxLines || length >= maxLength) {
+            full = true;
             break;
         }
         if (/^\s*!\[(?:audio|processing)\]\([^)]*\)\s*$/i.test(rawLine)) {
@@ -521,7 +646,7 @@ export const richContentToPreviewText = (content: string, maxLines: number = 8, 
     }
 
     const preview = lines.join('\n');
-    return preview.length > maxLength ? `${preview.slice(0, maxLength).trimEnd()}…` : preview;
+    return { text: preview.length > maxLength ? `${preview.slice(0, maxLength).trimEnd()}…` : preview, full };
 };
 
 /**
@@ -587,6 +712,12 @@ const isSpokenOpening = (words: string[]): boolean => {
     const plain = words.map((word) => word.toLocaleLowerCase().replace(/[^\p{L}]/gu, ''));
     return plain.length > 0 && plain.every((word, index) => SPOKEN_CONNECTIVES.has(word)
         && (!AMBIGUOUS_OPENERS.has(word) || (word === 'в' && plain[index + 1] === 'общем')));
+};
+
+/** The title of a voice note, or none when it would only say the whole text again above it. */
+export const titleBesideText = (title: string, text: string): string => {
+    const words = (value: string) => value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    return words(title) === words(text) ? '' : title;
 };
 
 /**
@@ -807,7 +938,9 @@ export const hasMeaningfulRichContent = (content: string): boolean => {
         return false;
     }
 
-    if (richContentToPlainText(sanitizedContent).trim().length > 0) {
+    // The first words answer it; the whole text is read only when they do not.
+    const head = isRichHtmlContent(sanitizedContent) ? headOfRichHtml(sanitizedContent, 1000) : null;
+    if ((head && plainTextOf(head, true)) || richContentToPlainText(sanitizedContent)) {
         return true;
     }
 

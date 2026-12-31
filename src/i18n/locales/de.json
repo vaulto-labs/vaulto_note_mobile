@@ -17,7 +17,7 @@
     }
   },
   "vaultoAI": {
-    "modelMissing": "Vaulto AI läuft auf diesem Gerät. Lade das Textmodell einmal ({{size}}) in den Einstellungen unter „Sprache & KI“.",
+    "modelMissing": "Vaulto AI läuft direkt auf diesem Gerät. Dafür ist zuerst ein Download nötig.",
     "onDevice": "Läuft auf diesem Gerät. Nichts wird an andere KI-Dienste gesendet."
   },
   "cloudAI": {
@@ -407,7 +407,6 @@
       "offlineAIMissing": "Transkription bereit · tippen, um KI hinzuzufügen ({{size}})",
       "offlineNoSpace": "Nicht genug freier Speicher auf dem Gerät",
       "offlineNoSpaceTitle": "Nicht genug Speicher",
-      "offlineConfirmTitle": "Modelle herunterladen?",
       "offlineConfirmDesc": "{{size}} · einmaliger Download",
       "offlineSpeechOnly": "Nur Transkription · {{size}}",
       "offlineModeOffTitle": "Heruntergeladene Modelle entfernen?",
@@ -416,11 +415,6 @@
       "offlineHintSpeech": "Transkription · {{size}}",
       "offlineOffKept": "Modelle geladen",
       "removeModelsDesc": "Gibt {{size}} frei. Später erneut ladbar.",
-      "commands": "Sprachbefehle",
-      "commandsDesc": "Sag „mach eine Checkliste“ oder „nenne sie …“",
-      "commandsSignIn": "Zum Nutzen anmelden",
-      "commandsUnavailable": "Mit dieser KI-Einstellung nicht verfügbar",
-      "commandsNeedAI": "Braucht KI auf dem Gerät",
       "cleanup": "Diktat bereinigen",
       "cleanupDesc": "Entfernt „äh“, Füllwörter und Versprecher; Listen werden Checklisten",
       "vocabulary": "Wörter zum Erkennen",
@@ -430,9 +424,7 @@
       "vocabularyDropped": "Passt nicht und wird nicht gespeichert: {{words}}"
     },
     "models": {
-      "row": "Modelle",
-      "title": "Modelle auf diesem Gerät",
-      "subtitle": "Funktionieren ohne Internet",
+      "title": "KI auf diesem Gerät",
       "subtitlePrivate": "Sprache und KI laufen nur auf diesem Gerät.",
       "speech": "Sprache zu Text",
       "ai": "KI-Assistent",
@@ -462,9 +454,9 @@
       "summarySpeech": "Sprache: {{tier}}",
       "summaryAI": "KI: {{tier}}",
       "aiReadyGuestOff": "Ohne Konto läuft die KI auf diesem Gerät. Heruntergeladene Modelle sind ausgeschaltet; schalte sie ein, um sie zu nutzen.",
-      "both": "Sprache und KI",
-      "onlySpeech": "Nur Sprache",
-      "other": "Andere Modelle"
+      "other": "Weitere Optionen",
+      "givesAll": "Macht Sprache zu Text, bringt ihn in Form und beantwortet Fragen zu deinen Notizen. Funktioniert ohne Internet.",
+      "givesSpeech": "Macht Sprache ohne Internet zu Text."
     },
     "privacySummary": {
       "title": "Verlässt meine Aufnahme das Telefon?",
@@ -519,7 +511,8 @@
     "pages": {
       "ai": "Wo die KI läuft",
       "reminders": "Erinnerungen und Rückblicke",
-      "transfer": "Import und Export"
+      "transfer": "Import und Export",
+      "advanced": "Weitere Einstellungen"
     }
   },
   "languages": {
@@ -536,7 +529,6 @@
   },
   "auth": {
     "welcomeBack": "Willkommen zurück",
-    "signInToContinue": "Melde dich an, um fortzufahren",
     "email": "E-Mail",
     "password": "Passwort",
     "forgotPassword": "Passwort vergessen?",
@@ -582,8 +574,6 @@
     "andThe": "und",
     "locallyStoredUnaffected": "Deine lokal gespeicherten Notizen bleiben unverändert und vollständig zugänglich.",
     "signUpPerk": "30 Minuten Transkription gratis",
-    "newUserTitle": "Behalte deine Notizen und erhalte {{minutes}} Freiminuten",
-    "newUserSubtitle": "Ein kostenloses Konto. Die Minuten gibt es für neue Konten.",
     "benefitAI": "KI bringt Texte in Form, findet Aufgaben und beantwortet Fragen zu deinen Notizen",
     "benefitSync": "Synchronisierung zwischen deinen Geräten mit Ende-zu-Ende-Verschlüsselung",
     "benefitKeepNotes": "Notizen, die du ohne Konto erstellt hast, kommen mit",
@@ -592,7 +582,8 @@
     "sessionExpiredText": "Melde dich erneut an, um KI und Synchronisierung weiter zu nutzen. Deine Notizen bleiben auf diesem Telefon.",
     "signInAgain": "Erneut anmelden",
     "showPassword": "Passwort anzeigen",
-    "hidePassword": "Passwort verbergen"
+    "hidePassword": "Passwort verbergen",
+    "benefitMinutes": "{{minutes}} Freiminuten Transkription für ein neues Konto"
   },
   "edit": {
     "visualEditor": "Visueller Editor",
@@ -655,13 +646,8 @@
       "addedToImproved": "Zur Verbesserung hinzugefügt",
       "savedRecording": "Aufnahme gespeichert",
       "cancelled": "Änderung abgebrochen",
-      "commandLimit": "KI-Limit erreicht · Befehl nicht ausgeführt",
-      "commandFailed": "Hat nicht geklappt: „{{text}}“",
       "limitNotice": "KI-Limit erreicht · als Text eingefügt",
-      "insertAsText": "Als Text einfügen",
-      "guestRequestHint": "Anmelden, um Checklisten per Stimme zu erstellen",
-      "guestRequestHintTitle": "Anmelden, um per Stimme umzubenennen",
-      "guestRequestHintEdit": "Melde dich an, um Sprachbefehle zu nutzen"
+      "guestRequestHintEdit": "Melde dich an, um Notizen per Stimme umzuschreiben"
     },
     "improvePreview": {
       "title": "KI-Vorschlag",
@@ -691,7 +677,7 @@
       "cancelDownload": "Download abbrechen",
       "downloadFailed": "Download fehlgeschlagen",
       "offlineTitle": "Sprache ohne Internet",
-      "offlineDesc": "Einmal laden, dann werden Aufnahmen und Diktat auch ohne Internet zu Text. Das beste Modell für dieses Gerät, {{size}}."
+      "offlineDesc": "Einmal laden ({{size}}), dann werden Aufnahmen und Diktat auch ohne Internet zu Text."
     },
     "titlePlaceholder": "Titel",
     "charactersCount": "{{count}} Zeichen",
@@ -821,13 +807,14 @@
       "listen": "Anhören",
       "listenA11y": "Anhören, wo das gesagt wurde: {{quote}}",
       "chip": "Aufgaben",
+      "needsModel": "Um in diesem Text Aufgaben zu finden, muss die KI einmal heruntergeladen werden.",
       "alreadyInNote": "Diese Aufgaben sind bereits in der Notiz"
     },
     "protected": {
       "protectNote": "Notiz schützen",
       "protect": "Schützen",
       "protectTitle": "Diese Notiz schützen?",
-      "protectDesc": "Der Text verlässt dieses Gerät nie unverschlüsselt: KI-Funktionen und die Sprach-Transkription in der Cloud sind für diese Notiz aus. Sprache wird auf dem Gerät transkribiert.",
+      "protectDesc": "Der Text verlässt dieses Gerät nie unverschlüsselt: KI und Sprach-Transkription laufen für diese Notiz nur auf dem Gerät.",
       "protectNoE2ee": "Die Ende-zu-Ende-Verschlüsselung ist aus. Deshalb wird die Notiz vom Server und deinen anderen Geräten entfernt und bleibt auf diesem Gerät, bis du die Verschlüsselung einschaltest.",
       "unprotect": "Schutz entfernen",
       "unprotectTitle": "Schutz entfernen?",
@@ -843,8 +830,6 @@
       "syncWaitsTitle": "Synchronisierung wartet auf Verschlüsselung",
       "syncWaitsE2ee": "Geschützte Notizen werden nur Ende-zu-Ende-verschlüsselt synchronisiert. Schalte die Verschlüsselung unter Einstellungen → Cloud-Synchronisierung ein, dann wird die Notiz synchronisiert.",
       "syncWaitsSignIn": "Ohne Konto bleiben Notizen auf diesem Gerät. Melde dich an und schalte die Ende-zu-Ende-Verschlüsselung ein, um zu synchronisieren.",
-      "aiBlockedTitle": "Geschützte Notiz",
-      "aiBlockedDesc": "KI-Funktionen senden den Text an einen Server, deshalb sind sie für geschützte Notizen aus. Entferne den Schutz, um sie zu nutzen.",
       "modelTitle": "Aufnahme ohne Text gespeichert",
       "modelDesc": "Geschützte Notizen werden nur auf dem Gerät transkribiert. Lade das Sprachmodell einmal herunter, um Text aus Aufnahmen zu erhalten.",
       "modelDownload": "Modell herunterladen",
@@ -935,7 +920,8 @@
       "audioLocked": "Der Schlüssel für diese Aufnahme ist gerade nicht verfügbar. Falls die Verschlüsselung gesperrt ist, entsperre sie in den Einstellungen und versuche es erneut.",
       "audioUnreadable": "Die Aufnahme konnte nicht gelesen werden: Die Datei ist beschädigt oder mit einem anderen Schlüssel verschlüsselt.",
       "audioTooLarge": "Diese Aufnahme ist zu groß, um sie von diesem Gerät zu senden.",
-      "audioSkippedCount": "Nicht gesendete Aufnahmen: {{count}}. Sie konnten nicht gelesen werden oder sind zu groß, um sie von diesem Gerät zu senden."
+      "audioSkippedCount": "Nicht gesendete Aufnahmen: {{count}}. Sie konnten nicht gelesen werden oder sind zu groß, um sie von diesem Gerät zu senden.",
+      "more": "Weitere Möglichkeiten"
     },
     "firstActions": {
       "findTasks": "Aufgaben finden",
@@ -990,6 +976,7 @@
     "discardConfirmHint": "Zum Löschen erneut tippen",
     "instructionHint": "Wenn du fertig bist, erscheint die Anweisung im Feld",
     "retryingTranscription": "Keine Verbindung · neuer Versuch…",
+    "liveTextPartial": "Text evtl. unvollständig · Aufnahme gespeichert",
     "savedUnreachable": "Gespeichert · Text folgt später",
     "savedConnecting": "Gespeichert · Verbindung zu Vaulto wird hergestellt, Text folgt",
     "noSpeechDetected": "Keine Sprache · Aufnahme gespeichert",
@@ -1014,20 +1001,11 @@
       "later": "Wird gespeichert · Text, sobald online",
       "modelMissing": "Wird gespeichert · lade das Sprachmodell für Text",
       "dictate": "Wort für Wort",
-      "editDevice": "Befehle: Checkliste, Liste, Umbenennen",
       "editCloud": "Probier: „mach eine Checkliste“, „nenne sie Reise“"
     },
     "mode": {
-      "dictate": "Diktat",
-      "edit": "Befehle",
-      "label": "Mikrofonmodus",
-      "dictateHint": "Wort für Wort",
-      "editHint": "Befehle ändern die Notiz, alles andere wird Text",
-      "micHintEdit": "Befehle an · halten für reines Diktat",
-      "micHintDictate": "Diktat · Wort für Wort",
       "dictateOnce": "Einmal diktieren",
-      "stateOn": "Befehle für diese Notiz an",
-      "stateOffHint": "Doppeltippen, um wieder zu diktieren"
+      "micHint": "Halten, um Wort für Wort zu diktieren"
     },
     "routeShort": {
       "audioOnly": "Nur Audio",
@@ -1063,14 +1041,13 @@
       "over": "Länger als die {{minutes}} Cloud-Min.",
       "usedUp": "Cloud-Minuten aufgebraucht",
       "thenPhone": "dann auf dem Handy",
-      "thenSignInOrModel": "dann anmelden oder Handy-Modell",
-      "thenModelOrPro": "dann Handy-Modell oder Pro",
-      "thenModel": "dann Handy-Modell",
       "textOnPhone": "Text auf dem Handy",
       "savedNoText": "ohne Text gespeichert"
     },
     "tooLongForCloudTitle": "Zu lang für die Cloud-Transkription",
-    "tooLongForCloudDesc": "Die Aufnahme ist gespeichert. Die Cloud-Transkription nimmt bis zu 30 Minuten oder 25 MB auf einmal an. Lade das Sprachmodell herunter, um diese Aufnahme auf deinem Telefon zu transkribieren."
+    "tooLongForCloudDesc": "Die Aufnahme ist gespeichert. Die Cloud-Transkription nimmt bis zu 30 Minuten oder 25 MB auf einmal an. Lade das Sprachmodell herunter, um diese Aufnahme auf deinem Telefon zu transkribieren.",
+    "paused": "Pausiert",
+    "notDone": "Nicht verstanden, was zu tun ist · als Text gespeichert"
   },
   "aux": {
     "emailVerified": "E-Mail bestätigt!",
@@ -1157,7 +1134,6 @@
     "connectionWorking": "Verbindung funktioniert.",
     "connectionFailed": "Verbindung fehlgeschlagen. Prüfe API-URL und Schlüssel.",
     "downloadFailed": "Download fehlgeschlagen",
-    "unableDownloadWhisper": "Das Whisper-Modell konnte nicht heruntergeladen werden.",
     "purchaseProRequired": "Erstelle ein Konto, um Pro zu kaufen.",
     "unlimitedCloudSync": "Unbegrenzte Cloud-Synchronisierung",
     "minsMonthTranscription": "{{minutes}} Minuten Spracherkennung pro Monat",
@@ -1309,7 +1285,7 @@
   },
   "ask": {
     "title": "Notizen fragen",
-    "askAbout": "KI fragen: „{{query}}“",
+    "askAbout": "Notizen fragen: „{{query}}“",
     "privacyNote": "Die Suche läuft auf diesem Gerät; nur passende Ausschnitte werden an die KI gesendet.",
     "emptyTitle": "Frag alles über deine Notizen",
     "example1": "Was hatte ich diese Woche geplant?",
@@ -1320,17 +1296,12 @@
     "thinking": "Durchsuche deine Notizen…",
     "noNotes": "Noch keine Notizen zum Durchsuchen.",
     "emptyAnswer": "Keine Antwort erhalten. Formuliere die Frage anders.",
-    "failed": "Keine Antwort erhalten. Prüfe deine Verbindung und versuche es erneut.",
     "untitled": "Ohne Titel",
     "signInRequired": "Melde dich an, um die KI zu deinen Notizen zu fragen.",
     "signIn": "Anmelden",
     "privacyNoteLocal": "Läuft komplett auf diesem Gerät, offline – nichts wird gesendet.",
-    "offlineHint": "KI auf dem Gerät funktioniert ohne Internet.",
-    "setUpOnDevice": "Einrichten",
     "subtitle": "Antworten aus allem, was du notiert hast, mit Links zu den Notizen.",
     "examplesLabel": "Frag zum Beispiel",
-    "gateText": "„Frag deine Notizen“ funktioniert mit einem kostenlosen Konto oder mit KI direkt auf diesem Gerät – offline und privat.",
-    "lockedPlaceholder": "Melde dich an oder richte KI ein, um zu fragen",
     "limitGeneric": "Ein Nutzungslimit wurde erreicht, deshalb gibt es keine Antwort. Versuche es später erneut.",
     "aiLimitDate": "Das KI-Kontingent für diesen Monat ist aufgebraucht, deshalb gibt es keine Antwort. Es wird am {{date}} zurückgesetzt.",
     "aiLimit": "Das KI-Kontingent für diesen Monat ist aufgebraucht, deshalb gibt es keine Antwort. Es wird zu Beginn des nächsten Zeitraums zurückgesetzt.",
@@ -1340,16 +1311,22 @@
     "stopped": "Angehalten",
     "stop": "Anhalten",
     "readingOnDevice": "Lese diese Notizen auf dem Gerät…",
-    "fragmentsIntro": "Das steht in deinen Notizen. Das Modell auf dem Gerät ist zu klein, um Antworten zu schreiben; ein größeres kann das."
+    "mentions": "Diese Notizen erwähnen es:",
+    "latestNotes": "Deine neuesten Notizen:",
+    "subtitleSearch": "Findet die Notizen, in denen deine Frage vorkommt.",
+    "offerSignIn": "Melde dich kostenlos an, dann schreibt die KI die Antwort aus deinen Notizen.",
+    "offerDownload": "Lade die KI einmal herunter, dann schreibt sie die Antwort aus deinen Notizen direkt auf diesem Gerät.",
+    "noAnswerNow": "Die KI konnte gerade nicht antworten."
   },
   "localAI": {
-    "modelMissingTitle": "KI-Modell herunterladen",
-    "modelMissingDesc": "Die KI auf dem Gerät braucht ihr Modell ({{model}}, {{size}}). Aktiviere „KI ohne Internet“ unter Einstellungen → Sprache & KI; danach funktioniert alles offline.",
+    "modelMissingTitle": "KI herunterladen",
+    "modelMissingDesc": "Die KI auf dem Gerät muss einmal heruntergeladen werden. Danach funktioniert sie ohne Internet.",
     "openSettings": "Einstellungen öffnen",
     "downloadTitle": "{{model}} herunterladen?",
     "downloadDesc": "Das Modell ist {{size}} groß. Es wird einmal heruntergeladen; danach arbeitet die KI auf diesem Gerät ohne Internet und nichts wird gesendet.",
     "downloadCellular": "Du nutzt mobile Daten – WLAN wird empfohlen.",
-    "download": "Herunterladen"
+    "download": "Herunterladen",
+    "downloadStopped": "Der Download wurde unterbrochen. Prüfe Verbindung und freien Speicher und versuche es erneut."
   },
   "localModels": {
     "gb": "{{value}} GB",
@@ -1378,7 +1355,6 @@
     "llm2": "Schnell, gut für kurze Notizen",
     "llm4": "Beste Antworten, braucht 8 GB+ RAM",
     "runtimeMissing": "Diese App-Version kann keine KI auf dem Gerät ausführen. Aktualisiere die App.",
-    "useModel": "Dieses Modell verwenden",
     "downloadSize": "Herunterladen · {{size}}",
     "progressShort": "{{loaded}} von {{total}}",
     "downloadInterrupted": "Der Download wurde unterbrochen. Das bereits Geladene bleibt erhalten: Starte ihn erneut, um fortzufahren.",
@@ -1387,7 +1363,7 @@
   "welcome": {
     "title": "Hier leben deine Notizen",
     "simpleTitle": "Nimm deinen ersten Gedanken auf",
-    "simpleBody": "Erhalte Text, Aufgaben und durchsuchbare Notizen. Beginne mit dem Mikrofon unten.",
+    "simpleBody": "Sprich einfach. Deine Worte werden zur Notiz, Liste oder Erinnerung.",
     "voiceTitle": "Sprechen, Text erhalten",
     "voiceText": "Aufnahmen werden zu Text, auch ohne Internet.",
     "aiTitle": "Die KI räumt auf",
@@ -1402,7 +1378,7 @@
     "transcriptionProvider": "Die Aufnahme konnte nicht transkribiert werden. Bitte versuchen Sie es erneut.",
     "serverUnavailable": "Der Server ist vorübergehend nicht erreichbar. Deine Notizen sind sicher; versuche es in einer Minute erneut.",
     "timeout": "Die Anfrage hat zu lange gedauert. Prüfe deine Verbindung und versuche es erneut.",
-    "localAIMemory": "Nicht genug Arbeitsspeicher für diese KI. Wähle in den Einstellungen ein kleineres Modell oder Cloud-KI.",
+    "localAIMemory": "Nicht genug Speicher für dieses KI-Modell. Wähle in den Einstellungen ein kleineres.",
     "unreachable": "Der Server war nicht erreichbar. Versuche es gleich noch einmal.",
     "guestSessionUnavailable": "Noch keine Verbindung zu Vaulto. Die Aufnahme ist gespeichert; versuche es gleich noch einmal.",
     "sessionExpired": "Deine Sitzung ist abgelaufen. Melde dich erneut an, um weiterzumachen.",
@@ -1502,25 +1478,19 @@
     "importNothing": "In diesen Dateien wurden keine Notizen gefunden. Unterstützt: .md, .txt, .zip und Google Keep (Takeout).",
     "importDone": "Importierte Notizen: {{count}}",
     "importFailed": "Die Notizen konnten nicht importiert werden.",
-    "exportDesc": "Markdown-Dateien als ZIP",
-    "importDesc": ".md, .txt, .zip oder Google Keep (Takeout)",
-    "exportSummaryCount": "Notizen im ZIP: {{count}}, als Markdown-Text der in der App angezeigten Version.",
-    "exportSummaryExcluded": "Nicht enthalten: Aufnahmen und andere Versionen von Notizen. Sie bleiben in der App.",
+    "exportDesc": "Alle Notizen in einer Datei, zum Aufbewahren oder Senden",
+    "importDesc": "Textdateien (.txt, .md), .zip oder Google Keep",
     "exportSkippedProtectedCount": "Übersprungene geschützte Notizen: {{count}}. Sie verlassen das Gerät nie unverschlüsselt.",
     "exportSkippedLockedCount": "Übersprungene, auf diesem Gerät nicht entsperrte Notizen: {{count}}.",
     "exportNothingReadable": "Nichts kann exportiert werden: Alle Notizen sind geschützt oder auf diesem Gerät nicht entsperrt.",
-    "exportAudioOption": "Aufnahmen auf diesem Gerät: {{count}}, etwa {{size}}. Sie werden nur mit „Mit Aufnahmen“ hinzugefügt. Andere Versionen der Notizen bleiben in der App.",
     "exportWithAudio": "Mit Aufnahmen ({{size}})",
-    "exportDrawingsCount": "Zeichnungen: {{count}}, als PNG-Bilder im Ordner drawings.",
-    "exportVoiceOnlyCount": "Sprachnotizen ohne Text: {{count}}. Sie haben keinen Text, daher lassen sich nur ihre Aufnahmen exportieren, mit „Mit Aufnahmen“.",
+    "exportVoiceOnlyCount": "Sprachnotizen ohne Text: {{count}}. Nur ihre Aufnahmen lassen sich exportieren.",
     "exportSkippedNoContentCount": "Übersprungene Notizen ohne Text, Zeichnung oder Aufnahme auf diesem Gerät: {{count}}.",
     "exportNothingWritable": "Noch gibt es nichts zu exportieren.",
     "vaultTitle": "Export für Obsidian",
-    "vaultDesc": "Alle Notizen als Markdown-Dateien: für Obsidian oder eigene KI-Tools",
-    "vaultIntro": "Jede Notiz wird eine Markdown-Datei mit Eigenschaften (Titel, Daten, Tags) in einem Ordner einer ZIP-Datei. Entpacken und den Ordner in Obsidian als Vault öffnen oder einer App bzw. KI auf dem eigenen Gerät geben. Nichts wird an einen Server gesendet.",
-    "vaultSummaryCount": "Notizen: {{count}}, mit Transkripten. Zeichnungen sind als Bilder aus dem Ordner attachments verlinkt.",
+    "vaultDesc": "Ein Ordner mit einer Textdatei pro Notiz",
+    "vaultIntro": "Ein Ordner mit einer Textdatei pro Notiz. Entpacke ihn und öffne den Ordner in Obsidian.",
     "vaultWithVersions": "Mit KI-Versionen",
-    "vaultAudioAsk": "Aufnahmen auf diesem Gerät: {{count}}, etwa {{size}}. In den Ordner attachments kopieren und aus den Notizen verlinken?",
     "vaultWithoutAudio": "Ohne Aufnahmen",
     "vaultRecording": "Aufnahme",
     "vaultDrawing": "Zeichnung",
@@ -1546,7 +1516,8 @@
     "exportPicturesSkippedCount": "Nicht im Export enthaltene Zeichnungen und Bilder: {{count}}. Sie bleiben in Vaulto auf diesem Gerät.",
     "exportPicturesSkippedNoteCount": "„{{note}}“ (Bilder: {{count}})",
     "importUnreadable": "„{{name}}“ konnte nicht gelesen werden.",
-    "importNotImported": "Nicht importierte Notizen oder Dateien: {{count}}."
+    "importNotImported": "Nicht importierte Notizen oder Dateien: {{count}}.",
+    "exportAudioAsk": "Auch die Aufnahmen hinzufügen?"
   },
   "notify": {
     "remindersChannel": "Aufgaben-Erinnerungen",
@@ -1651,6 +1622,9 @@
     "restoreFailed": "Käufe konnten nicht wiederhergestellt werden. Prüfe deine Verbindung und dein Store-Konto und versuche es erneut."
   },
   "drawing": {
+    "saveFailedTitle": "Zeichnung nicht gespeichert",
+    "ownerChanged": "Das Konto hat sich geändert, während diese Zeichnung geöffnet war. Melde dich bei dem Konto an, in dem du sie begonnen hast, und tippe erneut auf „Fertig“.",
+    "recordInterrupted": "Aufnahme unterbrochen. Öffne die App erneut, um nach wiederherstellbarem Audio zu suchen.",
     "done": "Fertig",
     "eraser": "Radierer",
     "erasePartial": "Teilweise",
@@ -1675,6 +1649,8 @@
     "paste": "Einfügen",
     "copied": "Kopiert. Mit dem Lasso hier oder in einer anderen Zeichnung einfügen.",
     "share": "Zeichnung teilen",
+    "pngResolutionTitle": "Große Zeichnung",
+    "pngResolutionBody": "Ein einzelnes Bild wird verkleinert. Ein PDF hält die Seiten getrennt und besser lesbar.",
     "sharePdf": "PDF-Dokument",
     "sharePng": "Bild (PNG)",
     "shareFailedTitle": "Zeichnung kann nicht geteilt werden",
@@ -1694,6 +1670,7 @@
     "recordFailed": "Erlauben Sie Vaulto Note den Mikrofonzugriff und versuchen Sie es erneut.",
     "recognizeUnavailableTitle": "Handschrift nicht lesbar",
     "recognizeUnavailable": "Das Handschriftmodell für Ihre Sprache konnte nicht geladen werden. Prüfen Sie die Verbindung und versuchen Sie es erneut.",
+    "recognizeUnsupported": "Dieses Gerät kann Handschrift in dieser Sprache noch nicht lesen: {{language}}. Wählen Sie eine andere unter „Papier“ → „Sprache der Handschrift“.",
     "recognizeNothing": "Kein Text in der Auswahl gefunden",
     "handwriting": {
       "language": "Sprache der Handschrift",
@@ -1745,6 +1722,9 @@
       "dark": "Dunkel-{{color}}"
     },
     "paper": {
+      "fitTitle": "Zeichnung auf eine Seite einpassen?",
+      "fitBody": "Ein Teil der Zeichnung würde abgeschnitten. Du kannst alles auf eine Seite einpassen oder die Leinwand behalten. Die Änderung lässt sich rückgängig machen.",
+      "fitAction": "Einpassen",
       "title": "Papier",
       "pattern": "Muster",
       "color": "Papierfarbe",
@@ -2069,8 +2049,7 @@
     "body": "Das Wichtigste und offene Aufgaben von heute.",
     "settingTitle": "Tagesrückblick",
     "settingDesc": "Abends, nur an Tagen mit Notizen",
-    "signInTitle": "Melde dich an für deine Tageszusammenfassung",
-    "signInText": "Die Tageszusammenfassung schreibt Vaulto AI mit einem kostenlosen Konto; nach der Anmeldung sofort. Oder richte KI auf dem Gerät ein – offline und privat.",
-    "settingNeedsAccount": "Kommt nach der Anmeldung (kostenlos) oder mit KI auf dem Gerät"
+    "settingNeedsSignIn": "Von KI geschrieben · kostenlos anmelden",
+    "settingNeedsDownload": "Von KI auf diesem Gerät · {{size}} laden"
   }
 }

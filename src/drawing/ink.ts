@@ -538,16 +538,65 @@ export function strokeOutlineFor(stroke: InkStroke): number[] {
     return strokeOutline(stroke.points, stroke.size, spec.thinning, spec.streamline, spec.taper && !stroke.cut, spec.nib);
 }
 
+/** How many outline points one segment of a thinned outline may replace. */
+const THIN_REACH = 12;
+
+/** Distance of (px, py) to the segment a-b. */
+const offSegment = (px: number, py: number, ax: number, ay: number, bx: number, by: number): number => {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const ex = ax + dx * t - px;
+    const ey = ay + dy * t - py;
+    return Math.sqrt(ex * ex + ey * ey);
+};
+
+/**
+ * Indices of the outline points worth keeping: a point goes when the segment
+ * that replaces it passes within `tolerance` of it. Corners keep their close
+ * neighbours, or the curve (drawn through the midpoints) would round them off.
+ */
+const thinOutline = (xs: number[], ys: number[], tolerance: number): number[] => {
+    const n = xs.length;
+    const kept = [0];
+    let before = -1;
+    let at = 0;
+    while (at < n - 1) {
+        let next = at + 1;
+        for (let j = at + 2; j < n && j - at <= THIN_REACH; j++) {
+            let fits = true;
+            for (let k = at + 1; k < j && fits; k++) {
+                fits = offSegment(xs[k], ys[k], xs[at], ys[at], xs[j], ys[j]) <= tolerance;
+            }
+            if (!fits) {
+                break;
+            }
+            const after = (j + 1) % n;
+            if ((before < 0 || offSegment(xs[at], ys[at], xs[before], ys[before], xs[j], ys[j]) <= tolerance * 2)
+                && offSegment(xs[j], ys[j], xs[at], ys[at], xs[after], ys[after]) <= tolerance * 2) {
+                next = j;
+            }
+        }
+        before = at;
+        at = next;
+        kept.push(at);
+    }
+    return kept;
+};
+
 /**
  * Compact SVG path data with the same curve as the canvas: quadratic segments
  * through the midpoints of the outline points (see outlineToSkPath), so the
  * picture in the note is as smooth as the ink was. Integer coordinates in
  * units of 1/`scale` px, relative commands, points closer than one unit dropped.
+ * With a `tolerance` (px) points the curve does without are left out too.
  */
-export const outlineToSvgPath = (outline: number[], scale: number = 2): string => {
+export const outlineToSvgPath = (outline: number[], scale: number = 2, tolerance: number = 0): string => {
     const count = outline.length / 2;
-    const xs: number[] = [];
-    const ys: number[] = [];
+    let xs: number[] = [];
+    let ys: number[] = [];
     for (let i = 0; i < count; i++) {
         const x = Math.round(outline[i * 2] * scale);
         const y = Math.round(outline[i * 2 + 1] * scale);
@@ -557,6 +606,13 @@ export const outlineToSvgPath = (outline: number[], scale: number = 2): string =
         }
         xs.push(x);
         ys.push(y);
+    }
+    if (tolerance > 0 && xs.length > 8) {
+        const kept = thinOutline(xs, ys, tolerance * scale);
+        if (kept.length >= 3) {
+            xs = kept.map((i) => xs[i]);
+            ys = kept.map((i) => ys[i]);
+        }
     }
     const n = xs.length;
     if (n < 3) {
@@ -586,7 +642,7 @@ export type InkBounds = { minX: number; minY: number; maxX: number; maxY: number
 const boundsCache = new WeakMap<InkStroke, InkBounds | null>();
 
 /** Box of one stroke's samples grown by its width; cached, strokes are never mutated. */
-const boundsOf = (stroke: InkStroke): InkBounds | null => {
+export const boundsOf = (stroke: InkStroke): InkBounds | null => {
     let bounds = boundsCache.get(stroke);
     if (bounds === undefined) {
         let minX = Infinity;
@@ -604,6 +660,28 @@ const boundsOf = (stroke: InkStroke): InkBounds | null => {
         boundsCache.set(stroke, bounds);
     }
     return bounds;
+};
+
+// A stroke that was only moved keeps its shape: the canvas moves the path it
+// has instead of working the outline out again (see pathFor in DrawingCanvas).
+type InkShift = { from: InkStroke; dx: number; dy: number };
+const shifts = new WeakMap<InkStroke, InkShift>();
+
+/** Notes that `stroke` is `from` moved by (dx, dy). */
+export const rememberShift = (stroke: InkStroke, from: InkStroke, dx: number, dy: number): void => {
+    // Moved again before it was ever drawn: measured from the one that was.
+    const earlier = shifts.get(from);
+    shifts.set(stroke, earlier ? { from: earlier.from, dx: earlier.dx + dx, dy: earlier.dy + dy } : { from, dx, dy });
+};
+
+/** Whether `stroke` is another one moved, and not drawn yet. */
+export const isShifted = (stroke: InkStroke): boolean => shifts.has(stroke);
+
+/** What `stroke` was moved from, once: then it is forgotten, and the older stroke can go. */
+export const takeShift = (stroke: InkStroke): InkShift | undefined => {
+    const shift = shifts.get(stroke);
+    shifts.delete(stroke);
+    return shift;
 };
 
 export const strokeBounds = (strokes: InkStroke[]): InkBounds | null => {

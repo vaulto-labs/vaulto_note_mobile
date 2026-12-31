@@ -93,6 +93,40 @@ export const looksLikeVoiceCommand = (transcript: string): boolean => {
     return !hesitant || addressesNote(transcript, verb, all.slice(index + 1));
 };
 
+// ─── What need not wait for the voice agent ─────────────────────────────────
+
+/** Anything in Russian that may ask for something: verbs, "можешь", "короче", what a note is made of. Wide on purpose. */
+const RU_REQUEST_HINT = /(?<!\p{L})(?:сдела(?:й|ть)|убер|убра|удал|добав|допи[шс]|впи[шс]|встав|созда|состав|преврат|оформ|\p{L}*формат|сотр|стер|стёр|очист|вычерк|отме[тч]|зачерк|сними|переимен|назов|назва|озаглав|перепи[шс]|исправ|сократ|переска|перев[еоё]д|замен|помен|измен|сортир|отсорт|упоряд|структур|раздел|объедин|поставь|придум|напиш|предлож|подбер|расска|объясн|посчит|подсчит|ответь|покороч|короче|подлин|длинн|можешь|можете|мог(?:ла)?\s+бы|хочу|пожалуйста|замет|спис|пункт|текст|заголов|стих|письм|табли|итог|вывод|тег|напомн|напомин|перенес|отмен|верни|запиши|выдел|разбе[йр]|англ|русск|немец|француз|испан|тон(?:ом|е)?(?!\p{L})|эмодзи|смайл|официальн|подел(?:ись|и)(?!\p{L})|найди|покажи|провер|посмотри|вычит|дополн|продолж|перечисл|сгенер|проанализ|кратк|выкин|выброс|лишн|абзац|предложени|то\s+же\s+самое|vaulto)/iu;
+const EN_REQUEST_HINT = /\b(?:add|append|insert|put|make|create|turn|convert|\w*format|delete|remove|erase|clear|cross|check|tick|untick|uncheck|mark|rename|title|name|call|rewrite|rephrase|fix|correct|short\w*|long(?:er)?|summar\w*|translat\w*|replace|change|sort|organi[sz]e|structure|split|merge|write|draft|come up|suggest|give|tell|explain|count|answer|can you|could you|would you|please|want|i'd like|note|list|item|text|poem|email|letter|table|bullet\w*|tags?|remind\w*|move|undo|restore|english|russian|german|french|spanish|formal|casual|tone|emojis?|get rid|drop|find|show|search|share|send|sound|plan|check|proofread|continue|expand|analy[sz]e|draft|sentences?|paragraphs?|version|instead|key points|vaulto)\b/iu;
+const ENGLISH_WORD = /\b(?:the|and|is|was|were|with|we|he|she|they|it|that|this|i)\b/iu;
+const LONGEST_REQUEST_WORDS = 45;
+
+/**
+ * Whether the voice agent should read these words before they go into the note.
+ * Dictation said into a note with text used to wait for the server's answer
+ * (seconds) only to be put in as it was. What plainly asks for nothing goes in at
+ * once; any doubt still goes to the agent: a request taken for text would sit in
+ * the note undone. A note with a checklist always asks ("the milk is sorted").
+ */
+export const mayBeRequest = (transcript: string, currentContent: string): boolean => {
+    const said = (transcript || '').trim();
+    const count = words(said).length;
+    if (count === 0) return false;
+    if (/data-type=["']taskItem|(?:^|\n)\s*[-*]\s*\[[ xX]?\]/i.test(currentContent)) return true;
+    if (looksLikeVoiceCommand(said)) return true;
+    // A remark this short ("вот это жирным") leans on what is already there.
+    if (count <= 3) return true;
+    if (count > LONGEST_REQUEST_WORDS) {
+        // A long one says what it wants at its start or its end.
+        const all = said.split(/\s+/);
+        return mayBeRequest(all.slice(0, 12).join(' '), '') || mayBeRequest(all.slice(-12).join(' '), '');
+    }
+    if (/\p{Script=Cyrillic}/u.test(said)) return RU_REQUEST_HINT.test(said) || EN_REQUEST_HINT.test(said) || /[іїєґўқғңәөүұһ]/iu.test(said);
+    if (ENGLISH_WORD.test(said) && !/[^\x00-\x7F‘’“”–—…]/u.test(said)) return EN_REQUEST_HINT.test(said);
+    // Other languages: no word lists, so the agent decides.
+    return true;
+};
+
 // ─── On-device request gate ──────────────────────────────────────────────────
 // The phone's small model only handles short requests (checklist, list, rename).
 // It must never fire on plain dictation or on a negated request, so a phrase

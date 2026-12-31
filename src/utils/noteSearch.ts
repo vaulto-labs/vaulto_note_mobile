@@ -43,6 +43,28 @@ const STOPWORDS = new Set([
     'этот', 'эта', 'эти', 'этой', 'этом', 'этого', 'этих', 'чтобы', 'если', 'будет', 'быть', 'тоже', 'также', 'моя',
     'мою', 'моей', 'мое', 'моё', 'она', 'они', 'оно', 'него', 'нее', 'неё', 'них', 'нас', 'вас', 'чем', 'тут',
     'why', 'whom', 'whose', 'кого', 'кому', 'чего', 'чему', 'какую', 'какое', 'каких', 'каким', 'каком', 'почему', 'зачем',
+    // What a question is made of, not what it is about: "What do I need to buy?" found an
+    // essay with "need" in it. Left out where the word means something in another
+    // language here: "war", "hat", "sin", "son", "pour", "comment".
+    'need', 'want', 'wants', 'show', 'find', 'tell', 'give', 'please', 'know', 'note', 'notes', 'got', 'get', 'let',
+    'just', 'also', 'must', 'still', 'say', 'said', 'says', 'write', 'wrote', 'written', 'mention', 'mentioned', 'many', 'much', 'she', 'his', 'her',
+    'нужен', 'нужна', 'нужны', 'необходимо', 'хочу', 'хотел', 'хотела', 'хотим', 'покажи', 'показать', 'найди', 'найти', 'скажи', 'расскажи',
+    'подскажи', 'дай', 'пожалуйста', 'можно', 'могу', 'должен', 'должна', 'должны', 'заметка', 'заметки', 'заметках', 'заметке', 'заметок',
+    'писал', 'писала', 'написал', 'написала', 'записал', 'записала', 'написано', 'записано', 'знаю', 'сколько', 'который', 'которые', 'которая',
+    'куда', 'откуда', 'мной', 'себе', 'себя', 'при', 'так', 'вот', 'его', 'том', 'тот',
+    'wann', 'wer', 'wie', 'welche', 'welcher', 'welches', 'welchen', 'ich', 'wir', 'habe', 'hast', 'haben', 'ist', 'sind', 'mein', 'meine', 'meinen',
+    'meiner', 'meinem', 'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'einen', 'einer', 'und', 'oder', 'für', 'mit', 'von', 'vom', 'über',
+    'auf', 'aus', 'bei', 'zum', 'zur', 'noch', 'nicht', 'muss', 'müssen', 'soll', 'sollte', 'brauche', 'brauchen', 'möchte', 'zeig', 'zeige', 'finde',
+    'sag', 'gib', 'gibt', 'bitte', 'notiz', 'notizen', 'geschrieben', 'warum', 'wieviel', 'viel', 'viele', 'tun', 'machen',
+    'qué', 'que', 'cuál', 'cuáles', 'cuándo', 'cuando', 'dónde', 'donde', 'quién', 'quien', 'cómo', 'como', 'cuánto', 'cuánta', 'cuántos', 'cuántas',
+    'por', 'para', 'con', 'los', 'las', 'una', 'uno', 'unos', 'unas', 'del', 'mis', 'sobre', 'tengo', 'tiene', 'hay', 'está', 'están', 'estoy', 'necesito',
+    'quiero', 'debo', 'muestra', 'muéstrame', 'dime', 'busca', 'encuentra', 'favor', 'nota', 'notas', 'escribí', 'hacer', 'esta', 'este', 'esto', 'eso', 'más', 'muy',
+    'quoi', 'quel', 'quelle', 'quels', 'quelles', 'quand', 'qui', 'pourquoi', 'combien', 'est', 'sont', 'sur', 'dans', 'avec', 'les', 'des', 'une', 'mes', 'mon',
+    'dois', 'faut', 'besoin', 'veux', 'voudrais', 'montre', 'trouve', 'dis', 'donne', 'moi', 'nous', 'vous', 'elle', 'ils', 'cette', 'ces', 'écrit', 'faire', 'tout', 'tous',
+    'quais', 'qual', 'quando', 'onde', 'quem', 'quanto', 'quantos', 'com', 'sem', 'uma', 'dos', 'das', 'nos', 'nas', 'meu', 'minha', 'meus', 'minhas', 'tenho', 'preciso',
+    'quero', 'devo', 'mostre', 'encontre', 'diga', 'estão', 'são', 'não', 'isso', 'esse', 'essa', 'anotações', 'fazer', 'escrevi',
+    'ماذا', 'متى', 'أين', 'هل', 'كيف', 'كم', 'لماذا', 'أنا', 'على', 'إلى', 'عن', 'مع', 'هذا', 'هذه', 'التي', 'الذي', 'أريد', 'أحتاج', 'يجب', 'علي', 'كان', 'هناك', 'أرني', 'ملاحظاتي',
+    'क्या', 'कब', 'कहाँ', 'कहां', 'कैसे', 'कितना', 'कितने', 'क्यों', 'मैं', 'मुझे', 'मेरा', 'मेरी', 'मेरे', 'हैं', 'है', 'था', 'थी', 'थे', 'का', 'की', 'के', 'को', 'में', 'और', 'चाहिए', 'करना', 'दिखाओ', 'बताओ', 'नोट', 'नोट्स', 'लिए',
 ]);
 
 // Two-letter words that carry no meaning in a question. Other two-letter words
@@ -52,6 +74,8 @@ const SHORT_STOPWORDS = new Set([
     'ко', 'об', 'их', 'им', 'ей', 'ее', 'уж', 'да', 'но', 'ок',
     'is', 'in', 'on', 'at', 'to', 'of', 'do', 'it', 'be', 'an', 'or', 'if', 'so', 'up', 'by', 'me', 'my', 'we', 'us',
     'am', 'as', 'no', 'he', 'go', 'oh', 'ok',
+    'el', 'la', 'en', 'de', 'un', 'es', 'le', 'se', 'lo', 'yo', 'tu', 'mi', 'du', 'et', 'je', 'ce', 'ne', 'au', 'da', 'em', 'um', 'ou', 'où', 'qu', 'zu', 'wo',
+    'من', 'في', 'ما', 'لي', 'أن', 'لم',
 ]);
 
 const STEM_LENGTH = 5;
@@ -79,7 +103,8 @@ const wordBase = (word: string): string => {
 };
 
 export const tokenize = (text: string): string[] =>
-    ((text || '').toLowerCase().replace(/ё/g, 'е').match(WORD_REGEX) || []);
+    // Arabic punctuation sits inside the Arabic letter range: "السفر؟" is the word "السفر".
+    ((text || '').toLowerCase().replace(/ё/g, 'е').replace(/[،؛؟۔]/g, ' ').match(WORD_REGEX) || []);
 
 interface QueryTerm {
     term: string;

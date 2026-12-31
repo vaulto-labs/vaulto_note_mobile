@@ -38,6 +38,8 @@ function app() {
         setProvisionalUserId: async (user) => { if (user) values.set('provisionalUserId', user); else values.delete('provisionalUserId'); },
         getPendingNotesMove: async () => values.get('pendingMove') ?? null,
         setPendingNotesMove: async (move) => { if (move) values.set('pendingMove', move); else values.delete('pendingMove'); },
+        getExpiredSessionOwner: async () => values.get('expiredSessionOwner') ?? null,
+        setExpiredSessionOwner: async (owner) => { if (owner) values.set('expiredSessionOwner', owner); else values.delete('expiredSessionOwner'); },
         getUserProfile: async () => values.get('profile') ?? null,
         getAutoEncryptionOptOut: async () => true,
         setRefreshToken: async () => {},
@@ -492,6 +494,144 @@ const GOOGLE = { id: 'alice', provider: 'google' };
 const ownerOf = (a, id) => a.database.prepare('SELECT user_id FROM notes WHERE id = ?').get(id)?.user_id;
 // SyncService.setCurrentUser moves the guest's notes first.
 const syncMoves = (a) => { a.sync.setCurrentUser = async (to, from) => { if (to && from) await a.load('src/services/DatabaseService.ts').migrateGuestData(from, to); }; };
+
+test('401 guest recovery keeps the local owner across a cold start without moving notes', async () => {
+    const a = app();
+    try {
+        let token = 'expired';
+        a.storage.getToken = async () => token;
+        a.storage.setToken = async (value) => { token = value; };
+        a.storage.getRefreshToken = async () => null;
+        let unauthorized;
+        a.overrides[path.join(root, 'src/utils/authEvents.ts')] = {
+            onUnauthorized: { subscribe: (listener) => { unauthorized = listener; return () => { unauthorized = null; }; } },
+        };
+        const guest = { id: 'guest', provider: 'anonymous', is_verified: false };
+        a.overrides[path.join(root, 'src/api/auth.ts')] = {
+            authApi: {
+                anonymousAuth: async () => ({ user_id: guest.id, access_token: 'guest-token' }),
+                getProfile: async () => guest,
+            },
+        };
+        a.values.set('userId', 'alice');
+        a.values.set('profile', GOOGLE);
+        syncMoves(a);
+        const db = a.load('src/services/DatabaseService.ts');
+        await db.saveNoteLocal('alice', { id: 'drawing', title: 'Sketch', content: 'Stroke data', synced: 0 });
+
+        function mount(seed, restore) {
+            const effects = [];
+            const state = [...seed];
+            let index = 0;
+            const react = a.overrides.react;
+            react.useState = (initial) => {
+                const i = index++;
+                if (i >= state.length) state[i] = initial;
+                return [state[i], (next) => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
+            };
+            react.useEffect = (effect) => { effects.push(effect); };
+            a.load('src/context/AuthContext.tsx').AuthProvider({ children: null });
+            // Register the real unauthorized handler, and on restart run loadSession.
+            const cleanup = [effects[2]()];
+            if (restore) cleanup.push(effects[3]());
+            return { state, close: () => cleanup.forEach((fn) => fn?.()) };
+        }
+        async function until(predicate, message) {
+            for (let i = 0; i < 200; i++) {
+                if (predicate()) return;
+                await new Promise(setImmediate);
+            }
+            assert.fail(message);
+        }
+        const first = mount(['expired', null, 'alice', GOOGLE, false, false], false);
+        unauthorized();
+        await until(() => first.state[1] === null && first.state[0] === 'guest-token', 'guest session did not finish');
+        assert.equal(first.state[2], 'alice');
+        assert.equal(await a.storage.getUserId(), 'alice');
+        assert.deepEqual(await a.storage.getExpiredSessionOwner(), { localId: 'alice', guestId: 'guest' });
+        assert.equal(await a.storage.getKeepLocalNotes(), false);
+        assert.equal((await db.getNotesLocal('alice'))[0]?.content, 'Stroke data');
+        assert.deepEqual(await db.getNotesLocal('guest'), []);
+        first.close();
+
+        const restarted = mount([null, null, null, null, false, true], true);
+        await until(() => restarted.state[3]?.id === 'guest' && restarted.state[5] === false, 'cached guest profile did not load');
+        await new Promise(setImmediate); // Let the background profile refresh and sync finish.
+        assert.equal(restarted.state[2], 'alice');
+        assert.equal(await a.storage.getUserId(), 'alice');
+        assert.equal(await a.storage.getKeepLocalNotes(), false);
+        assert.equal((await db.getNotesLocal('alice'))[0]?.content, 'Stroke data');
+        assert.deepEqual(await db.getNotesLocal('guest'), []);
+        restarted.close();
+
+        // A subsequent account sign-in must not claim the expired account's notes.
+        a.overrides[path.join(root, 'src/api/auth.ts')].authApi.getProfile = async () => ({ id: 'bob', provider: 'google' });
+        await a.signedOut('alice', guest).signIn('bob-token', 'refresh');
+        assert.equal((await db.getNotesLocal('alice'))[0]?.content, 'Stroke data');
+        assert.deepEqual(await db.getNotesLocal('bob'), []);
+    } finally { a.database.close(); }
+});
+
+test('an expired session whose guest sign-up fails still shows the notes at the next launch', async () => {
+    const a = app();
+    try {
+        let token = 'expired';
+        a.storage.getToken = async () => token;
+        a.storage.setToken = async (value) => { token = value; };
+        a.storage.getRefreshToken = async () => null;
+        let unauthorized;
+        a.overrides[path.join(root, 'src/utils/authEvents.ts')] = {
+            onUnauthorized: { subscribe: (listener) => { unauthorized = listener; return () => {}; } },
+        };
+        let online = false;
+        const preserved = [];
+        a.overrides[path.join(root, 'src/api/auth.ts')] = {
+            authApi: {
+                anonymousAuth: async () => {
+                    preserved.push(await a.storage.getExpiredSessionOwner());
+                    if (!online) throw Object.assign(new Error('refused'), { response: { status: 429 } });
+                    return { user_id: 'guest', access_token: 'guest-token' };
+                },
+                getProfile: async () => ({ id: 'guest', provider: 'anonymous', is_verified: false }),
+            },
+        };
+        a.values.set('userId', 'alice');
+        a.values.set('profile', GOOGLE);
+        syncMoves(a);
+        const mount = (restore) => {
+            const effects = [];
+            const state = [];
+            let index = 0;
+            a.overrides.react.useState = (initial) => {
+                const i = index++;
+                state[i] = initial;
+                return [state[i], (next) => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
+            };
+            a.overrides.react.useEffect = (effect) => { effects.push(effect); };
+            a.load('src/context/AuthContext.tsx').AuthProvider({ children: null });
+            const cleanup = [effects[2]()];
+            if (restore) cleanup.push(effects[3]());
+            return { state, close: () => cleanup.forEach((fn) => fn?.()) };
+        };
+        const settle = async () => { for (let i = 0; i < 60; i++) await new Promise(setImmediate); };
+
+        const first = mount(false);
+        unauthorized();
+        await settle();
+        first.close();
+        assert.equal(first.state[2], 'alice');
+        assert.deepEqual(preserved, [{ localId: 'alice', guestId: '' }], 'written down before the request');
+
+        token = null; // the 401 dropped it
+        online = true;
+        const second = mount(true);
+        await settle();
+        second.close();
+        assert.equal(second.state[2], 'alice', 'her notes stay on screen');
+        assert.equal(await a.storage.getUserId(), 'alice');
+        assert.deepEqual(await a.storage.getExpiredSessionOwner(), { localId: 'alice', guestId: 'guest' });
+    } finally { a.database.close(); }
+});
 
 test('signing in before any guest session existed brings the notes along', async () => {
     const a = app();

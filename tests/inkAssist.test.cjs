@@ -107,6 +107,153 @@ test('a reply-only answer leaves the drawing untouched', () => {
     assert.equal(drawingReducer(s, { type: 'replaceContent', content: c }), s, 'no empty undo step');
 });
 
+test('corrections beside underlines stay on the sheet and below the handwriting', () => {
+    // Tablet replay coordinates, with a representative handwritten term.
+    const cases = [
+        [530, 808, 364, 600, 368, '+12', 's'],
+        [530, 808, 366, 806, 290, '+', 'm'],
+        [532, 614, 334, 620, 302, '+', 'm'],
+        [530, 810, 369, 838, 270, '+12', 'l'],
+        [535, 805, 369, 832, 290, '+12', 'm'],
+        [535, 808, 372, 832, 275, '+12', 'l'],
+    ];
+    for (const [x1, x2, y, x, ty, text, size] of cases) {
+        const original = {
+            tool: 'fountain', color: '#1D1D1F', size: 2,
+            points: [x1 + 8, y - 90, 0.5, x1 + 8, y - 12, 0.5],
+        };
+        const c = content([original]);
+        const frame = frameFor({ x: 0, y: 0, width: 1280, height: 640 });
+        const result = applyInkActions(c, [
+            { type: 'add_paths', paths: [{ d: `M ${x1} ${y} L ${x2} ${y}` }] },
+            { type: 'add_text', x, y: ty, text, size },
+        ], frame, { strokes: new Map([['s0', original]]), texts: new Map() }, '#e5484d', { docWidth: 820 });
+        const label = result.content.texts[0];
+        const line = result.added.strokes[0];
+        const lineY = line.points[1];
+        assert.equal(result.content.strokes[0], original, 'source ink remains untouched');
+        assert.ok(label.x >= 0 && label.x + label.text.length * label.size * 0.8 <= 820);
+        assert.ok(label.y >= lineY + line.size + Math.max(4, label.size * 0.25) - 1e-6);
+        assert.ok(line.points[3] <= 820);
+        assert.ok(Math.abs(label.x - (x1 + x2) / 2) < 65, 'label stays near the underline');
+    }
+});
+
+test('a correction at the bottom of a page uses free space above the source', () => {
+    const width = 400;
+    const bottom = Math.round(width * Math.SQRT2);
+    const source = { ...stroke(350, bottom - 12), size: 2 };
+    const c = content([source]);
+    const result = applyInkActions(c, [
+        { type: 'add_paths', paths: [{ d: `M 350 ${bottom - 4} L 390 ${bottom - 4}` }] },
+        { type: 'add_text', x: 420, y: bottom - 50, text: '+12' },
+    ], { area: { x: 0, y: 0, width: 500, height: 600 }, scale: 1, width: 500, height: 600 },
+    { strokes: new Map([['s0', source]]), texts: new Map() }, '#e5484d', { docWidth: width });
+    const label = result.content.texts[0];
+    assert.ok(label.x >= 0 && label.x + 48 <= width);
+    assert.ok(label.y >= 0 && label.y + label.size * 1.25 <= bottom - 14);
+});
+
+test('annotations avoid other handwriting and map picture coordinates back to the page', () => {
+    const source = { ...stroke(100, 100), size: 2, points: [100, 100, 0.5, 140, 120, 0.5] };
+    const nextLine = { ...stroke(90, 135), size: 2, points: [90, 135, 0.5, 160, 160, 0.5] };
+    const c = content([source, nextLine]);
+    const frame = { area: { x: 80, y: 80, width: 100, height: 120 }, scale: 2, width: 200, height: 240 };
+    const result = applyInkActions(c, [
+        { type: 'add_paths', paths: [{ d: 'M 40 84 L 120 84' }] },
+        { type: 'add_text', x: 195, y: 40, text: '+12' },
+    ], frame, { strokes: new Map([['s0', source]]), texts: new Map() }, '#e5484d', { docWidth: 400 });
+    const label = result.added.texts[0];
+    assert.equal(result.content.strokes[0], source);
+    assert.equal(result.content.strokes[1], nextLine);
+    assert.ok(label.y + label.size * 1.25 <= 133 || label.y >= 162,
+        'correction does not cover the next handwritten line');
+    assert.ok(label.x >= 0 && label.x + 48 <= 400);
+});
+
+test('an underline with no room at the page edge is retained', () => {
+    const width = 400;
+    const bottom = Math.round(width * Math.SQRT2);
+    const source = { ...stroke(100, bottom - 2), size: 2 };
+    const result = applyInkActions(content([source]), [
+        { type: 'add_paths', paths: [{ d: `M 100 ${bottom - 2} L 140 ${bottom - 2}` }] },
+        { type: 'add_text', x: 120, y: bottom - 40, text: '+12' },
+    ], { area: { x: 0, y: 0, width: 500, height: 600 }, scale: 1, width: 500, height: 600 },
+    { strokes: new Map([['s0', source]]), texts: new Map() }, '#e5484d', { docWidth: width });
+    assert.equal(result.added.strokes.length, 1);
+    assert.equal(result.content.strokes[0], source);
+    assert.ok(result.added.texts[0].y + 25 < bottom - 4);
+});
+
+test('ordinary text commands preserve positions and canvas coordinates may be negative', () => {
+    const c = { ...content([]), paper: { pattern: 'blank', color: null, layout: 'canvas' } };
+    const frame = { area: { x: 100, y: 200, width: 200, height: 100 }, scale: 2, width: 400, height: 200 };
+    const result = applyInkActions(c, [{ type: 'add_text', x: -300, y: 30, text: 'Hello' }],
+        frame, { strokes: new Map(), texts: new Map() }, '#000000', { docWidth: 400 });
+    assert.deepEqual(result.content.texts[0], { x: -50, y: 215, text: 'Hello', size: 20, color: '#000000' });
+    const empty = applyInkActions(c, [], frame, { strokes: new Map(), texts: new Map() }, '#000000', { docWidth: 400 });
+    assert.equal(empty.content, c);
+    assert.equal(empty.changed, false);
+});
+
+test('ordinary diagrams and unmatched red commands retain their coordinates', () => {
+    const source = stroke(100, 100);
+    const c = content([source]);
+    const frame = { area: { x: 0, y: 0, width: 400, height: 500 }, scale: 1, width: 400, height: 500 };
+    const refs = { strokes: new Map([['s0', source]]), texts: new Map() };
+    const result = applyInkActions(c, [
+        { type: 'add_paths', paths: [
+            { d: 'M 100 104 L 140 104', color: '#123456' },
+            { d: 'M 100 106 L 140 106', color: '#E5484D' },
+            { d: 'M 200 200 L 220 220', color: '#E5484D' },
+        ] },
+        { type: 'add_text', x: 145, y: 90, text: 'Axis', color: '#123456' },
+        { type: 'add_text', x: 380, y: 450, text: 'Unmatched', color: '#e5484d' },
+    ], frame, refs, '#000000', { docWidth: 400 });
+    assert.deepEqual(result.added.strokes.map((s) => s.points), [
+        [100, 104, 0.5, 140, 104, 0.5],
+        [100, 106, 0.5, 140, 106, 0.5],
+        [200, 200, 0.5, 220, 220, 0.5],
+    ]);
+    assert.deepEqual(result.added.texts.map(({ x, y }) => [x, y]), [[145, 90], [380, 450]]);
+});
+
+test('mixed commands adjust only the paired red correction', () => {
+    const source = stroke(100, 100);
+    const result = applyInkActions(content([source]), [
+        { type: 'add_paths', paths: [
+            { d: 'M 100 104 L 140 104', color: '#e5484d' },
+            { d: 'M 100 106 L 140 106', color: '#123456' },
+        ] },
+        { type: 'add_text', x: 145, y: 90, text: 'Axis', color: '#123456' },
+        { type: 'add_text', x: 145, y: 90, text: '+12', color: '#E5484D' },
+    ], { area: { x: 0, y: 0, width: 400, height: 500 }, scale: 1, width: 400, height: 500 },
+    { strokes: new Map([['s0', source]]), texts: new Map() }, '#000000', { docWidth: 400 });
+    assert.equal(result.content.strokes[0], source);
+    assert.notEqual(result.added.strokes[0].points[1], 104);
+    assert.deepEqual(result.added.strokes[1].points, [100, 106, 0.5, 140, 106, 0.5]);
+    assert.deepEqual([result.added.texts[0].x, result.added.texts[0].y], [145, 90]);
+    assert.notDeepEqual([result.added.texts[1].x, result.added.texts[1].y], [145, 90]);
+});
+
+test('unusable actions leave the selected ink unchanged', () => {
+    const a = stroke(0, 0);
+    const c = content([a]);
+    const actions = parseInkActions([
+        { type: 'add_text', x: 1, y: 2, text: '  ' },
+        { type: 'delete', ids: ['missing'] },
+        { type: 'move', ids: ['s0'], dx: 0, dy: 0 },
+        { type: 'recolor', ids: ['s0'], color: '#1d1d1f' },
+        { type: 'add_paths', paths: [{ d: 'invalid' }] },
+        { type: 'write_note', markdown: '  ' },
+    ]);
+    const result = applyInkActions(c, actions, frameFor({ x: 0, y: 0, width: 10, height: 10 }),
+        { strokes: new Map([['s0', a]]), texts: new Map() }, '#000000');
+    assert.equal(result.changed, false);
+    assert.equal(result.content, c);
+    assert.deepEqual(result.notes, []);
+});
+
 test('server answers are checked again on the device', () => {
     const actions = parseInkActions([
         { type: 'add_text', x: 1, y: 2, text: 'a', size: 'xl', color: 'red' },

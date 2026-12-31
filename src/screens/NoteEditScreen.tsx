@@ -10,7 +10,6 @@ import {
     View,
     TextInput,
     TouchableOpacity,
-    Text,
     ActivityIndicator,
     ScrollView,
     KeyboardAvoidingView,
@@ -25,6 +24,8 @@ import {
     Linking,
     useWindowDimensions,
 } from 'react-native';
+import { Text } from '../components/AppText';
+import { editorTextSize, TEXT_MAX_SCALE, TITLE_MAX_SCALE } from '../utils/textScale';
 import type { AlertButton } from 'react-native';
 import * as Sharing from 'expo-sharing';
 import * as Clipboard from 'expo-clipboard';
@@ -51,7 +52,7 @@ import { colors, isDarkScheme } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { typography } from '../theme/typography';
 import { VoiceRecorder } from '../components/VoiceRecorder';
-import { getLocalWhisperModelStatus, LOCAL_WHISPER_YIELDED, startRealtimeDictation } from '../services/LocalWhisperService';
+import { getLocalWhisperModelStatus, LOCAL_WHISPER_YIELDED, startRealtimeDictation, subscribeLocalWhisperModelDownloaded } from '../services/LocalWhisperService';
 import { finishIntake, isIntakeInFlight, recordIntake, releaseIntake } from '../services/recordingIntake';
 import { requestPendingTranscriptionRetry } from '../services/pendingTranscriptionRetry';
 import { LocalWhisperDownloadModal } from '../components/LocalWhisperDownloadModal';
@@ -109,6 +110,11 @@ import { applyMeetingPartial, completeMeetingPartial, type MeetingPartialNote } 
 import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLocalSpeechReady, isLocalSpeechModelDownloaded, isCloudTranscriptionAllowed, ON_DEVICE_MODEL_REQUIRED, AUDIO_TOO_LONG_FOR_CLOUD, type TranscriptionResult } from '../services/TranscriptionService';
 import { hasSharedAudioKeepAlive, holdTranscriptionKeepAlive, releaseSharedAudioKeepAlive, shouldKeepAliveForRecording } from '../services/transcriptionForeground';
 import { watchTranscriptionForResume } from '../services/transcriptionResume';
+import { drawingFingerprint, saveDrawingCheckpoint, type DrawingCheckpoint } from '../services/drawingCheckpointStore';
+import { bindInkRecording, inkRecoveryOf } from '../services/inkRecovery';
+import { forgetInkRecovery } from '../services/inkRecoveryCleanup';
+import { readInkRecoveryLink } from '../services/inkRecoveryLink';
+import { fileNameOf } from '../utils/recordingRecovery';
 import { getCryptoMode } from '../crypto/encryption';
 import { saveVoiceRecordingLocal, getVoiceRecordingsLocal, deleteVoiceRecordingLocal, queueNoteAudioDelete, isAudioFileInUse, getNoteById, getNoteAudioMark, noteHasVoiceRecordings } from '../services/DatabaseService';
 import { shareNoteAudio } from '../services/notesTransfer';
@@ -129,8 +135,7 @@ import {
     extractTasks,
     extractGistAndTasks,
 } from '../services/AIService';
-import { isDeviceAgentCandidate, resolveVoiceAgentRoute, VoiceAgentRoute } from '../services/voiceAgent';
-import { DEFAULT_VOICE_INPUT_MODE, VoiceInputMode } from '../utils/micRoute';
+import { isDeviceAgentCandidate, isDeviceAgentReady, resolveVoiceAgentRoute, VoiceAgentRoute } from '../services/voiceAgent';
 import {
     AIProvider,
     getTranscriptionEnabled,
@@ -139,6 +144,7 @@ import {
     getAutoScalingEnabled,
     setAutoScalingEnabled,
     getChecklistScaleLocks,
+    peekTextAppearance,
     setChecklistScaleLock,
     getTranscriptionLanguage,
     getOnDeviceOfferShown,
@@ -148,8 +154,6 @@ import {
     getOnDeviceTranscription,
     setAIProvider,
     setLocalModelsEnabled,
-    getAgentModeEnabled,
-    getAgentModeEnabledCached,
 } from '../utils/storage';
 import { MarkdownToolbar, MarkdownFormatType } from '../components/MarkdownToolbar';
 import { TextAppearanceModal } from '../components/TextAppearanceModal';
@@ -160,7 +164,7 @@ import { editorTransientResultSurface } from '../utils/editorNotifications';
 import { isAiLimitKnown, LLM_LIMIT_REASON, noteAccountPlan, takeAiLimitNotice } from '../utils/aiLimitState';
 import { isLimitSheetOpen, onLimitReached } from '../utils/limitEvents';
 import { clearAuthReturn, rememberAuthReturn } from '../utils/authReturn';
-import { looksLikeVoiceCommand, shouldHintAiForRequest, voiceRequestKind } from '../utils/voiceCommand';
+import { looksLikeVoiceCommand, mayBeRequest, shouldHintAiForRequest } from '../utils/voiceCommand';
 import { ErrorModal } from '../components/ErrorModal';
 import { SignInRequiredModal } from '../components/SignInRequiredModal';
 import { getErrorMessage } from '../utils/errorMessage';
@@ -168,10 +172,11 @@ import { isGuestSessionUnavailable } from '../utils/guestSession';
 import { DRAWING_ENABLED, FIRST_AI_CARD, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
 import { DrawingEditor } from '../drawing/DrawingEditor';
 import { DRAWING_MARKER, DrawingDocument, buildDrawingSrc } from '../drawing/drawingEmbeds';
-import { drawingHasContent, upsertDrawingInHtml } from '../drawing/drawingFormat';
+import { drawingHasContent, drawingHtmlAnchor, DrawingHtmlAnchor, drawingIdOf, drawingSrcsIn, parseDrawingSrc, upsertDrawingInHtml } from '../drawing/drawingFormat';
 import { generateUUID } from '../utils/uuid';
 import {
     deriveTitleFromTranscript,
+    titleBesideText,
     extractEmbeddedAudioPaths,
     hasMeaningfulRichContent,
     isEditorEchoOf,
@@ -225,12 +230,15 @@ import {
     variantIconFor,
 } from '../i18n/variantLabels';
 import {
+    countChecklistItems,
     resolveChecklistScaleForContent,
 } from '../utils/checklistScale';
 import { buildAudioEmbedHtml } from '../utils/audioEmbeds';
-import { applyAgentTicksInPlace, normalizeChecklistCommandText, resolveDirectChecklistCheckFallback, resolvePureChecklistTick, transcriptMentionsChecklistItem } from '../utils/checklistVoiceCommand';
-import { instantVoicePass } from '../utils/instantVoice';
-import { cleanDictation, type DictatedList } from '../utils/dictationCleanup';
+import { applyAgentTicksInPlace, normalizeChecklistCommandText, resolveDirectChecklistCheckFallback, transcriptMentionsChecklistItem } from '../utils/checklistVoiceCommand';
+import { applyInstantChange, instantNoteChange, instantVoicePass } from '../utils/instantVoice';
+import { useOfLiveWords } from '../utils/liveWords';
+import { spokenReminderLine, type SpokenReminder } from '../utils/spokenReminder';
+import { capitalizeItem, cleanDictation, type DictatedList } from '../utils/dictationCleanup';
 import { shouldAutoCleanEmptyNote } from '../utils/emptyNote';
 import { saveThenProceed } from '../utils/saveThenProceed';
 import { createAutosaveRetry } from '../utils/autosaveRetry';
@@ -242,9 +250,12 @@ import { editorFlushTimeoutMs } from '../utils/keyboardPrimer';
 import { sanitizeDisplayLabel, stripStoredTitleMarkdown } from '../utils/markdownUtils';
 import { MarkdownPreview } from '../components/MarkdownPreview';
 import { createStyles } from '../theme/createStyles';
+import { useTheme } from '../theme/ThemeContext';
 import { haptics } from '../utils/haptics';
 import { rtlFlip } from '../i18n/direction';
 import { getEffectiveAIProvider } from '../services/effectiveProvider';
+import { canUseDeviceModel, cloudOrDevice, isCloudFailure, isStopped, stoppedError } from '../services/aiFallback';
+import { findPlainTasks } from '../utils/plainTasks';
 import { getAIProvider, getDictationCleanupEnabledCached, storage } from '../utils/storage';
 import { getOfflineStatus } from '../services/offlineMode';
 import { cloudOffBeforeTranscribing, cloudWaitRetryRoute, isCloudOff } from '../utils/cloudRefusal';
@@ -256,7 +267,7 @@ import { isTranscriptionTransportFailure } from '../utils/transportFailure';
 import { contentDateOf } from '../utils/contentDate';
 import { takeSlowTranscriptionHint } from '../services/localSpeechSpeed';
 import NetInfo, { useNetInfo } from '@react-native-community/netinfo';
-import { cancelTaskReminder, getNoteReminderTitles, notificationsBlocked, scheduleTaskReminder } from '../services/notifications';
+import { cancelTaskReminder, getNoteReminderTitles, notificationsBlocked, scheduleSpokenReminder, scheduleTaskReminder } from '../services/notifications';
 import { appAlert } from '../components/AppAlert';
 import { formatModelSize } from '../components/OnDeviceModelSection';
 import { showMicPermissionDenied } from '../utils/micPermission';
@@ -286,6 +297,8 @@ const EDITOR_CONTENT_BOTTOM_GAP = 24;
 /** The "sign in and the AI will act on requests" hint shows once per app session. */
 // "Sign in to use voice commands" is said once, ever: not on every launch.
 let guestRequestHintShown = false;
+/** Not sent at all for lack of internet: the queue sends it when the network is back. */
+const LATER_WHEN_ONLINE = 'offline';
 void getMicHintSeen('guestRequestHint').then((seen) => { if (seen) guestRequestHintShown = true; });
 
 const normalizeTextForComparison = (value: string): string =>
@@ -478,6 +491,11 @@ const appendDictationToTodoContent = (base: string, dictatedText: string): strin
     const normalizedDictation = (dictatedText || '').trim();
     if (!normalizedDictation) return normalizedBase;
 
+    // Already items (a list or a reminder heard by the rules): each stays whole, the date
+    // with its commas too, and the list's name is not an item.
+    const itemLines = normalizedDictation.split('\n').filter((line) => /^\s*- \[[ xX]\] /.test(line));
+    if (itemLines.length > 0) return appendSnippetToContent(normalizedBase, itemLines.join('\n'));
+
     if (looksLikeListDictation(normalizedDictation)) {
         const items = extractListLikeItems(normalizedDictation);
         const checklist = (items.length > 0 ? items : [normalizedDictation]).map((item) => `- [ ] ${item}`);
@@ -535,6 +553,8 @@ const HeaderTitle = memo(({
     onSubmit: () => void;
     inputRef?: React.RefObject<TextInput | null>;
 }) => {
+    // Rendered again when the theme changes (memo); so are the two below.
+    useTheme();
     const { t } = useTranslation();
 
     // A title is one line that wraps: Enter moves on to the text instead of
@@ -570,6 +590,8 @@ const HeaderTitle = memo(({
         <TextInput
             ref={inputRef}
             style={[styles.titleInput, quiet && styles.titleInputEmpty]}
+            maxFontSizeMultiplier={TITLE_MAX_SCALE}
+            accessibilityLabel={t('edit.titlePlaceholder', 'Title')}
             placeholder={t('edit.titlePlaceholder', 'Title')}
             placeholderTextColor={colors.textMuted}
             value={title}
@@ -607,16 +629,17 @@ const HeaderMeta = memo(({ dateStr, recordingDuration, playerOpen, onPlayRecordi
     /** "Tasks" next to the recording: what was said to do, one tap away. */
     onTasks?: () => void;
 }) => {
+    useTheme();
     const { t } = useTranslation();
     // Icons grow with the text beside them (large font sizes).
     const { fontScale } = useWindowDimensions();
-    const iconSize = Math.round(16 * Math.min(Math.max(fontScale, 1), 1.8));
+    const iconSize = Math.round(16 * Math.min(Math.max(fontScale, 1), TITLE_MAX_SCALE));
 
     return (
         <View style={[styles.metaInfo, styles.metaRow]}>
             {/* No character count: it read as noise and went stale on versions
                 (UX review 2026-11-20, P3-5). */}
-            <Text style={styles.metaText}>{dateStr}</Text>
+            <Text style={styles.metaText} maxFontSizeMultiplier={TITLE_MAX_SCALE}>{dateStr}</Text>
             {recordingDuration != null && onPlayRecording && (
                 // The recording a voice note was made from stays one tap away
                 // once its text is in: the player shown while it was transcribed
@@ -634,7 +657,7 @@ const HeaderMeta = memo(({ dateStr, recordingDuration, playerOpen, onPlayRecordi
                     accessibilityHint={withText ? t('listen.entryHint', 'Tap a sentence to hear it') : undefined}
                 >
                     <MaterialIcons name={playerOpen ? 'close' : 'play-arrow'} size={iconSize} color={colors.primary} />
-                    <Text style={styles.recordingPillText}>{formatClock(recordingDuration)}</Text>
+                    <Text style={styles.recordingPillText} maxFontSizeMultiplier={TITLE_MAX_SCALE}>{formatClock(recordingDuration)}</Text>
                     {withText && !playerOpen && (
                         <MaterialIcons name="subject" size={iconSize} color={colors.primary} style={styles.recordingPillTextIcon} />
                     )}
@@ -650,7 +673,7 @@ const HeaderMeta = memo(({ dateStr, recordingDuration, playerOpen, onPlayRecordi
                     accessibilityLabel={t('edit.tasks.find', 'Find tasks')}
                 >
                     <MaterialIcons name="task-alt" size={iconSize} color={colors.primary} />
-                    <Text style={styles.recordingPillText}>{t('edit.tasks.chip', 'Tasks')}</Text>
+                    <Text style={styles.recordingPillText} maxFontSizeMultiplier={TITLE_MAX_SCALE}>{t('edit.tasks.chip', 'Tasks')}</Text>
                 </TouchableOpacity>
             )}
             {children}
@@ -684,9 +707,10 @@ const VersionBar = memo(({
     pending: boolean;
     onOpenAllVersions: () => void;
 }) => {
+    useTheme();
     const { t } = useTranslation();
     const { fontScale } = useWindowDimensions();
-    const iconSize = Math.round(16 * Math.min(Math.max(fontScale, 1), 1.8));
+    const iconSize = Math.round(16 * Math.min(Math.max(fontScale, 1), TITLE_MAX_SCALE));
     if (versionCount < 2) return null;
     const position = t('edit.versions.position', '{{index}} of {{count}}', { index: shownIndex + 1, count: versionCount });
     return (
@@ -706,7 +730,7 @@ const VersionBar = memo(({
             ) : (
                 <MaterialIcons name={shownIcon as any} size={iconSize} color={colors.primary} />
             )}
-            <Text style={[styles.recordingPillText, styles.versionChipText]} numberOfLines={1}>{shownLabel}</Text>
+            <Text style={[styles.recordingPillText, styles.versionChipText]} maxFontSizeMultiplier={TITLE_MAX_SCALE} numberOfLines={1}>{shownLabel}</Text>
             {/* No visible "2/2": it reads as tasks-done progress. The
                 position stays in the accessibility label and the sheet. */}
             <MaterialIcons name="expand-more" size={iconSize} color={colors.primary} />
@@ -765,6 +789,8 @@ interface AgentQueueTask {
      * the agent only names and tags the note, it does not make another list.
      */
     localList?: boolean;
+    /** When the words were said: "in an hour" counts from then. */
+    saidAt?: Date;
 }
 
 interface NoteProcessingState {
@@ -828,12 +854,27 @@ const subscribeNoteProcessingState = (
     };
 };
 
+/** The drawing session of a screen that is mounted anew (see DrawingEditor's parkedDrawing). */
+let parkedDrawingSession: {
+    drawingId: string; owner: string | null; token: string; noteId: string | null; noteVersions: string[]; at: number;
+    /** The canvas comes back with the screen. */
+    themeSwitch: boolean;
+} | null = null;
+/**
+ * The app was swiped away over an open canvas and opened again in the same
+ * process: the note the drawing went into is created only now, and the blank
+ * page that came back in its place shows it.
+ */
+let showReturnedDraft: ((noteId: string) => void) | null = null;
+
 export const NoteEditScreen = () => {
     useOnDeviceAIOnly(); // drawn again when the server's own models appear
     // On a phone all header buttons (with Undo/Redo shown) only fit without gaps.
     const { width: windowWidth, fontScale } = useWindowDimensions();
     const compactHeader = windowWidth < 480;
     const { t, i18n } = useTranslation();
+    // Followed in place: the screen is not mounted anew when the theme changes (AppNavigator).
+    const { scheme } = useTheme();
     const headerLayout = useMemo(
         () => editorHeaderLayout(windowWidth, fontScale, t('edit.improveAction', 'Improve')),
         [fontScale, t, windowWidth]
@@ -844,6 +885,8 @@ export const NoteEditScreen = () => {
     // Outer safety net only. It must stay above the inner deadlines
     // (transcription + agent), otherwise it aborts work that is still healthy.
     const AGENT_TASK_TIMEOUT_MS = 240000;
+    /** How long the cloud may think when the phone's own model could answer instead. */
+    const CLOUD_BEFORE_PHONE_MS = 20000;
     // A voice edit's summary keeps its Undo long enough to read the change first.
     const VOICE_EDIT_NOTICE_MS = 8000;
     const navigation = useNavigation<NoteEditScreenNavigationProp>();
@@ -940,7 +983,7 @@ export const NoteEditScreen = () => {
     const intakeAwaitingNoteRef = useRef<string | null>(null);
     const bindCreatedDraftToRoute = useCallback((noteId: string) => {
         createdDraftNoteIdRef.current = noteId;
-        updateRouteParamsIfCurrent({ noteId });
+        if (!updateRouteParamsIfCurrent({ noteId }) && !isMounted.current) showReturnedDraft?.(noteId);
         const intake = intakeAwaitingNoteRef.current;
         if (intake) {
             intakeAwaitingNoteRef.current = null;
@@ -1059,6 +1102,22 @@ export const NoteEditScreen = () => {
     const [showMenu, setShowMenu] = useState(false);
     /** Copy, share and export in one sheet, out of the ⋮ menu (UX review 2026-11-20, P2-13). */
     const [showShareSheet, setShowShareSheet] = useState(false);
+    const [showMoreShare, setShowMoreShare] = useState(false);
+    // iOS cannot put the system share sheet over a sheet still closing: it never
+    // appeared. The chosen action runs once ours is gone (onDismiss, or this timer).
+    const pendingShareRef = useRef<(() => unknown) | null>(null);
+    const runPendingShare = useCallback(() => {
+        const run = pendingShareRef.current;
+        pendingShareRef.current = null;
+        if (run) void run();
+    }, []);
+    const closeShareSheet = (run?: () => unknown) => {
+        setShowShareSheet(false);
+        if (!run) return;
+        pendingShareRef.current = run;
+        if (Platform.OS === 'ios') setTimeout(runPendingShare, 800);
+        else runPendingShare();
+    };
     const [, setIsSaving] = useState(false);
     const [isEditing, setIsEditing] = useState(false);
     const [editMode, setEditMode] = useState<'visual' | 'raw'>('visual');
@@ -1088,44 +1147,27 @@ export const NoteEditScreen = () => {
         }, duration);
     };
 
-    // A voice request the agent could not carry out (kept out of the note, with
-    // Retry), or the once-per-session note that the AI allowance is used up.
+    // The once-per-session note that the AI allowance is used up, and other quiet lines.
     const [agentNotice, setAgentNotice] = useState<{
         // 'aiHint': a guest dictated a request; it went in as text (once per session).
         // 'voiceEdit': what a voice request changed and where, with Undo.
         // 'offer': the speech model, offered once, in passing (never a dialog over the note).
-        kind: 'command' | 'limit' | 'aiHint' | 'voiceEdit' | 'offer';
+        kind: 'limit' | 'aiHint' | 'voiceEdit' | 'offer';
         message: string;
-        /** A request not run for lack of AI allowance: no Retry, it would fail again. */
-        hitLimit?: boolean;
-        text?: string;
-        variantId?: string;
     } | null>(null);
     const agentNoticeRef = useRef(agentNotice);
     agentNoticeRef.current = agentNotice;
     const agentNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    // Set once applyPlainTextToVariant exists (defined further down).
-    const insertPendingCommandRef = useRef<((text: string, variantId?: string) => void) | null>(null);
     const showAgentNotice = useCallback((notice: NonNullable<typeof agentNotice>) => {
         if (agentNoticeTimerRef.current) clearTimeout(agentNoticeTimerRef.current);
         agentNoticeTimerRef.current = null;
-        // A newer notice must not drop an earlier request nobody acted on: it goes in as text.
-        const pending = agentNoticeRef.current;
-        if (pending?.kind === 'command' && pending.text && pending !== notice) {
-            insertPendingCommandRef.current?.(pending.text, pending.variantId);
-        }
         // Read aloud by InlineNotice itself when it shows.
         setAgentNotice(notice);
-        // It never blocks the note. The limit and AI hints go away on their own; a
-        // request that was not carried out stays until the person inserts it,
-        // retries or closes it (leaving the note inserts it), so nothing they
-        // said disappears by itself.
-        if (notice.kind !== 'command') {
-            agentNoticeTimerRef.current = setTimeout(() => {
-                agentNoticeTimerRef.current = null;
-                setAgentNotice(null);
-            }, readableTimeout(notice.kind === 'voiceEdit' ? VOICE_EDIT_NOTICE_MS : 15000));
-        }
+        // It never blocks the note and goes away on its own.
+        agentNoticeTimerRef.current = setTimeout(() => {
+            agentNoticeTimerRef.current = null;
+            setAgentNotice(null);
+        }, readableTimeout(notice.kind === 'voiceEdit' ? VOICE_EDIT_NOTICE_MS : 15000));
     }, []);
     const dismissAgentNotice = useCallback(() => {
         if (agentNoticeTimerRef.current) clearTimeout(agentNoticeTimerRef.current);
@@ -1182,9 +1224,7 @@ export const NoteEditScreen = () => {
 
     const handleCopyPlainText = async () => {
         setShowMenu(false);
-        const fullText = `${exportTitle}\n\n${richContentToPlainText(content)}`;
-        const plainText = richContentToPlainText(fullText);
-        await Clipboard.setStringAsync(plainText.trim());
+        await Clipboard.setStringAsync(`${exportTitle}\n\n${richContentToReadableText(content)}`.trim());
         haptics.success();
         showToast(t("edit.textCopied"));
     };
@@ -1213,12 +1253,8 @@ export const NoteEditScreen = () => {
     const handleShareText = async () => {
         setShowMenu(false);
         if (!ensurePrivateShareAllowed()) return;
-        const contentWithoutAudio = isRichHtmlContent(content)
-            ? richContentToPlainText(content)
-            : content
-                .replace(/!\[audio\]\([^)]+\)/g, '')
-                .replace(/\n{3,}/g, '\n\n')
-                .trim();
+        // A task reads "☐ milk" / "☑ milk": what is done stays visible to the other person.
+        const contentWithoutAudio = richContentToReadableText(content);
 
         const fullText = `${exportTitle}\n\n${contentWithoutAudio}`;
         try {
@@ -1321,16 +1357,20 @@ export const NoteEditScreen = () => {
         }
     };
 
+    /** The picture to send holds the note only: no buttons, notices or "Title" placeholder. */
+    const [capturingImage, setCapturingImage] = useState(false);
     const handleExportImage = async () => {
         setShowMenu(false);
         if (!ensurePrivateShareAllowed()) return;
         try {
             if (viewShotRef.current) {
+                setCapturingImage(true);
+                await new Promise((resolve) => setTimeout(resolve, 250));
                 const uri = await captureRef(viewShotRef, {
                     format: 'png',
                     quality: 0.9,
                     result: 'tmpfile',
-                });
+                }).finally(() => setCapturingImage(false));
                 deleteSharedFileLater(uri);
 
                 if (await Sharing.isAvailableAsync()) {
@@ -1353,6 +1393,8 @@ export const NoteEditScreen = () => {
     // History for Undo/Redo - separate for each variant
     const variantHistories = useRef<Record<string, VariantHistory>>({});
     const historyTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    /** Records the step the timer above waits for. */
+    const pendingHistoryStepRef = useRef<(() => void) | null>(null);
     // The history lives in a ref; this re-renders the Undo/Redo buttons when a
     // debounced step lands without any other state change (e.g. a ticked box).
     const [, setHistoryRevision] = useState(0);
@@ -1537,16 +1579,13 @@ export const NoteEditScreen = () => {
     const [newPromptTitle, setNewPromptTitle] = useState('');
     const [newPromptTemplate, setNewPromptTemplate] = useState('');
     const [newPromptIcon, setNewPromptIcon] = useState<string>(ICON_CHOICES[0]);
-    const [agentModeIndicatorEnabled, setAgentModeIndicatorEnabled] = useState(false);
 
     // Voice Recordings List State
     const [showRecordingsList, setShowRecordingsList] = useState(false);
-    const [showRecordingTextModal, setShowRecordingTextModal] = useState(false);
     // "Text and audio": the note (or one recording) with tap-to-hear phrases.
     const [listenSheet, setListenSheet] = useState<{ visible: boolean; text: string; recordingId: string | null; autoPlay: boolean }>({
         visible: false, text: '', recordingId: null, autoPlay: false,
     });
-    const [selectedRecordingForText, setSelectedRecordingForText] = useState<VoiceRecording | null>(null);
     const [pendingMicInputMode, setPendingMicInputMode] = useState<MicInputMode>('agent');
     const [rawSelection, setRawSelection] = useState({ start: 0, end: 0 });
     // Raw mode edits Markdown while notes are stored as editor HTML, so the
@@ -1555,26 +1594,8 @@ export const NoteEditScreen = () => {
     const rawMarkdownRef = useRef('');
     const rawSourceContentRef = useRef<string | null>(null);
     const pendingMicInputModeRef = useRef<MicInputMode>('agent');
-    const micLongPressHandledRef = useRef(false);
-    // "Dictation only" or "Voice commands". The starting mode is the Voice
-    // commands switch in Settings (on by default): with it on, every recording
-    // is understood as dictation or a request ("make a checklist"), and plain
-    // speech is still inserted as is. The switch in the recorder overrides it
-    // while this note is open; holding the mic dictates once.
-    // Read synchronously from the cached setting, so a mic tap before the focus
-    // effect finishes records in the mode the setting says.
-    const initialVoiceInputMode: VoiceInputMode = getAgentModeEnabledCached() ? 'edit' : DEFAULT_VOICE_INPUT_MODE;
-    const [voiceInputMode, setVoiceInputModeState] = useState<VoiceInputMode>(initialVoiceInputMode);
-    const voiceInputModeRef = useRef<VoiceInputMode>(initialVoiceInputMode);
-    const voiceModeChosenHereRef = useRef(false);
-    const applyVoiceInputMode = useCallback((mode: VoiceInputMode) => {
-        voiceInputModeRef.current = mode;
-        setVoiceInputModeState(mode);
-    }, []);
-    const changeVoiceInputMode = useCallback((mode: VoiceInputMode) => {
-        voiceModeChosenHereRef.current = true;
-        applyVoiceInputMode(mode);
-    }, [applyVoiceInputMode]);
+    // Held, the microphone records until the finger lets go (the button stays mounted, unseen).
+    const [micHold, setMicHold] = useState<'held' | 'released' | null>(null);
     const visualSelectionRef = useRef<{ start: number; end: number } | null>(null);
 
     const showVoiceResultStatus = useCallback((_message: string, _recordingId?: string) => {
@@ -1666,6 +1687,11 @@ export const NoteEditScreen = () => {
         variantId: string;
     } | null>(null);
     const [isPreviewRegenerating, setIsPreviewRegenerating] = useState(false);
+    /** Stops the improvement or meeting notes being written (× on the pill). */
+    const improvementAbortRef = useRef<AbortController | null>(null);
+    /** …and an improvement when the note is left: nobody sees its preview. Meeting notes are still written and saved. */
+    const leaveAbortRef = useRef<AbortController | null>(null);
+    useEffect(() => () => leaveAbortRef.current?.abort(), []);
     /** The AI result against the text it was made from, opened from the preview. */
     const [showPreviewCompare, setShowPreviewCompare] = useState(false);
     const showPrettyQuotaNotification = useCallback((errorValue: unknown, fallback: string): boolean => {
@@ -1764,25 +1790,22 @@ export const NoteEditScreen = () => {
         };
     }, [scheduleOfflineOffer]);
 
-    // Whether this note's text or audio may go to cloud AI. Nothing is asked:
-    // cloud AI is on by default (services/cloudAIConsent); only a protected note is
-    // kept from it, with a one-line explanation.
-    const noteAllowsCloudAI = useCallback(async (): Promise<boolean> => {
-        // Protected notes go by the stored choice, never the offline fallback:
-        // if the network came back mid-request the text would reach the server.
-        const storedProvider = await getAIProvider();
-        const onDeviceProvider = storedProvider === 'local_llm' || storedProvider === 'local';
-        if (isProtectedRef.current && !onDeviceProvider) {
-            // The promise of a protected note is that its text never reaches a
-            // server unencrypted.
-            appAlert(
-                t('edit.protected.aiBlockedTitle', 'Protected note'),
-                t('edit.protected.aiBlockedDesc', 'AI features send the text to a server, so they are off for protected notes. Remove protection to use them.'),
-            );
-            return false;
-        }
-        return true;
-    }, [t]);
+    /**
+     * Who answers for this note. A protected note is only ever read by the model on
+     * the phone, whatever the settings say: its text never reaches a server unencrypted.
+     */
+    const noteAIProvider = async () => (isProtectedRef.current ? 'local' as const : getEffectiveAIProvider());
+    const noteAIProviderRef = useRef(noteAIProvider);
+    noteAIProviderRef.current = noteAIProvider;
+    /** Whether AI answers here right away: no sign-in, no download first. */
+    const isAINear = async (): Promise<boolean> => {
+        const provider = await noteAIProvider().catch(() => null);
+        return provider === 'local' || provider === 'local_llm'
+            ? isLocalLLMRuntimeAvailable() && !!(await getLocalLLMModelStatus().catch(() => null))?.isDownloaded
+            : !!provider && !needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading });
+    };
+    const isAINearRef = useRef(isAINear);
+    isAINearRef.current = isAINear;
 
     /**
      * Destructive agent results (clearing, whole-note rewrites, checklist removals) are
@@ -1824,7 +1847,7 @@ export const NoteEditScreen = () => {
     const handleAiAccess = async (callback: () => void, source: SignInPromptSource = 'improve') => {
         // Decided now, not from the last focus: a model downloaded or a sign-in
         // finished meanwhile changes who answers.
-        const provider = await getEffectiveAIProvider().catch(() => currentAIProvider);
+        const provider = await noteAIProvider().catch(() => currentAIProvider);
         if (provider !== currentAIProvider) setCurrentAIProvider(provider);
         const needsLocalLLMRuntime =
             provider === 'local_llm' ||
@@ -1843,7 +1866,7 @@ export const NoteEditScreen = () => {
             if (!llmStatus?.isDownloaded) {
                 appAlert(
                     t('localAI.modelMissingTitle', 'Download the AI model'),
-                    isOnDeviceAIOnly() ? t('vaultoAI.modelMissing', 'Vaulto AI runs on this device. Download its text model once ({{size}}) in Settings → Voice & AI.', {
+                    source === 'tasks' ? t('edit.tasks.needsModel', 'To find tasks in this text, AI needs one download.') : isOnDeviceAIOnly() ? t('vaultoAI.modelMissing', 'Vaulto AI runs on this device. Download its text model once ({{size}}) in Settings → Voice & AI.', {
                         size: llmStatus ? formatModelSize(llmStatus.selectedModel.sizeBytes, t) : '',
                     }) : t('localAI.modelMissingDesc', 'On-device AI needs its model ({{model}}, {{size}}). Turn on "AI without internet" in Settings → Voice & AI; after that everything works offline.', {
                         model: llmStatus?.selectedModel.label ?? 'Qwen3.5',
@@ -1899,14 +1922,14 @@ export const NoteEditScreen = () => {
             return;
         }
         // The allowance is known to be used up: the limit sheet (with its reset
-        // date) right away, not after a request that can only be refused.
-        if (provider === 'vaulto_ai' && isAiLimitKnown()) {
+        // date) right away, not after a request that can only be refused. With the
+        // model on this phone nothing is used up: it answers instead (AIService).
+        if (provider === 'vaulto_ai' && isAiLimitKnown() && !(await canUseDeviceModel())) {
             // After the menu that asked has closed: a sheet opened while another
             // one is still closing never shows on Android.
             setTimeout(() => onLimitReached.emit(LLM_LIMIT_REASON), 350);
             return;
         }
-        if (!(await noteAllowsCloudAI())) return;
         callback();
     };
 
@@ -1923,7 +1946,7 @@ export const NoteEditScreen = () => {
             if (!pending) return undefined;
             let active = true;
             void (async () => {
-                const provider = await getEffectiveAIProvider().catch(() => null);
+                const provider = await noteAIProviderRef.current().catch(() => null);
                 const local = provider === 'local' || provider === 'local_llm';
                 const ready = local
                     ? !!(await getLocalLLMModelStatus().catch(() => null))?.isDownloaded
@@ -2069,7 +2092,15 @@ export const NoteEditScreen = () => {
         showToast(t('edit.slowDevice.switched', 'Done'));
     }, [t]);
 
-    const promptOnDeviceModelRequired = useCallback(() => {
+    /** `once`: after a recording it is asked once ever; later ones say it in a line, and the note's own banner has the button. */
+    const promptOnDeviceModelRequired = useCallback(async (once = false) => {
+        if (once) {
+            if (await getMicHintSeen('speechModelPrompt').catch(() => false)) {
+                showToast(t('voice.privateModelMissing', 'Saved · download the speech model for text'), 4000);
+                return;
+            }
+            void setMicHintSeen('speechModelPrompt');
+        }
         appAlert(
             t('edit.protected.modelTitle', 'Recording saved without text'),
             isProtectedRef.current
@@ -2109,11 +2140,14 @@ export const NoteEditScreen = () => {
     }, [t]);
 
     // Text Appearance State
-    const [fontSize, setFontSizeState] = useState(16);
-    const [autoScalingEnabled, setAutoScalingEnabledState] = useState(true);
-    const [appearanceReady, setAppearanceReady] = useState(false);
+    // Known since an earlier read: the note's editor starts with the screen, not
+    // after a spinner (loadSettings below still reads them again).
+    const [knownAppearance] = useState(() => (routeNoteId === undefined ? null : peekTextAppearance() ?? null));
+    const [fontSize, setFontSizeState] = useState(knownAppearance?.fontSize ?? 16);
+    const [autoScalingEnabled, setAutoScalingEnabledState] = useState(knownAppearance?.autoScaling ?? false);
+    const [appearanceReady, setAppearanceReady] = useState(knownAppearance !== null);
     const [noteViewReady, setNoteViewReady] = useState(true);
-    const [checklistScaleLocks, setChecklistScaleLocksState] = useState<Record<string, number>>({});
+    const [checklistScaleLocks, setChecklistScaleLocksState] = useState<Record<string, number>>(knownAppearance?.checklistScaleLocks ?? {});
     const [draftOriginalChecklistScaleFactor, setDraftOriginalChecklistScaleFactor] = useState<number | null>(null);
     const [pendingCreationAutoScaleNoteId, setPendingCreationAutoScaleNoteId] = useState<string | null>(
         routeNoteId ? null : NEW_NOTE_AUTO_SCALE_DRAFT_ID
@@ -2187,7 +2221,7 @@ export const NoteEditScreen = () => {
     const improvementSavedRef = useRef<Record<string, string>>({});
     const improvementTitleDraftsRef = useRef<Record<string, string>>({});
     const improvementTitleSavedRef = useRef<Record<string, string>>({});
-    const checklistScaleLocksRef = useRef<Record<string, number>>({});
+    const checklistScaleLocksRef = useRef<Record<string, number>>(knownAppearance?.checklistScaleLocks ?? {});
 
     const resolveImprovementVariantTitle = useCallback((variantId: string): string => {
         const draftTitle = improvementTitleDraftsRef.current[variantId];
@@ -2223,6 +2257,28 @@ export const NoteEditScreen = () => {
 
     // Ref to hold the absolute latest content to ensure queue picks up changes from previous steps
     const currentContentRef = useRef(content);
+    const reservedDrawingNoteId = useRef<string | null>(null);
+    const reservingDrawingNoteId = useRef<Promise<string> | null>(null);
+    const drawingOwnerRef = useRef(userId);
+    const drawingSessionOwner = useRef(userId);
+    const drawingSessionToken = useRef('');
+    drawingOwnerRef.current = userId;
+    const drawingPatchVersion = useRef(0);
+    const drawingSessionId = useRef<string | null>(null);
+    const drawingSessionEpoch = useRef(0);
+    const drawingPatches = useRef(new Map<string, {
+        src: string | null; anchor: DrawingHtmlAnchor | null; version: number; variant: string; epoch: number;
+    }>());
+    // A page answer can predate a canvas save even when it arrives afterwards.
+    const withDrawingPatches = (html: string, since: number, variant: string): string => {
+        drawingPatches.current.forEach((patch, id) => {
+            if (patch.variant === variant && (patch.version > since
+                || drawingSessionId.current === id && patch.epoch === drawingSessionEpoch.current)) {
+                html = upsertDrawingInHtml(html, id, patch.src, patch.anchor);
+            }
+        });
+        return html;
+    };
     // What each variant's text was last committed as by a queued write. A read
     // that happens while another variant is on screen resolves this instead of
     // the note's load-time snapshot, which goes stale the moment a background
@@ -2310,7 +2366,7 @@ export const NoteEditScreen = () => {
     }, [autoScalingEnabled, draftOriginalChecklistScaleFactor, pendingCreationAutoScaleNoteId, persistChecklistScaleLock]);
 
     /** `adopt`: the text came to the note from elsewhere, added to `base`; keys typed before the page shows it stay. */
-    const syncVisibleContent = useCallback((nextContent: string, options?: { syncEditor?: boolean; adopt?: { base: string } }) => {
+    const syncVisibleContent = useCallback((nextContent: string, options?: { syncEditor?: boolean; adopt?: { base: string }; step?: boolean }) => {
         stageOriginalCreationAutoScale(activeVariantIdRef.current, nextContent);
         setContent(nextContent);
         currentContentRef.current = nextContent;
@@ -2321,6 +2377,7 @@ export const NoteEditScreen = () => {
             editorRef.current?.loadNextContent();
         } else if (editMode === 'visual') {
             if (options?.adopt) editorRef.current?.adoptContent(nextContent, activeVariantIdRef.current, options.adopt.base);
+            else if (options?.step) editorRef.current?.stepContent(nextContent, activeVariantIdRef.current);
             else editorRef.current?.setContent(nextContent, activeVariantIdRef.current);
         }
     }, [editMode, stageOriginalCreationAutoScale]);
@@ -2367,11 +2424,16 @@ export const NoteEditScreen = () => {
         editorHoldsShown() ? editorRef.current?.latestReportedContent?.() : undefined
     );
 
+    /** A finished drawing on its way into the note. */
+    const drawingPlacementRef = useRef<Promise<unknown> | null>(null);
     const flushVisualEditorContent = useCallback(async (): Promise<string> => {
+        await drawingPlacementRef.current?.catch(() => undefined);
         if (editMode !== 'visual') {
             return currentContentRef.current;
         }
 
+        const patchVersion = drawingPatchVersion.current;
+        const variant = activeVariantIdRef.current;
         let latestContent: string | undefined;
         // Out of the foreground Android pauses the page and React Native's
         // timers alike: neither the answer nor the timeout below came before
@@ -2397,6 +2459,9 @@ export const NoteEditScreen = () => {
         if (!editorHoldsShown()) {
             return currentContentRef.current;
         }
+        if (typeof latestContent === 'string') {
+            latestContent = withDrawingPatches(latestContent, patchVersion, variant);
+        }
         if (typeof latestContent !== 'string') {
             // The page did not answer in time (a busy phone): the text it last
             // pushed (after every change) is newer than what the screen last
@@ -2406,6 +2471,7 @@ export const NoteEditScreen = () => {
             if (typeof latestContent !== 'string') {
                 return currentContentRef.current;
             }
+            latestContent = withDrawingPatches(latestContent, patchVersion, variant);
             if (isUneditedRenderingOf(currentContentRef.current, latestContent)) {
                 // Only the editor's form of the text the screen holds: nothing
                 // was typed, and the note must not be saved (its date moved on
@@ -2526,6 +2592,8 @@ export const NoteEditScreen = () => {
             return;
         }
 
+        reservedDrawingNoteId.current = null;
+        reservingDrawingNoteId.current = null;
         setNoteViewReady(false);
         // Any queued write belongs to the note that was on screen; drop the
         // tails and the committed-text memory together with the note itself.
@@ -2745,6 +2813,20 @@ export const NoteEditScreen = () => {
 
         setVisualPlainText(richContentToPlainText(content));
     }, [content, editMode]);
+
+    // While typing the screen only shows whether there is any text: a pause
+    // after each letter rendered all of it again with a long note's whole text.
+    const visualPlainTextRef = useRef(visualPlainText);
+    visualPlainTextRef.current = visualPlainText;
+    const handlePlainTextChange = useCallback((text: string) => {
+        const shown = visualPlainTextRef.current;
+        if (keyboardVisibleRef.current && !!shown === !!text && !!shown.trim() === !!text.trim()) return;
+        setVisualPlainText(text);
+    }, []);
+    useEffect(() => {
+        if (keyboardVisibleState || editMode !== 'visual') return;
+        setVisualPlainText(richContentToPlainText(currentContentRef.current));
+    }, [editMode, keyboardVisibleState]);
 
     // On a busy phone effects run late: another version may be on screen by
     // then. The refs that say which one, and its text, are set together with
@@ -3081,7 +3163,9 @@ export const NoteEditScreen = () => {
 
         const targetVariantId = variantIdOverride ?? activeVariantIdRef.current;
 
-        historyTimeoutRef.current = setTimeout(() => {
+        const record = () => {
+            historyTimeoutRef.current = null;
+            pendingHistoryStepRef.current = null;
             const variantId = targetVariantId;
             const currentHistory = variantHistories.current[variantId];
             const hadUndo = !!currentHistory && currentHistory.index > 0;
@@ -3105,13 +3189,32 @@ export const NoteEditScreen = () => {
             if (result.kind === 'step' && (!hadUndo || hadRedo)) {
                 setHistoryRevision(prev => prev + 1);
             }
-        }, 500); // 500ms debounce
+        };
+        pendingHistoryStepRef.current = record;
+        historyTimeoutRef.current = setTimeout(record, 500); // 500ms debounce
+    };
+
+    /**
+     * Before Undo/Redo: the words typed in the last moments, not reported or
+     * not recorded yet, are a step of their own. Undo then takes those back,
+     * and Redo has them; they used to go without a trace.
+     */
+    const settleHistory = () => {
+        const latest = editMode === 'visual' ? reportedContent() : undefined;
+        if (typeof latest === 'string' && !isUneditedRenderingOf(currentContentRef.current, latest)) {
+            const text = stripAudioEmbedsFromRichContent(latest);
+            currentContentRef.current = text;
+            updateHistory(currentTitleRef.current, text);
+        }
+        if (historyTimeoutRef.current) clearTimeout(historyTimeoutRef.current);
+        pendingHistoryStepRef.current?.();
     };
 
     // Immediate history update for discrete actions (AI, Voice)
     const updateHistoryImmediate = (newTitle: string, newContent: string, variantIdOverride?: string) => {
         if (historyTimeoutRef.current) {
             clearTimeout(historyTimeoutRef.current);
+            pendingHistoryStepRef.current = null;
         }
 
         const variantId = variantIdOverride ?? activeVariantIdRef.current;
@@ -3443,22 +3546,6 @@ export const NoteEditScreen = () => {
         );
     }, [buildInsertedTextForVariant, setVariantContentWithOptions]);
 
-    // A voice request the agent could not run waits in its notice for Insert as
-    // text or Retry. It may be dictation the guess took for a request ("So, put
-    // the chicken in the oven…"), so leaving the note must not drop it: it goes
-    // in as text first, as when a newer notice replaces it.
-    const insertPendingCommandBeforeExit = useCallback(async (): Promise<void> => {
-        const pending = agentNoticeRef.current;
-        if (pending?.kind !== 'command' || !pending.text) return;
-        agentNoticeRef.current = null;
-        dismissAgentNotice();
-        try {
-            await applyPlainTextToVariant(pending.variantId || activeVariantIdRef.current, pending.text);
-        } catch (error) {
-            console.warn('Failed to insert a request that was not run before leaving:', error);
-        }
-    }, [applyPlainTextToVariant, dismissAgentNotice]);
-
     const finalizePendingInsertionAsDictation = useCallback(async (
         variantId: string,
         recordingId?: string,
@@ -3532,11 +3619,12 @@ export const NoteEditScreen = () => {
             autosaveRetryRef.current?.failed(error);
         }
     };
-    const saveNoteRef = useRef<((options?: { skipEditorFlush?: boolean }) => Promise<void>) | null>(null);
+    const saveNoteRef = useRef<((options?: { skipEditorFlush?: boolean; waitForCreate?: boolean }) => Promise<void>) | null>(null);
 
 
 
     const handleUndo = () => {
+        settleHistory();
         const variantHistory = variantHistories.current[activeVariantId];
         if (!variantHistory || variantHistory.index <= 0) return;
 
@@ -3559,12 +3647,17 @@ export const NoteEditScreen = () => {
             return;
         }
 
-        syncVisibleTitle(prevState.title);
-        syncVisibleContent(prevState.content);
+        // The title came after the first words (the note was named by them): undoing
+        // what was added since must not leave the note nameless.
+        const title = prevState.title.trim() || prevState.content === currentContentRef.current
+            ? prevState.title
+            : currentTitleRef.current;
+        syncVisibleTitle(title);
+        syncVisibleContent(prevState.content, { step: true });
 
         if (activeVariantId !== 'original') {
             improvementDraftsRef.current[activeVariantId] = prevState.content;
-            improvementTitleDraftsRef.current[activeVariantId] = prevState.title;
+            improvementTitleDraftsRef.current[activeVariantId] = title;
         }
 
         variantHistories.current[activeVariantId] = {
@@ -3575,6 +3668,7 @@ export const NoteEditScreen = () => {
     };
 
     const handleRedo = () => {
+        settleHistory();
         const variantHistory = variantHistories.current[activeVariantId];
         if (!variantHistory || variantHistory.index >= variantHistory.history.length - 1) return;
 
@@ -3582,7 +3676,7 @@ export const NoteEditScreen = () => {
         const nextState = variantHistory.history[nextIndex];
 
         syncVisibleTitle(nextState.title);
-        syncVisibleContent(nextState.content);
+        syncVisibleContent(nextState.content, { step: true });
 
         if (activeVariantId !== 'original') {
             improvementDraftsRef.current[activeVariantId] = nextState.content;
@@ -3813,16 +3907,81 @@ export const NoteEditScreen = () => {
     }, [clearInlineEditorAudio, handleInlineEditorPlaybackStatus, pushInlineEditorAudioState, resolveAudioUri]);
 
     const [drawingDocument, setDrawingDocument] = useState<DrawingDocument | null>(null);
-    // Whether the new drawing goes at the caret: the editor is blurred before
-    // the canvas opens, so it no longer counts as focused when the drawing lands.
+    // A canvas that outlived a theme switch (DrawingEditor's parkedDrawing) goes on
+    // under its own identity: the new screen has no drawing of its own open.
+    const restoredDrawingId = useRef<string | null>(null);
+    drawingSessionId.current = drawingDocument?.id ?? restoredDrawingId.current;
+    /** The forms of the open drawing this session wrote into the note itself. */
+    const drawingNoteVersions = useRef<string[]>([]);
+    useEffect(() => {
+        const dark = isDarkScheme();
+        const parked = parkedDrawingSession;
+        parkedDrawingSession = null;
+        if (parked && Date.now() - parked.at < 10_000) {
+            restoredDrawingId.current = parked.drawingId;
+            drawingSessionId.current = parked.drawingId;
+            drawingSessionOwner.current = parked.owner;
+            drawingSessionToken.current = parked.token;
+            drawingNoteVersions.current = parked.noteVersions;
+            if (!localNoteIdRef.current) {
+                reservedDrawingNoteId.current = parked.noteId;
+                if (!parked.themeSwitch) showReturnedDraft = (noteId) => {
+                    if (noteId === parked.noteId && !localNoteIdRef.current) updateRouteParamsIfCurrent({ noteId });
+                };
+            }
+        }
+        return () => {
+            showReturnedDraft = null;
+            if (!drawingSessionId.current) return;
+            parkedDrawingSession = {
+                drawingId: drawingSessionId.current, owner: drawingSessionOwner.current, token: drawingSessionToken.current,
+                noteId: localNoteIdRef.current ?? reservedDrawingNoteId.current, noteVersions: drawingNoteVersions.current, at: Date.now(),
+                themeSwitch: isDarkScheme() !== dark,
+            };
+        };
+    }, []);
+    const openDrawing = useCallback((doc: DrawingDocument) => {
+        drawingSessionEpoch.current += 1;
+        drawingSessionOwner.current = drawingOwnerRef.current;
+        drawingSessionToken.current = Date.now().toString(36) + ':' + Math.random().toString(36).slice(2);
+        drawingSessionId.current = doc.id;
+        drawingNoteVersions.current = [];
+        setDrawingDocument(doc);
+    }, []);
+    const closeDrawing = useCallback(() => {
+        restoredDrawingId.current = null;
+        drawingSessionId.current = null;
+        setDrawingDocument(null);
+    }, []);
+    /** The session's owner under the id it has now (a guest session may have arrived meanwhile); null once another account is in. */
+    const drawingOwner = useCallback((): string | null => {
+        const owner = drawingSessionOwner.current && currentLocalOwner(drawingSessionOwner.current);
+        return owner && drawingOwnerRef.current && owner === currentLocalOwner(drawingOwnerRef.current) ? owner : null;
+    }, []);
+    // A new editor reserves one note id before drawing. Audio and text saves
+    // use that same id if they create the note while the canvas is open.
+    const ensureDrawingNoteId = useCallback(async () => {
+        while (isCreatingNote.current) await new Promise(resolve => setTimeout(resolve, 50));
+        if (localNoteIdRef.current) return localNoteIdRef.current;
+        if (!reservedDrawingNoteId.current) {
+            const pending = reservingDrawingNoteId.current ??= generateUUID();
+            const id = await pending;
+            if (reservingDrawingNoteId.current !== pending) return null;
+            reservedDrawingNoteId.current = id;
+            reservingDrawingNoteId.current = null;
+        }
+        return reservedDrawingNoteId.current;
+    }, []);
+
+    // Whether the new drawing goes at the caret: the editor is blurred before it opens.
     const drawingAtCaretRef = useRef(false);
     const handleNewDrawing = useCallback(async () => {
         drawingAtCaretRef.current = visualEditorFocusedRef.current || !!editorRef.current?.holdsPrimerText?.();
-        // With the keyboard up the canvas opened black behind it for seconds.
         const keyboardWasUp = Keyboard.isVisible();
         editorRef.current?.blur();
         titleInputRef.current?.blur();
         Keyboard.dismiss();
+        await ensureDrawingNoteId();
         const id = await generateUUID();
         if (keyboardWasUp) {
             await new Promise<void>((resolve) => {
@@ -3836,15 +3995,85 @@ export const NoteEditScreen = () => {
             });
         }
         if (!isMounted.current) return;
-        setDrawingDocument({ id, width: 0, strokes: [] });
+        openDrawing({ id, width: 0, strokes: [] });
+    }, [openDrawing, ensureDrawingNoteId]);
+    /** A pasted copy has the id of the first drawing: on its own id, an edit of one leaves the other alone. */
+    const withOwnId = useCallback(async (doc: DrawingDocument): Promise<DrawingDocument> => {
+        if (drawingSrcsIn(currentContentRef.current).filter((src) => drawingIdOf(src) === doc.id).length < 2) return doc;
+        const own = { ...doc, id: await generateUUID() };
+        editorRef.current?.replaceDrawingAt({ id: doc.id, src: buildDrawingSrc(own), pos: doc.pos });
+        const html = await editorRef.current?.flushPendingChanges({ asInPage: true }).catch(() => '');
+        return html && drawingSrcsIn(html).some((src) => drawingIdOf(src) === own.id) ? own : doc;
     }, []);
-    const applyDrawingToNote = useCallback((doc: DrawingDocument) => {
+    const [inkSoundPreparing, setInkSoundPreparing] = useState(false);
+    const handleOpenDrawing = useCallback((doc: DrawingDocument) => {
+        void (async () => {
+            // At start-up a drawing cut off by a kill is still being put back
+            // (the sound of a long lecture takes a while).
+            const recovery = inkRecoveryOf(doc.id);
+            if (recovery) {
+                const notice = setTimeout(() => { if (isMounted.current) setInkSoundPreparing(true); }, 400);
+                await recovery;
+                clearTimeout(notice);
+                if (isMounted.current) setInkSoundPreparing(false);
+                doc = drawingSrcsIn(currentContentRef.current).map(parseDrawingSrc)
+                    .find((item): item is DrawingDocument => item?.id === doc.id) ?? doc;
+            }
+            if (!isMounted.current || drawingSessionId.current) return;
+            doc = await withOwnId(doc);
+            if (isMounted.current && !drawingSessionId.current) openDrawing(doc);
+        })();
+    }, [openDrawing, withOwnId]);
+
+    const handleDrawingCheckpoint = useCallback(async (doc: DrawingDocument, original: DrawingDocument | null) => {
+        const owner = drawingOwner();
+        if (!owner) throw new Error('Drawing owner changed');
+        const noteId = localNoteIdRef.current ?? await ensureDrawingNoteId();
+        if (!noteId) throw new Error('No drawing note identity');
+        // Saved or discarded while waiting: a copy written now would outlive the session.
+        if (drawingSessionId.current !== doc.id) return;
+        const checkpoint: DrawingCheckpoint = {
+            version: 1, owner, noteId, variantId: activeVariantIdRef.current,
+            sessionId: drawingSessionToken.current, drawing: doc, original,
+            ...(drawingNoteVersions.current.length ? { noteVersions: drawingNoteVersions.current } : {}),
+            ...(!localNoteIdRef.current ? { newNote: {
+                title: currentTitleRef.current, content: currentContentRef.current,
+                storageScope, privacy, protected: isProtectedRef.current,
+            } } : {}),
+            updatedAt: Date.now(),
+        };
+        await saveDrawingCheckpoint(checkpoint);
+    }, [storageScope, privacy, drawingOwner, ensureDrawingNoteId]);
+
+    /** From its first second the recording names its place in the drawing. */
+    const handleDrawingRecordingStart = useCallback(async (index: number, source: string) => {
+        const drawingId = drawingSessionId.current;
+        const noteId = await ensureDrawingNoteId();
+        const owner = drawingOwner();
+        if (!drawingId || !noteId || !owner) return;
+        await bindInkRecording({
+            owner, noteId, drawingId, variantId: activeVariantIdRef.current,
+            sessionId: drawingSessionToken.current, index, source,
+            recordingId: Date.now().toString() + Math.random().toString(36).substring(2),
+        });
+    }, [drawingOwner, ensureDrawingNoteId]);
+
+    const handleDrawingDiscard = useCallback((id: string) => {
+        const owner = drawingOwner();
+        if (owner) {
+            void forgetInkRecovery(owner, id, drawingSessionToken.current).catch(error => console.warn('[Drawing] Checkpoint cleanup failed', error));
+        }
+    }, [drawingOwner]);
+
+    const applyDrawingToNote = useCallback((doc: DrawingDocument, src = drawingHasContent(doc) ? buildDrawingSrc(doc) : null) => {
+        const patch = drawingPatches.current.get(doc.id);
         editorRef.current?.applyDrawing({
             id: doc.id,
             pos: doc.pos,
             atCaret: drawingAtCaretRef.current,
+            anchor: patch?.epoch === drawingSessionEpoch.current ? patch.anchor : null,
             // Nothing drawn or typed left: remove the drawing from the note.
-            src: drawingHasContent(doc) ? buildDrawingSrc(doc) : null,
+            src,
         });
     }, []);
     // Text the drawing assistant wrote for the note (notes, summaries, tasks):
@@ -3878,15 +4107,75 @@ export const NoteEditScreen = () => {
             console.error('[NoteEditScreen] Failed to add the drawing assistant text', error);
         }
     }, [setVariantContentWithOptions]);
-    const handleDrawingSave = useCallback((doc: DrawingDocument) => {
-        setDrawingDocument(null);
-        applyDrawingToNote(doc);
-        void flushDrawingNoteWrites(doc.id);
-    }, [applyDrawingToNote, flushDrawingNoteWrites]);
+    const handleDrawingSave = useCallback((doc: DrawingDocument): boolean => {
+        const owner = drawingOwner();
+        const sessionId = drawingSessionToken.current;
+        if (!owner) {
+            // Another account's notes are open now: the canvas stays, nothing is thrown away.
+            appAlert(t('drawing.saveFailedTitle', 'Drawing not saved'),
+                t('drawing.ownerChanged', 'The account changed while this drawing was open. Sign in to the account you started it in, then tap Done again.'));
+            return false;
+        }
+        const variant = activeVariantIdRef.current;
+        const src = drawingHasContent(doc) ? buildDrawingSrc(doc) : null;
+        const previous = drawingPatches.current.get(doc.id);
+        const anchor = previous?.epoch === drawingSessionEpoch.current
+            ? previous.anchor : drawingHtmlAnchor(currentContentRef.current, doc.id);
+        drawingPatches.current.set(doc.id, {
+            src, anchor, version: ++drawingPatchVersion.current, variant,
+            epoch: drawingSessionEpoch.current,
+        });
+        currentContentRef.current = upsertDrawingInHtml(currentContentRef.current, doc.id, src, anchor);
+        if (variant !== 'original') improvementDraftsRef.current[variant] = currentContentRef.current;
+        closeDrawing();
+        applyDrawingToNote(doc, src);
+        // A page still covered by the canvas since the note opened may never have taken
+        // it: the note was left empty and the drawing lost. Seen in the page's own
+        // answer, else written into the note here (the page finds it by its id, so it
+        // is never there twice). Back pressed meanwhile waits for it.
+        const placed = src ? (async () => {
+            const html = await Promise.race([
+                editorRef.current?.flushPendingChanges({ asInPage: true }).catch(() => ''),
+                new Promise<string>((resolve) => { setTimeout(() => resolve(''), 1200); }),
+            ]);
+            if (html?.includes(src)) return true;
+            console.warn('[NoteEditScreen] The page did not take the drawing, writing it into the note');
+            await setVariantContentWithOptions(
+                variant,
+                (committed) => upsertDrawingInHtml(committed, doc.id, src, anchor),
+                { persist: true, updateHistory: true },
+            );
+            return false;
+        })() : null;
+        drawingPlacementRef.current = placed;
+        // Keep the checkpoint until the note write has actually completed.
+        void (async () => {
+            try {
+                const inPage = placed ? await placed.finally(() => {
+                    if (drawingPlacementRef.current === placed) drawingPlacementRef.current = null;
+                }) : true;
+                // A new note is created now, not after the next edit.
+                await saveNoteRef.current?.({ skipEditorFlush: !inPage, waitForCreate: true });
+                const saved = variant === 'original' ? lastSavedContent.current : improvementSavedRef.current[variant];
+                const committed = src ? !!saved?.includes(src)
+                    : typeof saved === 'string' && !drawingSrcsIn(saved).some(item => parseDrawingSrc(item)?.id === doc.id);
+                if (committed) await forgetInkRecovery(owner, doc.id, sessionId);
+            } catch (error) {
+                console.error('Failed to save the finished drawing:', error);
+            }
+            await flushDrawingNoteWrites(doc.id);
+        })();
+        return true;
+    }, [applyDrawingToNote, closeDrawing, drawingOwner, flushDrawingNoteWrites, setVariantContentWithOptions, t]);
     const handleDrawingClose = useCallback(() => {
-        setDrawingDocument(null);
+        closeDrawing();
+        if ([...drawingPatches.current.values()].some((patch) => patch.epoch === drawingSessionEpoch.current)) {
+            void saveNoteRef.current?.({ skipEditorFlush: true }).catch((error) => {
+                console.error('Failed to save after closing the drawing:', error);
+            });
+        }
         void flushDrawingNoteWrites();
-    }, [flushDrawingNoteWrites]);
+    }, [closeDrawing, flushDrawingNoteWrites]);
 
     const handleAudioActionFromEditor = useCallback(async (payload: AudioEmbedControlPayload) => {
         const targetPath = normalizeAttachedAudioPath(payload.path);
@@ -4275,6 +4564,9 @@ export const NoteEditScreen = () => {
         const isContentEmpty = !currentTitle.trim() && !hasMeaningfulRichContent(currentContent);
 
         if (isContentEmpty && !hasAudio && !hasImprovements) {
+            // The canvas may be temporarily empty. Keep the existing note and its
+            // identity until the user finishes or discards the drawing session.
+            if (drawingSessionId.current) return;
             if (noteId) {
                 // Same lock as creation: an edit typed while the delete is in
                 // flight must not update the note being deleted; it is saved
@@ -4287,6 +4579,9 @@ export const NoteEditScreen = () => {
                     deleted = await deleteNote(noteId, holdsOnlyWhatIsOpen);
                     if (!deleted) return;
                     localNoteIdRef.current = undefined;
+                    // What is written next is a new note, not the deleted one.
+                    reservedDrawingNoteId.current = null;
+                    reservingDrawingNoteId.current = null;
                     if (createdDraftNoteIdRef.current === noteId) {
                         createdDraftNoteIdRef.current = null;
                     }
@@ -4354,6 +4649,7 @@ export const NoteEditScreen = () => {
                         same: (a, b) => a.title === b.title && a.content === b.content,
                         create: async (snapshot) => {
                             const newNote = await createNote({
+                                id: reservedDrawingNoteId.current ?? undefined,
                                 title: snapshot.title,
                                 content: snapshot.content,
                                 storage_scope: storageScope,
@@ -4372,6 +4668,8 @@ export const NoteEditScreen = () => {
                                 localNoteIdRef.current = newNoteId; // Immediate ref update for other async flows
                                 syncTrackedProcessingToNote(newNoteId);
                                 bindCreatedDraftToRoute(newNoteId);
+                            } else {
+                                showReturnedDraft?.(newNoteId);
                             }
                             await handleCreatedNoteAutoScale(newNoteId, snapshot.content);
                         },
@@ -4418,31 +4716,54 @@ export const NoteEditScreen = () => {
     // editor gets it too (its next change must not drop it); the HTML is also
     // patched directly in case the editor WebView does not answer in time.
     const handleDrawingAutosave = useCallback((doc: DrawingDocument) => {
+        if (!drawingOwner()) return;
         const src = drawingHasContent(doc) ? buildDrawingSrc(doc) : null;
-        if (!src) {
-            return;
+        // The next checkpoints know this form of the drawing as their own.
+        const stored = src ? parseDrawingSrc(src) : null;
+        if (stored) {
+            void drawingFingerprint(stored).then((version) => {
+                if (drawingSessionId.current === doc.id) drawingNoteVersions.current = [...drawingNoteVersions.current, version];
+            }).catch(() => undefined);
         }
-        applyDrawingToNote(doc);
-        currentContentRef.current = upsertDrawingInHtml(currentContentRef.current, doc.id, src);
+        const existing = drawingPatches.current.get(doc.id);
+        const previous = existing?.epoch === drawingSessionEpoch.current ? existing : undefined;
+        const anchor = previous?.anchor ?? drawingHtmlAnchor(currentContentRef.current, doc.id);
+        drawingPatches.current.set(doc.id, {
+            src, anchor, version: ++drawingPatchVersion.current, variant: activeVariantIdRef.current,
+            epoch: drawingSessionEpoch.current,
+        });
+        // An empty drawing removes only its own embed, including on Discard
+        // after a previously autosaved insertion.
+        applyDrawingToNote(doc, src);
+        currentContentRef.current = upsertDrawingInHtml(currentContentRef.current, doc.id, src, anchor);
+        if (activeVariantIdRef.current !== 'original') {
+            improvementDraftsRef.current[activeVariantIdRef.current] = currentContentRef.current;
+        }
         saveNote({ skipEditorFlush: true }).catch((error) => {
             console.error('Failed to save the drawing in the background:', error);
         });
-    }, [applyDrawingToNote, saveNote]);
+    }, [saveNote]);
 
     useEffect(() => {
         saveNoteRef.current = saveNote;
     }, [saveNote]);
 
+    const saveWaitsSinceRef = useRef(0);
     const debouncedSave = useCallback((_newContent: string, _newTitle: string) => {
         if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+        else saveWaitsSinceRef.current = Date.now();
+        // Typing without a pause does not put the save off for more than 2 s:
+        // a killed app loses what was typed since.
+        const wait = Math.min(500, Math.max(0, saveWaitsSinceRef.current + 2000 - Date.now()));
         saveTimeoutRef.current = setTimeout(() => {
+            saveTimeoutRef.current = null;
             saveNoteRef.current?.()
                 .then(() => autosaveRetryRef.current?.saved())
                 .catch(error => {
                     console.error('Failed during debounced auto-save:', error);
                     autosaveRetryRef.current?.failed(error);
                 });
-        }, 500); // Reduced from 2000ms to 500ms for faster auto-save
+        }, wait);
     }, []);
 
     const existingNoteRef = useRef(existingNote);
@@ -4686,7 +5007,7 @@ export const NoteEditScreen = () => {
 
     /** `textKey`: the version the edit was made in, as the editor says; `base`: its text before the edit. */
     const handleContentChange = useCallback((text: string, textKey = activeVariantIdRef.current, base?: string) => {
-        const sanitizedText = stripAudioEmbedsFromRichContent(text);
+        const sanitizedText = stripAudioEmbedsFromRichContent(withDrawingPatches(text, Infinity, textKey));
         const variantId = activeVariantIdRef.current;
         if (textKey !== variantId) {
             // Keys typed before the version was left, reported after: they are saved there,
@@ -4746,18 +5067,24 @@ export const NoteEditScreen = () => {
 
     // Bumped when a search starts or the sheet closes, so a late answer cannot reopen it.
     const tasksRequestRef = useRef(0);
+    const tasksAbortRef = useRef<AbortController | null>(null);
     const closeTasksSheet = useCallback(() => {
         tasksRequestRef.current += 1;
+        tasksAbortRef.current?.abort();
         setTasksSheet((prev) => ({ ...prev, visible: false, loading: false }));
     }, []);
 
-    const runFindTasks = useCallback(async () => {
+    /**
+     * `plain`: only what the phone's own rules find (utils/plainTasks), when there is
+     * no AI to ask. Resolves to false, with nothing shown, when they find nothing.
+     */
+    const runFindTasks = useCallback(async (plain = false): Promise<boolean> => {
         const request = ++tasksRequestRef.current;
-        setTasksSheet({ visible: true, loading: true, error: null, tasks: [] });
-        try {
-            const markdown = (await currentNoteMarkdown()).replace(/^\s*!\[audio\]\([^)]+\)\s*$/gm, '').trim();
-            const found = markdown ? await extractTasks(markdown) : [];
-            if (request !== tasksRequestRef.current) return;
+        tasksAbortRef.current?.abort();
+        const controller = new AbortController();
+        tasksAbortRef.current = controller;
+        if (!plain) setTasksSheet({ visible: true, loading: true, error: null, tasks: [] });
+        const show = async (markdown: string, found: ExtractedTask[]) => {
             const existing = checklistTitlesFromMarkdown(markdown);
             const noteIdForReminders = localNoteIdRef.current;
             const remindedTitles = noteIdForReminders
@@ -4779,12 +5106,29 @@ export const NoteEditScreen = () => {
                     source: findQuoteLink(task.quote, phrases)?.link ?? null,
                 })),
             });
+        };
+        let markdown = '';
+        try {
+            markdown = (await currentNoteMarkdown()).replace(/^\s*!\[audio\]\([^)]+\)\s*$/gm, '').trim();
+            const found = !markdown ? []
+                : plain ? findPlainTasks(markdown)
+                    : await extractTasks(markdown, undefined, { onDeviceOnly: isProtectedRef.current, signal: controller.signal });
+            if (request !== tasksRequestRef.current) return true;
+            if (plain && found.length === 0) return false;
+            await show(markdown, found);
         } catch (error) {
-            if (request !== tasksRequestRef.current) return;
+            if (request !== tasksRequestRef.current) return true;
+            if (plain) return false;
             if (getErrorMessage(error, '').toLowerCase().includes('usage limit') || isSessionExpiredError(error) || isAccountRequiredError(error)) {
                 // The limit sheet (or the "sign in again" prompt) takes over.
                 setTasksSheet((prev) => ({ ...prev, visible: false, loading: false }));
-                return;
+                return true;
+            }
+            // No connection and no model here: what the note says plainly is still found.
+            const found = findPlainTasks(markdown);
+            if (found.length > 0) {
+                await show(markdown, found);
+                return true;
             }
             setTasksSheet({
                 visible: true,
@@ -4793,11 +5137,18 @@ export const NoteEditScreen = () => {
                 tasks: [],
             });
         }
+        return true;
     }, [currentNoteMarkdown, t, timingSources]);
 
     const handleFindTasks = () => {
         setShowMenu(false);
-        void handleAiAccess(() => { void runFindTasks(); }, 'tasks');
+        void (async () => {
+            // A list or "call mom tomorrow at ten" needs no AI: a download or a sign-in
+            // is offered only when the phone finds nothing by itself.
+            const answers = await isAINear() && !(isAiLimitKnown() && !(await canUseDeviceModel()));
+            if (!answers && await runFindTasks(true)) return;
+            await handleAiAccess(() => { void runFindTasks(); }, 'tasks');
+        })();
     };
 
     const formatTaskDue = useCallback((task: ExtractedTask): string => {
@@ -5390,7 +5741,6 @@ export const NoteEditScreen = () => {
                 };
 
                 await settleInlineEditorAudioForExit();
-                await insertPendingCommandBeforeExit();
 
                 try {
                     await prepareEditorSnapshotForExit();
@@ -5435,7 +5785,7 @@ export const NoteEditScreen = () => {
         });
 
         return unsubscribe;
-    }, [clearAgentSessionState, insertPendingCommandBeforeExit, navigation, prepareEditorSnapshotForExit, resolveImprovementVariantTitle, saveNote, settleInlineEditorAudioForExit, showSaveFailedAlert]);
+    }, [clearAgentSessionState, navigation, prepareEditorSnapshotForExit, resolveImprovementVariantTitle, saveNote, settleInlineEditorAudioForExit, showSaveFailedAlert]);
 
     useFocusEffect(
         useCallback(() => {
@@ -5464,7 +5814,9 @@ export const NoteEditScreen = () => {
                 // paused WebView and timers would hold a full flush until the app
                 // came back, and a note the system closed meanwhile lost its last
                 // edits.
-                if (editMode === 'visual') {
+                // The canvas writes its own snapshot on background. The WebView
+                // may still hold the previous drawing until Android resumes it.
+                if (editMode === 'visual' && !drawingDocument) {
                     const reported = reportedContent();
                     // Only the editor's form of the text on screen is not an
                     // edit: going Home must not save an untouched note.
@@ -5482,7 +5834,7 @@ export const NoteEditScreen = () => {
                 // at once, a paused one once the app is back (unchanged text is
                 // skipped by saveNote).
                 saveNote({ skipEditorFlush: true })
-                    .then(() => (editMode === 'visual' ? saveNote() : undefined))
+                    .then(() => (editMode === 'visual' && !drawingDocument ? saveNote() : undefined))
                     .catch(error => {
                         console.error('Error during background auto-save:', error);
                         autosaveRetryRef.current?.failed(error);
@@ -5493,7 +5845,7 @@ export const NoteEditScreen = () => {
         return () => {
             subscription.remove();
         };
-    }, [clearAgentSessionState, editMode, saveNote]);
+    }, [clearAgentSessionState, drawingDocument, editMode, saveNote]);
 
     // Started from the list filtered by a tag, a note leaves with that tag; so
     // do tags the AI suggested while the user was typing. Added when the note
@@ -5520,7 +5872,6 @@ export const NoteEditScreen = () => {
 
     const handleBack = async () => {
         await settleInlineEditorAudioForExit();
-        await insertPendingCommandBeforeExit();
 
         try {
             await prepareEditorSnapshotForExit();
@@ -5598,40 +5949,23 @@ export const NoteEditScreen = () => {
     }, []);
 
     const handleMicPress = async () => {
-        if (micLongPressHandledRef.current) {
-            micLongPressHandledRef.current = false;
-            return;
-        }
-        // This opens the recorder with its options available; it does not choose
-        // voice editing. voiceInputMode starts from the Voice commands setting, and
-        // the recorder's switch changes it for this note.
+        setMicHold(null);
+        // The words decide what happens: a list, a reminder, a request, or plain text.
         openVoiceRecorderForMode('agent');
     };
 
     const handleMicLongPress = () => {
-        micLongPressHandledRef.current = true;
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
-        openVoiceRecorderForMode('force_text');
+        haptics.medium();
+        setMicHold('held');
+        openVoiceRecorderForMode('agent');
     };
+    const handleMicRelease = () => setMicHold((hold) => (hold === 'held' ? 'released' : hold));
 
     // Process transcribed text queue strictly sequentially
-    /**
-     * A voice request ("add an item: buy coffee") the agent could not carry out.
-     * Its words are not note content, so they stay out of the note; the notice
-     * offers to try again, or to insert them after all if they were dictation.
-     */
-    const showFailedCommandNotice = (text: string, variantId: string, hitLimit: boolean) => {
-        const quoted = text.length > 60 ? `${text.slice(0, 57).trimEnd()}…` : text;
-        showAgentNotice({
-            kind: 'command',
-            message: hitLimit
-                ? t('edit.agent.commandLimit', 'AI limit reached · command not run', { text: quoted })
-                : t('edit.agent.commandFailed', 'Couldn’t run the command: “{{text}}”', { text: quoted }),
-            text,
-            variantId,
-            hitLimit,
-        });
-    };
+    /** The model on the phone may take this request over from the cloud. */
+    const phoneCanCarryOut = async (text: string, content: string): Promise<boolean> => isDeviceAgentCandidate(text, content)
+        && await canUseDeviceModel()
+        && await isDeviceAgentReady().catch(() => false);
 
     const processAgentQueue = async () => {
         if (isProcessingQueue.current) return;
@@ -5751,40 +6085,69 @@ export const NoteEditScreen = () => {
                     return true;
                 };
 
-                // The agent failed. Dictation still goes in as text, but a request
-                // that was not carried out must not land in the note as if dictated.
-                const keepFailedCommandOutOfNote = (hitLimit: boolean): boolean => {
-                    if (dictationFinalized || shouldSkipDictationApply || !looksLikeVoiceCommand(normalizedTaskText)) {
-                        return false;
-                    }
-                    allRecordingIds.forEach(id => pendingVoiceInsertionsRef.current.delete(id));
-                    if (task.recordingId) pendingVoiceInsertionsRef.current.delete(task.recordingId);
-                    dictationFinalized = true;
-                    shouldFallbackToDictationOnError = false;
-                    showFailedCommandNotice(normalizedTaskText, taskVariantId, hitLimit);
+                // A request nobody could carry out: its words stay in the note, and one
+                // quiet line says so.
+                const keepWordsOfRequest = async (hitLimit: boolean): Promise<boolean> => {
+                    if (!looksLikeVoiceCommand(normalizedTaskText) && !isDeviceAgentCandidate(normalizedTaskText, contextContent)) return false;
+                    if (!dictationFinalized) await finalizeAsDictation(normalizedTaskText);
+                    showToast(hitLimit
+                        ? t('edit.agent.limitNotice', 'AI limit reached · added as text')
+                        : t('voice.notDone', 'Didn’t catch what to do · kept your words as text'), 4000);
                     return true;
                 };
+
+                const runAgent = async (onDevice: boolean, timeoutMs: number): Promise<Awaited<ReturnType<typeof processVoiceNote>>> => {
+                    const stop = new AbortController();
+                    let timer: ReturnType<typeof setTimeout> | undefined;
+                    try {
+                        return await Promise.race([
+                            processVoiceNote('', undefined, contextContent, normalizedTaskText, requestHistoryRef.current, {
+                                onDevice,
+                                existingTags: onDevice ? [] : shareableUserTags(),
+                                saidAt: task.saidAt,
+                                signal: stop.signal,
+                                quietLimit: !onDevice && phoneCanTakeOver,
+                            }),
+                            new Promise<never>((_, reject) => {
+                                timer = setTimeout(() => {
+                                    stop.abort();
+                                    reject(Object.assign(new Error('Agent task timeout'), { name: 'TimeoutError' }));
+                                }, timeoutMs);
+                            }),
+                        ]);
+                    } finally {
+                        if (timer) clearTimeout(timer);
+                    }
+                };
+                // A request the phone's own model can also carry out: it takes over when the
+                // cloud cannot (no answer in time, the allowance used up), without a word.
+                const phoneCanTakeOver = task.agentRoute !== 'device' && !validBatch.some(item => !!item.localList)
+                    && await phoneCanCarryOut(normalizedTaskText, contextContent);
 
                 try {
                     setTrackedIsAIProcessing(true);
 
                     // Process the note
-                    const agentResult = await Promise.race([
-                        processVoiceNote(
-                            '',
-                            undefined,
-                            contextContent,
-                            normalizedTaskText,
-                            requestHistoryRef.current,
-                            {
-                                onDevice: task.agentRoute === 'device',
-                                existingTags: task.agentRoute === 'device' ? [] : shareableUserTags(),
-                            }
-                        ),
-                        new Promise<never>((_, reject) => {
-                            setTimeout(() => reject(new Error('Agent task timeout')), AGENT_TASK_TIMEOUT_MS);
-                        })
-                    ]) as Awaited<ReturnType<typeof processVoiceNote>>;
+                    let agentResult: Awaited<ReturnType<typeof processVoiceNote>>;
+                    if (phoneCanTakeOver) {
+                        // The same choice as for text AI (services/aiFallback). Only the answer
+                        // returned here is ever applied: a late one from the cloud is dropped.
+                        let byCloud: Awaited<ReturnType<typeof processVoiceNote>> | null = null;
+                        agentResult = await cloudOrDevice(async () => {
+                            byCloud = await runAgent(false, CLOUD_BEFORE_PHONE_MS);
+                            if (!byCloud.success && isCloudFailure(byCloud.failure)) throw byCloud.failure;
+                            return byCloud;
+                        }, async () => {
+                            if (task.sessionId !== agentSessionIdRef.current || task.noteId !== localNoteIdRef.current) throw stoppedError();
+                            const byPhone = await runAgent(true, AGENT_TASK_TIMEOUT_MS);
+                            if (!byPhone.hasInstruction && !byPhone.onPhone && byPhone.titleAction !== 'set') throw new Error('Not understood on the device');
+                            return byPhone;
+                        }, { announceLimit: false }).catch((error) => byCloud ?? {
+                            originalText: normalizedTaskText, hasInstruction: false, success: false, error: getErrorMessage(error, 'Agent processing failed'),
+                        });
+                    } else {
+                        agentResult = await runAgent(task.agentRoute === 'device', AGENT_TASK_TIMEOUT_MS);
+                    }
 
                     // Check session again after async op
                     if (task.sessionId !== agentSessionIdRef.current || task.noteId !== localNoteIdRef.current) {
@@ -5924,13 +6287,13 @@ export const NoteEditScreen = () => {
                             agentTitle,
                             `${contextContent || ''}\n${normalizedTaskText || ''}`
                         ) ? agentTitle : '';
-                        // A guest's on-device agent may answer without a title: the
-                        // dictated words name the note instead (no cloud LLM).
-                        const suggestedTitle = modelTitle || (
-                            task.agentRoute === 'device' && !(isAuthenticated && !isGuest) && !looksLikeVoiceCommand(originalText)
+                        // The phone's model may answer without a title: the dictated
+                        // words name the note instead (no cloud LLM).
+                        const suggestedTitle = titleBesideText(modelTitle || (
+                            task.agentRoute === 'device' && !looksLikeVoiceCommand(originalText) && !isDeviceAgentCandidate(originalText)
                                 ? sanitizeDisplayLabel(deriveTitleFromTranscript(originalText))
                                 : ''
-                        );
+                        ), originalText);
                         const hasStableTitle =
                             !!currentTitleRef.current.trim() ||
                             !!lastSavedTitle.current.trim() ||
@@ -5943,7 +6306,7 @@ export const NoteEditScreen = () => {
                             agentResult.mode === 'format' || agentResult.mode === 'todo' || agentResult.mode === 'list';
                         if (
                             taskVariantId === 'original' &&
-                            (!hasApplicableInstruction || keepsNoteMeaning) &&
+                            (!hasApplicableInstruction || keepsNoteMeaning || !!agentResult.onPhone) &&
                             !titleLockRef.current &&
                             !hasStableTitle &&
                             suggestedTitle &&
@@ -5960,7 +6323,51 @@ export const NoteEditScreen = () => {
                             }
                         }
 
-                        if (hasApplicableInstruction) {
+                        // Understood on the phone: done in place with the code the rules use, the
+                        // toolbar's undo takes it back. False when it no longer applies.
+                        const carryOutOnPhone = async (): Promise<boolean> => {
+                            const asked = agentResult.onPhone;
+                            if (!asked || batchHasLocalList) return false;
+                            const lines = 'reminder' in asked ? `- [ ] ${reminderLine(asked.reminder)}` : processedText;
+                            let before = '';
+                            let after = '';
+                            await setVariantContentWithOptions(taskVariantId, (committed) => {
+                                before = committed;
+                                if ('phrase' in asked) {
+                                    after = applyInstantChange(committed, asked.phrase) ?? committed;
+                                } else {
+                                    // A note started by voice already holds the request's words: the
+                                    // result stands in their place.
+                                    const onlyTheWords = shouldSkipDictationApply
+                                        && areTextsEquivalent(richContentToPlainText(committed), originalText || normalizedTaskText);
+                                    after = lines ? buildInsertedTextForVariant(taskVariantId, onlyTheWords ? '' : committed, lines) : committed;
+                                }
+                                return after;
+                            }, { persist: true, updateHistory: true });
+                            if (after === before) return false;
+                            clearTranscribedInsertionExpectation();
+                            allRecordingIds.forEach(id => pendingVoiceInsertionsRef.current.delete(id));
+                            if (task.recordingId) pendingVoiceInsertionsRef.current.delete(task.recordingId);
+                            dictationFinalized = true;
+                            shouldFallbackToDictationOnError = false;
+                            const status = 'phrase' in asked
+                                ? t('edit.agent.updatedChecklist')
+                                : 'reminder' in asked || agentResult.mode === 'todo' || agentResult.mode === 'list'
+                                    ? t('edit.voiceEdit.listMade', 'List made')
+                                    : t('edit.agent.updatedNote');
+                            allRecordingIds.forEach(id => {
+                                setRecordingOutcomeStatus(id, status);
+                                showVoiceResultStatus(status, id);
+                            });
+                            showVoiceEditSummary(status, () => undoVoiceContentEdit(taskVariantId, after, before));
+                            if ('reminder' in asked && asked.reminder.date && localNoteIdRef.current) {
+                                spokenReminderRef.current?.(asked.reminder, localNoteIdRef.current);
+                            }
+                            return true;
+                        };
+                        if (await carryOutOnPhone()) {
+                            // Done.
+                        } else if (hasApplicableInstruction) {
                             // The server decides append-vs-replace; guessing it from content
                             // length used to silently wipe short notes when a list was dictated.
                             const contentAction = agentResult.contentAction
@@ -6369,7 +6776,7 @@ export const NoteEditScreen = () => {
                         } else {
                             console.warn('[NoteEditScreen] Agent processing returned fail:', agentResult.error);
                         }
-                        if (!keepFailedCommandOutOfNote(hitLimit)) {
+                        if (!(await keepWordsOfRequest(hitLimit))) {
                             await finalizeAsDictation(normalizedTaskText);
                             showPrettyQuotaNotification(
                                 agentResult.error,
@@ -6380,7 +6787,7 @@ export const NoteEditScreen = () => {
                 } catch (error) {
                     console.warn('[NoteEditScreen] Agent flow exception:', getErrorMessage(error, 'unknown'));
                     const hitLimit = getErrorMessage(error, '').toLowerCase().includes('usage limit');
-                    if (!(shouldFallbackToDictationOnError && keepFailedCommandOutOfNote(hitLimit))) {
+                    if (!(shouldFallbackToDictationOnError && await keepWordsOfRequest(hitLimit))) {
                         if (shouldFallbackToDictationOnError) {
                             await finalizeAsDictation(normalizedTaskText);
                         }
@@ -6495,32 +6902,17 @@ export const NoteEditScreen = () => {
         [isAuthenticated, isGuest],
     );
 
-    const shouldUseAgentModeGlobally = useCallback(
-        async (): Promise<boolean> => (await resolveAgentRoute()) !== null,
-        [resolveAgentRoute],
-    );
-
     useFocusEffect(
         useCallback(() => {
             let active = true;
             void (async () => {
-                const [enabled, provider, commandsOn] = await Promise.all([
-                    shouldUseAgentModeGlobally(),
-                    getEffectiveAIProvider(),
-                    getAgentModeEnabled(),
-                ]);
-                if (active) {
-                    setAgentModeIndicatorEnabled(enabled);
-                    setCurrentAIProvider(provider);
-                    if (!voiceModeChosenHereRef.current) {
-                        applyVoiceInputMode(commandsOn ? 'edit' : 'dictate');
-                    }
-                }
+                const provider = await getEffectiveAIProvider();
+                if (active) setCurrentAIProvider(provider);
             })();
             return () => {
                 active = false;
             };
-        }, [shouldUseAgentModeGlobally, applyVoiceInputMode]),
+        }, []),
     );
 
     const executeAgentFlow = async (
@@ -6534,12 +6926,11 @@ export const NoteEditScreen = () => {
             preserveOriginalOnInstruction?: boolean;
             dictationAlreadyApplied?: boolean;
             agentRoute?: VoiceAgentRoute;
-            /** An explicit Retry asks the server even when the AI allowance looked used up. */
-            ignoreKnownLimit?: boolean;
             localList?: boolean;
+            saidAt?: Date;
         }
     ) => {
-        const agentRoute = options?.agentRoute !== undefined ? options.agentRoute : await resolveAgentRoute();
+        let agentRoute = options?.agentRoute !== undefined ? options.agentRoute : await resolveAgentRoute();
         // The phone model only looks at short phrases: long dictation is never a request.
         let shouldUseAgentMode = agentRoute === 'cloud'
             || (agentRoute === 'device' && isDeviceAgentCandidate(transcribedText));
@@ -6551,23 +6942,22 @@ export const NoteEditScreen = () => {
         }
 
         // The AI allowance is known to be used up this session: asking again would
-        // only fail and pop the limit sheet after every recording. Dictation goes in
-        // as plain text (one quiet notice per session); a request is not pasted in.
-        if (agentRoute === 'cloud' && !options?.ignoreKnownLimit && isAiLimitKnown()) {
-            if (options?.dictationAlreadyApplied) {
-                return;
-            }
-            if (looksLikeVoiceCommand(normalizedText)) {
-                if (options?.recordingId) pendingVoiceInsertionsRef.current.delete(options.recordingId);
-                showFailedCommandNotice(normalizedText, targetVariantId, true);
-                return;
-            }
-            shouldUseAgentMode = false;
-            if (takeAiLimitNotice()) {
-                showAgentNotice({
-                    kind: 'limit',
-                    message: t('edit.agent.limitNotice', 'AI limit reached · added as text'),
-                });
+        // only fail and pop the limit sheet after every recording. The phone's model
+        // carries a request out when it is there; otherwise the words go in as text
+        // (one quiet notice per session, always for a request).
+        if (agentRoute === 'cloud' && isAiLimitKnown()) {
+            if (!options?.localList
+                && await phoneCanCarryOut(normalizedText, options?.agentContextContent ?? resolveVariantContent(targetVariantId))) {
+                agentRoute = 'device';
+            } else {
+                if (options?.dictationAlreadyApplied) return;
+                shouldUseAgentMode = false;
+                if (looksLikeVoiceCommand(normalizedText) || takeAiLimitNotice()) {
+                    showAgentNotice({
+                        kind: 'limit',
+                        message: t('edit.agent.limitNotice', 'AI limit reached · added as text'),
+                    });
+                }
             }
         }
 
@@ -6610,6 +7000,7 @@ export const NoteEditScreen = () => {
             dictationAlreadyApplied: options?.dictationAlreadyApplied ?? false,
             agentRoute,
             localList: options?.localList ?? false,
+            saidAt: options?.saidAt,
         };
         agentQueue.current.push(newTask);
         console.log(`[NoteEditScreen] Enqueued agent task ${taskId} (queue=${getPendingTaskCount(agentQueue.current)})`);
@@ -6660,13 +7051,15 @@ export const NoteEditScreen = () => {
         // request. The transcript is already in the note; the sign-in prompt says
         // the notes come with a free account, and after the sign-in they are
         // written (handleAiAccess resumes the action when the editor is back).
-        const provider = await getEffectiveAIProvider().catch(() => currentAIProvider);
-        if (provider === 'vaulto_ai' && needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading })) {
+        // A protected meeting without the model on this phone waits for its download the same way.
+        const provider = await noteAIProvider().catch(() => currentAIProvider);
+        if (isProtectedRef.current
+            ? !(await isAINear())
+            : provider === 'vaulto_ai' && needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading })) {
             if (!allowPrompt) return;
             await handleAiAccess(() => { void runMeetingSummaryRef.current(transcript, true); }, 'meeting');
             return;
         }
-        if (!(await noteAllowsCloudAI())) return;
         setTrackedIsAIProcessing(true);
         setActiveImprovementTask({
             id: 'meeting-summary',
@@ -6680,6 +7073,7 @@ export const NoteEditScreen = () => {
                 if (await commitImprovement(option, summary, 'original')) haptics.success();
             }
         } catch (error: any) {
+            if (isStopped(error)) return;
             // A quiet retry (the rest of a meeting came later) does not pop errors.
             if (!allowPrompt) { console.warn('[Meeting] Notes not written', error); return; }
             showPrettyQuotaNotification(error, getErrorMessage(error, t('meeting.summaryFailed', 'Could not write the meeting notes. You can run "Meeting notes" from the AI menu later.')));
@@ -6743,13 +7137,15 @@ export const NoteEditScreen = () => {
     };
 
     /**
-     * Guests get no AI title (LLM endpoints need an account): an untitled note
-     * takes one from the first sentence of what was dictated, made on the device.
+     * No AI title without the cloud (a guest, AI on this phone, no internet): an
+     * untitled note takes one from the first sentence of what was dictated.
      */
-    const applyLocalTitleIfUntitled = async (text: string) => {
+    const applyLocalTitleIfUntitled = async (text: string, contentBefore: string) => {
         const noteId = localNoteIdRef.current;
         if (
             !noteId ||
+            // Only the note's first words may name it, not something added later.
+            richContentToPlainText(contentBefore).trim() ||
             titleLockRef.current ||
             currentTitleRef.current.trim() ||
             lastSavedTitle.current.trim() ||
@@ -6757,7 +7153,7 @@ export const NoteEditScreen = () => {
         ) {
             return;
         }
-        const localTitle = sanitizeDisplayLabel(deriveTitleFromTranscript(text));
+        const localTitle = titleBesideText(sanitizeDisplayLabel(deriveTitleFromTranscript(text)), text);
         if (!localTitle) return;
         try {
             await updateNote(noteId, { title: localTitle });
@@ -6770,13 +7166,70 @@ export const NoteEditScreen = () => {
         }
     };
 
+    const spokenReminderRef = useRef<((reminder: SpokenReminder, noteId: string) => void) | null>(null);
+    const renameNoteByVoiceRef = useRef<((noteId: string, name: string) => Promise<void>) | null>(null);
+    const reminderLine = (reminder: SpokenReminder): string => spokenReminderLine(reminder, i18n.language);
+
+    /** "Напомни завтра в девять…": a notification at that time; one line says when it rings. */
+    const setSpokenReminder = async (reminder: SpokenReminder, noteId: string, protectedNote: boolean): Promise<void> => {
+        const result = await scheduleSpokenReminder(reminder, {
+            noteId,
+            userId: userId ? currentLocalOwner(userId) : userId,
+            protectedNote,
+        });
+        if ('id' in result) {
+            haptics.success();
+            const when = result.at.toLocaleString(i18n.language, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+            showToast(t('edit.tasks.reminderSet', 'Reminder: {{when}}', { when }), 4000);
+        } else if (result.error === 'past') {
+            showToast(t('edit.tasks.reminderPast', 'This time has already passed'), 4000);
+        } else if (result.error !== 'invalid') {
+            // Never leave the person sure of a reminder that will not ring.
+            showToast(t('edit.tasks.notifyOffTitle', 'Notifications are off'), 4000);
+        }
+    };
+
+    /** "Перенеси на десять", "отмени напоминание": the line already says it; one line confirms it. */
+    const reminderChanged = (change: { edit: string; reminder?: SpokenReminder }, noteId: string, protectedNote: boolean): void => {
+        if (change.reminder) void setSpokenReminder(change.reminder, noteId, protectedNote);
+        else if (change.edit === 'cancel') showToast(t('edit.tasks.reminderCancelled', 'Reminder cancelled'), 4000);
+    };
+
+    spokenReminderRef.current = (reminder, noteId) => {
+        void setSpokenReminder(reminder, noteId, isProtectedRef.current || privacy === 'hidden');
+    };
+
+    /** The note keeps one title across its versions (as the agent's own rename does). */
+    const renameNoteByVoice = async (noteId: string, name: string): Promise<void> => {
+        if (noteTitleSaveTimerRef.current) {
+            clearTimeout(noteTitleSaveTimerRef.current);
+            noteTitleSaveTimerRef.current = null;
+        }
+        noteTitleSavedByScreenRef.current = name.trim();
+        await updateNote(noteId, { title: name });
+        if (localNoteIdRef.current !== noteId) return;
+        setNoteTitle(name);
+        noteTitleRef.current = name;
+        lastSavedTitle.current = name;
+        titleLockRef.current = true;
+        if (activeVariantIdRef.current === 'original') {
+            setTitle(name);
+            currentTitleRef.current = name;
+            updateHistoryImmediate(name, resolveVariantContent('original'), 'original');
+        }
+    };
+
+    renameNoteByVoiceRef.current = renameNoteByVoice;
+
     const handleRecordingFinish = async (
         recording: AudioRecording,
         transcribe: boolean = true,
         micMode: MicInputMode = 'agent',
         /** `onSaved`: the recording is stored and its card is in the note (before transcription). */
-        options: { onSaved?: (path: string) => void; adoptSharedHold?: boolean } = {},
+        options: { onSaved?: (path: string) => void; adoptSharedHold?: boolean; recordingId?: string; quietSummary?: boolean } = {},
     ) => {
+        // "Завтра" and "через час" count from when it was said, not from when the text came.
+        const recordingFinishedAt = new Date();
         // Android: the foreground service is taken now, before saving, conversion
         // and model loading (a minute or more for a long file on a slow phone),
         // while the app is surely in front: once the user has left, Android 12+
@@ -6812,7 +7265,8 @@ export const NoteEditScreen = () => {
                 localSpeechReady: () => isLocalSpeechReady(),
             },
         );
-        if (cloudOffAtStart) showToast(t('cloudAI.offSaved', 'Saved as audio · cloud AI is off in Settings'), 4000);
+        // The words the phone heard while recording go in below: not "audio only" then.
+        if (cloudOffAtStart && !(recording.liveText ?? '').trim()) showToast(t('cloudAI.offSaved', 'Saved as audio · cloud AI is off in Settings'), 4000);
         // Saving and encrypting the audio takes a moment before the request goes
         // out; say "Transcribing" right away instead of showing nothing for ~1.5 s.
         // Cleared below if it turns out nothing is transcribed (offline).
@@ -6821,7 +7275,7 @@ export const NoteEditScreen = () => {
         let earlyTranscribingShown = showsTranscribingEarly;
         // The recording's id, chosen now: the intake journal and the queue know it
         // before anything is written.
-        const voiceId = Date.now().toString() + Math.random().toString(36).substring(2);
+        const voiceId = options.recordingId ?? Date.now().toString() + Math.random().toString(36).substring(2);
         // Held from the start to the end of this flow: the background retry
         // (services/pendingTranscriptionRetry) leaves the recording alone meanwhile,
         // also once it is queued (which happens as soon as it is saved).
@@ -6868,7 +7322,27 @@ export const NoteEditScreen = () => {
 
             let currentNoteId = localNoteIdRef.current;
 
-            const transcribeRecording = (onDeviceOnly: boolean, onSent?: () => void) => transcribeAudio(recording.uri, undefined, {
+            // No proper transcript (no speech model, no internet, minutes used up, cloud AI
+            // off): the words the phone itself heard while recording go into the note at
+            // once, so a recording always gives text (utils/liveWords). They then count as
+            // its transcript: the recording leaves the queue, so nothing puts them in a
+            // second time; the audio stays and can be transcribed again by hand.
+            const liveWords = recording.meeting ? '' : (recording.liveText ?? '').trim();
+            const fromLiveWords = (result: TranscriptionResult): TranscriptionResult => {
+                const use = useOfLiveWords({
+                    heard: liveWords,
+                    durationSeconds: recording.duration,
+                    transcribed: result.success,
+                    yielded: result.error === LOCAL_WHISPER_YIELDED,
+                    comesByItself: result.error === LATER_WHEN_ONLINE || isTranscriptionTransportFailure(result) || isGuestSessionUnavailable(result.error),
+                });
+                if (use === 'no') return result;
+                if (use === 'usePartial') {
+                    setTimeout(() => showToast(t('voice.liveTextPartial', 'Text may be incomplete · recording saved'), 5000), 1500);
+                }
+                return { success: true, text: liveWords, segmentsSource: 'device' };
+            };
+            const transcribeRecording = async (onDeviceOnly: boolean, onSent?: () => void) => fromLiveWords(await transcribeAudio(recording.uri, undefined, {
                 onDeviceOnly,
                 idempotencyKey: voiceId,
                 onMode: (mode) => setTranscribingOnDevice(mode === 'device'),
@@ -6878,7 +7352,7 @@ export const NoteEditScreen = () => {
                 onSent,
                 // A long shared file is not uploaded only to be refused.
                 durationSeconds: recording.duration || undefined,
-            });
+            }));
             // Cloud text: the plain recording is uploaded
             // first and the encrypted copy is written while it goes (encrypting in JS
             // holds everything else up). Otherwise stored first, as before.
@@ -6930,9 +7404,11 @@ export const NoteEditScreen = () => {
                 const instant = instantVoicePass(answer.text, contentBefore, {
                     cleanup: getDictationCleanupEnabledCached(),
                     structure: micMode !== 'force_text',
+                    saidAt: recordingFinishedAt,
+                    formatReminder: reminderLine,
                 });
                 // A tick changes what is there: left to the flow below.
-                if (instant.kind === 'tick') return { instant, contentBefore, inserted: false };
+                if (instant.kind !== 'text') return { instant, contentBefore, inserted: false };
                 const noteText = instant.list && isTodoImprovementVariant(targetVariantId, contentBefore)
                     ? instant.list.items.join('\n')
                     : instant.noteText;
@@ -6982,6 +7458,7 @@ export const NoteEditScreen = () => {
                     // The text shown at the server's answer may already be in it.
                     const contentForCreate = currentContentRef.current;
                     const newNote = await createNote({
+                        id: reservedDrawingNoteId.current ?? undefined,
                         title: titleToUse,
                         content: contentForCreate,
                         audio: {
@@ -7019,8 +7496,6 @@ export const NoteEditScreen = () => {
                 }
             }
 
-            if (!intakeKey) await markHandled();
-
             // Kept although only silence was heard: the note says so.
             if (recording.noSpeech) {
                 await markRecordingSilent(savedPath);
@@ -7037,6 +7512,9 @@ export const NoteEditScreen = () => {
             }
             if (userId) {
                 await saveVoiceRecordingLocal(userId, voiceRecording);
+                // A meeting has no other intake journal. Until the recording row is
+                // durable, its original must remain eligible for recovery.
+                if (!intakeKey) await markHandled();
                 // Queued at once, before anything else is awaited (the note's update,
                 // the network check, the transcription): a killed app then
                 // transcribes it in the background at the next start. Taken out
@@ -7096,6 +7574,8 @@ export const NoteEditScreen = () => {
             const agentRoute: VoiceAgentRoute = micMode === 'force_text' || recording.meeting
                 ? null
                 : await resolveAgentRoute();
+            // Only the cloud names an account's notes; everywhere else the first words do.
+            const cloudNamesNote = isAuthenticated && !isGuest && (agentRoute ?? await resolveAgentRoute()) === 'cloud';
             let shouldUseAgentModeForThisRecording = agentRoute !== null;
             // Guests transcribe in the cloud too, from their free trial minutes;
             // when those run out the limit sheet offers sign-in or the phone model.
@@ -7160,8 +7640,10 @@ export const NoteEditScreen = () => {
                     console.log(`[NoteEditScreen] Transcription skipped (${skipReason})`);
                     if (showsTranscribingEarly) setTrackedIsTranscribing(false);
                     transcription = skippedCloudOff
-                        ? { success: false, text: '', error: t('cloudAI.offError', 'Cloud AI is off in Settings.'), errorKind: 'cloudOff' }
-                        : { success: false, text: '', error: 'Transcription disabled' };
+                        ? fromLiveWords({ success: false, text: '', error: t('cloudAI.offError', 'Cloud AI is off in Settings.'), errorKind: 'cloudOff' })
+                        : skippedOffline
+                            ? fromLiveWords({ success: false, text: '', error: LATER_WHEN_ONLINE })
+                            : { success: false, text: '', error: 'Transcription disabled' };
                 } else {
                     // Its text is in since the answer: no "Transcribing…" again.
                     if (!textShownAtAnswer) {
@@ -7175,7 +7657,7 @@ export const NoteEditScreen = () => {
                     if (transcription.error === ON_DEVICE_MODEL_REQUIRED) {
                         // Nothing runs while the person decides: no "Transcribing" service meanwhile.
                         endKeepAlive();
-                        promptOnDeviceModelRequired();
+                        void promptOnDeviceModelRequired(true);
                     } else if (transcription.error === AUDIO_TOO_LONG_FOR_CLOUD) {
                         endKeepAlive();
                         promptTooLongForCloud();
@@ -7213,22 +7695,31 @@ export const NoteEditScreen = () => {
             const rawTranscript = transcribedText;
             let noteText = transcribedText;
             let instantList: DictatedList | null = null;
-            let instantTick = false;
+            // The phrase only changes what is there: ticks, adds or removes items, or renames the note.
+            let instantChange: 'tick' | 'edit' | 'rename' | null = null;
+            let instantTitle = '';
+            let spokenReminder: SpokenReminder | null = null;
+            let reminderChange: { edit: string; reminder?: SpokenReminder } | null = null;
             if (isTranscriptionSuccess && !recording.meeting) {
                 // Worked out at the answer already (against the text before it went in).
                 const instant = atAnswer?.instant ?? instantVoicePass(transcribedText, resolveVariantContent(targetVariantId), {
                     cleanup: getDictationCleanupEnabledCached(),
                     structure: micMode !== 'force_text',
+                    saidAt: recordingFinishedAt,
+                    formatReminder: reminderLine,
                 });
-                if (instant.kind === 'tick') {
-                    instantTick = true;
+                if (instant.kind !== 'text') {
+                    instantChange = instant.kind;
+                    if (instant.kind === 'rename') instantTitle = instant.title;
+                    if (instant.kind === 'edit' && (instant.edit === 'move' || instant.edit === 'cancel')) reminderChange = instant;
                 } else {
+                    spokenReminder = instant.reminder ?? null;
                     noteText = instant.noteText;
                     transcribedText = instant.agentText;
                     instantList = instant.list;
                     if (instantList && isTodoImprovementVariant(targetVariantId, resolveVariantContent(targetVariantId))) {
                         // A checklist version takes the items themselves.
-                        noteText = instantList.items.join('\n');
+                        noteText = instantList.items.map((item) => `- [ ] ${capitalizeItem(item)}`).join('\n');
                     }
                 }
             }
@@ -7269,12 +7760,20 @@ export const NoteEditScreen = () => {
 
             const shouldBypassAgentForThisRecording = micMode === 'force_text';
             // The phone model only looks at short phrases; long dictation goes in at once.
-            if (agentRoute === 'device' && !isDeviceAgentCandidate(transcribedText)) {
+            if (agentRoute === 'device' && !isDeviceAgentCandidate(transcribedText, wasNewNoteCreation ? targetVariantContentAtStart : resolveVariantContent(targetVariantId))) {
+                shouldUseAgentModeForThisRecording = false;
+            }
+            // Plain words said into a note that has text: in at once, no waiting for the
+            // server to say they are plain. (A new note's first words are in already; the
+            // agent only names it.)
+            if (agentRoute === 'cloud' && !wasNewNoteCreation && isTranscriptionSuccess
+                && hasMeaningfulRichContent(resolveVariantContent(targetVariantId))
+                && !mayBeRequest(transcribedText, resolveVariantContent(targetVariantId))) {
                 shouldUseAgentModeForThisRecording = false;
             }
             // A tick or a list needs no agent to decide; the cloud still names and tags
             // a note started as a list.
-            if (instantTick || (instantList && agentRoute !== 'cloud')) {
+            if (instantChange || (instantList && agentRoute !== 'cloud')) {
                 shouldUseAgentModeForThisRecording = false;
             }
             let contentBeforeInstantList: string | null = null;
@@ -7283,7 +7782,7 @@ export const NoteEditScreen = () => {
             // the text is here, not after the recording row and the note are saved
             // again (slow on a busy phone, minutes while a sync runs).
             const newNoteTextFirst = wasNewNoteCreation && targetVariantId === 'original';
-            if (isTranscriptionSuccess && !instantTick) {
+            if (isTranscriptionSuccess && !instantChange) {
                 if (shouldBypassAgentForThisRecording || !shouldUseAgentModeForThisRecording || instantList || newNoteTextFirst) {
                     if (atAnswer?.inserted) {
                         // In since the server answered (above).
@@ -7379,6 +7878,9 @@ export const NoteEditScreen = () => {
                 }
             }
 
+            // The reminder is set whether or not the note is still open.
+            if (spokenReminder) void setSpokenReminder(spokenReminder, currentNoteId, protectedNote || privacy === 'hidden');
+
             let leftBeforeInsert = false;
             if (ownerId && isTranscriptionSuccess) {
                 await saveVoiceRecordingLocal(ownerId, {
@@ -7399,12 +7901,13 @@ export const NoteEditScreen = () => {
                 // goes only once they are in the note's text.
                 const hasLeft = !isMounted.current || localNoteIdRef.current !== currentNoteId;
                 if (hasLeft && wordsAreIn !== currentNoteId && wordsAreIn !== NOTE_TO_CREATE) {
-                    const forNoteAI = !instantTick && !instantList && !insertedPlainTextEarly
+                    const forNoteAI = !instantChange && !instantList && !insertedPlainTextEarly
                         && shouldUseAgentModeForThisRecording && !shouldBypassAgentForThisRecording;
                     const delivered = await deliverTranscriptAfterLeaving({
                         owner: ownerId,
                         job: { noteId: currentNoteId, recordingId: voiceId, variantId: targetVariantId, micMode: recording.meeting ? 'force_text' : micMode },
-                        noteText: instantTick ? cleanDictationIfOn(rawTranscript) : noteText,
+                        noteText: instantChange ? cleanDictationIfOn(rawTranscript) : noteText,
+                        ...(instantChange ? { change: (stored: Note) => instantNoteChange(stored, rawTranscript, instantTitle, { saidAt: recordingFinishedAt, formatReminder: reminderLine }) } : {}),
                         result: transcription,
                         forNoteAI,
                         updateNoteWith,
@@ -7445,13 +7948,27 @@ export const NoteEditScreen = () => {
                 return;
             }
 
-            // "Я купил помидоры": the named items are ticked where they are.
-            if (instantTick) {
+            // "Переименуй заметку в Дача".
+            if (instantChange === 'rename') {
+                const titleBefore = currentTitleRef.current;
+                await renameNoteByVoice(currentNoteId, instantTitle);
+                const titleStatus = t('edit.agent.updatedTitle');
+                setRecordingOutcomeStatus(voiceId, titleStatus);
+                showVoiceResultStatus(titleStatus, voiceId);
+                showVoiceEditSummary(
+                    t('edit.voiceEdit.renamed', 'Note renamed to “{{title}}”', { title: instantTitle }),
+                    () => renameNoteByVoice(currentNoteId, titleBefore),
+                );
+                return;
+            }
+
+            // "Я купил помидоры", "Добавь сыр", "Убери хлеб": the list changes where it is.
+            if (instantChange) {
                 let contentBeforeTick = '';
                 let contentAfterTick = '';
                 await setVariantContentWithOptions(targetVariantId, (committed) => {
                     contentBeforeTick = committed;
-                    contentAfterTick = resolvePureChecklistTick(committed, rawTranscript) ?? committed;
+                    contentAfterTick = applyInstantChange(committed, rawTranscript, { saidAt: recordingFinishedAt, formatReminder: reminderLine }) ?? committed;
                     return contentAfterTick;
                 }, { persist: true, updateHistory: true });
                 if (contentAfterTick && contentAfterTick !== contentBeforeTick) {
@@ -7461,8 +7978,11 @@ export const NoteEditScreen = () => {
                     const tickedVersionName = targetVariantId === 'original'
                         ? t('edit.original', 'Original')
                         : voiceEditToolsRef.current.variantDisplayLabels[targetVariantId] || t('edit.improvement', 'Improvement');
-                    showVoiceEditSummary(
-                        t('edit.voiceEdit.checkedIn', 'Checked off · “{{version}}”', { version: tickedVersionName }),
+                    if (reminderChange) reminderChanged(reminderChange, currentNoteId, protectedNote || privacy === 'hidden');
+                    else showVoiceEditSummary(
+                        instantChange === 'tick'
+                            ? t('edit.voiceEdit.checkedIn', 'Checked off · “{{version}}”', { version: tickedVersionName })
+                            : t('edit.voiceEdit.listUpdatedIn', 'List updated · “{{version}}”', { version: tickedVersionName }),
                         () => undoVoiceContentEdit(targetVariantId, contentAfterTick, contentBeforeTick),
                     );
                 } else {
@@ -7489,10 +8009,11 @@ export const NoteEditScreen = () => {
                     setRecordingOutcomeStatus(voiceId, 'Saved recording');
                     showVoiceResultStatus('Saved recording', voiceId);
                 }
-                if (targetVariantId === 'original' && !(isAuthenticated && !isGuest)) {
+                if (targetVariantId === 'original' && !cloudNamesNote) {
                     // "Сделай чек-лист: …" is a request, not a name for the note.
-                    await applyLocalTitleIfUntitled(instantList.heading
-                        || (looksLikeVoiceCommand(transcribedText) ? instantList.items.join(', ') : transcribedText));
+                    await applyLocalTitleIfUntitled(instantList.heading || spokenReminder?.task
+                        || (looksLikeVoiceCommand(transcribedText) ? instantList.items.join(', ') : transcribedText),
+                    contentBeforeInstantList ?? targetVariantContentAtStart);
                 }
                 if (insertedPlainTextEarly && shouldUseAgentModeForThisRecording) {
                     await executeAgentFlow(transcribedText, {
@@ -7504,6 +8025,7 @@ export const NoteEditScreen = () => {
                         dictationAlreadyApplied: true,
                         agentRoute,
                         localList: true,
+                        saidAt: recordingFinishedAt,
                     });
                 }
                 return;
@@ -7526,6 +8048,7 @@ export const NoteEditScreen = () => {
                     agentContextContent: targetVariantContentAtStart,
                     dictationAlreadyApplied: inserted,
                     agentRoute,
+                    saidAt: recordingFinishedAt,
                 });
                 return;
             }
@@ -7541,16 +8064,19 @@ export const NoteEditScreen = () => {
                     // Transcribed: the note shows only the text. The audio stays
                     // in the note's recordings (toolbar) to replay or re-transcribe.
                     // A request ("rename it…") left as text would make an odd title.
-                    if (targetVariantId === 'original' && !(isAuthenticated && !isGuest) && !looksLikeVoiceCommand(transcribedText)) {
-                        await applyLocalTitleIfUntitled(transcribedText);
+                    if (targetVariantId === 'original' && !cloudNamesNote && !looksLikeVoiceCommand(transcribedText)) {
+                        await applyLocalTitleIfUntitled(transcribedText, targetVariantContentAtStart);
                     }
                     if (recording.meeting) {
-                        void runMeetingSummaryRef.current(transcribedText);
+                        // Recorded while drawing: notes are written if AI is there, never a sign-in instead.
+                        void runMeetingSummaryRef.current(transcribedText, !options.quietSummary);
                     }
                     // Without any voice AI a request ("make a checklist: …") stays
                     // text; say once that signing in (or the phone model) would act on it.
                     if (
                         !recording.meeting
+                        // Signing in changes nothing where AI runs only on the phone.
+                        && !isOnDeviceAIOnly()
                         && !shouldBypassAgentForThisRecording
                         && shouldHintAiForRequest({
                             transcript: transcribedText,
@@ -7561,16 +8087,15 @@ export const NoteEditScreen = () => {
                     ) {
                         guestRequestHintShown = true;
                         void setMicHintSeen('guestRequestHint');
-                        // Name what the AI would have done with this request.
-                        const requestKind = voiceRequestKind(transcribedText);
+                        // Lists, renaming and reminders already worked without an account.
                         showAgentNotice({
                             kind: 'aiHint',
-                            message: requestKind === 'checklist'
-                                ? t('edit.agent.guestRequestHint', 'Sign in to make checklists by voice')
-                                : requestKind === 'title'
-                                    ? t('edit.agent.guestRequestHintTitle', 'Sign in to rename notes by voice')
-                                    : t('edit.agent.guestRequestHintEdit', 'Sign in to use voice commands'),
+                            message: t('edit.agent.guestRequestHintEdit', 'Sign in to rewrite notes by voice'),
                         });
+                    } else if (!recording.meeting && !shouldBypassAgentForThisRecording && looksLikeVoiceCommand(transcribedText)
+                        && countChecklistItems(targetVariantContentAtStart) > 0) {
+                        // Said to a list and not understood: never leave them sure it was done.
+                        showToast(t('voice.notDone', 'Didn’t catch what to do · kept your words as text'), 4000);
                     }
                     const status = targetVariantId === 'original' ? 'Added to Original' : 'Added to Improved';
                     setRecordingOutcomeStatus(voiceId, status);
@@ -7595,6 +8120,7 @@ export const NoteEditScreen = () => {
                 micMode,
                 dictationAlreadyApplied: false,
                 agentRoute,
+                saidAt: recordingFinishedAt,
             });
         } catch (error) {
             console.error('[NoteEditScreen] Recording flow failed:', error);
@@ -7624,7 +8150,7 @@ export const NoteEditScreen = () => {
         // Show local loading state if needed, or re-use isTranscribing but that shows a global spinner
         // Let's use isAIProcessing to block interaction while transcribing instruction
         const provider = await getEffectiveAIProvider();
-        if ((!isAuthenticated || isGuest) && provider === 'vaulto_ai') {
+        if ((!isAuthenticated || isGuest) && provider === 'vaulto_ai' && !isProtectedRef.current) {
             setShowTranscriptionAuthModal(true);
             await AudioService.deleteAudioFile(recording.uri).catch(() => undefined);
             setIsRecordingInstruction(false);
@@ -7633,7 +8159,6 @@ export const NoteEditScreen = () => {
         setTrackedIsAIProcessing(true);
 
         try {
-            if (!(await noteAllowsCloudAI())) return;
             const transcription = await transcribeAudio(recording.uri, undefined, { onDeviceOnly: isProtectedRef.current });
             await AudioService.deleteAudioFile(recording.uri);
 
@@ -7673,7 +8198,7 @@ export const NoteEditScreen = () => {
 
     const handleVoiceInstructionStart = async () => {
         const provider = await getEffectiveAIProvider();
-        if ((!isAuthenticated || isGuest) && provider === 'vaulto_ai') {
+        if ((!isAuthenticated || isGuest) && provider === 'vaulto_ai' && !isProtectedRef.current) {
             setShowTranscriptionAuthModal(true);
             return;
         }
@@ -7682,45 +8207,17 @@ export const NoteEditScreen = () => {
         setShowVoiceRecorder(true);
     };
 
+    /** The recording whose words are open in the list. */
+    const [openRecordingId, setOpenRecordingId] = useState<string | null>(null);
     const openRecordingTextView = (recording: VoiceRecording) => {
-        setSelectedRecordingForText(recording);
         if (timingSources.some((source) => source.recordingId === recording.id)) {
             void openListenSheet(recording);
             return;
         }
-        setShowRecordingTextModal(true);
+        // In the list itself: a second sheet over this one never showed on iOS and
+        // left the note deaf to touches.
+        setOpenRecordingId((open) => (open === recording.id ? null : recording.id));
     };
-
-    const handleInsertSelectedRecordingText = useCallback(async () => {
-        const selected = selectedRecordingForText;
-        const recognizedText = selected?.transcription?.trim() || '';
-        if (!selected || !recognizedText) {
-            appAlert(t('alerts.noTranscriptTitle', 'No text yet'), t('alerts.noTranscriptText', 'This recording has not been transcribed yet.'));
-            return;
-        }
-
-        const targetVariant = activeVariantIdRef.current;
-
-        const inserted = await applyPlainTextToVariant(targetVariant, recognizedText);
-        if (!inserted) return;
-
-        const status = targetVariant === 'original' ? 'Added to Original' : 'Added to Improved';
-        setRecordingOutcomeStatus(selected.id, status);
-        showVoiceResultStatus(status, selected.id);
-        setReparseTrigger(prev => prev + 1);
-        setShowRecordingTextModal(false);
-    }, [applyPlainTextToVariant, selectedRecordingForText, setRecordingOutcomeStatus, showVoiceResultStatus]);
-
-    const handleCopySelectedRecordingText = useCallback(async () => {
-        const selected = selectedRecordingForText;
-        const recognizedText = selected?.transcription?.trim() || '';
-        if (!recognizedText) {
-            appAlert(t('alerts.noTranscriptTitle', 'No text yet'), t('alerts.noTranscriptText', 'This recording has not been transcribed yet.'));
-            return;
-        }
-        await Clipboard.setStringAsync(recognizedText);
-        showVoiceResultStatus('Copied transcript', selected?.id);
-    }, [selectedRecordingForText, showVoiceResultStatus]);
 
     /**
      * Ends the current dictation session. Whisper re-emits the whole transcript on
@@ -7745,13 +8242,26 @@ export const NoteEditScreen = () => {
             // The last preview write is ahead in the same per-variant queue;
             // its result is what this final write is deduped and saved against.
             await session.lastPreviewWrite;
-            await setVariantContentWithOptions(
-                session.variantId,
-                composeDictatedContent(session.baseText, session.latestTranscript),
-                { persist: true },
-            );
+            // The same as a recording: a said list becomes one, "add cheese" adds it.
+            const instant = instantVoicePass(session.latestTranscript, session.baseText, {
+                cleanup: getDictationCleanupEnabledCached(),
+                structure: true,
+                formatReminder: (reminder) => spokenReminderLine(reminder, i18n.language),
+            });
+            const structured = instant.kind === 'tick' || instant.kind === 'edit'
+                ? instant.content
+                // "Переименуй заметку в Дача": the words were only shown while they were said.
+                : instant.kind === 'rename' && localNoteIdRef.current
+                    ? session.baseText
+                : instant.kind === 'text' && instant.list
+                    ? buildInsertedTextForVariant(session.variantId, session.baseText, instant.noteText)
+                    : composeDictatedContent(session.baseText, session.latestTranscript);
+            await setVariantContentWithOptions(session.variantId, structured, { persist: true });
+            const noteId = localNoteIdRef.current;
+            if (instant.kind === 'rename' && noteId) await renameNoteByVoiceRef.current?.(noteId, instant.title);
+            if ((instant.kind === 'text' || instant.kind === 'edit') && instant.reminder && noteId) spokenReminderRef.current?.(instant.reminder, noteId);
         }
-    }, [setVariantContentWithOptions]);
+    }, [buildInsertedTextForVariant, setVariantContentWithOptions]);
 
     const startRealtimeDictationSession = useCallback(async () => {
         const hasPermission = await AudioService.requestPermissions();
@@ -7876,7 +8386,7 @@ export const NoteEditScreen = () => {
             const modelReady = LOCAL_WHISPER_ENABLED
                 && !!(await getLocalWhisperModelStatus().catch(() => null))?.isDownloaded;
             if (!modelReady) {
-                openVoiceRecorderForMode('force_text');
+                openVoiceRecorderForMode('agent');
                 return;
             }
             await startRealtimeDictationSession();
@@ -7916,7 +8426,19 @@ export const NoteEditScreen = () => {
         option: AIImprovementOption,
         sourceText: string,
     ): Promise<string | null> => {
-        const improvedText = await improveText(sourceText, option);
+        const controller = new AbortController();
+        improvementAbortRef.current = controller;
+        if (option.id !== 'meeting') leaveAbortRef.current = controller;
+        const improvedText = await improveText(sourceText, option, {
+            onDeviceOnly: isProtectedRef.current,
+            signal: controller.signal,
+            // A long note on a small model goes in parts: the pill counts them.
+            onProgress: (part, parts) => setActiveImprovementTask((task) => (task && !controller.signal.aborted
+                ? { ...task, text: `${task.text.replace(/ \d+\/\d+$/, '')} ${part}/${parts}` }
+                : task)),
+        }).catch((error) => { throw controller.signal.aborted ? stoppedError() : error; });
+        // Stopped with the answer already on its way.
+        if (controller.signal.aborted) throw stoppedError();
 
         if (optionExpectsJson(option)) {
             try {
@@ -7964,7 +8486,6 @@ export const NoteEditScreen = () => {
             visibleImprovements.map((imp: any) => imp.id),
         );
         try {
-            if (!(await noteAllowsCloudAI())) return;
             const sourceRichText = variantAtRequestStart === activeVariantIdRef.current
                 ? content
                 : resolveVariantContent(variantAtRequestStart);
@@ -7994,6 +8515,7 @@ export const NoteEditScreen = () => {
                 variantId: variantAtRequestStart,
             });
         } catch (error: any) {
+            if (isStopped(error)) return;
             const prettyMessage = getErrorMessage(error, 'Failed to improve text. Check AI settings.');
             showPrettyQuotaNotification(error, prettyMessage);
         } finally {
@@ -8157,6 +8679,7 @@ export const NoteEditScreen = () => {
             setImprovementPreview({ ...preview, resultText: nextText });
             refreshProfile?.().catch(() => {});
         } catch (error: any) {
+            if (isStopped(error)) return;
             showPrettyQuotaNotification(
                 error,
                 getErrorMessage(error, 'Failed to improve text. Check AI settings.')
@@ -8286,53 +8809,8 @@ export const NoteEditScreen = () => {
     const canUseAI = plainContent.length > 0;
     const effectiveStorageScope: StorageScope = normalizeScope(storageScope);
     const canShareOrExport = effectiveStorageScope !== 'local_only' && !isProtected;
-    insertPendingCommandRef.current = (text, variantId) => {
-        void applyPlainTextToVariant(variantId || activeVariantIdRef.current, text);
-    };
     const agentNoticeActions: InlineNoticeAction[] = [];
-    if (agentNotice?.kind === 'command' && agentNotice.text) {
-        const { text: noticeText, variantId: noticeVariantId, hitLimit: noticeHitLimit } = agentNotice;
-        agentNoticeActions.push(
-            {
-                label: t('edit.agent.insertAsText', 'Insert as text'),
-                onPress: () => {
-                    dismissAgentNotice();
-                    void applyPlainTextToVariant(noticeVariantId || activeVariantIdRef.current, noticeText);
-                },
-            },
-        );
-        const canUpgrade = isAuthenticated && !isGuest && !user?.is_pro && (user?.plan || '').toLowerCase() !== 'pro';
-        if (noticeHitLimit && canUpgrade) {
-            agentNoticeActions.push({
-                label: t('aux.upgrade', 'Upgrade'),
-                onPress: () => {
-                    dismissAgentNotice();
-                    (navigation as any).navigate('Paywall');
-                },
-            });
-        } else if (noticeHitLimit && (!isAuthenticated || isGuest)) {
-            // A guest's AI allowance grows by signing in.
-            agentNoticeActions.push({
-                label: t('auth.signIn', 'Sign in'),
-                onPress: () => {
-                    dismissAgentNotice();
-                    navigation.navigate('SignIn');
-                },
-            });
-        } else if (!noticeHitLimit) {
-            agentNoticeActions.push({
-                label: t('voice.retry', 'Retry'),
-                onPress: () => {
-                    dismissAgentNotice();
-                    void executeAgentFlow(noticeText, {
-                        targetVariantId: noticeVariantId,
-                        micMode: 'agent',
-                        ignoreKnownLimit: true,
-                    });
-                },
-            });
-        }
-    } else if (agentNotice?.kind === 'offer') {
+    if (agentNotice?.kind === 'offer') {
         agentNoticeActions.push({
             label: t('edit.onDeviceOffer.download', 'Download'),
             onPress: () => {
@@ -8369,9 +8847,6 @@ export const NoteEditScreen = () => {
             },
         });
     }
-    const micHintText = agentModeIndicatorEnabled && voiceInputMode === 'edit'
-        ? t('voice.mode.micHintEdit', 'Commands on · hold to just dictate')
-        : t('voice.mode.micHintDictate', 'Dictate · word for word');
     const floatingMicBottomOffset = editMode === 'visual' && (keyboardVisibleState || isColorPickerVisible)
         ? (keyboardVisibleState ? keyboardHeight : insets.bottom) + toolbarHeight + FLOATING_MIC_KEYBOARD_GAP
         : FLOATING_MIC_BASE_BOTTOM_OFFSET;
@@ -8396,7 +8871,6 @@ export const NoteEditScreen = () => {
                 + (isColorPickerVisible ? FLOATING_MIC_TOOLBAR_HEIGHT : 0)
                 + EDITOR_CONTENT_BOTTOM_GAP
     );
-    const selectedRecordingText = selectedRecordingForText?.transcription?.trim() || '';
     const aiIndicatorVisible = isAIProcessing || queueLength > 0 || activeAITasks.length > 0
         || isTranscribing || !!activeImprovementTask;
     // Native alerts cannot be observed here; every editor-owned blocking sheet
@@ -8421,7 +8895,6 @@ export const NoteEditScreen = () => {
         || showVoiceRecorder
         || showLocalWhisperModal
         || showRecordingsList
-        || showRecordingTextModal
         || showAppearanceModal
         || isLimitSheetOpen()
     );
@@ -8437,11 +8910,8 @@ export const NoteEditScreen = () => {
     // Handle initial recording passed from navigation
     useEffect(() => {
         if (route.params?.initialRecording) {
-            // A recording from the home screen follows the Voice commands setting;
-            // shared audio is always plain text.
-            const micMode: MicInputMode = route.params.initialDictateOnly || !getAgentModeEnabledCached()
-                ? 'force_text'
-                : 'agent';
+            // Shared audio is always plain text.
+            const micMode: MicInputMode = route.params.initialDictateOnly ? 'force_text' : 'agent';
             // Shared audio: the service held since the share is handed over.
             handleRecordingFinish(route.params.initialRecording, route.params.initialTranscribe ?? true, micMode, {
                 adoptSharedHold: hasSharedAudioKeepAlive(route.params.initialRecording.uri),
@@ -8462,7 +8932,9 @@ export const NoteEditScreen = () => {
         const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
         const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
 
+        let keyboardShownAt = 0;
         const showSub = Keyboard.addListener(showEvent, (event) => {
+            keyboardShownAt += 1;
             if (visualKeyboardHideTimeoutRef.current) {
                 clearTimeout(visualKeyboardHideTimeoutRef.current);
                 visualKeyboardHideTimeoutRef.current = null;
@@ -8497,7 +8969,16 @@ export const NoteEditScreen = () => {
                 setKeyboardHeight(Math.min(keyboardFrame.height || 0, Math.max(0, Dimensions.get('window').height - keyboardFrame.screenY)));
             })
             : null;
-        const hideSub = Keyboard.addListener(hideEvent, () => {
+        let passingTimer: ReturnType<typeof setTimeout> | null = null;
+        const onHide = () => {
+            if (passingTimer) clearTimeout(passingTimer);
+            passingTimer = null;
+            // It comes back at once: the toolbar stays where it is.
+            if (Platform.OS === 'ios' && editorRef.current?.isKeyboardPassingOver?.()) {
+                const shown = keyboardShownAt;
+                passingTimer = setTimeout(() => { if (keyboardShownAt === shown) onHide(); }, 500);
+                return;
+            }
             keyboardVisibleRef.current = false;
             // Android's Back closes the keyboard and leaves the page focused.
             typedSinceFocusRef.current = false;
@@ -8522,9 +9003,11 @@ export const NoteEditScreen = () => {
             if (!isColorPickerVisible) {
                 setIsEditing(false);
             }
-        });
+        };
+        const hideSub = Keyboard.addListener(hideEvent, onHide);
 
         return () => {
+            if (passingTimer) clearTimeout(passingTimer);
             if (visualKeyboardHideTimeoutRef.current) {
                 clearTimeout(visualKeyboardHideTimeoutRef.current);
                 visualKeyboardHideTimeoutRef.current = null;
@@ -8665,7 +9148,7 @@ export const NoteEditScreen = () => {
                     if (transcription.error === ON_DEVICE_MODEL_REQUIRED) {
                         // Nothing runs while the person decides: no "Transcribing" service meanwhile.
                         keepAliveHold?.release();
-                        promptOnDeviceModelRequired();
+                        void promptOnDeviceModelRequired();
                     } else if (transcription.error === AUDIO_TOO_LONG_FOR_CLOUD) {
                         keepAliveHold?.release();
                         promptTooLongForCloud();
@@ -8713,7 +9196,23 @@ export const NoteEditScreen = () => {
             }
 
             // The note gets the words cleaned (not a meeting); the recording keeps them as heard.
-            const noteText = options.segments?.length ? text : cleanDictationIfOn(text);
+            // Read as a new recording is: a list, a tick, a reminder come out the same
+            // when the text arrives late (offline, no speech model yet).
+            const instant = options.segments?.length ? null : instantVoicePass(
+                text,
+                resolveVariantContent(options.variantId ?? activeVariantIdRef.current),
+                {
+                    cleanup: getDictationCleanupEnabledCached(),
+                    structure: options.micMode !== 'force_text',
+                    saidAt: new Date(targetRecording.created_at),
+                    formatReminder: reminderLine,
+                },
+            );
+            const instantChanges = !!instant && instant.kind !== 'text';
+            const instantList = instant?.kind === 'text' ? instant.list : null;
+            const instantTitle = instant?.kind === 'rename' ? instant.title : '';
+            const noteText = options.segments?.length ? text
+                : instant?.kind === 'text' ? instant.noteText : cleanDictationIfOn(text);
             const requestedVariant = options.variantId ?? activeVariantIdRef.current;
             const targetVariantId = requestedVariant === 'original' || visibleImprovements.some((item) => item.id === requestedVariant)
                 ? requestedVariant : 'original';
@@ -8736,16 +9235,46 @@ export const NoteEditScreen = () => {
                 bodyHasTranscript(richContentToPlainText(resolveVariantContent(targetVariantId)), noteText)
                 || (targetVariantId === 'original' && bodyHasTranscript(richContentToPlainText(storedNow?.content || ''), noteText))
             );
-            const shouldUseAgentModeForRetry = !alreadyInNote && !meetingFilled && options.micMode !== 'force_text' && (retryAgentRoute === 'cloud'
-                || (retryAgentRoute === 'device' && isDeviceAgentCandidate(text)));
+            /** Adds, removes, ticks or renames; false when the note no longer has the item. */
+            const changeInstantly = async (): Promise<boolean> => {
+                if (instantTitle) {
+                    await renameNoteByVoice(targetRecording.note_id, instantTitle);
+                    endTranscribingHere();
+                    return true;
+                }
+                let done = false;
+                await setVariantContentWithOptions(targetVariantId, (committed) => {
+                    const next = applyInstantChange(committed, text, { saidAt: new Date(targetRecording.created_at), formatReminder: reminderLine });
+                    done = next !== null;
+                    return next ?? committed;
+                }, { persist: true, updateHistory: true, onShown: endTranscribingHere });
+                if (done && instant?.kind === 'edit') reminderChanged(instant, targetRecording.note_id, isProtectedRef.current || privacy === 'hidden');
+                return done;
+            };
+            const shouldUseAgentModeForRetry = !alreadyInNote && !meetingFilled && !instantChanges && !instantList && options.micMode !== 'force_text' && (retryAgentRoute === 'cloud'
+                || (retryAgentRoute === 'device' && isDeviceAgentCandidate(text, resolveVariantContent(targetVariantId))));
+            // "Убери хлеб" with the note left meanwhile is carried out on the stored note
+            // below, never put in as words here.
+            let changed = false;
+            const putIn = async (): Promise<boolean> => {
+                if (instantChanges) {
+                    if (!isMounted.current || localNoteIdRef.current !== targetRecording.note_id) return false;
+                    changed = await changeInstantly();
+                    if (changed) return true;
+                }
+                return applyPlainTextToVariant(targetVariantId, noteText, endTranscribingHere);
+            };
             const insertedEarly = meetingFilled || alreadyInNote || (!shouldUseAgentModeForRetry
-                ? await applyPlainTextToVariant(targetVariantId, noteText, endTranscribingHere)
+                ? await putIn()
                 : await insertPendingTranscriptionToVariant(targetVariantId, targetRecording.id, noteText));
             if (insertedEarly && !alreadyInNote && !meetingFilled && !shouldUseAgentModeForRetry) {
                 registerTranscribedInsertion(noteText);
             }
             if (insertedEarly) endTranscribingHere();
             if (!(await stillOurs)) return false;
+            if (instant?.kind === 'text' && instant.reminder && !alreadyInNote) {
+                void setSpokenReminder(instant.reminder, targetRecording.note_id, isProtectedRef.current || privacy === 'hidden');
+            }
 
             if (userId) {
                 await saveVoiceRecordingLocal(userId, {
@@ -8756,10 +9285,6 @@ export const NoteEditScreen = () => {
                 if (localNoteId) {
                     const refreshed = await getVoiceRecordingsLocal(userId, localNoteId);
                     setVoiceRecordings(refreshed);
-                    if (selectedRecordingForText?.id) {
-                        const refreshedSelected = refreshed.find((rec) => rec.id === selectedRecordingForText.id) || null;
-                        setSelectedRecordingForText(refreshedSelected);
-                    }
                 }
             }
 
@@ -8775,10 +9300,16 @@ export const NoteEditScreen = () => {
             // Left the note while it was being transcribed: the editor is gone, the
             // words go into the stored note or stay queued for it (as for a new recording).
             if (userId && (!isMounted.current || localNoteIdRef.current !== targetRecording.note_id)) {
+                if (changed) {
+                    // Carried out before the note was left: a second time it would find nothing to do.
+                    await removePendingTranscription(userId, targetRecording.note_id, targetRecording.id);
+                    return true;
+                }
                 const delivered = await deliverTranscriptAfterLeaving({
                     owner: currentLocalOwner(userId),
                     job: { noteId: targetRecording.note_id, recordingId: targetRecording.id, variantId: targetVariantId, ...(options.micMode ? { micMode: options.micMode } : {}) },
                     noteText,
+                    ...(instantChanges ? { change: (stored: Note) => instantNoteChange(stored, text, instantTitle, { saidAt: new Date(targetRecording.created_at), formatReminder: reminderLine }) } : {}),
                     result: { ...transcription, text },
                     forNoteAI: shouldUseAgentModeForRetry,
                     updateNoteWith,
@@ -8792,7 +9323,7 @@ export const NoteEditScreen = () => {
             if (!shouldUseAgentModeForRetry) {
                 const inserted = insertedEarly
                     ? true
-                    : await applyPlainTextToVariant(targetVariantId, noteText, endTranscribingHere);
+                    : await putIn();
                 const status = inserted
                     ? (targetVariantId === 'original' ? 'Added to Original' : 'Added to Improved')
                     : 'Saved recording';
@@ -8817,6 +9348,7 @@ export const NoteEditScreen = () => {
                 micMode: 'agent',
                 recordingId: targetRecording.id,
                 agentRoute: retryAgentRoute,
+                saidAt: new Date(targetRecording.created_at),
             });
             return true;
         } catch (error: any) {
@@ -9002,6 +9534,12 @@ export const NoteEditScreen = () => {
         void retryPendingTranscriptionsRef.current?.();
     }, [userId, localNoteId, voiceRecordings.length]);
     useFocusEffect(useCallback(() => { void retryPendingTranscriptionsRef.current?.(); }, [userId, localNoteId]));
+    // The speech model arrived (from Settings, another note, in the background):
+    // what waited for it in this open note becomes text at once.
+    useEffect(() => subscribeLocalWhisperModelDownloaded(() => {
+        if (pendingRetryRunningRef.current) pendingRetryAgainRef.current = true;
+        else void retryPendingTranscriptionsRef.current?.();
+    }), []);
     // While open, this note's recordings are retried here, not by the background
     // retry; a transcript it got meanwhile is handed over and inserted here.
     useEffect(() => {
@@ -9063,10 +9601,6 @@ export const NoteEditScreen = () => {
         // Calculate new list state
         const remaining = voiceRecordings.filter(r => r.id !== id);
         setVoiceRecordings(remaining);
-        if (selectedRecordingForText?.id === id) {
-            setSelectedRecordingForText(null);
-            setShowRecordingTextModal(false);
-        }
 
         if (remaining.length === 0) {
             clearRecordingsPreview();
@@ -9293,6 +9827,31 @@ export const NoteEditScreen = () => {
     }, [clearInlineEditorAudio, incomingRecordingDuration, latestRecording, listenWithText, openListenSheet, t, topPlayer]);
 
     // Improve starts from the version being read, never silently from the original.
+    // Until AI can answer here (no account, no model yet) Improve is a plain icon and
+    // nothing under the text offers it: the brightest button must not be a dead end.
+    const [aiReady, setAiReady] = useState(false);
+    useFocusEffect(
+        useCallback(() => {
+            let active = true;
+            void (async () => {
+                const ready = await isAINearRef.current();
+                if (active) setAiReady(ready);
+            })();
+            return () => { active = false; };
+        // isAINear reads the state of this render.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        }, [authLoading, isAuthenticated, isGuest, isProtected]),
+    );
+    const improveLabelled = headerLayout.labelImprove && aiReady;
+    const shownHistory = variantHistories.current[activeVariantId];
+    const canUndo = !!shownHistory && shownHistory.index > 0;
+    const canRedo = !!shownHistory && shownHistory.index < shownHistory.history.length - 1;
+    const openMenu = () => {
+        // From the keyboard too: it goes down first, or it stands over the menu.
+        editorRef.current?.blur();
+        Keyboard.dismiss();
+        setShowMenu(true);
+    };
     const openImprove = () => {
         void handleAiAccess(() => {
             improveSourceChosenRef.current = false;
@@ -9619,6 +10178,7 @@ export const NoteEditScreen = () => {
 
         </View>
     ), [
+        scheme,
         activeVariantId,
         pendingVariantId,
         shownVariantId,
@@ -9663,38 +10223,37 @@ export const NoteEditScreen = () => {
                     <MaterialIcons name="arrow-back" size={24} color={colors.text} style={rtlFlip} />
                 </TouchableOpacity>
                 <View style={[styles.headerRight, compactHeader && styles.headerRightCompact]}>
-                    {/* Fixed places, counted from the right edge: ⋮ (✓ while typing),
-                        Improve, Aa. What comes and goes (Undo/Redo, recordings, draw)
-                        sits further left, so the frequent actions never move. */}
-                    {/* Redo/Undo Buttons - Visible if there is history to navigate */}
-                    {((variantHistories.current[activeVariantId]?.index > 0) || (variantHistories.current[activeVariantId]?.index < (variantHistories.current[activeVariantId]?.history?.length || 0) - 1)) && (
-                        <>
-                            <TouchableOpacity
-                                onPress={handleUndo}
-                                style={styles.iconButton}
-                                accessibilityRole="button" accessibilityLabel={t("a11y.undo", "Undo")}
-                                disabled={!variantHistories.current[activeVariantId] || variantHistories.current[activeVariantId].index === 0}
-                            >
-                                <MaterialIcons
-                                    name="undo"
-                                    size={24}
-                                    color={(!variantHistories.current[activeVariantId] || variantHistories.current[activeVariantId].index === 0) ? colors.textMuted : colors.text}
-                                />
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                                onPress={handleRedo}
-                                style={styles.iconButton}
-                                accessibilityRole="button" accessibilityLabel={t("a11y.redo", "Redo")}
-                                disabled={!variantHistories.current[activeVariantId] || variantHistories.current[activeVariantId].index === (variantHistories.current[activeVariantId].history.length - 1)}
-                            >
-                                <MaterialIcons
-                                    name="redo"
-                                    size={24}
-                                    color={(!variantHistories.current[activeVariantId] || variantHistories.current[activeVariantId].index === (variantHistories.current[activeVariantId].history.length - 1)) ? colors.textMuted : colors.text}
-                                />
-                            </TouchableOpacity>
-                        </>
+                    {/* Fixed places, counted from the right edge: ⋮, Improve, Aa, Undo.
+                        They stay while typing (the toolbar's keyboard button ends it):
+                        a ✓ that took the place of ⋮ as the keyboard rose was pressed
+                        by mistake. Redo shows only when there is something to redo;
+                        its place is kept, so that Undo does not move. */}
+                    {editMode === 'raw' && isEditing && (
+                        // The Markdown field has no toolbar to close the keyboard with.
+                        <TouchableOpacity onPress={handleCheckPress} style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t("a11y.done", "Done editing")}>
+                            <MaterialIcons name="check" size={24} color={colors.text} />
+                        </TouchableOpacity>
                     )}
+                    {(canUndo || canRedo) && (
+                        <TouchableOpacity
+                            onPress={handleUndo}
+                            style={styles.iconButton}
+                            accessibilityRole="button" accessibilityLabel={t("a11y.undo", "Undo")}
+                            accessibilityState={{ disabled: !canUndo }}
+                            disabled={!canUndo}
+                        >
+                            <MaterialIcons name="undo" size={24} color={canUndo ? colors.text : colors.textMuted} />
+                        </TouchableOpacity>
+                    )}
+                    {canRedo ? (
+                        <TouchableOpacity
+                            onPress={handleRedo}
+                            style={styles.iconButton}
+                            accessibilityRole="button" accessibilityLabel={t("a11y.redo", "Redo")}
+                        >
+                            <MaterialIcons name="redo" size={24} color={colors.text} />
+                        </TouchableOpacity>
+                    ) : canUndo && <View style={styles.iconButton} />}
 
                     {/* Voice Recordings List Button - Only show if recordings exist */}
                     {/* On phones these two live in the ⋮ menu (see editorHeaderLayout). */}
@@ -9726,41 +10285,41 @@ export const NoteEditScreen = () => {
                         </TouchableOpacity>
                     )}
 
-                    {/* Text Appearance Button */}
-                    <TouchableOpacity
+                    {/* Text appearance: in the ⋮ menu on phones, where it looked like the toolbar's Aa. */}
+                    {!headerLayout.secondaryInMenu && <TouchableOpacity
                         onPress={() => setShowAppearanceModal(true)}
                         style={styles.iconButton}
                         onLongPress={() => showToast(t("a11y.textAppearance", "Text appearance"), 3000)}
                         accessibilityRole="button" accessibilityLabel={t("a11y.textAppearance", "Text appearance")}
                     >
                         <MaterialIcons name="text-fields" size={24} color={colors.text} />
-                    </TouchableOpacity>
+                    </TouchableOpacity>}
                     {/* Improve: a labelled pill where it fits, so the sparkle is not
                         mistaken for "ask AI". Same place in every state. */}
                     <TouchableOpacity
                         onPress={openImprove}
                         style={[
-                            headerLayout.labelImprove ? styles.improvePill : styles.iconButton,
-                            (!canUseAI || isAIProcessing || isProtected) && styles.disabledIcon,
+                            improveLabelled ? styles.improvePill : styles.iconButton,
+                            (!canUseAI || isAIProcessing) && styles.disabledIcon,
                         ]}
                         disabled={isAIProcessing || !canUseAI}
                         onLongPress={() => showToast(t("a11y.improveWithAI", "Improve with AI"), 3000)}
                         accessibilityRole="button" accessibilityLabel={t("a11y.improveWithAI", "Improve with AI")}
                         accessibilityState={{ disabled: isAIProcessing || !canUseAI, busy: isAIProcessing }}
                     >
-                        <View style={headerLayout.labelImprove ? styles.improvePillInner : undefined}>
+                        <View style={improveLabelled ? styles.improvePillInner : undefined}>
                             {isAIProcessing ? (
-                                <View style={headerLayout.labelImprove ? styles.improvePillIcon : undefined}>
+                                <View style={improveLabelled ? styles.improvePillIcon : undefined}>
                                     <ActivityIndicator size="small" color={colors.primary} />
                                 </View>
                             ) : (
                                 <MaterialIcons
                                     name="auto-awesome"
-                                    size={headerLayout.labelImprove ? 18 : 24}
-                                    color={canUseAI ? (headerLayout.labelImprove ? colors.primary : colors.text) : colors.textMuted}
+                                    size={improveLabelled ? 18 : 24}
+                                    color={canUseAI ? (improveLabelled ? colors.primary : aiReady ? colors.text : colors.textSecondary) : colors.textMuted}
                                 />
                             )}
-                            {headerLayout.labelImprove && (
+                            {improveLabelled && (
                                 <Text style={styles.improvePillText} numberOfLines={1} maxFontSizeMultiplier={IMPROVE_LABEL_MAX_FONT_SCALE}>
                                     {t('edit.improveAction', 'Improve')}
                                 </Text>
@@ -9768,17 +10327,9 @@ export const NoteEditScreen = () => {
                         </View>
                     </TouchableOpacity>
 
-                    {isEditing ? (
-                        <>
-                            <TouchableOpacity onPress={handleCheckPress} style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t("a11y.done", "Done editing")}>
-                                <MaterialIcons name="check" size={24} color={colors.text} />
-                            </TouchableOpacity>
-                        </>
-                    ) : (
-                        <TouchableOpacity onPress={() => setShowMenu(true)} style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t("a11y.moreOptions", "More options")}>
-                            <MaterialIcons name="more-vert" size={24} color={colors.text} />
-                        </TouchableOpacity>
-                    )}
+                    <TouchableOpacity onPress={openMenu} style={styles.iconButton} accessibilityRole="button" accessibilityLabel={t("a11y.moreOptions", "More options")}>
+                        <MaterialIcons name="more-vert" size={24} color={colors.text} />
+                    </TouchableOpacity>
                 </View>
             </View>
 
@@ -9789,9 +10340,9 @@ export const NoteEditScreen = () => {
                 animationType="slide"
                 onRequestClose={handlePreviewDiscard}
             >
-                <TouchableWithoutFeedback onPress={handlePreviewDiscard}>
+                <TouchableWithoutFeedback accessible={false} onPress={handlePreviewDiscard}>
                     <View style={styles.modalOverlay}>
-                        <TouchableWithoutFeedback onPress={() => { }}>
+                        <TouchableWithoutFeedback accessible={false} onPress={() => { }}>
                             <View style={[styles.aiModalContent, { paddingBottom: Math.max(insets.bottom, 0) + 16 }]}>
                                 <View style={styles.aiModalHeader}>
                                     <Text style={[styles.aiModalTitle, styles.aiModalTitleInline]} numberOfLines={1}>
@@ -9913,9 +10464,9 @@ export const NoteEditScreen = () => {
                 onRequestClose={() => setShowAIModal(false)}
             >
                 <GestureHandlerRootView style={{ flex: 1 }}>
-                    <TouchableWithoutFeedback onPress={() => setShowAIModal(false)}>
+                    <TouchableWithoutFeedback accessible={false} onPress={() => setShowAIModal(false)}>
                         <View style={styles.modalOverlay}>
-                            <TouchableWithoutFeedback onPress={() => { }}>
+                            <TouchableWithoutFeedback accessible={false} onPress={() => { }}>
                                 <View style={[styles.aiModalContent, { paddingBottom: Math.max(insets.bottom, 0) + 16 }]}>
                                     <View style={styles.aiModalHeader}>
                                         <Text style={[styles.aiModalTitle, styles.aiModalTitleInline]}>{t("edit.improveText", "Improve Text with AI")}</Text>
@@ -10134,9 +10685,9 @@ export const NoteEditScreen = () => {
                 animationType="fade"
                 onRequestClose={closePromptBuilder}
             >
-                <TouchableWithoutFeedback onPress={closePromptBuilder}>
+                <TouchableWithoutFeedback accessible={false} onPress={closePromptBuilder}>
                     <GestureHandlerRootView style={styles.modalOverlay}>
-                        <TouchableWithoutFeedback>
+                        <TouchableWithoutFeedback accessible={false}>
                             <KeyboardAvoidingView
                                 behavior={Platform.OS === 'ios' ? 'padding' : undefined}
                                 style={styles.promptBuilderWrapper}
@@ -10227,7 +10778,7 @@ export const NoteEditScreen = () => {
                 animationType="fade"
                 onRequestClose={() => setShowMenu(false)}
             >
-                <TouchableWithoutFeedback onPress={() => setShowMenu(false)}>
+                <TouchableWithoutFeedback accessible={false} onPress={() => setShowMenu(false)}>
                     <View style={styles.menuOverlay}>
                         {/* Capped to the window and scrollable: in landscape on a tablet, or with a
                             large font, the full menu is taller than the screen. Read on open. */}
@@ -10235,7 +10786,7 @@ export const NoteEditScreen = () => {
                         <ScrollView style={styles.menuScroll} bounces={false} showsVerticalScrollIndicator>
                             {/* Visual vs Markdown editing lives in Text appearance (the Aa button). */}
                             {existingNote && noteShortcuts && (
-                                <TouchableOpacity onPress={pinShortcut} accessibilityRole="button" style={styles.menuItem}>
+                                <TouchableOpacity onPress={pinShortcut} accessibilityRole="button" accessibilityLabel={t('edit.pinShortcut')} style={styles.menuItem}>
                                     <MaterialIcons name="add-to-home-screen" size={20} color={colors.textSecondary} style={styles.menuItemIcon} />
                                     <Text style={styles.menuItemText}>{t('edit.pinShortcut')}</Text>
                                 </TouchableOpacity>
@@ -10243,23 +10794,19 @@ export const NoteEditScreen = () => {
                             <TouchableOpacity
                                 onPress={() => { setShowMenu(false); setShowShareSheet(true); }}
                                 style={styles.menuItem}
-                                accessibilityRole="button"
+                                accessibilityRole="button" accessibilityLabel={t("edit.share.menu", "Share…")}
                             >
                                 <MaterialIcons name="ios-share" size={20} color={colors.textSecondary} style={styles.menuItemIcon} />
                                 <Text style={styles.menuItemText}>{t("edit.share.menu", "Share…")}</Text>
                             </TouchableOpacity>
 
-                            {!isProtected && (
-                                <>
-                                    <View style={styles.menuDivider} />
-                                    <TouchableOpacity onPress={handleFindTasks} style={styles.menuItem}>
-                                        <MaterialIcons name="task-alt" size={20} color={colors.textSecondary} style={styles.menuItemIcon} />
-                                        <Text style={styles.menuItemText}>{t("edit.tasks.find", "Find tasks")}</Text>
-                                    </TouchableOpacity>
-                                </>
-                            )}
+                            <View style={styles.menuDivider} />
+                            <TouchableOpacity onPress={handleFindTasks} style={styles.menuItem} accessibilityRole="button" accessibilityLabel={t("edit.tasks.find", "Find tasks")}>
+                                <MaterialIcons name="task-alt" size={20} color={colors.textSecondary} style={styles.menuItemIcon} />
+                                <Text style={styles.menuItemText}>{t("edit.tasks.find", "Find tasks")}</Text>
+                            </TouchableOpacity>
                             {/* Phones: occasional header actions, so the header keeps fixed places. */}
-                            {headerLayout.secondaryInMenu && (voiceRecordings.length > 0 || (DRAWING_ENABLED && editMode === 'visual')) && (
+                            {headerLayout.secondaryInMenu && (
                                 <>
                                     <View style={styles.menuDivider} />
                                     {voiceRecordings.length > 0 && (
@@ -10271,6 +10818,7 @@ export const NoteEditScreen = () => {
                                                 setShowRecordingsList(true);
                                             }}
                                             style={styles.menuItem}
+                                            accessibilityRole="button" accessibilityLabel={t("a11y.voiceRecordings", "Voice recordings")}
                                         >
                                             <MaterialIcons name="graphic-eq" size={20} color={colors.textSecondary} style={styles.menuItemIcon} />
                                             <Text style={styles.menuItemText}>{t("a11y.voiceRecordings", "Voice recordings")}</Text>
@@ -10283,11 +10831,23 @@ export const NoteEditScreen = () => {
                                                 void handleNewDrawing();
                                             }}
                                             style={styles.menuItem}
+                                            accessibilityRole="button" accessibilityLabel={t("a11y.draw", "Draw")}
                                         >
                                             <MaterialCommunityIcons name="draw" size={20} color={colors.textSecondary} style={styles.menuItemIcon} />
                                             <Text style={styles.menuItemText}>{t("a11y.draw", "Draw")}</Text>
                                         </TouchableOpacity>
                                     )}
+                                    <TouchableOpacity
+                                        onPress={() => {
+                                            setShowMenu(false);
+                                            setShowAppearanceModal(true);
+                                        }}
+                                        style={styles.menuItem}
+                                        accessibilityRole="button" accessibilityLabel={t("a11y.textAppearance", "Text appearance")}
+                                    >
+                                        <MaterialIcons name="text-fields" size={20} color={colors.textSecondary} style={styles.menuItemIcon} />
+                                        <Text style={styles.menuItemText}>{t("a11y.textAppearance", "Text appearance")}</Text>
+                                    </TouchableOpacity>
                                 </>
                             )}
                             <View style={styles.menuDivider} />
@@ -10298,6 +10858,7 @@ export const NoteEditScreen = () => {
                                     void (isProtected ? handleUnprotectNote() : handleProtectNote());
                                 }}
                                 style={styles.menuItem}
+                                accessibilityRole="button" accessibilityLabel={isProtected ? t('edit.protected.unprotect', 'Remove protection') : t('edit.protected.protectNote', 'Protect note')}
                             >
                                 <MaterialIcons
                                     name={isProtected ? 'remove-moderator' : 'shield'}
@@ -10316,6 +10877,7 @@ export const NoteEditScreen = () => {
                                         void handleProtectedSyncToggle();
                                     }}
                                     style={styles.menuItem}
+                                    accessibilityRole="button"
                                 >
                                     <MaterialIcons
                                         name={effectiveStorageScope === 'sync' ? (accountEncrypted ? 'cloud-done' : 'cloud-queue') : 'cloud-off'}
@@ -10341,7 +10903,7 @@ export const NoteEditScreen = () => {
                             )}
                             <View style={styles.menuDivider} />
 
-                            <TouchableOpacity onPress={handleDelete} style={styles.menuItem}>
+                            <TouchableOpacity onPress={handleDelete} style={styles.menuItem} accessibilityRole="button" accessibilityLabel={t("edit.deleteNote", "Delete Note")}>
                                 <MaterialIcons name="delete-outline" size={20} color={colors.error} style={styles.menuItemIcon} />
                                 <Text style={[styles.menuItemText, { color: colors.error }]}>{t("edit.deleteNote", "Delete Note")}</Text>
                             </TouchableOpacity>
@@ -10355,41 +10917,47 @@ export const NoteEditScreen = () => {
             {/* Share: copy, send or save the version being read. */}
             <Modal
                 visible={showShareSheet}
+                onShow={() => setShowMoreShare(false)}
+                onDismiss={runPendingShare}
                 transparent
                 animationType="slide"
                 statusBarTranslucent
                 navigationBarTranslucent
                 onRequestClose={() => setShowShareSheet(false)}
             >
-                <TouchableWithoutFeedback onPress={() => setShowShareSheet(false)}>
+                <TouchableWithoutFeedback accessible={false} onPress={() => setShowShareSheet(false)}>
                     <View style={styles.shareOverlay}>
-                        <TouchableWithoutFeedback>
+                        <TouchableWithoutFeedback accessible={false}>
                             <View style={[styles.shareSheet, { paddingBottom: Math.max(insets.bottom, spacing.m) }]}>
                                 <Text style={styles.shareTitle} accessibilityRole="header">{t('edit.share.title', 'Share')}</Text>
                                 <ScrollView bounces={false} style={styles.shareList}>
                                     {[
-                                        { key: 'copy', icon: 'content-copy', label: t('edit.share.copyText', 'Copy text'), run: handleCopyPlainText, allowed: true },
-                                        { key: 'copyMd', icon: 'code', label: t('edit.share.copyMarkdown', 'Copy as Markdown'), run: handleCopyMarkdown, allowed: true },
                                         { key: 'share', icon: 'share', label: t('edit.share.sendText', 'Send text…'), run: handleShareText, allowed: canShareOrExport },
-                                        { key: 'md', icon: 'file-present', label: t('edit.share.markdownFile', 'Send as Markdown file…'), run: handleExportMarkdownFile, allowed: canShareOrExport },
+                                        { key: 'copy', icon: 'content-copy', label: t('edit.share.copyText', 'Copy text'), run: handleCopyPlainText, allowed: true },
                                         { key: 'image', icon: 'image', label: t('edit.share.image', 'Send as image…'), run: handleExportImage, allowed: canShareOrExport },
                                         { key: 'audio', icon: 'audiotrack', label: preparingAudioShare ? t('edit.share.audioPreparing', 'Preparing the recording…') : t('edit.share.audio', 'Send recording…'), run: handleShareAudio, allowed: canShareOrExport && noteAudioFiles().length > 0, busy: preparingAudioShare },
+                                        // For those who know what Markdown is.
+                                        { key: 'md', icon: 'file-present', label: t('edit.share.markdownFile', 'Send as Markdown file…'), run: handleExportMarkdownFile, allowed: showMoreShare && canShareOrExport },
+                                        { key: 'copyMd', icon: 'code', label: t('edit.share.copyMarkdown', 'Copy as Markdown'), run: handleCopyMarkdown, allowed: showMoreShare },
                                     ].filter((item) => item.allowed).map((item) => (
                                         <TouchableOpacity
                                             key={item.key}
                                             style={[styles.menuItem, item.busy && { opacity: 0.5 }]}
-                                            accessibilityRole="button"
+                                            accessibilityRole="button" accessibilityLabel={item.label}
                                             disabled={!!item.busy}
                                             accessibilityState={{ disabled: !!item.busy, busy: !!item.busy }}
-                                            onPress={() => {
-                                                setShowShareSheet(false);
-                                                void item.run();
-                                            }}
+                                            onPress={() => closeShareSheet(item.run)}
                                         >
                                             <MaterialIcons name={item.icon as any} size={20} color={colors.textSecondary} style={styles.menuItemIcon} />
                                             <Text style={styles.menuItemText}>{item.label}</Text>
                                         </TouchableOpacity>
                                     ))}
+                                    {!showMoreShare && (
+                                        <TouchableOpacity style={styles.menuItem} accessibilityRole="button" accessibilityLabel={t('edit.share.more', 'More ways')} onPress={() => setShowMoreShare(true)}>
+                                            <MaterialIcons name="more-horiz" size={20} color={colors.textSecondary} style={styles.menuItemIcon} />
+                                            <Text style={styles.menuItemText}>{t('edit.share.more', 'More ways')}</Text>
+                                        </TouchableOpacity>
+                                    )}
                                     {!canShareOrExport && (
                                         <View style={styles.menuItem}>
                                             <MaterialIcons name="privacy-tip" size={20} color={colors.textTertiary} style={styles.menuItemIcon} />
@@ -10420,7 +10988,11 @@ export const NoteEditScreen = () => {
                     // A readable column on tablets; phones are narrower than the cap.
                     style={{ flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center', backgroundColor: colors.background }}
                 >
-                    {editorHeader}
+                    {capturingImage ? (
+                        <View style={styles.imageTitle}>
+                            {!!title.trim() && <Text style={styles.imageTitleText}>{title}</Text>}
+                        </View>
+                    ) : editorHeader}
 
                     {!appearanceReady || !noteViewReady || (routeNoteId !== undefined && routeNoteId !== localNoteId) ? (
                         <View style={styles.editorLoading}>
@@ -10448,6 +11020,7 @@ export const NoteEditScreen = () => {
                             }}
                             // Direct update for raw mode, bypassing auto-list logic
                             onChangeText={handleRawTextChange}
+                            maxFontSizeMultiplier={TEXT_MAX_SCALE}
                             placeholder={t('edit.placeholderMarkdown', 'Start typing markdown...')}
                             placeholderTextColor={colors.textMuted}
                             textAlignVertical="top"
@@ -10461,13 +11034,14 @@ export const NoteEditScreen = () => {
                             initialContent={content}
                             textKey={activeVariantId}
                             reparseTrigger={reparseTrigger}
-                            baseFontSize={fontSize}
+                            // Android scales the text of a page by itself.
+                            baseFontSize={Platform.OS === 'ios' ? editorTextSize(fontSize, fontScale) : fontSize}
                             autoScalingEnabled={shouldUseCreationAutoScalePreview}
                             lockedChecklistScaleFactor={activeVariantChecklistScaleFactor}
                             showToolbar={false}
                             contentBottomPadding={editorContentBottomPadding}
                             onChange={handleContentChange}
-                            onPlainTextChange={setVisualPlainText}
+                            onPlainTextChange={handlePlainTextChange}
                             onSelectionChange={handleVisualSelectionChange}
                             onActiveStylesChange={setActiveFormats}
                             onFocus={handleVisualEditorFocus}
@@ -10476,7 +11050,7 @@ export const NoteEditScreen = () => {
                             onHorizontalSwipe={handleEditorHorizontalSwipe}
                             placeholder={t('edit.placeholderVisual', 'Start typing...')}
                             onAudioAction={handleAudioActionFromEditor}
-                            onDrawingOpen={DRAWING_ENABLED ? setDrawingDocument : undefined}
+                            onDrawingOpen={DRAWING_ENABLED ? handleOpenDrawing : undefined}
                             autoFocus={opensAsBlankNoteRef.current}
                         />
                         </Animated.View>
@@ -10502,10 +11076,12 @@ export const NoteEditScreen = () => {
             <FirstTextActions
                 noteId={localNoteId}
                 plainText={plainContent}
-                busy={isTranscribing || !!transcribingHereId || isAIProcessing || isProtected
+                busy={!aiReady || isTranscribing || !!transcribingHereId || isAIProcessing
                     || (FIRST_AI_CARD && !!firstAiCard && firstAiCard.noteId === localNoteId)
                     || keyboardVisibleState || isColorPickerVisible || showVoiceRecorder
-                    || !appearanceReady || !noteViewReady || (routeNoteId !== undefined && routeNoteId !== localNoteId)}
+                    || !appearanceReady || !noteViewReady || (routeNoteId !== undefined && routeNoteId !== localNoteId)
+                    // A list is what "Find tasks" would make.
+                    || countChecklistItems(content) > 0}
                 reserveEnd={FLOATING_MIC_BUTTON_SIZE + spacing.xl + spacing.s}
                 onFindTasks={handleFindTasks}
                 onImprove={openImprove}
@@ -10521,8 +11097,12 @@ export const NoteEditScreen = () => {
                 >
                     <View pointerEvents="auto" style={styles.toolbarKeyboardInner}>
                         <MarkdownToolbar
-                            onFormat={handleFormat}
-                            showDictate={LOCAL_WHISPER_ENABLED}
+                            onFormat={(type) => {
+                                void handleFormat(type);
+                                // The end of typing: saved at once.
+                                if (type === 'dismiss') handleCheckPress();
+                            }}
+                            showDictate
                             activeFormats={isRealtimeDictating ? [...activeFormats, 'dictate'] : activeFormats}
                             onHeightChange={setToolbarHeight}
                             formattingDisabled={titleFocused}
@@ -10535,19 +11115,19 @@ export const NoteEditScreen = () => {
             {/* Floating Mic Button. While typing, the toolbar's own mic dictates:
                 one microphone on screen at a time. */}
             {
-                !showVoiceRecorder && !(LOCAL_WHISPER_ENABLED && editMode === 'visual' && keyboardVisibleState) && (
-                    <View style={[styles.micFloatingContainer, { bottom: floatingMicBottomOffset }]}>
+                (!showVoiceRecorder || micHold === 'held') && !(editMode === 'visual' && keyboardVisibleState) && (
+                    <View style={[styles.micFloatingContainer, showVoiceRecorder && { opacity: 0 }, { bottom: floatingMicBottomOffset }]}>
                         <TouchableOpacity
                             style={styles.micButton}
                             onPress={handleMicPress}
                             onLongPress={handleMicLongPress}
-                            delayLongPress={250}
+                            onPressOut={handleMicRelease}
+                            delayLongPress={300}
+                            // A finger that slides while talking is still holding.
+                            pressRetentionOffset={{ top: 600, bottom: 600, left: 600, right: 600 }}
                             activeOpacity={0.8}
                             accessibilityRole="button"
-                            accessibilityLabel={agentModeIndicatorEnabled && voiceInputMode === 'edit'
-                                ? t('voice.mode.edit', 'Commands')
-                                : t('a11y.dictate', 'Dictate')}
-                            accessibilityHint={micHintText}
+                            accessibilityLabel={t('a11y.dictate', 'Dictate')}
                         >
                             <MaterialIcons name="mic" size={28} color="white" />
                         </TouchableOpacity>
@@ -10584,7 +11164,8 @@ export const NoteEditScreen = () => {
                             style={[styles.recordingActionButton, styles.listenFooterButton]}
                             onPress={() => {
                                 setListenSheet((prev) => ({ ...prev, visible: false }));
-                                void handleInsertSelectedRecordingText();
+                                const words = voiceRecordings.find((rec) => rec.id === listenSheet.recordingId)?.transcription?.trim();
+                                if (words) void applyPlainTextToVariant(activeVariantIdRef.current, words).then((done) => { if (done) setReparseTrigger((prev) => prev + 1); });
                             }}
                             accessibilityRole="button"
                         >
@@ -10592,7 +11173,10 @@ export const NoteEditScreen = () => {
                         </TouchableOpacity>
                         <TouchableOpacity
                             style={[styles.recordingSecondaryAction, styles.listenFooterButton]}
-                            onPress={() => { void handleCopySelectedRecordingText(); }}
+                            onPress={() => {
+                                const words = voiceRecordings.find((rec) => rec.id === listenSheet.recordingId)?.transcription?.trim();
+                                if (words) void Clipboard.setStringAsync(words).then(() => showToast(t('edit.textCopied')));
+                            }}
                             accessibilityRole="button"
                         >
                             <Text style={styles.recordingSecondaryText}>{t('common.copy', 'Copy')}</Text>
@@ -10671,6 +11255,8 @@ export const NoteEditScreen = () => {
                 <DrawingEditor
                     visible={!!drawingDocument}
                     document={drawingDocument}
+                    onCheckpoint={handleDrawingCheckpoint}
+                    onDiscard={handleDrawingDiscard}
                     onSave={handleDrawingSave}
                     onAutosave={handleDrawingAutosave}
                     onClose={handleDrawingClose}
@@ -10678,14 +11264,20 @@ export const NoteEditScreen = () => {
                     getNoteText={getNoteTextForDrawing}
                     onWriteNote={handleDrawingNoteWrite}
                     aiOnDeviceOnly={isOnDeviceAIOnly() || isProtected || !isAuthenticated || isGuest}
-                    aiNeedsAccount={!isAuthenticated || isGuest}
-                    onRecordingFinish={(recording) => new Promise<string | null>((resolve) => {
-                        // Written-while-recorded ink: the audio is kept like any recording
-                        // (card, sync, transcript as plain text); the drawing links to it.
-                        handleRecordingFinish(recording, true, 'force_text', { onSaved: resolve })
-                            .catch(() => undefined)
-                            .finally(() => resolve(null));
-                    })}
+                    aiNeedsAccount={!isOnDeviceAIOnly() && !isProtected && (!isAuthenticated || isGuest)}
+                    onRecordingStart={handleDrawingRecordingStart}
+                    onRecordingFinish={async (recording) => {
+                        // Stored under the id its recovery link names: killed right after
+                        // the row is written, the next start finds it instead of storing it again.
+                        const link = await readInkRecoveryLink(fileNameOf(recording.uri)).catch(() => null);
+                        return new Promise<string | null>((resolve) => {
+                            // Written-while-recorded ink: the audio is kept like any recording
+                            // (card, sync, transcript as plain text); the drawing links to it.
+                            handleRecordingFinish(recording, true, 'force_text', { onSaved: resolve, recordingId: link?.recordingId, quietSummary: true })
+                                .catch(() => undefined)
+                                .finally(() => resolve(null));
+                        });
+                    }}
                 />
             )}
 
@@ -10717,7 +11309,7 @@ export const NoteEditScreen = () => {
                             dismissible={transientResultSurface === 'inlineNotice' && agentNoticeActions.length > 0}
                             onDismiss={transientResultSurface === 'toast' ? dismissToast : dismissAgentNotice}
                         />
-                    ) : audioShareNoticeVisible ? (
+                    ) : audioShareNoticeVisible || inkSoundPreparing ? (
                         <InlineNotice docked busy message={t('edit.share.audioPreparing', 'Preparing the recording…')} />
                     ) : null}
                     {/* Always mounted: a toast over a long transcription hides it
@@ -10729,6 +11321,7 @@ export const NoteEditScreen = () => {
                         transcribing={isTranscribing}
                         endedWithText={transcriptShown}
                         onCancelTask={(taskId) => {
+                            if (taskId === activeImprovementTask?.id) improvementAbortRef.current?.abort();
                             void cancelAgentTask(taskId);
                         }}
                     />
@@ -10807,23 +11400,17 @@ export const NoteEditScreen = () => {
                 // tap with an idle panel whose every control was disabled.
                 autoStart
                 micMode={pendingMicInputMode}
+                holdReleased={micHold === 'released'}
                 isMainScreen={false}
                 purpose={isRecordingInstruction ? 'instruction' : 'note'}
                 routeContext={{ protectedNote: isProtected, signedIn: isAuthenticated && !isGuest }}
-                voiceMode={voiceInputMode}
-                onVoiceModeChange={changeVoiceInputMode}
-                voiceModeAvailable={agentModeIndicatorEnabled}
+                recordedNote={{ protected: isProtected, scope: storageScope, privacy }}
                 onFinish={(rec, transcribe) => {
                     if (isRecordingInstruction) {
                         handleInstructionRecordingFinish(rec);
                     } else {
-                        // Hold dictates once; otherwise the mode chosen at the mic,
-                        // read when the recording ends (it may change while speaking).
-                        const finishMode: MicInputMode = pendingMicInputModeRef.current === 'force_text'
-                            || voiceInputModeRef.current === 'dictate'
-                            ? 'force_text'
-                            : 'agent';
-                        handleRecordingFinish(rec, transcribe, finishMode);
+                        // Hold dictates word for word; otherwise the words decide.
+                        handleRecordingFinish(rec, transcribe, pendingMicInputModeRef.current === 'force_text' ? 'force_text' : 'agent');
                     }
                     setPendingMicInputMode('agent');
                     pendingMicInputModeRef.current = 'agent';
@@ -10838,6 +11425,8 @@ export const NoteEditScreen = () => {
 
             <LocalWhisperDownloadModal
                 visible={showLocalWhisperModal}
+                // "Download model" was just tapped: not asked a second time.
+                autoStart={whisperModalPurpose === 'protected'}
                 onClose={() => { setShowLocalWhisperModal(false); setWhisperModalPurpose('dictate'); }}
                 onDownloadComplete={() => {
                     setShowLocalWhisperModal(false);
@@ -10874,9 +11463,9 @@ export const NoteEditScreen = () => {
                 animationType="slide"
                 onRequestClose={closeRecordingsList}
             >
-                <TouchableWithoutFeedback onPress={closeRecordingsList}>
+                <TouchableWithoutFeedback accessible={false} onPress={closeRecordingsList}>
                     <GestureHandlerRootView style={styles.modalOverlay}>
-                        <TouchableWithoutFeedback>
+                        <TouchableWithoutFeedback accessible={false}>
                             <View style={[styles.aiModalContent, { paddingBottom: Math.max(insets.bottom, 0) + spacing.s }]}>
                                 <Text style={styles.aiModalTitle}>{t("edit.voiceRecordings", "Voice Recordings")}</Text>
 
@@ -10925,6 +11514,7 @@ export const NoteEditScreen = () => {
                                             const isPlaying = playingRecordingId === rec.id;
                                             const isAttachedToNote = embeddedAudioPaths.includes(rec.file_path);
                                             const hasRecognizedText = !!rec.transcription?.trim();
+                                            const isOpen = openRecordingId === rec.id;
                                             // Its text already in the note (it usually is): adding it again only doubled it.
                                             const textInNote = hasRecognizedText && noteContainsText(rec.transcription || '');
                                             const canAddText = hasRecognizedText && !textInNote;
@@ -10960,26 +11550,25 @@ export const NoteEditScreen = () => {
                                                             />
                                                         </TouchableOpacity>
 
-                                                        <View style={{ flex: 1, minWidth: 110, marginRight: spacing.s }}>
-                                                            <Text style={styles.recordingTitle} numberOfLines={1}>
-                                                                {formatDuration(rec.duration)}
-                                                            </Text>
+                                                        {/* What was said names the recording better than its date. */}
+                                                        <TouchableOpacity
+                                                            style={{ flex: 1, minWidth: 110, marginRight: spacing.s }}
+                                                            disabled={!hasRecognizedText}
+                                                            onPress={() => openRecordingTextView(rec)}
+                                                            accessibilityRole={hasRecognizedText ? 'button' : undefined}
+                                                            accessibilityState={hasRecognizedText ? { expanded: isOpen } : undefined}
+                                                        >
+                                                            {hasRecognizedText && (
+                                                                <Text style={styles.recordingWords} numberOfLines={isOpen ? undefined : 2} selectable={isOpen}>
+                                                                    {rec.transcription?.trim()}
+                                                                </Text>
+                                                            )}
                                                             <Text style={styles.recordingSubtitle} numberOfLines={1}>
-                                                                {new Date(rec.created_at).toLocaleDateString(i18n.language, { day: 'numeric', month: 'short', year: 'numeric' })}
+                                                                {`${formatDuration(rec.duration)} · ${new Date(rec.created_at).toLocaleString(i18n.language, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`}
                                                             </Text>
-                                                        </View>
+                                                        </TouchableOpacity>
 
                                                         <View style={styles.recordingCompactActions}>
-                                                            {/* Text and player are separate: a transcribed recording can
-                                                                still go into the note as a player to listen to later. */}
-                                                            {!canAddText && !canAddPlayer && (
-                                                                <View style={styles.recordingStatus} accessible>
-                                                                    <MaterialIcons name="check" size={16} color={colors.textSecondary} />
-                                                                    <Text style={styles.recordingStatusText}>
-                                                                        {t('edit.recordings.alreadyInNote', 'In the note')}
-                                                                    </Text>
-                                                                </View>
-                                                            )}
                                                             {canAddText && (
                                                                 <TouchableOpacity
                                                                     style={styles.recordingActionChip}
@@ -10994,7 +11583,8 @@ export const NoteEditScreen = () => {
                                                                     </Text>
                                                                 </TouchableOpacity>
                                                             )}
-                                                            {canAddPlayer && (
+                                                            {/* A player inside the text: asked for rarely, so only on an opened recording. */}
+                                                            {isOpen && canAddPlayer && (
                                                                 <TouchableOpacity
                                                                     style={styles.recordingActionChip}
                                                                     onPress={() => {
@@ -11020,7 +11610,7 @@ export const NoteEditScreen = () => {
                                                                         closeRecordingsList();
                                                                         void (async () => {
                                                                             // The mode it was recorded in wins (a meeting or a held mic
-                                                                            // stays plain text); otherwise the current mic mode. Meetings
+                                                                            // stays plain text). Meetings
                                                                             // are longer than the 5-minute recording limit.
                                                                             const scope = pendingRetryScopeRef.current;
                                                                             const job = scope.userId && scope.noteId
@@ -11028,7 +11618,7 @@ export const NoteEditScreen = () => {
                                                                                     .find((item) => item.recordingId === rec.id)
                                                                                 : undefined;
                                                                             const micMode: MicInputMode = job?.micMode
-                                                                                ?? (rec.duration > 300 || voiceInputModeRef.current === 'dictate' ? 'force_text' : 'agent');
+                                                                                ?? (rec.duration > 300 ? 'force_text' : 'agent');
                                                                             await handleRetryTranscription(rec, {
                                                                                 micMode,
                                                                                 segments: job?.segments,
@@ -11045,16 +11635,6 @@ export const NoteEditScreen = () => {
                                                                             <Text style={styles.recordingActionChipText}>{t('edit.recordings.transcribe', 'Transcribe')}</Text>
                                                                         </>
                                                                     )}
-                                                                </TouchableOpacity>
-                                                            )}
-
-                                                            {hasRecognizedText && (
-                                                                <TouchableOpacity
-                                                                    style={styles.recordingActionChip}
-                                                                    onPress={() => openRecordingTextView(rec)}
-                                                                    accessibilityRole="button"
-                                                                >
-                                                                    <Text style={styles.recordingActionChipText}>{t('edit.recordings.showText', 'Show text')}</Text>
                                                                 </TouchableOpacity>
                                                             )}
 
@@ -11080,59 +11660,6 @@ export const NoteEditScreen = () => {
                 </TouchableWithoutFeedback>
             </Modal>
 
-            <Modal
-                visible={showRecordingTextModal}
-                transparent
-                animationType="slide"
-                onRequestClose={() => setShowRecordingTextModal(false)}
-            >
-                <TouchableWithoutFeedback onPress={() => setShowRecordingTextModal(false)}>
-                    <GestureHandlerRootView style={styles.modalOverlay}>
-                        <TouchableWithoutFeedback>
-                            <View
-                                style={[
-                                    styles.recordingTextModalContent,
-                                    { paddingBottom: (Platform.OS === 'android' ? spacing.xxl : spacing.l) + insets.bottom },
-                                ]}
-                            >
-                                <Text style={styles.aiModalTitle}>{t("edit.recognizedText", "Recognized text")}</Text>
-                                <ScrollView style={styles.recordingTextBody}>
-                                    <Text style={styles.recordingTextValue}>
-                                        {selectedRecordingText || 'No recognized text for this recording yet.'}
-                                    </Text>
-                                </ScrollView>
-
-                                <TouchableOpacity
-                                    style={[styles.recordingActionButton, !selectedRecordingText && styles.recordingActionDisabled]}
-                                    disabled={!selectedRecordingText}
-                                    onPress={() => {
-                                        void handleInsertSelectedRecordingText();
-                                    }}
-                                >
-                                    <Text style={styles.recordingActionText}>{t("edit.insert", "Insert")}</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity
-                                    style={[styles.recordingSecondaryAction, !selectedRecordingText && styles.recordingActionDisabled]}
-                                    disabled={!selectedRecordingText}
-                                    onPress={() => {
-                                        void handleCopySelectedRecordingText();
-                                    }}
-                                >
-                                    <Text style={styles.recordingSecondaryText}>{t('common.copy', 'Copy')}</Text>
-                                </TouchableOpacity>
-
-                                <TouchableOpacity
-                                    style={styles.recordingCloseAction}
-                                    onPress={() => setShowRecordingTextModal(false)}
-                                >
-                                    <Text style={styles.recordingCloseText}>{t("common.close", "Close")}</Text>
-                                </TouchableOpacity>
-                            </View>
-                        </TouchableWithoutFeedback>
-                    </GestureHandlerRootView>
-                </TouchableWithoutFeedback>
-            </Modal>
 
             <TextAppearanceModal
                 visible={showAppearanceModal}
@@ -12334,6 +12861,22 @@ const styles = createStyles(() => ({
         fontWeight: '600',
         color: colors.text,
         fontVariant: ['tabular-nums'],
+    },
+    imageTitle: {
+        paddingTop: spacing.l,
+        paddingHorizontal: spacing.m,
+    },
+    imageTitleText: {
+        fontSize: 24,
+        lineHeight: 30,
+        fontWeight: '700',
+        color: colors.text,
+    },
+    recordingWords: {
+        ...typography.body,
+        fontSize: 15,
+        lineHeight: 20,
+        color: colors.text,
     },
     recordingSubtitle: {
         fontSize: 13,

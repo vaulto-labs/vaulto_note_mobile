@@ -33,3 +33,33 @@ test('the PDF has a page per image, a correct xref and the JPEG bytes intact', (
         assert.ok(text.startsWith(`${index + 1} 0 obj`, offset), `object ${index + 1} at ${offset}`);
     });
 });
+
+test('large streams retain the original PDF bytes across base64 block boundaries', () => {
+    const pages = Array.from({ length: 20 }, (_, i) => ({
+        jpegBase64: Buffer.from(Array.from({ length: 8191 + i }, (_, j) => (j * 31 + i) % 256)).toString('base64'),
+        pixelWidth: 100, pixelHeight: 200, width: 595, height: 842,
+    }));
+    const bytes = Buffer.from(pdf.buildImagePdf(pages), 'base64');
+    // Output from the previous writer, including its object offsets and stream lengths.
+    assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),
+        'a49f0311a0898b76fca04fc8870ef06794971d7f4db2d23b571ad6a2da200769');
+});
+
+test('exports in the same millisecond have independent file names', () => {
+    const { drawingExportName, pngNeedsResolutionWarning } = require('../.test-build/drawing/drawing/drawingExport');
+    const first = drawingExportName('pdf', 123);
+    const second = drawingExportName('pdf', 123);
+    assert.notEqual(first, second);
+    assert.match(first, /\.pdf$/);
+    assert.match(drawingExportName('png', 123), /\.png$/);
+    assert.equal(pngNeedsResolutionWarning(800, 8192), false);
+    assert.equal(pngNeedsResolutionWarning(800, 23000), true);
+});
+
+test('PDF thumbnails cannot upscale a narrow or tall page beyond the thumbnail budget', () => {
+    const { pdfThumbnailSize } = require('../.test-build/drawing/drawing/pdfImageSize');
+    assert.deepEqual(pdfThumbnailSize(1400, 1981), { width: 360, height: 509 });
+    assert.deepEqual(pdfThumbnailSize(1, 4096), { width: 1, height: 720 });
+    assert.deepEqual(pdfThumbnailSize(4096, 1), { width: 360, height: 1 });
+    assert.deepEqual(pdfThumbnailSize(80, 100), { width: 80, height: 100 });
+});

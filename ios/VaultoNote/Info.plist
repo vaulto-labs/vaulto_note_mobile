@@ -8,6 +8,50 @@
     <true/>
     <key>CFBundleDevelopmentRegion</key>
     <string>$(DEVELOPMENT_LANGUAGE)</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+      <dict>
+        <key>CFBundleTypeName</key>
+        <string>Audio</string>
+        <key>CFBundleTypeRole</key>
+        <string>Viewer</string>
+        <key>LSHandlerRank</key>
+        <string>Alternate</string>
+        <key>LSItemContentTypes</key>
+        <array>
+          <string>public.audio</string>
+          <string>org.xiph.ogg-audio</string>
+        </array>
+      </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+      <dict>
+        <key>UTTypeIdentifier</key>
+        <string>org.xiph.ogg-audio</string>
+        <key>UTTypeDescription</key>
+        <string>Ogg Audio</string>
+        <key>UTTypeConformsTo</key>
+        <array>
+          <string>public.audio</string>
+        </array>
+        <key>UTTypeTagSpecification</key>
+        <dict>
+          <key>public.filename-extension</key>
+          <array>
+            <string>ogg</string>
+            <string>oga</string>
+            <string>opus</string>
+          </array>
+          <key>public.mime-type</key>
+          <array>
+            <string>audio/ogg</string>
+          </array>
+        </dict>
+      </dict>
+    </array>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <false/>
     <key>CFBundleDisplayName</key>
     <string>Vaulto Note</string>
     <key>CFBundleExecutable</key>
@@ -64,7 +108,7 @@
     <key>NSCalendarsWriteOnlyAccessUsageDescription</key>
     <string>Vaulto Note adds tasks from your notes to your calendar when you ask it to.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Vaulto Note shows your words as you speak. Speech is recognized on this device only.</string>
+    <string>Vaulto Note turns your words into text as you speak. Speech is recognized on this device only.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Allow Vaulto Note to access your microphone to record voice notes.</string>
     <key>UIBackgroundModes</key>
