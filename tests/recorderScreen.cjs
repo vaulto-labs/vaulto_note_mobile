@@ -13,7 +13,7 @@ const animation = { start: (done) => done?.({ finished: false }), stop: never };
 class AnimatedValue { constructor(value) { this.value = value; } setValue(value) { this.value = value; } interpolate() { return this; } stopAnimation() {} }
 
 /** `real`: source files (from src/) loaded as they are; `modules`: by source file or package name. */
-const loader = ({ real, modules, React }) => {
+const loader = ({ real, modules, React, width = 400 }) => {
     const cache = new Map();
     const translate = (key, fallback) => (typeof fallback === 'string' ? fallback : key);
     const known = {
@@ -22,10 +22,10 @@ const loader = ({ real, modules, React }) => {
             Platform: { OS: 'android', select: (options) => options.android ?? options.default }, NativeModules: {},
             AppState: { currentState: 'active', addEventListener: () => ({ remove: never }) },
             StyleSheet: { create: (styles) => styles, flatten: (style) => style, absoluteFill: {}, absoluteFillObject: {}, hairlineWidth: 1 },
-            Dimensions: { get: () => ({ width: 400, height: 800 }) }, StatusBar: { setBarStyle: never },
+            Dimensions: { get: () => ({ width, height: 800 }) }, StatusBar: { setBarStyle: never },
             Keyboard: { dismiss: never, addListener: () => ({ remove: never }) },
             Easing: { linear: never }, AccessibilityInfo: { announceForAccessibility: never },
-            useWindowDimensions: () => ({ width: 400, height: 800, scale: 2, fontScale: 1 }),
+            useWindowDimensions: () => ({ width, height: 800, scale: 2, fontScale: 1 }),
             Animated: { Value: AnimatedValue, View: 'Animated.View', Text: 'Animated.Text', timing: () => animation, sequence: () => animation, parallel: () => animation, loop: () => animation, createAnimatedComponent: (type) => type },
         }),
         'react-i18next': { useTranslation: () => ({ t: translate, i18n: { language: 'en' } }) },

@@ -1334,7 +1334,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
                 onAutosave(original);
             }
         }
-        // Leaving without saving drops a recording still running; a finished
+        // A recording still running was asked about (handleClose); a finished
         // one is already in the note (its audio card stays).
         recordingRequest.current += 1;
         // A manual stop already owns the file and is saving it to the note.
@@ -1356,7 +1356,48 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
         return latest.undo.length > 0 || !!action && drawingReducer(latest, action).content !== latest.content;
     };
 
+    /** Running, or being closed at its limit, and not yet on its way into the note. */
+    const recordingAtRisk = () => recordingIndex.current >= 0;
+
+    /** A recording can be a whole lecture: never deleted by closing the canvas without a word. */
+    const askAboutRecording = (then: () => void) => {
+        appAlert(
+            t('voice.exitTitle', 'Keep this recording?'),
+            t('voice.exitDesc', 'Going back would delete what you have recorded.'),
+            [
+                { text: t('voice.continueRecording', 'Continue recording'), style: 'cancel' },
+                {
+                    text: t('common.delete'),
+                    style: 'destructive',
+                    onPress: () => {
+                        const index = recordingIndex.current;
+                        // Reached its limit behind the question: saved already.
+                        if (index >= 0) {
+                            recordingIndex.current = -1;
+                            void recorder.cancel();
+                            // The ink keeps no times that point nowhere (as in saveRecordingRef).
+                            recordingsRef.current[index] = { path: '', duration: 0 };
+                            setRecordingsVersion((v) => v + 1);
+                        }
+                        then();
+                    },
+                },
+                { text: t('voice.saveRecording', 'Save'), onPress: () => { void finishRecording().then(then); } },
+            ],
+            // Dismissing the question keeps recording.
+            { cancelable: true }
+        );
+    };
+
     const handleClose = () => {
+        if (recordingAtRisk()) {
+            askAboutRecording(closeDrawing);
+            return;
+        }
+        closeDrawing();
+    };
+
+    const closeDrawing = () => {
         if (!hasChanges()) {
             closeEditor();
             return;
@@ -1387,7 +1428,7 @@ export const DrawingEditor: React.FC<Props> = ({ visible, document, onSave, onAu
             return;
         }
         windowShown.current = false;
-        if (!hasChanges()) {
+        if (!hasChanges() && !recordingAtRisk()) {
             closeEditor();
             return;
         }
