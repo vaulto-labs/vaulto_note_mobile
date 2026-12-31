@@ -20,6 +20,7 @@ const {
     buildOpenAICompatibleUrl,
     modelSupportsTemperature,
     normalizeOpenAIBaseUrl,
+    speechModelFields,
 } = require('../.test-build/utils/openaiCompat.js');
 
 const { getErrorMessage, isNetworkError } = require('../.test-build/utils/errorMessage.js');
@@ -92,6 +93,16 @@ test('joining a base and a path never doubles or drops the slash', () => {
         buildOpenAICompatibleUrl('https://llm.local/v1', 'chat/completions'),
         'https://llm.local/v1/chat/completions',
     );
+});
+
+test('only OpenAI itself is asked for the successor of whisper-1', () => {
+    assert.deepEqual(speechModelFields(DEFAULT_OPENAI_BASE_URL, 'ru'), [['model', 'gpt-transcribe'], ['languages[]', 'ru']]);
+    assert.deepEqual(speechModelFields('', null), [['model', 'gpt-transcribe']], 'the empty address is OpenAI');
+    assert.deepEqual(speechModelFields('https://API.openai.com', 'jw'), [['model', 'gpt-transcribe'], ['languages[]', 'jv']]);
+    assert.deepEqual(speechModelFields(DEFAULT_OPENAI_BASE_URL, 'haw'), [['model', 'gpt-transcribe']], 'a code OpenAI refuses is left out');
+    for (const other of ['https://llm.local/v1', 'https://api.openai.com.evil.test/v1', 'https://proxy.test/api.openai.com']) {
+        assert.deepEqual(speechModelFields(other, 'ru'), [['model', 'whisper-1'], ['language', 'ru']]);
+    }
 });
 
 test('reasoning models are not sent a temperature they would reject', () => {
