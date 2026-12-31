@@ -21,7 +21,7 @@ import { inCurrentContainer } from '../utils/containerPath';
 import { base64ByteLength } from './syncSelection';
 import { AudioTooLargeError, audioSizeLimit, checkAudioSize, isAudioTooLarge, isOutOfMemory, JS_AUDIO_MAX_BYTES, storedAudioBytes, storedAudioUploadBytes } from '../utils/audioSizeLimit';
 import * as Crypto from 'expo-crypto';
-import { ActiveClock, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
+import { ActiveClock, LONG_MEETING_PART_SECONDS, msToStoredSeconds, resolveRecordedMs } from '../utils/recordingClock';
 import { fileNameOf, isRecorderOutputName, recorderFolder, shouldSweepRecorderOutput, RAW_AUDIO_MAX_AGE_MS, type RecordedNote } from '../utils/recordingRecovery';
 import { loadRecoveryState, noteRecordingHandled, noteRecordingJoin, noteRecordingMode, noteRecordingPart } from './recordingJournal';
 import { backgroundRecordingPlan } from '../utils/backgroundRecording';
@@ -46,6 +46,8 @@ export interface AudioRecording {
     meeting?: boolean;
     /** Meeting mode: the short files `uri` was joined from, in order (for transcription). */
     segments?: string[];
+    /** `uri` cut up for its transcript (stopRecording's `cutOverSeconds`), in order. */
+    pieces?: string[];
     /**
      * An unfinished recording saved after a kill: every recorder file it was
      * recovered from. Once the note stores it they are never offered again.
@@ -542,9 +544,10 @@ class AudioServiceClass {
     }
 
     /**
-     * Stop recording and return the audio file
+     * Stop recording and return the audio file. `cutOverSeconds`: a last part
+     * longer than this comes with its `pieces` too (Android).
      */
-    async stopRecording(): Promise<AudioRecording | null> {
+    async stopRecording(cutOverSeconds = Infinity): Promise<AudioRecording | null> {
         if (Platform.OS === 'web') return null;
         this.setRecordingActive(false);
         await this.resuming?.catch(() => undefined);
@@ -576,10 +579,15 @@ class AudioServiceClass {
                 this.finishInkSync();
                 try { recorder.release(); } catch { /* native recorder already gone */ }
             }
-            const duration = msToStoredSeconds(this.completedSegmentsMs + resolveRecordedMs(nativeMs, trackedMs));
-            if (stream) {
-                const audio = await this.closeInkStream(stream, this.isInk && duration * 1000 > MEETING_SEGMENT_MS);
+            const partMs = resolveRecordedMs(nativeMs, trackedMs);
+            const duration = msToStoredSeconds(this.completedSegmentsMs + partMs);
+            if (stream && this.isInk) {
+                const audio = await this.closeInkStream(stream, duration * 1000 > MEETING_SEGMENT_MS);
                 return { ...audio, duration, mimeType: 'audio/m4a' };
+            }
+            if (stream) {
+                const { uri: whole, segments: pieces } = await this.closeInkStream(stream, partMs > cutOverSeconds * 1000);
+                return { uri: whole, duration, mimeType: 'audio/m4a', ...(pieces ? { pieces } : {}) };
             }
 
             if (held.length) return await this.joinHeld([...held, ...(uri ? [uri] : [])], duration);
@@ -644,9 +652,10 @@ class AudioServiceClass {
      * Meeting mode: closes the current segment and continues recording into a
      * new one with the same settings; returns the finished segment's file.
      * The gap is a few milliseconds. `earlier`: what an interruption had cut
-     * off from this segment, before `uri`.
+     * off from this segment, before `uri`. `pieces`: `uri` cut up for its
+     * transcript, when it grew long with the screen off.
      */
-    async rollSegment(): Promise<{ uri: string | null; restarted: boolean; earlier?: string[] }> {
+    async rollSegment(): Promise<{ uri: string | null; restarted: boolean; earlier?: string[]; pieces?: string[] }> {
         await this.resuming?.catch(() => undefined);
         // Waiting for the microphone: the segment goes on when it is back.
         if (this.interrupted) return { uri: null, restarted: true };
@@ -666,12 +675,15 @@ class AudioServiceClass {
         this.recording = null;
         // Once the next part records: closing 25 minutes takes a while. If it
         // fails, the stream is kept for the recovery at the next start.
-        const finished = async (): Promise<string | null> => {
-            if (!stream) return file;
-            return this.closeInkStream(stream, false).then((audio) => audio.uri, (error) => {
-                console.warn('[AudioService] Could not close a finished part', error);
-                return null;
-            });
+        const finished = async (): Promise<{ uri: string | null; pieces?: string[] }> => {
+            if (!stream) return { uri: file };
+            return this.closeInkStream(stream, segmentMs > LONG_MEETING_PART_SECONDS * 1000).then(
+                ({ uri, segments: pieces }) => ({ uri, ...(pieces ? { pieces } : {}) }),
+                (error) => {
+                    console.warn('[AudioService] Could not close a finished part', error);
+                    return { uri: null };
+                },
+            );
         };
         const startedAt = this.recordingStartTime;
         try {
@@ -681,7 +693,7 @@ class AudioServiceClass {
             // The finished segment is still good: hand it back so the meeting
             // can be saved with what was recorded so far.
             console.warn('[AudioService] Could not start the next segment', error);
-            return { uri: await finished(), restarted: false, ...earlier };
+            return { ...await finished(), restarted: false, ...earlier };
         } finally {
             this.rollingSegment = false;
         }
@@ -689,7 +701,7 @@ class AudioServiceClass {
         this.recordingStartTime = startedAt;
         // startRecording reset the counters; the finished part still counts.
         this.completedSegmentsMs = completedBefore + segmentMs;
-        return { uri: await finished(), restarted: true, ...earlier };
+        return { ...await finished(), restarted: true, ...earlier };
     }
 
     /** Joins meeting segments into one .m4a (natively, the audio is copied as it is). */

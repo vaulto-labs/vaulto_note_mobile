@@ -328,26 +328,47 @@ test('iOS: a recorder the system stopped without a word is noticed by the status
     assert.equal(h.audio.getRecordedMs(), 0);
 });
 
-function recoveryHarness({ names, active = [], failed = [], sessionFiles = [], concatFails = false, saveFails = false, seconds = 6, drawingAudio = [], note = {} }) {
+test('a part grown long with the screen off comes with its pieces: the last one if asked, a finished one by itself', async () => {
+    const pieces = ['file:///cache/meeting_split_1.m4a', 'file:///cache/meeting_split_2.m4a'];
+    const last = async (duration, cutOverSeconds) => {
+        const h = audioHarness({ duration });
+        await h.audio.startRecording(undefined, 'meeting', { permissionGranted: true });
+        const result = await h.audio.stopRecording(cutOverSeconds);
+        assert.equal(result.uri, h.recorders[0].uri.replace('.aac', '.m4a'), 'the whole recording is what plays');
+        assert.equal(result.segments, undefined);
+        return result.pieces;
+    };
+    assert.deepEqual(await last(40 * 60_000, 540), pieces);
+    assert.equal(await last(5 * 60_000, 540), undefined);
+    for (const [minutes, expected] of [[40, pieces], [4.5, undefined]]) {
+        const h = audioHarness({ duration: minutes * 60_000 });
+        await h.audio.startRecording(undefined, 'meeting', { permissionGranted: true });
+        const part = await h.audio.rollSegment();
+        assert.deepEqual(part.pieces, expected);
+        assert.equal(part.uri, h.recorders[0].uri.replace('.aac', '.m4a'));
+    }
+});
+
+function recoveryHarness({ names, active = [], failed = [], sessionFiles = [], concatFails = false, saveFails = false, seconds = 6, drawingAudio = [], note = {}, mode = 'meeting', pieces = {} }) {
     const events = [];
     const now = Date.now();
     const dir = 'file:///cache/Audio/';
     const files = new Set(names);
     let state = recovery.emptyRecoveryState();
     for (const name of sessionFiles) {
-        state = recovery.withSessionFile(state, { id: 'previous', startedAt: now - 10000, mode: 'meeting', ...(note ? { note } : {}) }, name);
+        state = recovery.withSessionFile(state, { id: 'previous', startedAt: now - 10000, mode, ...(note ? { note } : {}) }, name);
     }
     const activeNames = new Set(active);
     const audio = {
         getFilesRecordedThisRun: () => new Set(activeNames),
-        closeInkStream: async (uri) => {
+        closeInkStream: async (uri, split) => {
             const name = uri.slice(dir.length);
             events.push(['remux', name]);
             if (failed.includes(name)) throw new Error('bad stream');
             const output = name.replace(/\.aac$/, '.m4a');
             files.add(output);
             files.delete(name);
-            return { uri: dir + output };
+            return { uri: dir + output, ...(split && pieces[output] ? { segments: pieces[output] } : {}) };
         },
         concatSegments: async (uris) => {
             events.push(['concat', ...uris]);
@@ -378,6 +399,7 @@ function recoveryHarness({ names, active = [], failed = [], sessionFiles = [], c
         '../utils/dateFormat': { formatAppDate: () => 'today' },
         '../utils/audioSeek': { formatClock: () => '1:00' },
         '../utils/recordingRecovery': recovery,
+        '../utils/recordingClock': clock,
         './AudioService': { AudioService: audio },
         './audioPlayback': { Sound: { createAsync: async () => ({
             sound: { unloadAsync: async () => {} }, status: { isLoaded: true, durationMillis: seconds * 1000 },
@@ -433,6 +455,22 @@ test('startup recovers a fresh interrupted ADTS session but leaves active and fa
     assert.deepEqual(h.handled(), ['recording-old.m4a']);
     assert.ok(h.files.has('recording-active.aac'));
     assert.ok(h.files.has('recording-bad.aac'));
+});
+
+test('killed after a long time with the screen off: the whole recording plays, its text comes in pieces', async () => {
+    const pieces = ['file:///cache/meeting_split_1.m4a', 'file:///cache/meeting_split_2.m4a'];
+    const whole = ['file:///cache/Audio/recording-old.m4a'];
+    for (const [mode, minutes, parts] of [['meeting', 40, pieces], ['meeting', 8, whole], ['note', 40, pieces], ['note', 12, whole]]) {
+        const h = recoveryHarness({
+            names: ['recording-old.aac'], sessionFiles: ['recording-old.m4a'], mode, seconds: minutes * 60,
+            pieces: { 'recording-old.m4a': pieces },
+        });
+        h.run();
+        await waitForEvent(h.events, 'stored');
+        const recording = h.events.find((e) => e[0] === 'stored')[1];
+        assert.equal(recording.uri, whole[0]);
+        assert.deepEqual(recording.parts, parts, `${mode}, ${minutes} min`);
+    }
 });
 
 test('a failed join offers only the playable first source and leaves other parts undecided', async () => {

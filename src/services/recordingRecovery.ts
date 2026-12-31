@@ -17,6 +17,7 @@ import {
     type RawAudioFile,
     type RecoveryGroup,
 } from '../utils/recordingRecovery';
+import { LONG_MEETING_PART_SECONDS, OVERGROWN_NOTE_SECONDS } from '../utils/recordingClock';
 import { AudioService } from './AudioService';
 import { Sound } from './audioPlayback';
 import { loadRecoveryState, updateRecoveryState } from './recordingJournal';
@@ -110,10 +111,11 @@ const deleteFiles = async (uris: string[]) => {
  * transcribed). Several parts are a meeting (summary, per-part transcription)
  * whatever the journal said: only a meeting is recorded in parts.
  * `sources`: every file of the group, marked as handled once the note stores it.
+ * `pieces`: the same audio with long parts cut up for the transcript.
  */
-const saveAsNote = async (uris: string[], sources: string[], seconds: number) => {
+const saveAsNote = async (uris: string[], sources: string[], seconds: number, pieces: string[] = uris) => {
     let uri = uris[0];
-    const meeting = uris.length > 1;
+    const meeting = pieces.length > 1;
     if (uris.length > 1) {
         try {
             uri = await AudioService.concatSegments(uris);
@@ -131,7 +133,7 @@ const saveAsNote = async (uris: string[], sources: string[], seconds: number) =>
             uri,
             duration: seconds,
             mimeType: 'audio/m4a',
-            ...(meeting ? { meeting: true, segments: uris } : {}),
+            ...(meeting ? { meeting: true, segments: pieces } : {}),
             recoveredFrom: sources,
         },
         initialTranscribe: true,
@@ -162,6 +164,8 @@ const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
     const raw = await listRecorderFiles(dir);
     const closed = new Set<string>();
     const streams = new Map<string, RawAudioFile>();
+    // Recorded with the screen off, a part can be an hour long (utils/recordingClock).
+    const cut = new Map<string, string[]>();
     for (const file of raw) {
         if (Platform.OS !== 'android' || !/^recording-[\w-]+\.aac$/.test(file.name)) continue;
         const output = file.name.replace(/\.aac$/, '.m4a');
@@ -169,7 +173,8 @@ const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
         streams.set(output, file);
         if (activeAtStart.has(file.name) || AudioService.getFilesRecordedThisRun().has(file.name)) continue;
         try {
-            await AudioService.closeInkStream(dir + file.name, false);
+            const { segments } = await AudioService.closeInkStream(dir + file.name, true);
+            if (segments) cut.set(output, segments);
             closed.add(output);
         } catch (error) {
             // A failed remux keeps the original. Never send an unfinished ADTS
@@ -220,12 +225,18 @@ const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
             continue;
         }
         const parts = playable.map((name) => `${dir}${name}`);
+        const longSeconds = group.meeting ? LONG_MEETING_PART_SECONDS : OVERGROWN_NOTE_SECONDS;
+        const pieces = playable.flatMap((name) => {
+            const long = (durations[group.files.indexOf(name)] ?? 0) > longSeconds * 1000;
+            return (long && cut.get(name)) || [`${dir}${name}`];
+        });
         // Where it was recorded is not known (an older version): asked, as before.
         if (group.note) try {
             if (!ctx || !owner) throw new Error('No account yet');
             const uri = parts.length > 1 ? await AudioService.concatSegments(parts) : parts[0];
-            const whole = await storeRecoveredRecording({ ...ctx, owner }, { source: playable[0], uri, duration: seconds, parts, note: group.note });
+            const whole = await storeRecoveredRecording({ ...ctx, owner }, { source: playable[0], uri, duration: seconds, parts: pieces, note: group.note });
             if (!whole) continue;
+            await deleteFiles(pieces.filter((piece) => !parts.includes(piece)));
             // Parts that did not play may play next time (a failed probe can be transient).
             await updateRecoveryState((s) => withHandled(s, playable, Date.now()));
             continue;
@@ -247,7 +258,7 @@ const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
         // note stores the recording (NoteEditScreen, AudioService.saveAudioFile):
         // if the app dies before that, they are offered again next time.
         const playableUris = playable.map((name) => `${dir}${name}`);
-        await saveAsNote(playableUris, playableUris, seconds);
+        await saveAsNote(playableUris, playableUris, seconds, pieces);
     }
 };
 
