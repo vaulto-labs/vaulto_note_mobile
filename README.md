@@ -24,7 +24,12 @@
   <a href="https://vaultonote.com">Website</a>
 </p>
 
-**On Android, cloud transcription is on by default:** recordings go through Vaulto's servers to OpenAI. To keep them on the phone, open Settings → Voice & AI, turn on **Work without internet** to download the speech model once (78–190 MB, depending on the phone), then turn on **Only on this device**. The iPhone app asks before it sends anything to the cloud; it is not yet in the App Stores of EU countries and mainland China.
+**On Android, cloud transcription is on by default:** recordings go through Vaulto's servers to OpenAI. You can keep them on the phone after one download of a speech model (78–190 MB, depending on the phone):
+
+- **Google Play version (1.0.133):** Settings → Voice & AI → turn on **Work without internet** and choose **Transcription only**. After the download, turn on **Only on this device**.
+- **The code in this repository (next release):** Settings → More settings → Voice & AI → Where AI works → **Only on this device**. The app then offers the download. To get speech without the larger AI model, open **AI on this device** on the same screen.
+
+The iPhone version in the App Store asks before it sends anything to the cloud. In the next release, nothing from the iPhone goes to OpenAI or Anthropic: AI runs on the phone, or on Vaulto's own models if its server has them. The iPhone app is not yet in the App Stores of EU countries and mainland China.
 
 ## A quick look
 
@@ -58,13 +63,15 @@ Record an idea while it's fresh. Turn the transcript into something you can use 
 | Share text, links, and audio into Vaulto | Ask questions across saved notes | Choose optional end-to-end encrypted sync |
 | Import Markdown, text, or Google Keep exports | Keep AI edits as versions | Export notes as Markdown |
 
+**In the next release (already in this code):** say "Shopping list: milk, bread, eggs", "Add cheese", or "Remind me tomorrow at nine to call Mom", and the phone does it by its own rules, without AI, an account, or a connection once the words are recognized. These rules know English and Russian. Recordings and drawings are also saved while you make them, so the app can restore them if it closes unexpectedly. This has been tested on emulators and simulators, not yet on real phones.
+
 Also includes meeting notes, tags, pinned notes, dark theme, tablet layouts, and a trash folder. See the [changelog](CHANGELOG.md) for release details.
 
 ## Local or cloud: your choice
 
 **Local processing is free, with no monthly minute limit.** Download the speech and AI models once, then use on-device transcription and AI without an internet connection. Model downloads take storage, and speed and quality depend on the device and selected model. A model download needs internet access.
 
-**The cloud is on by default on Android.** It gives you text without downloading a model. Recordings and the text you give to cloud AI go through Vaulto's servers to OpenAI; the drawing assistant uses Anthropic. With both models downloaded, **Only on this device** in Settings → Voice & AI keeps transcription and AI on the phone. You get 10 free cloud minutes on Android without an account, 30 with a free one. Pro adds 500 cloud minutes a month and cloud AI without a monthly limit; the store shows the price before purchase. Sync is free with an account.
+**The cloud is on by default on Android.** It gives you text without downloading a model. Recordings and the text you give to cloud AI go through Vaulto's servers to OpenAI; the drawing assistant uses Anthropic. With both models downloaded, **Only on this device** keeps transcription and AI on the phone. You get 10 free cloud minutes on Android without an account, 30 with a free one. Pro adds 500 cloud minutes a month and cloud AI without a monthly limit; the store shows the price before purchase. Sync is free with an account.
 
 **Local AI does not mean the entire app is network-free.** Guest sessions, account features, model downloads, purchases, and enabled sync can contact services. End-to-end encryption of sync also does not make cloud AI inference end-to-end encrypted. [Read the data-flow explanation and inspect the implementation](docs/PRIVACY.md).
 
@@ -100,6 +107,8 @@ npm test
 | Area | Implementation |
 | --- | --- |
 | Local speech recognition | [LocalWhisperService.ts](src/services/LocalWhisperService.ts) |
+| Spoken lists, edits, and reminders without AI | [instantVoice.ts](src/utils/instantVoice.ts), [spokenReminder.ts](src/utils/spokenReminder.ts) |
+| Restoring interrupted recordings and drawings | [recordingRecovery.ts](src/services/recordingRecovery.ts), [drawingCheckpointStore.ts](src/services/drawingCheckpointStore.ts) |
 | Local AI and device-aware model selection | [LocalLLMService.ts](src/services/LocalLLMService.ts), [offlineMode.ts](src/services/offlineMode.ts) |
 | Local note encryption | [encryption.ts](src/crypto/encryption.ts), [DatabaseService.ts](src/services/DatabaseService.ts) |
 | Sync keys and encrypted payloads | [e2ee.ts](src/crypto/e2ee.ts), [SyncService.ts](src/services/SyncService.ts) |
