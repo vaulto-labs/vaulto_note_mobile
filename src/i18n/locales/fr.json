@@ -931,6 +931,15 @@
     },
     "reloadEditor": "Recharger l’éditeur"
   },
+  "guestAi": {
+    "left": "IA sans compte : {{left}} restant(s)",
+    "usedUpTitle": "Continuer avec l’IA — compte gratuit",
+    "usedUpText": "Vous avez utilisé les essais gratuits sans compte. Les notes de ce téléphone vous suivent.",
+    "pausedTitle": "L’IA sans compte est en pause",
+    "pausedText": "Trop de demandes pour le moment. Réessayez demain ou connectez-vous : un compte gratuit n’est pas concerné.",
+    "tooLongTitle": "Cette note est trop longue pour un essai sans compte",
+    "tooLongText": "Sans compte, l’IA accepte jusqu’à {{max}} caractères. Avec un compte gratuit, elle accepte des notes plus longues."
+  },
   "firstAiCard": {
     "title": "Vaulto a remarqué",
     "remind": "Me rappeler : {{when}}",

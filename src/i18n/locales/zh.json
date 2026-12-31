@@ -927,6 +927,15 @@
     },
     "reloadEditor": "重新加载编辑器"
   },
+  "guestAi": {
+    "left": "无账号免费 AI：还剩 {{left}} 次",
+    "usedUpTitle": "使用免费账号继续使用 AI",
+    "usedUpText": "无账号的免费次数已用完。这部手机上的笔记会随你一起保留。",
+    "pausedTitle": "无账号 AI 已暂停",
+    "pausedText": "目前请求过多。请明天再试，或登录：免费账号不受此影响。",
+    "tooLongTitle": "这条笔记太长，无法在没有账号时试用",
+    "tooLongText": "没有账号时，AI 最多处理 {{max}} 个字符。使用免费账号可处理更长的笔记。"
+  },
   "firstAiCard": {
     "title": "Vaulto 发现",
     "remind": "提醒我：{{when}}",

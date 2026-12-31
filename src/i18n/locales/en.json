@@ -930,6 +930,15 @@
     },
     "reloadEditor": "Reload editor"
   },
+  "guestAi": {
+    "left": "Free AI without an account: {{left}} left",
+    "usedUpTitle": "Keep using AI — free account",
+    "usedUpText": "You’ve used the free tries without an account. The notes on this phone come with you.",
+    "pausedTitle": "AI without an account is paused",
+    "pausedText": "Too many requests for now. Try again tomorrow, or sign in: a free account is not affected.",
+    "tooLongTitle": "This note is too long to try without an account",
+    "tooLongText": "Without an account, AI takes up to {{max}} characters. With a free account it takes longer notes."
+  },
   "firstAiCard": {
     "title": "Vaulto noticed",
     "remind": "Remind me {{when}}",

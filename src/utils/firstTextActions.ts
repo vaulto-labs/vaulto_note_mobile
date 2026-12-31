@@ -6,8 +6,9 @@
  *
  * - Only for the first FIRST_TEXT_ACTIONS_NOTES notes with real text; a later
  *   note ends the offer for good (reopening one of the first ones included).
- * - Using either action, or closing the strip, ends it for good too: the
- *   person now knows where the actions are, or does not want them.
+ * - A result of either action, or closing the strip, ends it for good too: the
+ *   person now knows where the actions are, or does not want them. A tap that
+ *   gave nothing (no network, the sign-in put off) does not.
  * - Someone who already made more than that many notes before this version
  *   never sees it.
  */
@@ -17,6 +18,8 @@ export type FirstTextActionsState = {
     noteIds: string[];
     /** The offer is over: used, closed or past its notes. */
     done: boolean;
+    /** Notes where the sign-in was put off ("Not now"): hidden in them, not for good. */
+    hiddenIds?: string[];
 };
 
 export const EMPTY_FIRST_TEXT_ACTIONS_STATE: FirstTextActionsState = { noteIds: [], done: false };
@@ -36,7 +39,8 @@ export const parseFirstTextActionsState = (raw: string | null | undefined): Firs
             ? value.noteIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
                 .slice(0, FIRST_TEXT_ACTIONS_NOTES)
             : [];
-        return { noteIds, done: value.done === true };
+        const hiddenIds = Array.isArray(value.hiddenIds) ? noteIds.filter((id: string) => value.hiddenIds.includes(id)) : [];
+        return { noteIds, done: value.done === true, ...(hiddenIds.length ? { hiddenIds } : {}) };
     } catch {
         return null;
     }
@@ -77,7 +81,9 @@ export const firstTextActionsDecision = (
     context: FirstTextActionsContext,
 ): { show: boolean; next: FirstTextActionsState } => {
     if (state.done || !context.noteId || !context.ready) return { show: false, next: state };
-    if (state.noteIds.includes(context.noteId)) return { show: !context.busy, next: state };
+    if (state.noteIds.includes(context.noteId)) {
+        return { show: !context.busy && !state.hiddenIds?.includes(context.noteId), next: state };
+    }
     // Only a note it would really appear under counts as one of the first.
     if (context.busy) return { show: false, next: state };
     if (state.noteIds.length >= FIRST_TEXT_ACTIONS_NOTES) {
@@ -86,7 +92,13 @@ export const firstTextActionsDecision = (
     return { show: true, next: { ...state, noteIds: [...state.noteIds, context.noteId] } };
 };
 
-/** An action was used or the strip was closed: never offered again. */
+/** "Not now" to the sign-in: out of the way in this note; the next ones still offer. */
+export const hideFirstTextActions = (state: FirstTextActionsState, noteId: string): FirstTextActionsState =>
+    (state.done || !state.noteIds.includes(noteId) || state.hiddenIds?.includes(noteId)
+        ? state
+        : { ...state, hiddenIds: [...(state.hiddenIds ?? []), noteId] });
+
+/** An action gave its result or the strip was closed: never offered again. */
 export const finishFirstTextActions = (state: FirstTextActionsState): FirstTextActionsState =>
     state.done ? state : { ...state, done: true };
 

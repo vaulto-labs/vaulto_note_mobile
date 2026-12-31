@@ -931,6 +931,15 @@
     },
     "reloadEditor": "Recargar el editor"
   },
+  "guestAi": {
+    "left": "IA sin cuenta: quedan {{left}}",
+    "usedUpTitle": "Sigue usando la IA con una cuenta gratuita",
+    "usedUpText": "Ya usaste los intentos gratis sin cuenta. Las notas de este teléfono se vienen contigo.",
+    "pausedTitle": "La IA sin cuenta está en pausa",
+    "pausedText": "Hay demasiadas solicitudes por ahora. Inténtalo mañana o inicia sesión: con una cuenta gratuita no hay esta pausa.",
+    "tooLongTitle": "Esta nota es demasiado larga para probar sin cuenta",
+    "tooLongText": "Sin cuenta, la IA acepta hasta {{max}} caracteres. Con una cuenta gratuita acepta notas más largas."
+  },
   "firstAiCard": {
     "title": "Vaulto ha notado",
     "remind": "Recordarme: {{when}}",

@@ -60,7 +60,7 @@ exports.textAiApp = (state = {}) => {
     },
     'api/sessionFetch.ts': { fetchWithSession: (url, init) => request(url, init('token')) },
     'utils/connectivity.ts': { canReachServer: async () => { phone.probes += 1; return phone.serverReachable; }, isDeviceOffline: async () => phone.offline },
-    'utils/storage.ts': { getOpenAIApiKey: async () => 'key', getOpenAIBaseUrl: async () => 'https://own.example/v1', getOpenAIModel: async () => 'm' },
+    'utils/storage.ts': { storage: { getRefreshToken: async () => 'an account' }, getOpenAIApiKey: async () => 'key', getOpenAIBaseUrl: async () => 'https://own.example/v1', getOpenAIModel: async () => 'm' },
     'utils/env.ts': { API_URL: 'https://server.example' },
     'utils/uuid.ts': { generateUUID: async () => 'uuid' },
     'utils/limitEvents.ts': { onLimitReached: { emit: (reason) => phone.limitSheets.push(reason) }, limitReasonOf: async (r) => (await r.json()).code },

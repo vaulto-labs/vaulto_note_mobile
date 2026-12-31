@@ -35,13 +35,15 @@ interface TasksSheetProps {
     onCancelReminder?: (task: ExtractedTask) => Promise<{ ok: boolean; message?: string }>;
     /** The note's recordings, to play a task's source phrase. */
     audio?: PhraseAudio[];
+    /** Under a result: the AI tries left without an account. */
+    footnote?: string | null;
 }
 
 const NO_AUDIO: PhraseAudio[] = [];
 
 /** Action items the AI found in the note: add them as a checklist or to the calendar. */
 export const TasksSheet = ({
-    visible, loading, error, tasks, formatDue, onClose, onRetry, onAddToNote, onAddToCalendar, onRemind, onCancelReminder, audio,
+    visible, loading, error, tasks, formatDue, onClose, onRetry, onAddToNote, onAddToCalendar, onRemind, onCancelReminder, audio, footnote,
 }: TasksSheetProps) => {
     const { t } = useTranslation();
     const player = usePhrasePlayer(audio || NO_AUDIO, visible);
@@ -284,6 +286,7 @@ export const TasksSheet = ({
                                     )}
                                 </>
                             )}
+                            {footnote && !loading && !error ? <Text style={styles.hint}>{footnote}</Text> : null}
                         </View>
                     </TouchableWithoutFeedback>
                 </View>

@@ -416,6 +416,17 @@ test('a guest refused cloud AI is offered a sign-in, and the guest session is ke
     assert.match(getErrorMessage(new Error('account_required')), /Sign in to use Vaulto AI/);
 });
 
+test('a caller with its own sign-in prompt gets the refusal back, with no dialog', async () => {
+    const h = accountHarness([jsonResponse(401, { detail: 'Authentication required', code: 'guest_ai_exhausted' })], { guest: true });
+    const build = (token) => ({ headers: { Authorization: `Bearer ${token}` } });
+    assert.equal((await h.fetchWithSession('https://api.invalid/ai/improve', build, { ownPrompt: true })).status, 401);
+    assert.deepEqual(h.seen, { expired: 0, account: 0, refreshes: 0 });
+    // Its expired token is renewed as for any request.
+    const stale = accountHarness([jsonResponse(401, { detail: 'Invalid credentials' }), { status: 200 }], { guest: true, renewGuest: () => 'renewed' });
+    assert.equal((await stale.fetchWithSession('https://api.invalid/ai/improve', build, { ownPrompt: true })).status, 200);
+    assert.deepEqual(stale.sent, ['Bearer old-token', 'Bearer renewed']);
+});
+
 test('"Authentication required" is not an expired session even when the profile is not yet known as a guest', async () => {
     const h = accountHarness([jsonResponse(401, { detail: 'Authentication required' })]);
     await assert.rejects(h.call(), (error) => isAccountRequiredError(error));

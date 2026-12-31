@@ -6,6 +6,7 @@ const {
     firstTextActionsDecision: decide,
     finishFirstTextActions,
     hasReadyText,
+    hideFirstTextActions,
     initialFirstTextActionsState,
     parseFirstTextActionsState,
 } = require('../.test-build/firstTextActions/firstTextActions.js');
@@ -118,4 +119,29 @@ test('chips shrink only down to their longest word, else one per line with × ke
         chipMinWidths: [0, 0],
         stacked: false,
     });
+});
+
+test('"Not now" to the sign-in hides the strip in that note only, and survives a restart', () => {
+    const shown = decide(EMPTY, ready('a')).next;
+    const hidden = hideFirstTextActions(shown, 'a');
+    assert.equal(decide(hidden, ready('a')).show, false);
+    assert.equal(hidden.done, false);
+    const restarted = parseFirstTextActionsState(JSON.stringify(hidden));
+    assert.equal(decide(restarted, ready('a')).show, false);
+    const next = decide(restarted, ready('b'));
+    assert.equal(next.show, true, 'the next note still offers');
+    assert.deepEqual(next.next.hiddenIds, ['a']);
+    // Nothing to hide: the same object, so nothing is written.
+    assert.equal(hideFirstTextActions(hidden, 'a'), hidden);
+    assert.equal(hideFirstTextActions(shown, 'other'), shown);
+    // Stored by an older version, or garbage.
+    assert.equal(parseFirstTextActionsState('{"noteIds":["a"],"done":false}').hiddenIds, undefined);
+    assert.equal(parseFirstTextActionsState('{"noteIds":["a"],"hiddenIds":["x",5]}').hiddenIds, undefined);
+});
+
+test('a tap on an action does not end the offer: only its result does', () => {
+    const fs = require('node:fs');
+    const strip = fs.readFileSync(require('node:path').join(__dirname, '../src/components/FirstTextActions.tsx'), 'utf8');
+    assert.match(strip, /onPress=\{onFindTasks\}/);
+    assert.match(strip, /onPress=\{onImprove\}/);
 });
