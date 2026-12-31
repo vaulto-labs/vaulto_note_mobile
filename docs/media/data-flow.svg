@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="410" viewBox="0 0 1000 410" role="img" aria-labelledby="title desc">
   <title id="title">Vaulto Note data flow</title>
-  <desc id="desc">Local Whisper and Qwen processing happen on the phone. Optional cloud AI receives readable input over HTTPS. Sync uploads ciphertext when end-to-end encryption is enabled. Other network services handle guest sessions, downloads, login and purchases.</desc>
+  <desc id="desc">Local Whisper and Qwen processing happen on the phone. Cloud AI, on by default on Android, receives readable input over HTTPS. Sync uploads ciphertext when end-to-end encryption is enabled. Other network services handle guest sessions, downloads, login and purchases.</desc>
   <rect width="1000" height="410" rx="18" fill="#f1f5fb"/>
   <g font-family="Arial, Helvetica, sans-serif">
     <text x="36" y="45" font-size="23" font-weight="700" fill="#14233e">Know where your words go.</text>
@@ -12,7 +12,7 @@
     <text x="59" y="248" font-size="15" fill="#d7e6f7">Encrypted note fields</text>
     <text x="59" y="276" font-size="15" fill="#d7e6f7">Recordings · tasks · versions</text>
     <rect x="616" y="76" width="348" height="114" rx="14" fill="#e0eafa" stroke="#a9c0e3"/>
-    <text x="637" y="111" font-size="17" font-weight="700" fill="#19365d">OPTIONAL CLOUD AI</text>
+    <text x="637" y="111" font-size="17" font-weight="700" fill="#19365d">CLOUD AI · DEFAULT ON ANDROID</text>
     <text x="637" y="139" font-size="14" fill="#385777">Selected audio/text is readable</text>
     <text x="637" y="163" font-size="14" fill="#385777">to the processing service</text>
     <rect x="616" y="215" width="348" height="103" rx="14" fill="#e1f2ed" stroke="#a0cbbd"/>
