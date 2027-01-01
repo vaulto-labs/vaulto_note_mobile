@@ -961,7 +961,7 @@
     "recordingInterruptedDesc": "Recording stopped · try again",
     "retry": "Retry",
     "recordingLimitReached": "Recording stopped",
-    "recordingLimitReachedDesc": "5-minute max · saved",
+    "recordingLimitReachedDesc": "{{minutes}}-minute max · saved",
     "limitWarning": "{{time}} left · then the recording is saved",
     "limitWarningAnnounce": "{{time}} left. Then the recording stops and is saved",
     "continueAsMeeting": "Continue as a meeting",

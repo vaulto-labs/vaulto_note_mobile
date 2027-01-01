@@ -967,7 +967,7 @@
     "recordingInterruptedDesc": "Запись прервалась · попробуйте снова",
     "retry": "Повторить",
     "recordingLimitReached": "Запись остановлена",
-    "recordingLimitReachedDesc": "Максимум 5 минут · сохранено",
+    "recordingLimitReachedDesc": "Максимум {{minutes}} минут · сохранено",
     "limitWarning": "Осталось {{time}} · потом запись сохранится",
     "limitWarningAnnounce": "Осталось {{time}}. Потом запись остановится и сохранится",
     "continueAsMeeting": "Продолжить как встречу",

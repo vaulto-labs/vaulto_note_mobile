@@ -961,7 +961,7 @@
     "recordingInterruptedDesc": "रिकॉर्डिंग रुक गई · फिर कोशिश करें",
     "retry": "फिर से प्रयास करें",
     "recordingLimitReached": "रिकॉर्डिंग रुक गई",
-    "recordingLimitReachedDesc": "अधिकतम 5 मिनट · सेव हो गई",
+    "recordingLimitReachedDesc": "अधिकतम {{minutes}} मिनट · सेव हो गई",
     "limitWarning": "{{time}} बाकी · फिर रिकॉर्डिंग सेव हो जाएगी",
     "limitWarningAnnounce": "{{time}} बाकी। फिर रिकॉर्डिंग रुककर सेव हो जाएगी",
     "continueAsMeeting": "मीटिंग के रूप में जारी रखें",

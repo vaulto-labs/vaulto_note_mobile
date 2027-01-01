@@ -962,7 +962,7 @@
     "recordingInterruptedDesc": "Enregistrement interrompu · réessayez",
     "retry": "Réessayer",
     "recordingLimitReached": "Enregistrement arrêté",
-    "recordingLimitReachedDesc": "5 minutes max · enregistré",
+    "recordingLimitReachedDesc": "{{minutes}} minutes max · enregistré",
     "limitWarning": "Encore {{time}} · puis l’enregistrement sera sauvegardé",
     "limitWarningAnnounce": "Encore {{time}}. Ensuite l’enregistrement s’arrête et est sauvegardé",
     "continueAsMeeting": "Continuer en réunion",

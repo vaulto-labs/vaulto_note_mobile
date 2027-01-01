@@ -962,7 +962,7 @@
     "recordingInterruptedDesc": "La grabación se detuvo · inténtalo de nuevo",
     "retry": "Reintentar",
     "recordingLimitReached": "Grabación detenida",
-    "recordingLimitReachedDesc": "Máximo 5 minutos · guardada",
+    "recordingLimitReachedDesc": "Máximo {{minutes}} minutos · guardada",
     "limitWarning": "Quedan {{time}} · luego se guarda la grabación",
     "limitWarningAnnounce": "Quedan {{time}}. Luego la grabación se detiene y se guarda",
     "continueAsMeeting": "Continuar como reunión",

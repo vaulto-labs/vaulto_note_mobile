@@ -961,7 +961,7 @@
     "recordingInterruptedDesc": "Aufnahme abgebrochen · versuch es erneut",
     "retry": "Erneut versuchen",
     "recordingLimitReached": "Aufnahme beendet",
-    "recordingLimitReachedDesc": "Max. 5 Minuten · gespeichert",
+    "recordingLimitReachedDesc": "Max. {{minutes}} Minuten · gespeichert",
     "limitWarning": "Noch {{time}} · dann wird die Aufnahme gespeichert",
     "limitWarningAnnounce": "Noch {{time}}. Dann stoppt die Aufnahme und wird gespeichert",
     "continueAsMeeting": "Als Meeting fortsetzen",

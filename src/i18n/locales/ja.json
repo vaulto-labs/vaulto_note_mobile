@@ -958,7 +958,7 @@
     "recordingInterruptedDesc": "録音が止まりました · もう一度お試しください",
     "retry": "再試行",
     "recordingLimitReached": "録音を停止しました",
-    "recordingLimitReachedDesc": "最長5分 · 保存しました",
+    "recordingLimitReachedDesc": "最長{{minutes}}分 · 保存しました",
     "limitWarning": "残り {{time}} · その後、録音は保存されます",
     "limitWarningAnnounce": "残り {{time}}。その後、録音は停止して保存されます",
     "continueAsMeeting": "会議として続ける",

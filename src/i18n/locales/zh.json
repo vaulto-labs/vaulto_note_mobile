@@ -958,7 +958,7 @@
     "recordingInterruptedDesc": "录音已停止 · 请重试",
     "retry": "重试",
     "recordingLimitReached": "录音已停止",
-    "recordingLimitReachedDesc": "最长 5 分钟 · 已保存",
+    "recordingLimitReachedDesc": "最长 {{minutes}} 分钟 · 已保存",
     "limitWarning": "还剩 {{time}} · 之后录音将保存",
     "limitWarningAnnounce": "还剩 {{time}}。之后录音将停止并保存",
     "continueAsMeeting": "作为会议继续",

@@ -973,7 +973,7 @@
     "recordingInterruptedDesc": "توقف التسجيل · أعد المحاولة",
     "retry": "إعادة المحاولة",
     "recordingLimitReached": "توقف التسجيل",
-    "recordingLimitReachedDesc": "5 دقائق كحد أقصى · تم الحفظ",
+    "recordingLimitReachedDesc": "الحد الأقصى: {{minutes}} د · تم الحفظ",
     "limitWarning": "متبقٍ {{time}} · ثم يُحفظ التسجيل",
     "limitWarningAnnounce": "متبقٍ {{time}}. بعدها يتوقف التسجيل ويُحفظ",
     "continueAsMeeting": "المتابعة كاجتماع",

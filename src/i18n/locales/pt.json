@@ -962,7 +962,7 @@
     "recordingInterruptedDesc": "A gravação parou · tente de novo",
     "retry": "Tentar novamente",
     "recordingLimitReached": "Gravação parada",
-    "recordingLimitReachedDesc": "Máximo de 5 minutos · salva",
+    "recordingLimitReachedDesc": "Máximo de {{minutes}} minutos · salva",
     "limitWarning": "Faltam {{time}} · depois a gravação é salva",
     "limitWarningAnnounce": "Faltam {{time}}. Depois a gravação para e é salva",
     "continueAsMeeting": "Continuar como reunião",

@@ -580,7 +580,10 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
         maxDurationHandledRef.current = true;
         appAlert(
             t("voice.recordingLimitReached"),
-            t("voice.recordingLimitReachedDesc")
+            t("voice.recordingLimitReachedDesc", {
+                minutes: (meetingMode ? MAX_MEETING_DURATION_SECONDS : MAX_RECORDING_DURATION_SECONDS) / 60,
+                defaultValue: '{{minutes}}-minute max · saved',
+            })
         );
         void handleStopRecording();
     }, [visible, duration, isRecording, isPaused, isStopping, meetingMode]);
