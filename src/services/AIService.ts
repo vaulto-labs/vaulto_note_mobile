@@ -31,6 +31,7 @@ import { getEffectiveAIProvider } from './effectiveProvider';
 import { authorizeVaultoAIRequest, forgetCloudAIProvider, requireCloudAI } from './cloudAIConsent';
 import { beginGuestAi, guestAiRefused, noteGuestAiAnswer } from './guestAiTrial';
 import { GuestAiRefusedError, type GuestAiFeature } from '../utils/guestAiTrial';
+import { isAccountRequiredError } from '../utils/sessionErrors';
 import { isInkEmptyResponse, parseDeviceInkAnswer } from '../drawing/inkAnswer';
 
 const BACKEND_IMPROVE_URL = `${API_URL}/ai/improve`;
@@ -471,7 +472,10 @@ async function sendToBackend(
             body,
             signal,
         };
-    }, { ownPrompt: !!guestFeature });
+    }, { ownPrompt: !!guestFeature }).catch((error) => {
+        // No guest session (any more): nobody has offered the sign-in yet, the screen does.
+        throw guestFeature && isAccountRequiredError(error) ? new GuestAiRefusedError('account') : error;
+    });
     // The server switched AI providers since we asked: ask again next time.
     if (response.status === 412) forgetCloudAIProvider();
     if (response.status === 403) {

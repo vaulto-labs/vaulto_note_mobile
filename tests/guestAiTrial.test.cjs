@@ -73,7 +73,7 @@ const phone = ({ guest = true, tries = 3, maxChars = 6000, onDevice = false, clo
         './cloudAIConsent': consent, '../api/tokenRefresh': { renewGuestToken: signIn },
     });
     const fetchWithSession = createSessionFetch({
-        getToken: async () => 't', refresh: async () => ({ kind: 'invalid_refresh' }),
+        getToken: async () => (state.signedOut ? null : 't'), refresh: async () => ({ kind: 'invalid_refresh' }),
         send: async (_url, init) => { state.sent.push(JSON.parse(init.body)); return state.answers.shift() ?? answer(200, { text: '{"tasks":[]}' }); },
         onExpired: () => {}, isAccountRequired: sessionErrors.isAccountRequiredResponse,
         isGuest: async () => state.guest, renewGuest: async () => null, onAccountRequired: () => { state.dialogs += 1; },
@@ -96,7 +96,7 @@ const phone = ({ guest = true, tries = 3, maxChars = 6000, onDevice = false, clo
             '../utils/transportFailure': { isTransportFailure: () => false }, '../utils/sessionErrors': sessionErrors,
             './effectiveProvider': provider, './LocalLLMService': localModel,
         }),
-        './cloudAIConsent': consent, './guestAiTrial': trial, '../utils/guestAiTrial': trialRules,
+        './cloudAIConsent': consent, './guestAiTrial': trial, '../utils/guestAiTrial': trialRules, '../utils/sessionErrors': sessionErrors,
         '../i18n': { __esModule: true, default: { t: (key) => key } }, 'react-native': { Platform: { OS: 'android' } },
     });
     return { state, trial, ai, signIn };
@@ -126,6 +126,15 @@ test('a guest finds tasks and improves text; the count follows the server', asyn
     assert.equal(state.sent[1].guest_feature, 'improve');
     assert.equal(await trial.guestAiCallsLeft(), 1);
     assert.equal(state.dialogs, 0);
+});
+
+test('no guest session any more: the screen still gets a reason to offer the sign-in', async () => {
+    const { state, ai, signIn } = phone();
+    await signIn();
+    state.signedOut = true;
+    await assert.rejects(ai.extractTasks('text'), refusal('account'));
+    await assert.rejects(ai.improveText('text', OPTION, IMPROVE), refusal('account'));
+    assert.equal(state.sent.length, 0);
 });
 
 test('used up: the next text is not sent, and the reason is told', async () => {
