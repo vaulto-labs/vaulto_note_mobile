@@ -76,7 +76,7 @@ Unlike most AI note apps, Vaulto can run completely on your phone. Download the 
 
 🎙 VOICE TO TEXT IN SECONDS
 • Tap the mic, speak, done — accurate transcription in 99 languages
-• Free on-device transcription (Whisper) with no monthly minute limit — no internet needed
+• Free on-device transcription with no monthly minute limit — no internet needed
 • Live dictation right inside a note
 • Agent mode: say "make this a shopping list" and get a checklist
 
@@ -115,7 +115,6 @@ Unlike most AI note apps, Vaulto can run completely on your phone. Download the 
 • Offline AI on your phone: with "Only on this device" on, recordings and text are not uploaded for processing
 • Optional end-to-end encrypted sync — only you hold the key, not us
 • Protected notes never leave the device unencrypted
-• App lock with fingerprint or face unlock
 • No ads. No tracking. No selling your data.
 
 📝 A CALM, FOCUSED EDITOR
@@ -167,7 +166,7 @@ Vaulto — голосовые заметки с ИИ для тех, кто ду�
 
 🎙 ГОЛОС В ТЕКСТ ЗА СЕКУНДЫ
 • Нажали на микрофон, сказали — готово. Точная расшифровка на 99 языках
-• Бесплатная расшифровка на телефоне (Whisper) без лимита минут, без интернета
+• Бесплатная расшифровка на телефоне без лимита минут, без интернета
 • Диктовка прямо в заметку
 • Режим агента: скажите «сделай из этого список покупок» — получите чек-лист
 
@@ -206,7 +205,6 @@ Vaulto — голосовые заметки с ИИ для тех, кто ду�
 • ИИ на телефоне работает офлайн: в режиме «Только на этом устройстве» записи и текст не отправляются на обработку
 • Синхронизация со сквозным шифрованием (включается в настройках) — ключ только у вас
 • Защищённые заметки никогда не покидают устройство в открытом виде
-• Блокировка приложения отпечатком пальца или лицом
 • Без рекламы, без слежки, без продажи данных
 
 📝 СПОКОЙНЫЙ РЕДАКТОР

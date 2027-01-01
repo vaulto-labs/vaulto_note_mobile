@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="430" viewBox="0 0 1200 430" role="img" aria-labelledby="title desc">
   <title id="title">Vaulto Note — Speak it. Keep it. Find it.</title>
-  <desc id="desc">Private AI voice notes for Android. Voice to text, on-device AI, and optional encrypted sync.</desc>
+  <desc id="desc">Voice notes to text for Android and iPhone, on the phone or in the cloud, with optional encrypted sync.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#0e1528"/><stop offset="1" stop-color="#142c52"/></linearGradient>
     <linearGradient id="wave" y2="1"><stop stop-color="#91d7ff"/><stop offset="1" stop-color="#448bff"/></linearGradient>
