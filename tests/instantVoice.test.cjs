@@ -121,6 +121,38 @@ test('a replacement changes the words named and nothing else in the item (review
     assert.deepEqual(after.entries.map(({ title, off }) => [title, !!off]), [['Позвонить стоматолога', false]]);
 });
 
+test('talk about a name is not a request to rename (review 2027-01-01)', () => {
+    for (const phrase of [
+        'Название заметки мне не нравится, но пусть будет.',
+        'Название заметки мне не нравится',
+        'Название заметки устарело',
+        'Эта заметка называется странно',
+        'Назови это как хочешь, а я считаю это предательством.',
+        'Назови это любовью.',
+        'Назови её Машей',
+        'Измени имя на Анна и уезжай, сказал следователь.',
+        'Смени имя на другое, советовал продюсер.',
+        'Поменяй заголовок на сайте.',
+        'Поменяй название на другое',
+        'Назови заметку как хочешь',
+        'Name the note you heard, said the piano teacher.',
+        'Rename it to something else, my boss wrote.',
+        'Change the name to Anna and move away.',
+        'Call this note a love letter.',
+    ]) {
+        const result = instantVoicePass(phrase, 'Просто текст', { cleanup: false, structure: true });
+        assert.equal(result.kind, 'text', phrase);
+        assert.equal(result.noteText, phrase, 'the words go into the note');
+    }
+    for (const [phrase, title] of [
+        ['Назови заметку «Молоко, хлеб и сыр»', 'Молоко, хлеб и сыр'],
+        ['Измени название заметки на Ремонт', 'Ремонт'],
+        ['Поменяй название на путешествие в Грузию', 'Путешествие в Грузию'],
+        ['Change the title of this note to Trip', 'Trip'],
+        ['Title the note Trip to Rome', 'Trip to Rome'],
+    ]) assert.deepEqual(instantVoicePass(phrase, 'Просто текст', ON), { kind: 'rename', title }, phrase);
+});
+
 test('a spoken reminder: the task and its moment, counted from when it was said', () => {
     const now = new Date(2026, 11, 30, 15, 0); // Wednesday
     const said = (phrase) => parseSpokenReminder(phrase, now);

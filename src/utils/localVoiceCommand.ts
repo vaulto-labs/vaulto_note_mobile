@@ -327,15 +327,28 @@ const resolveMore = (content: string, transcript: string): LocalListEdit | null 
 export const resolveLocalListEdit = (content: string, transcript: string): LocalListEdit | null =>
     resolveSeveral(content, transcript) ?? resolveOne(content, transcript) ?? resolveMore(content, transcript);
 
+/** The note is named and the words can only be a request. */
 const RENAME_REGEXES = [
-    new RegExp(`${OPENING}(?:пусть\\s+)?(?:(?:эта\\s+)?заметка\\s+(?:будет\\s+)?называется|название\\s+(?:этой\\s+)?заметки)[\\s:–—-]+(.+)$`, 'iu'),
-    new RegExp(`${OPENING}(?:измени(?:те)?|поменяй(?:те)?|смени(?:те)?)\\s+(?:название|заголовок|имя)(?:\\s+(?:этой\\s+)?(?:заметки|записи))?\\s+на\\s+(.+)$`, 'iu'),
-    new RegExp(`${OPENING}change\\s+(?:the\\s+)?(?:title|name)(?:\\s+of\\s+(?:the|this)\\s+note)?\\s+to\\s+(.+)$`, 'iu'),
+    new RegExp(`${OPENING}пусть\\s+(?:эта\\s+)?заметка\\s+(?:будет\\s+)?называется[\\s:–—-]+(.+)$`, 'iu'),
+    new RegExp(`${OPENING}(?:измени(?:те)?|поменяй(?:те)?|смени(?:те)?)\\s+(?:название|заголовок|имя)\\s+(?:этой\\s+)?(?:заметки|записи)\\s+на\\s+(.+)$`, 'iu'),
+    new RegExp(`${OPENING}change\\s+(?:the\\s+)?(?:title|name)\\s+of\\s+(?:the|this)\\s+note\\s+to\\s+(.+)$`, 'iu'),
     new RegExp(`${OPENING}переименуй(?:те)?(?:\\s+(?:эту\\s+)?(?:заметку|запись|её|ее|это))?\\s+(?:в|на|как)\\s+(.+)$`, 'iu'),
-    new RegExp(`${OPENING}назови(?:те)?\\s+(?:(?:эту\\s+)?(?:заметку|запись)|это|её|ее)\\s+(?:как\\s+)?(.+)$`, 'iu'),
+    new RegExp(`${OPENING}назови(?:те)?\\s+(?:эту\\s+)?(?:заметку|запись)\\s+(?:как\\s+)?(.+)$`, 'iu'),
     new RegExp(`${OPENING}rename\\s+(?:it|(?:(?:this|the|my)\\s+)?note|this)?\\s*(?:to|as)\\s+(.+)$`, 'iu'),
-    new RegExp(`${OPENING}(?:(?:call|name|title)\\s+(?:this|my)|(?:name|title)\\s+the)\\s+note\\s+(.+)$`, 'iu'),
+    new RegExp(`${OPENING}(?:call|name|title)\\s+(?:this|my)\\s+note\\s+(.+)$`, 'iu'),
 ];
+/** The same words also open a sentence ("Название заметки мне не нравится"): only before a plain name. */
+const MAYBE_RENAME_REGEXES = [
+    new RegExp(`${OPENING}(?:(?:эта\\s+)?заметка\\s+(?:будет\\s+)?называется|название\\s+(?:этой\\s+)?заметки)[\\s:–—-]+(.+)$`, 'iu'),
+    new RegExp(`${OPENING}(?:измени(?:те)?|поменяй(?:те)?|смени(?:те)?)\\s+(?:название|заголовок)\\s+на\\s+(?!\\p{L}+(?<!и)е(?!\\p{L}))(.+)$`, 'iu'),
+    new RegExp(`${OPENING}change\\s+(?:the\\s+)?title\\s+to\\s+(.+)$`, 'iu'),
+    new RegExp(`${OPENING}назови(?:те)?\\s+это\\s+(?!\\p{L}+(?:ю|[оеё]м|[оеё]й|[ая]ми)(?!\\p{L}))(.+)$`, 'iu'),
+    new RegExp(`${OPENING}(?:name|title)\\s+the\\s+note\\s+(.+)$`, 'iu'),
+];
+/** "как хочешь", "на другое", "to something else", "a love letter": no name was given. */
+const NO_NAME_REGEX = /^(?:как|друг(?:ое|ой|ую)|нов(?:ое|ый|ую)|так|а|an?|something|anything|whatever|you|i|he|she|we|they)(?!\p{L})|(?<!\p{L})(?:хочешь|хотите|угодно|(?:что|как)[\s-]*(?:то|нибудь)|whatever|else)(?!\p{L})/iu;
+/** Said about the name, not the name: "мне не нравится", "устарело". */
+const ABOUT_NAME_REGEX = /(?<!\p{L})(?:не|мне|меня|нам|нас|тебе|ему|ей|им|так|слишком|очень|уже|лучше|надо|нужно|пока|странно|плох\p{L}*|хорош\p{L}*|\p{L}{2,}(?:ется|ится|ает|яет|ует|ало|ило|ело|лось))(?!\p{L})/iu;
 
 /** "… и добавь молоко": the name ends where the next request begins, and this is not only a rename. */
 const REQUEST_AFTER_NAME_REGEX = /(?:^|[\s,])(?:и|а|потом|and|then)\s+(?:добавь|допиши|впиши|удали|убери|вычеркни|зачеркни|отметь|напомни|сделай|создай|запиши|переведи|исправь|сократи|add|remove|delete|cross|tick|check|mark|remind|make|create|write|translate|fix|shorten)(?:те)?(?!\p{L})/iu;
@@ -344,11 +357,16 @@ const REQUEST_AFTER_NAME_REGEX = /(?:^|[\s,])(?:и|а|потом|and|then)\s+(?:
 export const resolveLocalRename = (transcript: string): string | null => {
     const said = withoutPlease(transcript).replace(/[.!…]+$/u, '');
     if (!said || /[.!?]\s/u.test(said)) return null;
-    for (const regex of RENAME_REGEXES) {
-        const name = said.match(regex)?.[1]?.replace(/^[\s"'«“”:,-]+|[\s"'»“”]+$/gu, '');
-        if (name && REQUEST_AFTER_NAME_REGEX.test(name)) return null;
-        if (name && (name.match(/[\p{L}\p{N}]+/gu) ?? []).length <= 8 && name.length <= 80) return capitalizeItem(name);
-        if (name) return null;
+    for (const regex of [...RENAME_REGEXES, ...MAYBE_RENAME_REGEXES]) {
+        const named = said.match(regex)?.[1];
+        if (!named) continue;
+        const quoted = /^["'«“][^"'»”]+["'»”]$/u.test(named.trim());
+        const name = named.replace(/^[\s"'«“”:,-]+|[\s"'»“”]+$/gu, '');
+        if (!name || REQUEST_AFTER_NAME_REGEX.test(name)) return null;
+        // "Rename it to something else, my boss wrote": told, not asked. In doubt the words stay in the note.
+        if (!quoted && (/[,;]/u.test(name) || NO_NAME_REGEX.test(name))) return null;
+        if (!quoted && MAYBE_RENAME_REGEXES.includes(regex) && (PROSE_AFTER_LEAD_REGEX.test(name) || ABOUT_NAME_REGEX.test(name))) return null;
+        return (name.match(/[\p{L}\p{N}]+/gu) ?? []).length <= 8 && name.length <= 80 ? capitalizeItem(name) : null;
     }
     return null;
 };
