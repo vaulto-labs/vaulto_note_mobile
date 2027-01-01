@@ -368,7 +368,10 @@ function recoveryHarness({ names, active = [], failed = [], sessionFiles = [], c
             const output = name.replace(/\.aac$/, '.m4a');
             files.add(output);
             files.delete(name);
-            return { uri: dir + output, ...(split && pieces[output] ? { segments: pieces[output] } : {}) };
+            const cutUp = (typeof split === 'function' ? await split(dir + output) : split) && pieces[output];
+            if (cutUp) events.push(['cut', output]);
+            for (const piece of cutUp || []) files.add(piece.slice(dir.length));
+            return { uri: dir + output, ...(cutUp ? { segments: cutUp } : {}) };
         },
         concatSegments: async (uris) => {
             events.push(['concat', ...uris]);
@@ -424,6 +427,36 @@ function recoveryHarness({ names, active = [], failed = [], sessionFiles = [], c
     });
     return { events, files, sessions: () => state.sessions, handled: () => Object.keys(state.handled), run: () => useRecordingRecovery(true, { userId: 'user' }) };
 }
+
+test('the plain pieces of a recovered recording do not stay in the cache', async () => {
+    const pieces = { 'recording-old.m4a': ['file:///cache/Audio/p1.m4a', 'file:///cache/Audio/p2.m4a'] };
+    const left = (h) => [...h.files].filter((name) => /^p\d/.test(name));
+    const base = { names: ['recording-old.aac'], sessionFiles: ['recording-old.m4a'], mode: 'note', pieces };
+    // Short enough to go whole: not cut at all.
+    const short = recoveryHarness({ ...base, seconds: 300 });
+    short.run();
+    await settled();
+    assert.equal(short.events.some((event) => event[0] === 'cut'), false);
+    // Ten minutes of a note: cut (a meeting would need it), sent whole, the pieces go.
+    const middle = recoveryHarness({ ...base, seconds: 600 });
+    middle.run();
+    await settled();
+    assert.ok(middle.events.some((event) => event[0] === 'cut'));
+    assert.deepEqual(middle.events.find((event) => event[0] === 'stored')[1].parts, ['file:///cache/Audio/recording-old.m4a']);
+    assert.deepEqual(left(middle), []);
+    // A protected note that could not be stored: tried again next time, nothing plain is left meanwhile.
+    const kept = recoveryHarness({ ...base, seconds: 40 * 60, saveFails: true, note: { protected: true } });
+    kept.run();
+    await settled();
+    assert.deepEqual(left(kept), []);
+    assert.ok(kept.files.has('recording-old.m4a'));
+    // Handed to the editor: it needs them for the text.
+    const handed = recoveryHarness({ ...base, seconds: 40 * 60, saveFails: true });
+    handed.run();
+    await settled();
+    assert.deepEqual(handed.events.find((event) => event[0] === 'dispatch')[1].params.initialRecording.segments, pieces['recording-old.m4a']);
+    assert.equal(left(handed).length, 2);
+});
 
 async function waitForEvent(events, type) {
     for (let i = 0; i < 100 && !events.some((event) => event[0] === type); i++) {

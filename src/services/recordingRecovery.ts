@@ -166,6 +166,17 @@ const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
     const streams = new Map<string, RawAudioFile>();
     // Recorded with the screen off, a part can be an hour long (utils/recordingClock).
     const cut = new Map<string, string[]>();
+    // The pieces are plain sound in the cache: whatever did not take them over, they go.
+    const dropPieces = async (names: string[]) => {
+        for (const name of names) {
+            await deleteFiles(cut.get(name) ?? []);
+            cut.delete(name);
+        }
+    };
+    const worthCutting = async (uri: string) => {
+        const length = await playableMs(uri);
+        return length === null || length > LONG_MEETING_PART_SECONDS * 1000;
+    };
     for (const file of raw) {
         if (Platform.OS !== 'android' || !/^recording-[\w-]+\.aac$/.test(file.name)) continue;
         const output = file.name.replace(/\.aac$/, '.m4a');
@@ -173,7 +184,7 @@ const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
         streams.set(output, file);
         if (activeAtStart.has(file.name) || AudioService.getFilesRecordedThisRun().has(file.name)) continue;
         try {
-            const { segments } = await AudioService.closeInkStream(dir + file.name, true);
+            const { segments } = await AudioService.closeInkStream(dir + file.name, worthCutting);
             if (segments) cut.set(output, segments);
             closed.add(output);
         } catch (error) {
@@ -206,6 +217,7 @@ const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
         await journaledIntakeSources().catch(() => []),
     ).filter((group) => !group.files.some((name) => withDrawing.has(name.replace(/\.aac$/, '.m4a'))));
 
+    await dropPieces([...cut.keys()].filter((name) => !groups.some((group) => group.files.includes(name))));
     if (!groups.length) return;
 
     for (let attempt = 0; attempt < 50 && !navigationRef.isReady(); attempt += 1) {
@@ -264,8 +276,11 @@ const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
         // note stores the recording (NoteEditScreen, AudioService.saveAudioFile):
         // if the app dies before that, they are offered again next time.
         const playableUris = playable.map((name) => `${dir}${name}`);
+        // The note transcribes them and removes them itself.
+        for (const name of playable) if (pieces.includes(cut.get(name)?.[0] ?? '')) cut.delete(name);
         await saveAsNote(playableUris, playableUris, seconds, pieces);
     }
+    await dropPieces([...cut.keys()]);
 };
 
 let started = false;

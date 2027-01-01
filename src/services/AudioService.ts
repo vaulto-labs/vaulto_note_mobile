@@ -124,12 +124,12 @@ class AudioServiceClass {
     }
 
     /** Convert only a closed recording. A failed conversion retains the original for recovery. */
-    async closeInkStream(source: string, split: boolean): Promise<{ uri: string; segments?: string[] }> {
+    async closeInkStream(source: string, split: boolean | ((uri: string) => Promise<boolean>)): Promise<{ uri: string; segments?: string[] }> {
         const native = adtsRecorder();
         if (!native) throw new Error('No ADTS reader');
         const uri = await native.remuxAdts(source);
         let segments: string[] | undefined;
-        if (split) {
+        if (typeof split === 'function' ? await split(uri).catch(() => true) : split) {
             try {
                 const parts = await native.splitAdts(source, MEETING_SEGMENT_MS);
                 if (parts.length > 1) segments = parts;
