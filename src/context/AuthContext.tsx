@@ -305,14 +305,28 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 await storage.setPendingNotesMove(null);
             }
             // Read at once (two of them from the keystore): the first screen waits for these.
-            const [storedToken, storedRefreshToken, storedUserId, storedProfile, keepLocalNotes, expiredOwner] = await Promise.all([
+            const [storedToken, storedRefreshToken, storedUserId, storedProfile, keepLocalNotes, writtenOwner, provisionalId] = await Promise.all([
                 storage.getToken(),
                 storage.getRefreshToken(),
                 storage.getUserId(),
                 storage.getUserProfile(),
                 storage.getKeepLocalNotes(),
                 storage.getExpiredSessionOwner(),
+                storage.getProvisionalUserId(),
             ]);
+            const isProvisional = !!storedUserId && storedUserId === provisionalId;
+            let expiredOwner = writtenOwner;
+            // Versions up to 1.0.133 did not write down whose notes an expired
+            // session left here, and a guest session can be cut off before it does:
+            // another id stored beside a guest is that owner. Replacing the id
+            // with the guest's hid all of the notes.
+            const noteExpiredOwner = async (guestId: string) => {
+                if (!storedUserId || storedUserId === guestId || keepLocalNotes || isProvisional
+                    || (expiredOwner?.localId === storedUserId && expiredOwner.guestId === guestId)) return;
+                expiredOwner = { localId: storedUserId, guestId };
+                await storage.setExpiredSessionOwner(expiredOwner)
+                    .catch((error) => console.warn('[AuthContext] The owner of the notes is not written down:', error));
+            };
             const ownsLocalNotes = (profile: UserProfile) => profile.provider === 'anonymous' && !!storedUserId
                 && (keepLocalNotes || (expiredOwner?.localId === storedUserId && expiredOwner.guestId === profile.id));
 
@@ -322,6 +336,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 if (storedRefreshToken) {
                     setRefreshToken(storedRefreshToken);
                 }
+                if (storedProfile.provider === 'anonymous') await noteExpiredOwner(storedProfile.id);
                 const preserveLocalUserId = ownsLocalNotes(storedProfile);
                 setUserId(preserveLocalUserId ? storedUserId : storedProfile.id);
                 setUser(storedProfile);
@@ -336,6 +351,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                     const profile = await authApi.getProfile();
                     setUser(profile);
                     setIsGuest(!profile.is_verified && profile.provider === 'anonymous');
+                    if (profile.provider === 'anonymous') await noteExpiredOwner(profile.id);
                     const preserveOnRefresh = ownsLocalNotes(profile);
                     if (preserveOnRefresh) {
                         setUserId(storedUserId);
@@ -368,7 +384,16 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 setIsLoading(false);
                 try {
                     const profile = await authApi.getProfile();
+                    if (profile.provider === 'anonymous') await noteExpiredOwner(profile.id);
                     const localId = ownsLocalNotes(profile) ? storedUserId! : profile.id;
+                    if (isProvisional && profile.provider === 'anonymous' && localId !== storedUserId) {
+                        // The first guest session was cut off before it took the notes
+                        // over (runGuestSession). Written down: a failed move is tried
+                        // again at the next launch.
+                        noteLocalOwnerAdopted(storedUserId, localId);
+                        await storage.setPendingNotesMove({ from: storedUserId, to: localId });
+                        if (await migrateGuestData(storedUserId, localId)) await storage.setPendingNotesMove(null);
+                    }
                     setUserId(localId);
                     setUser(profile);
                     setIsGuest(!profile.is_verified && profile.provider === 'anonymous');
@@ -397,12 +422,14 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
                 }
             } else {
                 console.log('[AuthContext] No token, creating guest session');
+                // Signing out removes the profile: a session that expired left it.
+                if (storedProfile && expiredOwner?.localId !== storedUserId) await noteExpiredOwner('');
                 if (storedUserId) {
                     // Kept notes, or a provisional id from an earlier launch that
                     // never reached the server: notes stay where they are.
                     // So do those of a session that expired and got no guest yet.
                     setUserId(keepLocalNotes || expiredOwner?.localId === storedUserId
-                        || storedUserId === await storage.getProvisionalUserId() ? storedUserId : null);
+                        || isProvisional ? storedUserId : null);
                 } else {
                     // First launch: notes must save at once, before (or without)
                     // the server; the guest session adopts them when it arrives.

@@ -733,3 +733,108 @@ test('a guest session answered after the sign-in does not replace the account', 
         assert.equal(a.values.get('profile').id, 'alice');
     } finally { a.database.close(); }
 });
+
+// What 1.0.133 left on the phone, opened by this version: it wrote down nobody
+// as the owner of the notes after a 401 (getExpiredSessionOwner is new).
+const GUEST = { id: 'guest', provider: 'anonymous', is_verified: false };
+function afterUpdate({ userId, profile = GUEST, token = 'guest-token', provisional }) {
+    const a = app();
+    a.storage.getToken = async () => token;
+    a.storage.setToken = async (value) => { token = value; };
+    a.storage.getRefreshToken = async () => null;
+    const server = { profile: GUEST };
+    a.overrides[path.join(root, 'src/api/auth.ts')] = {
+        authApi: { getProfile: async () => server.profile, anonymousAuth: async () => ({ user_id: 'guest', access_token: 'guest-token' }) },
+    };
+    a.values.set('userId', userId);
+    if (profile) a.values.set('profile', profile);
+    if (provisional) a.values.set('provisionalUserId', provisional);
+    syncMoves(a);
+    const db = a.load('src/services/DatabaseService.ts');
+    /** One launch: the user whose notes are on screen, and those notes. */
+    const launch = async () => {
+        const effects = [];
+        const state = [];
+        let index = 0;
+        a.overrides.react.useState = (initial) => {
+            const i = index++;
+            state[i] = initial;
+            return [state[i], (next) => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
+        };
+        a.overrides.react.useEffect = (effect) => { effects.push(effect); };
+        a.load('src/context/AuthContext.tsx').AuthProvider({ children: null });
+        const close = effects[3]();
+        for (let i = 0; i < 100; i++) await new Promise(setImmediate);
+        close();
+        return { user: state[2], isGuest: state[4], notes: (await db.getNotesLocal(state[2])).map((note) => note.id).sort() };
+    };
+    return { a, db, server, launch };
+}
+
+for (const [name, seed] of Object.entries({
+    'a guest session was there': {},
+    'no guest session yet': { token: null, profile: GOOGLE },
+    'cut off before the guest profile was written': { profile: GOOGLE },
+})) test(`update from 1.0.133 with an expired account (${name}): its notes stay on screen and its own`, async () => {
+    const { a, db, server, launch } = afterUpdate({ userId: 'alice', ...seed });
+    try {
+        await db.saveNoteLocal('alice', { id: 'n1', content: 'Sent', synced: 1 });
+        await db.saveNoteLocal('alice', { id: 'n2', content: 'Not sent yet', synced: 0 });
+        for (const time of ['first', 'second']) {
+            assert.deepEqual(await launch(), { user: 'alice', isGuest: true, notes: ['n1', 'n2'] }, `${time} launch`);
+            assert.equal(a.values.get('userId'), 'alice');
+            assert.deepEqual(await db.getNotesLocal('guest'), [], 'nothing moved to the guest');
+        }
+        assert.deepEqual(await a.storage.getExpiredSessionOwner(), { localId: 'alice', guestId: 'guest' });
+        // Back in the account: the same notes, each once.
+        server.profile = GOOGLE;
+        await a.signedOut('alice', GUEST).signIn('t', 'r');
+        assert.equal(a.values.get('userId'), 'alice');
+        assert.equal(await a.storage.getExpiredSessionOwner(), null);
+        assert.deepEqual((await db.getNotesLocal('alice')).map((note) => note.id).sort(), ['n1', 'n2']);
+    } finally { a.database.close(); }
+});
+
+test('update from 1.0.133 with a guest the server gave another id: the notes stay on screen', async () => {
+    const { a, db, launch } = afterUpdate({ userId: 'guest-before' });
+    try {
+        await db.saveNoteLocal('guest-before', { id: 'n1', content: 'Mine', synced: 0 });
+        for (let time = 0; time < 2; time++) assert.deepEqual((await launch()).notes, ['n1']);
+    } finally { a.database.close(); }
+});
+
+test('a first guest session cut off before it took the notes over: they move to the guest', async () => {
+    const { a, db, launch } = afterUpdate({ userId: 'prov-1', provisional: 'prov-1', profile: null });
+    try {
+        await db.saveNoteLocal('prov-1', { id: 'n1', content: 'First note', synced: 0 });
+        for (let time = 0; time < 2; time++) assert.deepEqual(await launch(), { user: 'guest', isGuest: true, notes: ['n1'] });
+        assert.equal(ownerOf(a, 'n1'), 'guest');
+        assert.equal(a.values.has('pendingMove'), false);
+        assert.equal(await a.storage.getExpiredSessionOwner(), null);
+    } finally { a.database.close(); }
+});
+
+test('update from 1.0.133 with a live session: nothing changes', async () => {
+    for (const profile of [GOOGLE, GUEST]) {
+        const { a, db, server, launch } = afterUpdate({ userId: profile.id, profile });
+        try {
+            server.profile = profile;
+            await db.saveNoteLocal(profile.id, { id: 'n1', content: 'Mine', synced: 0 });
+            for (let time = 0; time < 2; time++) assert.deepEqual(await launch(), { user: profile.id, isGuest: profile === GUEST, notes: ['n1'] });
+            assert.equal(await a.storage.getExpiredSessionOwner(), null);
+        } finally { a.database.close(); }
+    }
+});
+
+test('the id already replaced by an earlier build: signing in brings the account notes back, with what the guest wrote', async () => {
+    const { a, db, server, launch } = afterUpdate({ userId: 'guest' });
+    try {
+        await db.saveNoteLocal('alice', { id: 'n1', content: 'Hidden', synced: 1 });
+        await db.saveNoteLocal('guest', { id: 'g1', content: 'Written since', synced: 0 });
+        // Nothing on the phone tells whose the other notes are: not shown to the guest.
+        assert.deepEqual((await launch()).notes, ['g1']);
+        server.profile = GOOGLE;
+        await a.signedOut('guest', GUEST).signIn('t', 'r');
+        assert.deepEqual((await db.getNotesLocal('alice')).map((note) => note.id).sort(), ['g1', 'n1']);
+    } finally { a.database.close(); }
+});

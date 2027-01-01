@@ -4016,7 +4016,16 @@ export const NoteEditScreen = () => {
                 await recovery;
                 clearTimeout(notice);
                 if (isMounted.current) setInkSoundPreparing(false);
-                doc = drawingSrcsIn(currentContentRef.current).map(parseDrawingSrc)
+                // From the note itself: this screen takes its new text a little later,
+                // and the canvas opened on the drawing as it was before.
+                const variantId = activeVariantIdRef.current;
+                const noteId = localNoteIdRef.current;
+                let stored = '';
+                if (noteId) await withStoredNoteRef.current(noteId, (note) => {
+                    stored = (variantId === 'original' ? note?.content
+                        : note?.improvements?.find((item) => item.id === variantId)?.content) || '';
+                }).catch((error) => console.warn('[NoteEditScreen] Could not read the recovered drawing', error));
+                doc = [stored, currentContentRef.current].flatMap(drawingSrcsIn).map(parseDrawingSrc)
                     .find((item): item is DrawingDocument => item?.id === doc.id) ?? doc;
             }
             if (!isMounted.current || drawingSessionId.current) return;

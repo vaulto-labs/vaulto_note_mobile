@@ -400,7 +400,7 @@ function recoveryHarness({ names, active = [], failed = [], sessionFiles = [], c
             },
         },
     });
-    return { events, files, handled: () => Object.keys(state.handled), run: () => useRecordingRecovery(true, { userId: 'user' }) };
+    return { events, files, sessions: () => state.sessions, handled: () => Object.keys(state.handled), run: () => useRecordingRecovery(true, { userId: 'user' }) };
 }
 
 async function waitForEvent(events, type) {
@@ -473,6 +473,45 @@ test('a recording from a protected note comes back protected, one from who knows
     unknown.run();
     await waitForEvent(unknown.events, 'ask');
     assert.equal(unknown.events.some((e) => e[0] === 'stored'), false);
+});
+
+test('a recording that did not convert at one start comes back protected at the next', async () => {
+    const note = { protected: true, scope: 'local_only', privacy: 'hidden' };
+    const h = recoveryHarness({
+        names: ['recording-a.aac', 'recording-b.aac'], sessionFiles: ['recording-a.m4a', 'recording-b.m4a'],
+        failed: ['recording-b.aac'], note,
+    });
+    h.run();
+    await waitForEvent(h.events, 'stored');
+    await settled();
+    assert.deepEqual(h.events.find((e) => e[0] === 'stored')[1].parts, ['file:///cache/Audio/recording-a.m4a']);
+    assert.deepEqual(h.sessions().map((s) => [s.files, s.note]), [[['recording-b.m4a'], note]]);
+    const [{ files, note: kept }] = h.sessions();
+    const next = recoveryHarness({ names: [...h.files].filter((name) => name.endsWith('.aac')), sessionFiles: files, note: kept });
+    next.run();
+    await waitForEvent(next.events, 'stored');
+    await settled();
+    assert.deepEqual(next.events.find((e) => e[0] === 'stored')[1].note, note);
+    assert.equal(next.events.some((e) => e[0] === 'ask' || e[0] === 'dispatch'), false, 'never offered as an ordinary note');
+});
+
+test('a recording started while the last one is looked for stays written down, and so does one waiting for its drawing', async () => {
+    const note = { protected: true };
+    // `names` is what the folder held when it was read: the second one started after that.
+    for (const names of [['recording-now.aac'], []]) {
+        const h = recoveryHarness({ names, active: ['recording-now.aac'], sessionFiles: ['recording-now.m4a'], note });
+        h.run();
+        await settled();
+        assert.deepEqual(h.sessions().map((s) => [s.files, s.note]), [[['recording-now.m4a'], note]]);
+    }
+    const waiting = recoveryHarness({ names: ['recording-a.aac'], sessionFiles: ['recording-a.m4a'], drawingAudio: ['recording-a.m4a'], note });
+    waiting.run();
+    await settled();
+    assert.deepEqual(waiting.sessions().map((s) => s.note), [note]);
+    const gone = recoveryHarness({ names: [], sessionFiles: ['recording-a.m4a'], note });
+    gone.run();
+    await settled();
+    assert.deepEqual(gone.sessions(), [], 'a file that is gone is forgotten, as before');
 });
 
 test('the sound of a drawing that still waits is not made a note of its own', async () => {

@@ -14,6 +14,7 @@ import { deleteWhenUnused } from '../utils/filesInUse';
  *   meeting_<time>.m4a                        joined meeting parts (AudioService.sweepStaleRawAudio: a day)
  *   <title>_<date>.md, Vaulto notes*.zip      exports, handed to another app
  *   ReactNative-snapshot-image*.png           "Share as image" (the library clears them at start)
+ *   Audio/.remux_*.tmp                        a recording being closed (AudioConcatModule.kt)
  * Folders: see below. files/incoming: shared audio on its way into a note.
  */
 const AUDIO = '(?:m4a|wav|mp3|aac|ogg|flac|webm|amr)';
@@ -21,6 +22,7 @@ const DECRYPTED_COPY = new RegExp(`^(?!meeting_|shared_)[a-z0-9_-]+_\\d{13}(?:_\
 const SYNC_COPY = /^audio(?:up|dl)_.+\.bin$/;
 const SPEECH_COPY = /^temp_[0-9a-f-]{36}\.pcm$/i;
 const EXPORT = /^(?:.*_\d{4}-\d{2}-\d{2}\.md|Vaulto(?:-|%20| )notes.*\.zip|ReactNative-snapshot-image.*)$/i;
+const REMUX = /^\.remux_.*\.tmp$/;
 const MEETING = new RegExp(`^(?:meeting|diag)_.*\\.${AUDIO}$`, 'i');
 
 /** Read only by the process that wrote them. */
@@ -72,6 +74,7 @@ export const sweepLeftoverFiles = async (startedAt: number, now: number = Date.n
         else if (EXPORT.test(name)) await sweep(cache, name, sharedBefore);
     }
     for (const folder of OWN_FOLDERS) for (const name of await list(`${cache}${folder}/`)) await sweep(`${cache}${folder}/`, name, startedAt);
+    for (const name of await list(`${cache}Audio/`)) if (REMUX.test(name)) await sweep(`${cache}Audio/`, name, startedAt);
     for (const folder of SHARED_FOLDERS) for (const name of await list(`${cache}${folder}/`)) await sweep(`${cache}${folder}/`, name, sharedBefore);
     return removed;
 };

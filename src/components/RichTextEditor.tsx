@@ -1345,6 +1345,12 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         });
         return html;
     };
+    /** What the page shows is done, also when nothing else changed in it: kept, a drawing deleted later came back. */
+    const drawingCommandsSeen = (page: string) => {
+        pendingDrawingCommands.current.forEach(({ src }, id) => {
+            if (src !== null && page.includes(src)) pendingDrawingCommands.current.delete(id);
+        });
+    };
     const givenToScreen = (html: string): string => {
         if (pendingEchoes.current[pendingEchoes.current.length - 1] !== html) {
             pendingEchoes.current.push(html);
@@ -1757,6 +1763,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         pendingProgrammaticHtmlRef.current = null;
         adoptedLoadRef.current = null;
         pageHtmlRef.current = page;
+        drawingCommandsSeen(page);
         const note = withAdopts(page);
         latestHtmlRef.current = note;
         if (adoptsRef.current.length === 0 || isSameText(lastHtmlRef.current, note)) lastHtmlRef.current = note;
@@ -1865,6 +1872,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         }
         textStampRef.current += 1;
         pageHtmlRef.current = page;
+        drawingCommandsSeen(page);
 
         if (pendingFlushTimeoutRef.current) {
             clearTimeout(pendingFlushTimeoutRef.current);
@@ -2723,6 +2731,7 @@ const RichTextEditorComponent = forwardRef<RichTextEditorHandle, RichTextEditorP
         if (editorReportIsStale(pageHtml) || isReportFromBeforeHandover(primerReportGateRef.current, pageHtml)) {
             return;
         }
+        drawingCommandsSeen(pageHtml);
         if (pendingProgrammaticHtmlRef.current !== null) {
             // Tiptap's rendering of what it was given, not an edit.
             if (isEditorRenderingOf(pendingProgrammaticHtmlRef.current, pageHtml)) {

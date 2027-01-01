@@ -155,6 +155,45 @@ test('a drawing made before the page is up is in the note at once', async (t) =>
     assert.match(app.saved(), /vaulto-drawing=1/);
 });
 
+test('a drawing closed with Done, unchanged, and then deleted in the text stays deleted', async (t) => {
+    const src = (form) => `data:image/svg+xml,${form}#vaulto-drawing={%22v%22:1,%22id%22:%22d1%22,${form}`;
+    for (const second of ['a', 'b']) {
+        const app = await openNewNote(t);
+        await app.type('text');
+        await app.ready();
+        await app.run(8000);
+        // Done: the command, the page that takes it, and the screen that asks whether it did.
+        const done = async (form) => {
+            app.ref.current.applyDrawing({ id: 'd1', src: src(form) });
+            app.page.load(`<p>text</p><img src="${src(form)}"><p></p>`);
+            void app.ref.current.flushPendingChanges({ asInPage: true });
+            await app.run(3000);
+        };
+        await done('a');
+        await done(second);
+        assert.ok(app.saved().includes(src(second)));
+        app.page.load('<p>text</p><p></p>');
+        await app.run(3000);
+        assert.equal(app.saved(), '<p>text</p><p></p>');
+        app.page.load('<p>text more</p><p></p>');
+        await app.run(3000);
+        assert.equal(app.saved(), '<p>text more</p><p></p>');
+        close(t, app);
+    }
+});
+
+test('a drawing the page has not taken yet is still in what the screen gets', async (t) => {
+    const src = 'data:image/svg+xml,a#vaulto-drawing={%22v%22:1,%22id%22:%22d1%22,a';
+    const app = await openNewNote(t);
+    await app.type('text');
+    await app.ready();
+    await app.run(8000);
+    app.ref.current.applyDrawing({ id: 'd1', src });
+    app.page.load('<p>text more</p>');
+    await app.run(3000);
+    assert.ok(app.saved().includes(src));
+});
+
 test('Enter in the title before the page is up: typing goes on in the text', async (t) => {
     const app = await openNewNote(t);
     await app.type('body');
