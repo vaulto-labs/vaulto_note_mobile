@@ -76,7 +76,7 @@ Unlike most AI note apps, Vaulto can run completely on your phone. Download the 
 
 🎙 VOICE TO TEXT IN SECONDS
 • Tap the mic, speak, done — accurate transcription in 99 languages
-• Free on-device transcription (Whisper) with no monthly minute limit — no internet needed
+• Free on-device transcription with no monthly minute limit — no internet needed
 • Live dictation right inside a note
 • Agent mode: say "make this a shopping list" and get a checklist
 
@@ -166,7 +166,7 @@ Vaulto — голосовые заметки с ИИ для тех, кто ду�
 
 🎙 ГОЛОС В ТЕКСТ ЗА СЕКУНДЫ
 • Нажали на микрофон, сказали — готово. Точная расшифровка на 99 языках
-• Бесплатная расшифровка на телефоне (Whisper) без лимита минут, без интернета
+• Бесплатная расшифровка на телефоне без лимита минут, без интернета
 • Диктовка прямо в заметку
 • Режим агента: скажите «сделай из этого список покупок» — получите чек-лист
 
