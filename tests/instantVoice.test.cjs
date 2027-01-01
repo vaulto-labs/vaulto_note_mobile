@@ -97,6 +97,30 @@ test('renaming needs the note to be named, and something to rename', () => {
     assert.deepEqual(instantNoteChange({ content: LIST }, 'Переименуй заметку в Дача', 'Дача'), { title: 'Дача' });
 });
 
+test('a replacement changes the words named and nothing else in the item (review 2027-01-01)', () => {
+    const { reconcileTaskReminders } = require('../.test-build/checklistCommand/utils/taskReminders');
+    const note = '- [ ] Позвонить врачу — пт, 1 янв., 09:00\n- [ ] Молоко 2 литра\n- [ ] Яйца 10 шт\n- [ ] Сыр';
+    const both = (phrase) => [note, markdownToTiptapHtml(note)].map((content) => {
+        const result = instantVoicePass(phrase, content, ON);
+        return result.kind === 'edit' ? result.content : result.kind;
+    });
+    const expected = (from, to) => [note.replace(from, to), markdownToTiptapHtml(note.replace(from, to))];
+    assert.deepEqual(both('Замени врача на стоматолога'), expected('Позвонить врачу', 'Позвонить стоматолога'));
+    assert.deepEqual(both('Замени молоко на кефир'), expected('Молоко 2 литра', 'Кефир 2 литра'));
+    assert.deepEqual(both('Замени сыр на творог'), expected('Сыр', 'Творог'));
+    assert.deepEqual(both('Замени яйца на 20 яиц'), ['text', 'text'], 'two amounts: left as said');
+    const en = '- [ ] Call the dentist — Fri, Jan 1, 9:00 AM';
+    assert.equal(instantVoicePass('Change dentist to doctor', en, ON).content, '- [ ] Call the doctor — Fri, Jan 1, 9:00 AM');
+
+    // The reminder still rings, under the new words.
+    const now = new Date(2026, 11, 31, 14, 0).getTime();
+    const entry = { id: 'x', noteId: 'n', userId: 'u', title: 'Позвонить врачу', at: new Date(2027, 0, 1, 9, 0).toISOString(), seenInNote: true };
+    const pass = (entries, text) => reconcileTaskReminders(entries, 'u', () => ({ kind: 'readable', texts: [text] }), now);
+    const after = pass(pass([entry], note).entries, both('Замени врача на стоматолога')[0]);
+    assert.deepEqual(after.cancel, []);
+    assert.deepEqual(after.entries.map(({ title, off }) => [title, !!off]), [['Позвонить стоматолога', false]]);
+});
+
 test('a spoken reminder: the task and its moment, counted from when it was said', () => {
     const now = new Date(2026, 11, 30, 15, 0); // Wednesday
     const said = (phrase) => parseSpokenReminder(phrase, now);

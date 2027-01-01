@@ -10,7 +10,7 @@
  * to the voice agent, or into the note as text: a missed command costs a repeat, a
  * wrong one costs the note.
  */
-import { findMentionedChecklistItems, parseChecklistItemsForCommandFallback, normalizeChecklistCommandText, resolvePureChecklistTick } from './checklistVoiceCommand';
+import { findMentionedChecklistItems, parseChecklistItemsForCommandFallback, normalizeChecklistCommandText, resolvePureChecklistTick, sameWordStem } from './checklistVoiceCommand';
 import { capitalizeItem, isGroceryItem, isGroceryWord, isTaskPhrase, PROSE_AFTER_LEAD_REGEX, splitSpokenItems } from './dictationCleanup';
 import { isRichHtmlContent, richContentToAgentMarkdown } from './richContent';
 import { markdownToTiptapHtml } from './tiptapMarkdownAdapter';
@@ -179,7 +179,27 @@ const REPLACE_REGEXES = [
     new RegExp(`${OPENING}replace\\s+(?:the\\s+)?(.{2,60}?)\\s+with\\s+(.{2,60})$`, 'iu'),
 ];
 
-/** "Замени сыр на творог": the one item named takes the new words. */
+const AMOUNT_SAID_REGEX = /\d|(?<!\p{L})(?:пол(?:кило\p{L}*|литра)?|один|одн[ау]|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|сто|one|two|three|four|five|six|seven|eight|nine|ten|dozen|half)(?!\p{L})/iu;
+
+/**
+ * An item with only the words named changed: "Позвонить врачу — чт, 31 дек., 09:00" keeps its verb and
+ * its time, "Молоко 2 литра" its amount. Null when it is not plain what goes where.
+ */
+const swapWords = (item: string, named: string, next: string): string | null => {
+    const title = item.slice(0, item.match(/\s[—–]\s/u)?.index ?? item.length);
+    const said = normalizeChecklistCommandText(named).match(/[\p{L}\p{N}]+/gu) ?? [];
+    const words = [...title.matchAll(/[\p{L}\p{N}]+/gu)];
+    const hits = words.flatMap((word, index) => (said.some((other) => sameWordStem(normalizeChecklistCommandText(word[0]), other)) ? [index] : []));
+    if (hits.length === 0 || hits[hits.length - 1] - hits[0] + 1 !== hits.length) return null;
+    const [first, last] = [words[hits[0]], words[hits[hits.length - 1]]];
+    const before = title.slice(0, first.index);
+    const after = item.slice((last.index ?? 0) + last[0].length);
+    // "Яйца 10 шт" and "на 20 яиц": two amounts, one of them wrong.
+    if (AMOUNT_SAID_REGEX.test(next) && AMOUNT_SAID_REGEX.test(`${before} ${title.slice((last.index ?? 0) + last[0].length)}`)) return null;
+    return `${before}${hits[0] === 0 ? capitalizeItem(next) : next}${after}`;
+};
+
+/** "Замени сыр на творог": the words named in the one item that has them become the new ones. */
 const resolveReplace = (content: string, transcript: string): LocalListEdit | null => {
     const said = transcript.replace(/[.!…]+$/u, '');
     for (const regex of REPLACE_REGEXES) {
@@ -189,14 +209,24 @@ const resolveReplace = (content: string, transcript: string): LocalListEdit | nu
         const same = parseChecklistItemsForCommandFallback(content).filter((item) => item.text === items[0]?.text).length;
         if (items.length !== 1 || same !== 1 || residualWords.length > 0 || /[,.?!<>&]/u.test(match[2]) || (match[2].match(/\p{L}+/gu) ?? []).length > 5) return null;
         const wanted = items[0].text;
-        const next = capitalizeItem(match[2].trim());
+        const next = match[2].trim();
+        let done = false;
+        const swap = (text: string): string => {
+            const swapped = swapWords(text, match[1], next);
+            done = done || swapped !== null;
+            return swapped ?? text;
+        };
         const isItem = (line: string): boolean => parseChecklistItemsForCommandFallback(line)[0]?.text === wanted;
         if (!isRichHtmlContent(content)) {
-            return { content: content.split('\n').map((line) => (isItem(line) ? line.replace(/(\]\s*).*$/u, `$1${next}`) : line)).join('\n'), edit: 'add' };
+            const lines = content.split('\n').map((line) => (isItem(line) ? line.replace(/^(.*?\[[^\]]*\]\s*)(.*)$/u, (_line, box: string, text: string) => `${box}${swap(text)}`) : line));
+            return done ? { content: lines.join('\n'), edit: 'add' } : null;
         }
         const changed = content.replace(/<li\b(?=[^>]*data-type=(["'])taskItem\1)[^>]*>(?:(?!<(?:ul|ol|li)\b)[\s\S])*?(?:<\/li>|(?=<(?:ul|ol)\b))/gi, (block) => (
-            isItem(block.endsWith('</li>') ? block : `${block}</li>`) ? block.replace(/(<p\b[^>]*>)[\s\S]*?(<\/p>)/i, `$1${next}$2`) : block));
-        return changed === content ? null : { content: changed, edit: 'add' };
+            isItem(block.endsWith('</li>') ? block : `${block}</li>`)
+                ? block.replace(/(<p\b[^>]*>)([\s\S]*?)(<\/p>)/i, (_block, open: string, text: string, close: string) => (
+                    `${open}${text.replace(/(^|>)([^<]+)/gu, (_text, edge: string, words: string) => `${edge}${done ? words : swap(words)}`)}${close}`))
+                : block));
+        return done ? { content: changed, edit: 'add' } : null;
     }
     return null;
 };
