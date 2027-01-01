@@ -415,6 +415,8 @@
       "offlineHintSpeech": "Transcription · {{size}}",
       "offlineOffKept": "Models downloaded",
       "removeModelsDesc": "Frees {{size}}. You can download them again later.",
+      "commands": "Voice commands",
+      "commandsDesc": "Say “make a checklist” or “rename it…”",
       "cleanup": "Clean up dictation",
       "cleanupDesc": "Drops “um”, “like” and slips; spoken lists become checklists",
       "vocabulary": "Words to recognize",

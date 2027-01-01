@@ -415,6 +415,8 @@
       "offlineHintSpeech": "Transkription · {{size}}",
       "offlineOffKept": "Modelle geladen",
       "removeModelsDesc": "Gibt {{size}} frei. Später erneut ladbar.",
+      "commands": "Sprachbefehle",
+      "commandsDesc": "Sag „mach eine Checkliste“ oder „nenne sie …“",
       "cleanup": "Diktat bereinigen",
       "cleanupDesc": "Entfernt „äh“, Füllwörter und Versprecher; Listen werden Checklisten",
       "vocabulary": "Wörter zum Erkennen",

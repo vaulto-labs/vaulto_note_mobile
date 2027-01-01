@@ -414,6 +414,8 @@
       "offlineHintSpeech": "转录 · {{size}}",
       "offlineOffKept": "模型已下载",
       "removeModelsDesc": "释放 {{size}}。之后可重新下载。",
+      "commands": "语音指令",
+      "commandsDesc": "说“做个清单”或“改名为……”",
       "cleanup": "整理口述",
       "cleanupDesc": "去掉“嗯”“那个”等口头语和口误；口述的列表变成清单",
       "vocabulary": "需识别的词语",

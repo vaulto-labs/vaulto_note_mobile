@@ -344,7 +344,7 @@ const openApp = async (t, { e2ee = false, pageLag = 5, modules = {} } = {}) => {
             storage: stub({ getUserId: async () => USER, getDeviceKey: async () => app.deviceKey ?? null, setDeviceKey: async (key) => { app.deviceKey = key; }, getKeyEpoch: async () => 0, getVaultGeneration: async () => 0, getEncryptionMigrationState: async () => null, getEncryptionTransitionToken: async () => null }),
             hasPendingDecryptSync: async () => false,
             peekTextAppearance: () => null, getFontSize: async () => 16, getAutoScalingEnabled: async () => false, getChecklistScaleLocks: async () => ({}), getTranscriptionEnabled: async () => true,
-            getOnDeviceTranscription: async () => false, getAIProvider: async () => 'vaulto_ai', getAgentModeEnabled: async () => false, getAgentModeEnabledCached: () => false,
+            getOnDeviceTranscription: async () => false, getAIProvider: async () => 'vaulto_ai', getVoiceCommandsEnabledCached: () => app.voiceCommands ?? true,
             getDictationCleanupEnabledCached: () => false, getVersionSwipeHintSeen: async () => true, getMicHintSeen: async () => true, incrementRecordingsCount: async () => 0,
         }),
         'components/AppAlert.tsx': { appAlert: (...args) => app.shown.alerts.push(args) },

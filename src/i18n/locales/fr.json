@@ -415,6 +415,8 @@
       "offlineHintSpeech": "Transcription · {{size}}",
       "offlineOffKept": "Modèles téléchargés",
       "removeModelsDesc": "Libère {{size}}. Vous pourrez les retélécharger.",
+      "commands": "Commandes vocales",
+      "commandsDesc": "Dites « fais une checklist » ou « renomme-la… »",
       "cleanup": "Nettoyer la dictée",
       "cleanupDesc": "Retire « euh », les tics et les lapsus ; les listes deviennent des checklists",
       "vocabulary": "Mots à reconnaître",

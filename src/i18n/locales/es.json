@@ -415,6 +415,8 @@
       "offlineHintSpeech": "Transcripción · {{size}}",
       "offlineOffKept": "Modelos descargados",
       "removeModelsDesc": "Libera {{size}}. Podrás descargarlos de nuevo.",
+      "commands": "Comandos de voz",
+      "commandsDesc": "Di «haz una lista de tareas» o «llámala…»",
       "cleanup": "Limpiar dictado",
       "cleanupDesc": "Quita muletillas y lapsus; las listas dictadas se vuelven checklists",
       "vocabulary": "Palabras a reconocer",

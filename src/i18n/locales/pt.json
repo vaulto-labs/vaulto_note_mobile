@@ -415,6 +415,8 @@
       "offlineHintSpeech": "Transcrição · {{size}}",
       "offlineOffKept": "Modelos baixados",
       "removeModelsDesc": "Libera {{size}}. Você pode baixá-los de novo depois.",
+      "commands": "Comandos de voz",
+      "commandsDesc": "Diga “faça uma checklist” ou “renomeie para…”",
       "cleanup": "Limpar ditado",
       "cleanupDesc": "Remove “hã”, vícios e lapsos; listas viram checklists",
       "vocabulary": "Palavras para reconhecer",

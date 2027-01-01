@@ -414,6 +414,8 @@
       "offlineHintSpeech": "文字起こし · {{size}}",
       "offlineOffKept": "モデルはダウンロード済み",
       "removeModelsDesc": "{{size}} を解放します。後で再ダウンロードできます。",
+      "commands": "音声コマンド",
+      "commandsDesc": "「チェックリストにして」「名前を…に変えて」と話しかけます",
       "cleanup": "音声入力を整える",
       "cleanupDesc": "「えーと」などの言いよどみや言い直しを除き、読み上げたリストをチェックリストにします",
       "vocabulary": "認識させたい単語",

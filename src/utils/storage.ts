@@ -906,6 +906,38 @@ export const getLegacySelfHostedApiKey = async (): Promise<string | null> => {
     }
 };
 
+// Voice commands: off, every recording goes in word for word. On by default.
+// The key is the one the switch had up to 1.0.133, so whoever turned it off then
+// keeps it off. A value without the v3 mark is from a short-lived earlier switch
+// and does not count.
+const VOICE_COMMANDS_KEY = 'vaulto_agent_mode_enabled';
+const VOICE_COMMANDS_MARK_KEY = 'vaulto_agent_mode_reset_v3';
+let voiceCommandsCache: boolean | null = null;
+export const getVoiceCommandsEnabledCached = (): boolean => voiceCommandsCache ?? true;
+
+export const getVoiceCommandsEnabled = async (): Promise<boolean> => {
+    try {
+        const marked = (await AsyncStorage.getItem(VOICE_COMMANDS_MARK_KEY)) === 'done';
+        voiceCommandsCache = !marked || (await AsyncStorage.getItem(VOICE_COMMANDS_KEY)) !== 'false';
+        return voiceCommandsCache;
+    } catch (e) {
+        console.error('Failed to get voice commands setting', e);
+        return getVoiceCommandsEnabledCached();
+    }
+};
+
+// Read at launch, long before the first recording ends.
+void getVoiceCommandsEnabled();
+
+export const setVoiceCommandsEnabled = async (enabled: boolean): Promise<void> => {
+    voiceCommandsCache = enabled;
+    try {
+        await AsyncStorage.multiSet([[VOICE_COMMANDS_KEY, String(enabled)], [VOICE_COMMANDS_MARK_KEY, 'done']]);
+    } catch (e) {
+        console.error('Failed to set voice commands setting', e);
+    }
+};
+
 // Clean up dictation: fillers out, self-corrections resolved, dictated lists
 // as checklists, "I bought X" ticks X. On by default; off keeps the words as heard.
 const DICTATION_CLEANUP_KEY = 'vaulto_dictation_cleanup_enabled';
