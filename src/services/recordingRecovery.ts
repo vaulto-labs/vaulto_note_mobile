@@ -180,8 +180,14 @@ const recoverInterruptedRecordings = async (ctx: RecoveryContext | null) => {
     const files = (streams.size ? await listRecorderFiles(dir) : raw)
         .filter((f) => !streams.has(f.name.replace(/\.aac$/, '.m4a')) || !f.name.endsWith('.aac'))
         .map((f) => ({ ...f, modifiedMs: streams.get(f.name)?.modifiedMs || f.modifiedMs }));
-    const existing = new Set(files.map((f) => f.name));
-    await updateRecoveryState((state) => pruneRecoveryState(state, existing, now));
+    await updateRecoveryState((state) => {
+        // A stream that is still recording, did not convert this time or waits for
+        // its drawing counts under its final name: its session says how private the
+        // note is, and without it the recording came back as an ordinary one.
+        const existing = new Set([...files, ...raw].map((f) => f.name).concat([...AudioService.getFilesRecordedThisRun()])
+            .flatMap((name) => [name, name.replace(/\.aac$/, '.m4a')]));
+        return pruneRecoveryState(state, existing, now);
+    });
     const state = await loadRecoveryState();
     // A journal entry from a previous process is closed even when restarted
     // immediately. A cold-start-only scan used to skip it for 2 min (and on iOS
