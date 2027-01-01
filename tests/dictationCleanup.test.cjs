@@ -360,3 +360,12 @@ test('things to do said without a pause after the name of a list', () => {
         'To-do list is getting longer call me', 'To do list pay the call center bill',
     ]) assert.equal(items(phrase), null, phrase);
 });
+
+test('the first screen promises a spoken reminder only where one is understood (review 2027-01-01)', () => {
+    const reminder = { en: /reminder/i, ru: /напоминани/i, es: /recordatorio/i, fr: /rappel/i, de: /erinnerung/i, pt: /lembrete/i, ja: /リマインダー/, hi: /रिमाइंडर/, ar: /تذكير/, zh: /提醒/ };
+    for (const [language, word] of Object.entries(reminder)) {
+        const { welcome } = require(`../src/i18n/locales/${language}.json`);
+        // parseSpokenReminder (src/utils/spokenReminder.ts) reads Russian and English.
+        assert.equal(word.test(welcome.simpleBody), ['en', 'ru'].includes(language), `${language}: ${welcome.simpleBody}`);
+    }
+});

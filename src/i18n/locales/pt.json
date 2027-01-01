@@ -1366,7 +1366,7 @@
   "welcome": {
     "title": "Suas notas ficarão aqui",
     "simpleTitle": "Grave seu primeiro pensamento",
-    "simpleBody": "É só falar. Suas palavras viram uma nota, uma lista ou um lembrete.",
+    "simpleBody": "É só falar. Suas palavras viram uma nota ou uma lista.",
     "voiceTitle": "Fale e tenha texto",
     "voiceText": "As gravações viram texto, mesmo sem internet.",
     "aiTitle": "A IA organiza",

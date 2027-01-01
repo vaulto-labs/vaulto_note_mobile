@@ -1358,7 +1358,7 @@
   "welcome": {
     "title": "你的笔记会出现在这里",
     "simpleTitle": "记录你的第一个想法",
-    "simpleBody": "直接说就好。您的话会变成笔记、清单或提醒。",
+    "simpleBody": "直接说就好。您的话会变成笔记或清单。",
     "voiceTitle": "开口说，得到文字",
     "voiceText": "录音会转成文字，即使没有网络。",
     "aiTitle": "AI 帮你整理",

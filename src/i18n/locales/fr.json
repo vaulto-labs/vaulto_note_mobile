@@ -1366,7 +1366,7 @@
   "welcome": {
     "title": "Vos notes vivront ici",
     "simpleTitle": "Enregistrez votre première pensée",
-    "simpleBody": "Parlez, tout simplement. Vos mots deviennent une note, une liste ou un rappel.",
+    "simpleBody": "Parlez, tout simplement. Vos mots deviennent une note ou une liste.",
     "voiceTitle": "Parlez, obtenez du texte",
     "voiceText": "Les enregistrements deviennent du texte, même sans internet.",
     "aiTitle": "L’IA met de l’ordre",
