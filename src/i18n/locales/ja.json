@@ -925,7 +925,12 @@
     "firstActions": {
       "findTasks": "タスクを探す",
       "improve": "テキストを改善",
-      "hide": "この提案を非表示"
+      "hide": "この提案を非表示",
+      "remindTomorrow": "明日リマインド",
+      "remindTomorrowAt": "明日 {{time}} にリマインド",
+      "reminderSetTomorrow": "明日 {{time}} にリマインドします",
+      "remindWhen": "いつリマインドしますか？",
+      "tomorrowAt": "明日 {{time}}"
     },
     "reloadEditor": "エディタを再読み込み"
   },

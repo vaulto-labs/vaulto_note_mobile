@@ -925,7 +925,12 @@
     "firstActions": {
       "findTasks": "查找任务",
       "improve": "改进文本",
-      "hide": "隐藏这些建议"
+      "hide": "隐藏这些建议",
+      "remindTomorrow": "明天提醒我",
+      "remindTomorrowAt": "明天 {{time}} 提醒我",
+      "reminderSetTomorrow": "已设置提醒：明天 {{time}}",
+      "remindWhen": "什么时候提醒你？",
+      "tomorrowAt": "明天 {{time}}"
     },
     "reloadEditor": "重新加载编辑器"
   },

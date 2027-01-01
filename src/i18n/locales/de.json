@@ -928,7 +928,12 @@
     "firstActions": {
       "findTasks": "Aufgaben finden",
       "improve": "Text verbessern",
-      "hide": "Diese Vorschläge ausblenden"
+      "hide": "Diese Vorschläge ausblenden",
+      "remindTomorrow": "Morgen erinnern",
+      "remindTomorrowAt": "Morgen um {{time}} erinnern",
+      "reminderSetTomorrow": "Erinnerung für morgen, {{time}}",
+      "remindWhen": "Wann sollen wir dich erinnern?",
+      "tomorrowAt": "Morgen, {{time}}"
     },
     "reloadEditor": "Editor neu laden"
   },

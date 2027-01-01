@@ -9,10 +9,12 @@ import { isMeaningfulNoteText } from '../utils/dailyNudges';
 import {
     dailyNudgeStillOpen,
     markDailyNudgeAnswered,
+    markReminderAsked,
     markReturnPromptShown,
     parseReturnPromptState,
     pickReturnPrompt,
     recordTranscription,
+    recordTranscriptionFailed,
     storeReviewUrls,
     type QuickAccessSupport,
     type ReturnPrompt,
@@ -60,6 +62,11 @@ export function notesListLeft(): void {
 export function noteTranscribed(text: string): void {
     if (isMeaningfulNoteText(text)) lastNoteAt = Date.now();
     void update(state => recordTranscription(state, text, new Date())).catch(() => {});
+}
+
+/** A transcription ended without text, or (false) a retry brought it after all. Never throws. */
+export function noteTranscriptionFailed(failed = true): void {
+    void update(state => recordTranscriptionFailed(state, failed)).catch(() => {});
 }
 
 /** How many transcriptions produced real text on this phone so far (0 when unknown). */
@@ -112,6 +119,11 @@ export function returnPromptShown(prompt: ReturnPrompt): Promise<void> {
  */
 export function dailyNudgeAnswered(): Promise<void> {
     return update(state => markDailyNudgeAnswered(state, Date.now())).catch(() => {});
+}
+
+/** "Remind me" was tapped and answered, whatever the answer: no other question right after it. */
+export function reminderAsked(): Promise<void> {
+    return update(state => markReminderAsked(state, Date.now())).catch(() => {});
 }
 
 export async function pinRecordWidget(): Promise<boolean> {

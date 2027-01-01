@@ -34,6 +34,8 @@ export interface TaskReminderEntry {
     off?: boolean;
     /** When the note was found deleted (ISO). */
     deletedAt?: string;
+    /** About the note itself, not a line of it: this moment on the phone's clock, wherever the phone is. */
+    wholeNote?: { date: string; time: string };
 }
 
 /** What the reminder's note looks like now. */
@@ -120,9 +122,10 @@ export const taskChecklistStates = (title: string, markdown: string): boolean[] 
     return states;
 };
 
-/** Same note and the same task: a second reminder replaces the first. */
-export const isSameTask = (entry: TaskReminderEntry, noteId: string, title: string): boolean =>
-    entry.noteId === noteId && entry.title.trim().toLowerCase() === title.trim().toLowerCase();
+/** Same note and the same task (null: the note itself): a second reminder replaces the first. */
+export const isSameTask = (entry: TaskReminderEntry, noteId: string, title: string | null): boolean =>
+    entry.noteId === noteId && !!entry.wholeNote === (title === null)
+    && (title === null || entry.title.trim().toLowerCase() === title.trim().toLowerCase());
 
 type Line = TaskLine & { raw: string; checked: boolean; name: string; text: number };
 
@@ -160,6 +163,14 @@ const changedTime = (entry: TaskReminderEntry, open: Line[]): Line | null | unde
     if (timed.length > 0) return fresh[0] ?? timed[0];
     // "31 дек., 10:3": still being typed.
     return open.some((line) => line.unclear) ? undefined : null;
+};
+
+/** A reminder about the note itself: its lines do not matter, and 10:00 is 10:00 after a flight too. */
+const followClock = (entry: TaskReminderEntry, moment: { date: string; time: string }, now: number): TaskReminderEntry => {
+    const at = reminderDateFor(moment.date, moment.time, now);
+    // Already past here: better at the moment it had than not at all.
+    const moved = !!at && at.getTime() > now + REMINDER_MIN_LEAD_MS;
+    return { ...entry, off: undefined, ...(moved ? { at: at.toISOString() } : {}) };
 };
 
 /** The entry as its note says it should be: `off` when nothing should ring. */
@@ -258,9 +269,9 @@ export const reconcileTaskReminders = (
             next = { ...entry, off: true, deletedAt };
         } else if (state.kind === 'readable') {
             const others = new Set(entries
-                .filter((other) => other !== entry && other.userId === userId && other.noteId === entry.noteId)
+                .filter((other) => other !== entry && !other.wholeNote && other.userId === userId && other.noteId === entry.noteId)
                 .map((other) => nameOf(other.title)));
-            next = followLine(entry, lines, others, now);
+            next = entry.wholeNote ? followClock(entry, entry.wholeNote, now) : followLine(entry, lines, others, now);
             delete next.deletedAt;
             if (state.hidden && !next.hidden) next = { ...next, hidden: true };
         }

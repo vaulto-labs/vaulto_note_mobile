@@ -940,7 +940,12 @@
     "firstActions": {
       "findTasks": "البحث عن المهام",
       "improve": "تحسين النص",
-      "hide": "إخفاء هذه الاقتراحات"
+      "hide": "إخفاء هذه الاقتراحات",
+      "remindTomorrow": "ذكّرني غدًا",
+      "remindTomorrowAt": "ذكّرني غدًا، {{time}}",
+      "reminderSetTomorrow": "تم ضبط التذكير غدًا، {{time}}",
+      "remindWhen": "متى نذكّرك؟",
+      "tomorrowAt": "غدًا، {{time}}"
     },
     "reloadEditor": "إعادة تحميل المحرر"
   },

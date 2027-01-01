@@ -9,10 +9,12 @@ const {
     PROMPT_GAP_MS,
     SHARE_QUIET_MS,
     quietForShare,
+    markReminderAsked,
     markReturnPromptShown,
     parseReturnPromptState,
     pickReturnPrompt,
     recordTranscription,
+    recordTranscriptionFailed,
     storeReviewUrls,
 } = require('../.test-build/returnPrompts/returnPrompts.js');
 
@@ -43,25 +45,54 @@ test('no offer when neither the widget nor the tile can be requested', () => {
     assert.equal(pickReturnPrompt(first, { canPinWidget: false, canAddTile: true, canReview: false }, at(18).getTime()), 'quickAccess');
 });
 
-test('a rating is asked for only after four notes on two different days', () => {
-    const offered = markReturnPromptShown(recordTranscription(EMPTY, NOTE, at(17)), 'quickAccess', at(17).getTime());
-    const sameDay = notes(offered, [17, 17, 17, 17]);
-    assert.equal(sameDay.successes, 5);
-    assert.equal(pickReturnPrompt(sameDay, all, at(18).getTime()), null, 'five notes, one day');
-    const twoDays = notes(offered, [17, 18]);
-    assert.equal(pickReturnPrompt(twoDays, all, at(18).getTime()), null, 'two days, three notes');
-    const ready = notes(offered, [17, 18, 18]);
-    assert.equal(pickReturnPrompt(ready, all, at(18).getTime()), 'review');
-    assert.equal(pickReturnPrompt(ready, { ...all, canReview: false }, at(18).getTime()), null);
+test('a rating is asked for after the third transcription, from the second day on, before the other prompts', () => {
+    const three = notes(EMPTY, [17, 17, 17]);
+    assert.equal(pickReturnPrompt(three, all, at(17).getTime()), null, 'nothing is asked on the first day');
+    assert.equal(pickReturnPrompt(three, { ...all, canNudge: true }, at(18).getTime()), 'review', 'three notes in one day are enough');
+    assert.equal(pickReturnPrompt(three, { ...all, canReview: false }, at(18).getTime()), 'quickAccess');
+    assert.equal(pickReturnPrompt(notes(EMPTY, [17, 18]), all, at(18).getTime()), 'quickAccess', 'two are not');
+    const asked = markReturnPromptShown(three, 'review', at(18).getTime());
+    assert.equal(pickReturnPrompt(asked, { ...all, canNudge: true }, at(18).getTime() + PROMPT_GAP_MS - 1), null, 'not in the same visit');
+    assert.equal(pickReturnPrompt(asked, all, at(18).getTime() + PROMPT_GAP_MS), 'quickAccess');
 });
 
 test('never a rating request on the day the record button was offered', () => {
-    // An old install: many notes on many days before this version, offer shown today.
-    const veteran = notes(EMPTY, [10, 11, 12, 13]);
-    assert.equal(pickReturnPrompt(veteran, all, at(17).getTime()), 'quickAccess');
-    const offered = markReturnPromptShown(veteran, 'quickAccess', at(17).getTime());
+    const offered = markReturnPromptShown(notes(EMPTY, [10, 11, 12, 13]), 'quickAccess', at(17).getTime());
     assert.equal(pickReturnPrompt(offered, all, at(17, 20).getTime()), null);
     assert.equal(pickReturnPrompt(offered, all, at(18).getTime()), 'review');
+});
+
+test('no rating after a transcription that failed, until one gives text again', () => {
+    const now = at(18).getTime();
+    const support = { ...all, canPinWidget: false, canAddTile: false };
+    const failed = recordTranscriptionFailed(notes(EMPTY, [17, 17, 17]), true);
+    assert.equal(pickReturnPrompt(failed, support, now), null);
+    assert.equal(pickReturnPrompt(parseReturnPromptState(JSON.stringify(failed)), support, now), null, 'also after a restart');
+    // A retry brought the text: nothing new is counted.
+    const retried = recordTranscriptionFailed(failed, false);
+    assert.equal(retried.successes, 3);
+    assert.equal(pickReturnPrompt(retried, support, now), 'review');
+    assert.equal(pickReturnPrompt(recordTranscription(failed, NOTE, at(18)), support, now), 'review');
+    assert.equal(recordTranscriptionFailed(EMPTY, false), EMPTY);
+});
+
+test('a reminder just set: no daily reminder card that day, no other prompt in the same visit', () => {
+    const now = at(18).getTime();
+    const support = { ...all, canNudge: true };
+    const one = markReminderAsked(recordTranscription(EMPTY, NOTE, at(17)), now);
+    assert.equal(pickReturnPrompt(one, support, now + 60_000), null);
+    assert.equal(pickReturnPrompt(one, support, now + PROMPT_GAP_MS), 'quickAccess');
+    assert.equal(pickReturnPrompt(one, support, at(19).getTime()), 'dailyNudge');
+    const three = markReminderAsked(notes(EMPTY, [17, 17, 17]), now);
+    assert.equal(pickReturnPrompt(three, support, now + 60_000), null);
+    assert.equal(pickReturnPrompt(three, support, now + PROMPT_GAP_MS), 'review');
+});
+
+test('after an update: what an earlier version already asked is not asked again', () => {
+    const stored = (over) => parseReturnPromptState(JSON.stringify({ successes: 3, days: ['2026-12-10'], quickAccessOfferedAt: at(10).getTime(), ...over }));
+    assert.equal(pickReturnPrompt(stored(), all, at(17).getTime()), 'review');
+    assert.equal(pickReturnPrompt(stored({ reviewAskedAt: at(12).getTime() }), all, at(17).getTime()), null);
+    assert.equal(pickReturnPrompt(stored({ successes: 2 }), all, at(17).getTime()), null);
 });
 
 test('a rating is not asked for again within the repeat window', () => {
@@ -88,7 +119,7 @@ test('stored state survives a round trip and bad input falls back to empty', () 
     }
     assert.deepEqual(
         parseReturnPromptState('{"successes":2,"days":["2026-12-17","junk",5],"quickAccessOfferedAt":"soon","reviewAskedAt":12}'),
-        { successes: 2, days: ['2026-12-17'], quickAccessOfferedAt: null, reviewAskedAt: 12, dailyNudgeOfferedAt: null, dailyNudgeShows: 0, dailyNudgeAnsweredAt: null },
+        { successes: 2, days: ['2026-12-17'], quickAccessOfferedAt: null, reviewAskedAt: 12, dailyNudgeOfferedAt: null, dailyNudgeShows: 0, dailyNudgeAnsweredAt: null, reminderAskedAt: null, lastTranscriptionFailed: false },
     );
 });
 
@@ -185,8 +216,8 @@ test('the reminder card mark survives a restart', () => {
 test('iPhone: no record button to offer, the rating keeps the same limits', () => {
     const iphone = { canPinWidget: false, canAddTile: false, canReview: true };
     assert.equal(pickReturnPrompt(notes(EMPTY, [17, 17, 17, 17]), iphone, at(17).getTime()), null);
-    assert.equal(pickReturnPrompt(notes(EMPTY, [17, 17, 18]), iphone, at(18).getTime()), null);
-    const due = notes(EMPTY, [17, 17, 18, 18]);
+    assert.equal(pickReturnPrompt(notes(EMPTY, [17, 18]), iphone, at(18).getTime()), null);
+    const due = notes(EMPTY, [17, 17, 18]);
     assert.equal(pickReturnPrompt(due, iphone, at(18).getTime()), 'review');
     const asked = markReturnPromptShown(due, 'review', at(18).getTime());
     assert.equal(pickReturnPrompt(asked, iphone, at(18).getTime() + REVIEW_REPEAT_MS - 1), null);

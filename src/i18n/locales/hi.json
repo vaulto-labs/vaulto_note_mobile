@@ -928,7 +928,12 @@
     "firstActions": {
       "findTasks": "काम खोजें",
       "improve": "पाठ सुधारें",
-      "hide": "ये सुझाव छिपाएँ"
+      "hide": "ये सुझाव छिपाएँ",
+      "remindTomorrow": "कल याद दिलाएँ",
+      "remindTomorrowAt": "कल {{time}} पर याद दिलाएँ",
+      "reminderSetTomorrow": "रिमाइंडर सेट: कल {{time}}",
+      "remindWhen": "कब याद दिलाएँ?",
+      "tomorrowAt": "कल, {{time}}"
     },
     "reloadEditor": "एडिटर फिर से लोड करें"
   },
