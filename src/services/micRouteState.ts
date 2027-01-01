@@ -14,6 +14,7 @@ import {
     pickTranscriptionRoute,
     pickVoiceAgentRoute,
     ProcessingSummary,
+    routeWithCloudOff,
     summarizeProcessing,
     TranscriptionRoute,
     VoiceAgentRouteValue,
@@ -58,9 +59,13 @@ export const readMicRoute = async (options: {
     const offline = await isDeviceOffline();
     const cloudOff = !(await getCloudAIEnabled().catch(() => true));
     const inputs: MicRouteInputs = { ...local, protectedNote: options.protectedNote, offline, transcribe: options.transcribe };
+    const cloudFallback = cloudFallsBackToDevice(inputs);
+    let transcription = pickTranscriptionRoute(inputs);
+    // Android names the cloud under the timer: never while nothing would be sent there.
+    if (Platform.OS === 'android' && cloudOff) transcription = routeWithCloudOff(transcription, cloudFallback);
     return {
-        transcription: pickTranscriptionRoute(inputs),
-        cloudFallback: cloudFallsBackToDevice(inputs),
+        transcription,
+        cloudFallback,
         agent: pickVoiceAgentRoute({ ...local, protectedNote: options.protectedNote, signedIn: options.signedIn, offline, cloudOff }),
     };
 };

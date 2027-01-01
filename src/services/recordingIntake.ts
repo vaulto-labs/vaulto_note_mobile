@@ -26,7 +26,7 @@ import { AudioService } from './AudioService';
 import { Sound } from './audioPlayback';
 import { findNoteIdByAudioPath, getNoteById, getVoiceRecordingsLocal, saveVoiceRecordingLocal } from './DatabaseService';
 import { enqueuePendingTranscription, getPendingTranscriptions, markPendingTranscriptionFailed } from './pendingTranscriptions';
-import { isLocalSpeechModelDownloaded } from './TranscriptionService';
+import { isLocalSpeechModelDownloaded, isSpeechModelMissing } from './TranscriptionService';
 import { exceedsCloudAudioLimit } from '../utils/cloudAudioLimit';
 import { AUDIO_MAX_BYTES, isAudioTooLarge, megabytes } from '../utils/audioSizeLimit';
 import { requestPendingTranscriptionRetry } from './pendingTranscriptionRetry';
@@ -243,6 +243,7 @@ const recoverOne = async (ctx: RecoveryContext, entry: IntakeEntry): Promise<boo
                 recordingId: row?.id ?? recordingId,
                 variantId: entry.variantId || 'original',
                 micMode: entry.micMode ?? 'force_text',
+                ...(await isSpeechModelMissing().catch(() => false) ? { failure: 'model' as const } : {}),
             });
             queuedNow = true;
             await markTooLongForCloud(owner, noteId!, row?.id ?? recordingId, entry.sourceUri, duration);

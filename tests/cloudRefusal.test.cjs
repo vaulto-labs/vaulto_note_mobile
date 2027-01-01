@@ -181,7 +181,7 @@ test('the note banner and "Transcribing…" follow only this note\'s own recordi
     const end = source.indexOf('const handleInstructionRecordingFinish', start);
     const flow = source.slice(start, end);
     // Cloud AI off: queued as audio only from the first write, not "queued" until the flow marks it.
-    assert.match(flow, /const queuedFailure = initialRecordingFailure\(\{ cloudOff: cloudOffAtStart \}\);/);
+    assert.match(flow, /const queuedFailure = initialRecordingFailure\(\{ cloudOff: cloudOffAtStart, modelMissing: modelMissingAtStart \}\);/);
     assert.equal((flow.match(/\.\.\.\(queuedFailure \? \{ failure: queuedFailure \} : \{\}\)/g) || []).length, 2);
     // The new recording is held for the banner from its id to the end of the flow.
     assert.match(flow, /const releaseHeldInNote = holdRecordingInNote\(voiceId\);/);

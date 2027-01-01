@@ -9,6 +9,7 @@ import { hasMeaningfulRichContent } from '../utils/richContent';
 import { generateUUID } from '../utils/uuid';
 import { persistMeetingParts } from './meetingTranscription';
 import { enqueuePendingTranscription, getPendingTranscriptions } from './pendingTranscriptions';
+import { isSpeechModelMissing } from './TranscriptionService';
 import { sameDrawingVersion } from '../utils/drawingCheckpointRecovery';
 import { AudioService } from './AudioService';
 import { Sound } from './audioPlayback';
@@ -139,6 +140,7 @@ const queueForText = async (owner: string, job: { noteId: string; recordingId: s
         (uri) => AudioService.saveAudioFile(uri, false), (uri) => AudioService.deleteAudioFile(uri)) : undefined;
     await enqueuePendingTranscription(owner, {
         ...job, micMode: 'force_text', ...(segments ? { segments, segmentsEncrypted: true } : {}),
+        ...(await isSpeechModelMissing().catch(() => false) ? { failure: 'model' as const } : {}),
     });
 };
 

@@ -138,7 +138,7 @@ const AppBootstrap = ({ children }: { children: React.ReactNode }) => {
     // it never stopped: the system keeps it going and shows it in notifications).
     useEffect(() => {
         if (!appReady) return;
-        void import('./src/services/offlineMode').then((m) => m.resumeOfflineDownload());
+        void import('./src/services/offlineMode').then((m) => m.startPendingOfflineDownload());
     }, [appReady]);
 
     // The app is drawn behind the splash and the splash goes once the first

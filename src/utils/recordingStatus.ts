@@ -146,5 +146,8 @@ export const recordingFailureFor = ({ offline, networkError, limitOrAuth, modelR
  * before "Transcribing…" would be shown), so the note says "Cloud AI is off"
  * from the start instead of "not ready · Retry" until the flow gets there.
  */
-export const initialRecordingFailure = ({ cloudOff }: { cloudOff: boolean }): RecordingFailure | undefined =>
-    (cloudOff ? 'consent' : undefined);
+export const initialRecordingFailure = ({ cloudOff, modelMissing }: {
+    cloudOff: boolean;
+    /** Only the phone may transcribe it and the speech model is not there (yet). */
+    modelMissing?: boolean;
+}): RecordingFailure | undefined => (cloudOff ? 'consent' : modelMissing ? 'model' : undefined);

@@ -256,7 +256,7 @@ const getReadyContext = async (modelUri: string): Promise<WhisperRnContext> => w
 
     const whisperModule = resolveWhisperModule();
     if (!whisperModule) {
-        throw new Error('Local Whisper engine is not installed in this build');
+        throw new Error('The speech model cannot run in this build');
     }
 
     const context = await whisperModule.initWhisper({
@@ -359,7 +359,7 @@ export const downloadLocalWhisperModel = async (
     onProgress?: ModelDownloadProgress,
 ): Promise<LocalWhisperModelStatus> => {
     if (Platform.OS === 'web') {
-        throw new Error('Local Whisper is not supported in the browser');
+        throw new Error('The speech model is not supported in the browser');
     }
     if (downloadInProgress) {
         // A second transfer into the same temp file would corrupt the first.
@@ -400,7 +400,7 @@ const downloadLocalWhisperModelInner = async (
 
     try {
         await downloadModelFile(
-            { url: model.url, sizeBytes: model.sizeBytes, magic: GGML_MAGIC, label: `Whisper ${model.label}` },
+            { url: model.url, sizeBytes: model.sizeBytes, magic: GGML_MAGIC, kind: 'speech' },
             fileUri,
             onProgress,
             (task) => {
@@ -553,12 +553,12 @@ const runLocalTranscription = async (
         if (ticket?.yielded()) throw yieldedError();
     };
     if (Platform.OS === 'web') {
-        throw new Error('Local Whisper is not supported in the browser');
+        throw new Error('The speech model is not supported in the browser');
     }
 
     const status = await getLocalWhisperModelStatus();
     if (!status.isDownloaded) {
-        throw new Error(`Local Whisper model "${status.selectedModel.label}" is not downloaded`);
+        throw new Error('The speech model is not downloaded');
     }
 
     giveWayIfAsked();
@@ -625,7 +625,7 @@ const runLocalTranscription = async (
  */
 export const prepareAudioForLocalWhisper = async (audioUri: string): Promise<string> => {
     if (Platform.OS === 'web') {
-        throw new Error('Local Whisper is not supported in the browser');
+        throw new Error('The speech model is not supported in the browser');
     }
 
     const transcodeModule = resolveAudioTranscodeModule();
@@ -650,12 +650,12 @@ export const startRealtimeDictation = async (
     }
 ): Promise<RealtimeDictationHandle> => {
     if (Platform.OS === 'web') {
-        throw new Error('Local Whisper is not supported in the browser');
+        throw new Error('The speech model is not supported in the browser');
     }
 
     const status = await getLocalWhisperModelStatus();
     if (!status.isDownloaded) {
-        throw new Error(`Local Whisper model "${status.selectedModel.label}" is not downloaded`);
+        throw new Error('The speech model is not downloaded');
     }
 
     // A background transcription gives the model to the person, and none

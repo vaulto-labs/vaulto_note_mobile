@@ -364,6 +364,43 @@ test('the Cloud AI switch replaces the permission reset, in every language', () 
     }
 });
 
+test('texts people see name no other company or model: it is Vaulto AI', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const ts = require('typescript');
+    const NAMES = /open\s?ai|anthropic|claude|\bgpt|whisper|विस्पर|qwen/i;
+    // Your own server and key: there the other company is the person's own choice.
+    const OWN_SERVER = /custom/i;
+    const src = path.join(__dirname, '../src');
+    const named = [];
+    const look = (place, key, text) => { if (NAMES.test(text) && !OWN_SERVER.test(key)) named.push(`${place} ${key}: ${text}`); };
+
+    const walk = (place, texts, prefix = '') => {
+        for (const [key, value] of Object.entries(texts)) {
+            if (typeof value === 'string') look(place, prefix + key, value);
+            else walk(place, value, `${prefix}${key}.`);
+        }
+    };
+    for (const file of fs.readdirSync(path.join(src, 'i18n/locales'))) {
+        walk(file, JSON.parse(fs.readFileSync(path.join(src, 'i18n/locales', file), 'utf8')));
+    }
+
+    // The fallback texts in the code: t('key', 'text') and { defaultValue: 'text' }.
+    for (const file of fs.readdirSync(src, { recursive: true }).filter((name) => /\.tsx?$/.test(name))) {
+        const code = fs.readFileSync(path.join(src, file), 'utf8');
+        if (!NAMES.test(code)) continue;
+        const visit = (node) => {
+            if (ts.isCallExpression(node) && /(^|\.)(t|translate)$/.test(node.expression.getText())) {
+                const [key, ...rest] = node.arguments.map((argument) => argument.getText());
+                for (const text of rest) look(file, key, text.replace(/\$\{[^}]*\}|\b\w*(?:model|status)\w*\.[\w.]+/gi, ''));
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS));
+    }
+    assert.deepEqual(named, []);
+});
+
 test('voice card length comes from stored metadata, the recording row filling in', () => {
     const { pickVoiceDuration, formatVoiceDuration } = require('../.test-build/utils/voiceDuration.js');
     assert.equal(pickVoiceDuration({ noteDuration: 18 }), 18);

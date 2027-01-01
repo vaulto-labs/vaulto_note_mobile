@@ -24,8 +24,8 @@ export interface ModelFileSpec {
     sizeBytes: number;
     /** ASCII signatures the finished file is allowed to start with. */
     magic: string[];
-    /** Shown in the system download notification, e.g. "Qwen3.5 2B". */
-    label?: string;
+    /** What is downloaded, for the system notification (the model's own name is not shown). */
+    kind: 'speech' | 'ai';
 }
 
 /** What a caller keeps to cancel a running download. */
@@ -193,7 +193,9 @@ const downloadWithSystemManager = async (
             spec.url,
             fileName,
             i18next.t('localModels.notificationTitle', { defaultValue: 'Vaulto · offline mode' }),
-            spec.label || '',
+            spec.kind === 'speech'
+                ? i18next.t('settings.models.speech', { defaultValue: 'Speech to text' })
+                : i18next.t('settings.models.ai', { defaultValue: 'AI assistant' }),
         );
         await writeJob(fileUri, { id, url: spec.url });
     }

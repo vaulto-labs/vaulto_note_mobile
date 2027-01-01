@@ -18,7 +18,7 @@ import {
     getLocalModelsEnabled,
     getDictationCleanupEnabledCached,
 } from '../utils/storage';
-import { LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
+import { isLocalAIProvider, LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
 import { buildOpenAICompatibleUrl, DEFAULT_OPENAI_BASE_URL, speechModelFields } from '../utils/openaiCompat';
 import { isRichHtmlContent, richContentToAgentMarkdown } from '../utils/richContent';
 import { generateUUID } from '../utils/uuid';
@@ -671,6 +671,17 @@ export async function isLocalSpeechModelDownloaded(): Promise<boolean> {
 }
 
 /**
+ * Recordings are to be transcribed on this phone only and there is no speech
+ * model for it: they are queued as waiting for the model ('model') from the
+ * first write, so that none is ever taken for one waiting for the cloud, also
+ * when the cloud is chosen later.
+ */
+export async function isSpeechModelMissing(): Promise<boolean> {
+    if (!(await getOnDeviceTranscription()) && !isLocalAIProvider(await getAIProvider())) return false;
+    return !(await isLocalSpeechModelDownloaded());
+}
+
+/**
  * Whether the next transcription runs on this phone: the user turned it on, or
  * there is no internet (airplane mode included) and the speech model is ready
  * (so a recording made offline is still transcribed instead of waiting for a server).
@@ -1047,7 +1058,7 @@ async function transcribeViaLocalWhisperInner(
             return {
                 text: '',
                 success: false,
-                error: 'Local Whisper is not supported on web',
+                error: 'The speech model is not supported in the browser',
             };
         }
 
@@ -1091,7 +1102,7 @@ async function transcribeViaLocalWhisperInner(
         return {
             text: '',
             success: false,
-            error: error instanceof Error ? error.message : 'Local Whisper transcription failed',
+            error: error instanceof Error ? error.message : 'Transcription on this device failed',
         };
     } finally {
         if (preparedAudioUri && preparedAudioUri !== audioUri && preparedAudioUri.startsWith('file://')) {
