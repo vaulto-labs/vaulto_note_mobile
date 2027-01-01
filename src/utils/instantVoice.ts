@@ -19,6 +19,7 @@
 import { cleanDictation, detectDictatedList, dictatedListToMarkdown, DictatedList, splitLastItem } from './dictationCleanup';
 import { resolvePureChecklistTick } from './checklistVoiceCommand';
 import { resolveLocalListEdit, resolveLocalRename } from './localVoiceCommand';
+import { contentWithDictation } from './dictationInsert';
 import { parseSpokenTasks, type SpokenReminder } from './spokenReminder';
 import { resolveReminderChange } from './spokenReminderChange';
 
@@ -78,6 +79,20 @@ export const instantNoteChange = (
     const content = applyInstantChange(note.content || '', transcript, reading);
     return content === null ? null : { content };
 };
+
+/**
+ * A change made with nobody looking at the note (in the background, after it was
+ * left): its words go in as well. The phrase may have been read wrong and there is
+ * no one to notice, so nothing said is ever missing from the note.
+ */
+export const changeWithWords = (
+    content: string,
+    change: { content: string } | { title: string },
+    words: string,
+): { content: string; title?: string } => ({
+    ...('title' in change ? { title: change.title } : {}),
+    content: contentWithDictation('title' in change ? content : change.content, words),
+});
 
 /** "Milk, eggs, butter. Remove eggs" in one breath: the last words take an item back, they are not one. */
 const withoutTakenBack = (list: DictatedList | null): DictatedList | null => {

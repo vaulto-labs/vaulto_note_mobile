@@ -9237,8 +9237,11 @@ export const NoteEditScreen = () => {
             );
             /** Adds, removes, ticks or renames; false when the note no longer has the item. */
             const changeInstantly = async (): Promise<boolean> => {
+                // Retried on its own, nobody is looking at what it changes: the words go in too.
+                const withWords = !!options.silent || !!handedOff;
                 if (instantTitle) {
                     await renameNoteByVoice(targetRecording.note_id, instantTitle);
+                    if (withWords) return applyPlainTextToVariant(targetVariantId, noteText, endTranscribingHere);
                     endTranscribingHere();
                     return true;
                 }
@@ -9246,7 +9249,8 @@ export const NoteEditScreen = () => {
                 await setVariantContentWithOptions(targetVariantId, (committed) => {
                     const next = applyInstantChange(committed, text, { saidAt: new Date(targetRecording.created_at), formatReminder: reminderLine });
                     done = next !== null;
-                    return next ?? committed;
+                    if (next === null) return committed;
+                    return withWords ? buildInsertedTextForVariant(targetVariantId, next, noteText) : next;
                 }, { persist: true, updateHistory: true, onShown: endTranscribingHere });
                 if (done && instant?.kind === 'edit') reminderChanged(instant, targetRecording.note_id, isProtectedRef.current || privacy === 'hidden');
                 return done;

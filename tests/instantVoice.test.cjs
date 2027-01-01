@@ -3,6 +3,8 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const Module = require('module');
 
 const originalLoad = Module._load;
@@ -191,4 +193,48 @@ test('an item taken back in the same breath is not written down', () => {
     assert.deepEqual(items('Список дел: помыть машину, купить обои в комнату, убрать комнату'), ['Помыть машину', 'Купить обои в комнату', 'Убрать комнату']);
     assert.deepEqual(items('To do list: buy paint, call mom, remove old wallpaper'), ['Buy paint', 'Call mom', 'Remove old wallpaper']);
     assert.deepEqual(items('Shopping list: milk, eggs, butter and cheese'), ['Milk', 'Eggs', 'Butter', 'Cheese']);
+});
+
+test('a change made with nobody looking keeps the words in the note too (review 2027-01-01)', () => {
+    const { changeWithWords } = require('../.test-build/checklistCommand/utils/instantVoice');
+    const { cleanDictation } = require('../.test-build/checklistCommand/utils/dictationCleanup');
+    const { resolveLocalRename } = require('../.test-build/checklistCommand/utils/localVoiceCommand');
+    const note = '- [ ] Молоко\n- [ ] Хлеб';
+    const late = (phrase, content = note) => {
+        const words = cleanDictation(phrase);
+        const change = instantNoteChange({ content }, phrase, resolveLocalRename(phrase) ?? '');
+        return changeWithWords(content, change, words);
+    };
+    assert.deepEqual(late('Добавь сыр'), { content: '- [ ] Молоко\n- [ ] Хлеб\n- [ ] Сыр\nДобавь сыр' });
+    assert.deepEqual(late('Убери хлеб'), { content: '- [ ] Молоко\nУбери хлеб' });
+    assert.deepEqual(late('Я купил молоко'), { content: '- [x] Молоко\n- [ ] Хлеб\nЯ купил молоко' });
+    assert.deepEqual(late('Переименуй заметку в Дача', 'Текст'), { title: 'Дача', content: 'Текст\nПереименуй заметку в Дача' });
+    // Every way a text reaches a note nobody looks at goes through it.
+    const source = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    assert.match(source('src/services/pendingTranscriptionRetry.ts'), /madeBefore \? \{\} : changeWithWords\(latest\.content \|\| '', instant, words\)/);
+    assert.match(source('src/services/handedOffTranscripts.ts'), /if \(change\) return changeWithWords\(latest\.content \|\| '', change, noteText\);/);
+    const screen = source('src/screens/NoteEditScreen.tsx');
+    assert.match(screen, /const withWords = !!options\.silent \|\| !!handedOff;/);
+    assert.match(screen, /return withWords \? buildInsertedTextForVariant\(targetVariantId, next, noteText\) : next;/);
+});
+
+test('a note left before its words came gets the change and the words (review 2027-01-01)', async () => {
+    const { loadUtils } = require('./spokenRequestModule.cjs');
+    const queue = [];
+    const { deliverTranscriptAfterLeaving } = loadUtils({
+        '../crypto/encryption': {},
+        './pendingTranscriptions': { removePendingTranscription: async () => void queue.push('done') },
+    })('services/handedOffTranscripts');
+    const stored = { id: 'n', title: 'Дом', content: LIST };
+    const deliver = (phrase, title = '') => deliverTranscriptAfterLeaving({
+        owner: 'u', job: { noteId: 'n', recordingId: 'r', variantId: 'original' }, noteText: phrase, result: { text: phrase, success: true }, forNoteAI: false,
+        change: (note) => instantNoteChange(note, phrase, title),
+        updateNoteWith: async (_id, build) => { const patch = await build({ ...stored }); return patch && Object.assign(stored, patch); },
+    });
+    assert.equal(await deliver('Убери хлеб'), 'written');
+    assert.equal(stored.content, '- [ ] Молоко\n\nконец\nУбери хлеб');
+    assert.equal(await deliver('Назови заметку Дача', 'Дача'), 'written');
+    assert.deepEqual([stored.title, stored.content], ['Дача', '- [ ] Молоко\n\nконец\nУбери хлеб\nНазови заметку Дача']);
+    assert.equal(await deliver('Убери хлеб'), 'inBody', 'never twice');
+    assert.equal(queue.length, 3);
 });
