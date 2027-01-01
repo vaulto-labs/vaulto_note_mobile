@@ -71,12 +71,15 @@ test('the start after a killed process removes its decrypted copies, not this ru
         [`${CACHE}http-cache`]: START - HOUR * 50,
         [`${CACHE}meeting_${T}.m4a`]: START - 5000,
         [`${CACHE}Audio/recording-1.m4a`]: START - 5000,
+        [`${CACHE}Audio/recording-2.aac`]: START - 5000,
+        [`${CACHE}Audio/.remux_12345.tmp`]: START - 5000, // closing a recording was cut off
+        [`${CACHE}Audio/.remux_67890.tmp`]: START + 5000, // closing one now
         [`${CACHE}audio-share/1798063000000-1/a.wav`]: START - 5000,
         [`${DOCS}incoming/shared_1.wav`]: START - 5000,
     });
     await p.temp.sweepLeftoverFiles(START, START + 6000);
     assert.deepEqual(p.left(), [
-        `${CACHE}Audio/recording-1.m4a`, `${CACHE}audio-share/1798063000000-1/a.wav`, `${CACHE}http-cache`,
+        `${CACHE}Audio/recording-1.m4a`, `${CACHE}Audio/recording-2.aac`, `${CACHE}Audio/.remux_67890.tmp`, `${CACHE}audio-share/1798063000000-1/a.wav`, `${CACHE}http-cache`,
         `${CACHE}meeting_${T}.m4a`, own, `${CACHE}whisper-audio/tx-2.wav`, `${DOCS}incoming/shared_1.wav`,
     ].sort(), 'recordings to offer back, shared files and other sweeps\' folders stay');
 });
