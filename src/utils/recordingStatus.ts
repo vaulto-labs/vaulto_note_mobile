@@ -148,6 +148,6 @@ export const recordingFailureFor = ({ offline, networkError, limitOrAuth, modelR
  */
 export const initialRecordingFailure = ({ cloudOff, modelMissing }: {
     cloudOff: boolean;
-    /** Only the phone may transcribe it and the speech model is still downloading. */
+    /** Only the phone may transcribe it and the speech model is not there (yet). */
     modelMissing?: boolean;
 }): RecordingFailure | undefined => (cloudOff ? 'consent' : modelMissing ? 'model' : undefined);

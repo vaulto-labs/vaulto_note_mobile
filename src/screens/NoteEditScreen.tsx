@@ -110,7 +110,7 @@ import { useSettledVisibility } from '../components/statusPill';
 import { persistMeetingParts, transcribeMeetingParts, type MeetingTranscriptionResult } from '../services/meetingTranscription';
 import { getMeetingPartial, removeMeetingPartial, saveMeetingPart } from '../services/meetingPartialStore';
 import { applyMeetingPartial, completeMeetingPartial, type MeetingPartialNote } from '../services/meetingPartialFlow';
-import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLocalSpeechReady, isLocalSpeechModelDownloaded, isCloudTranscriptionAllowed, ON_DEVICE_MODEL_REQUIRED, AUDIO_TOO_LONG_FOR_CLOUD, type TranscriptionResult } from '../services/TranscriptionService';
+import { transcribeAudio, processVoiceNote, isOnDeviceTranscriptionActive, isLocalSpeechReady, isLocalSpeechModelDownloaded, isSpeechModelMissing, isCloudTranscriptionAllowed, ON_DEVICE_MODEL_REQUIRED, AUDIO_TOO_LONG_FOR_CLOUD, type TranscriptionResult } from '../services/TranscriptionService';
 import { hasSharedAudioKeepAlive, holdTranscriptionKeepAlive, releaseSharedAudioKeepAlive, shouldKeepAliveForRecording } from '../services/transcriptionForeground';
 import { watchTranscriptionForResume } from '../services/transcriptionResume';
 import { drawingFingerprint, saveDrawingCheckpoint, type DrawingCheckpoint } from '../services/drawingCheckpointStore';
@@ -7296,10 +7296,9 @@ export const NoteEditScreen = () => {
         const releaseHeldInNote = holdRecordingInNote(voiceId);
         // Cloud AI off is known already: queued as audio only from the first
         // write, so the note says "Cloud AI is off" at once (utils/recordingStatus).
-        // The phone was chosen and its model is still downloading: marked so from the
+        // The phone was chosen and its model is not there (yet): marked so from the
         // first write, so it is never taken for one waiting for the cloud.
-        const modelMissingAtStart = isPhoneModelComing()
-            && await getOnDeviceTranscription() && !(await isLocalSpeechModelDownloaded());
+        const modelMissingAtStart = await isSpeechModelMissing().catch(() => false);
         const queuedFailure = initialRecordingFailure({ cloudOff: cloudOffAtStart, modelMissing: modelMissingAtStart });
         // Meetings keep their own path (their parts are stored and queued later).
         const intakeKey = !recording.meeting && userId ? recording.uri : null;

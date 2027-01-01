@@ -39,7 +39,7 @@ const DIR = 'file:///cache/Audio/';
 const stroke = (n, at) => ({ tool: 'ballpoint', color: '#123456', size: 2, points: [n + 0.123456, 0, 0.5, n + 9, 9, 0.5], ...(at === undefined ? {} : { rec: 0, at }) });
 
 /** `phone.dieAt(n)`: the process ends at the n-th change of anything stored. */
-function newPhone({ os = 'android', sessions: phoneSessions = [] } = {}) {
+function newPhone({ os = 'android', sessions: phoneSessions = [], modelMissing = false } = {}) {
     const notes = new Map(); const rows = new Map(); const queue = new Map();
     const files = new Set(); const checkpoints = new Map(); const links = new Map();
     const handled = new Set(); const joined = []; let saves = 0; let steps = 0; let dies = Infinity;
@@ -77,6 +77,7 @@ function newPhone({ os = 'android', sessions: phoneSessions = [] } = {}) {
             getPendingTranscriptions: async (_owner, noteId) => [...queue.values()].filter((job) => job.noteId === noteId),
             enqueuePendingTranscription: async (_owner, job) => { await step(); queue.set(job.recordingId, job); },
         },
+        'services/TranscriptionService': { isSpeechModelMissing: async () => modelMissing },
         'services/drawingCheckpointStore': {
             drawingFingerprint: async (doc) => load('utils/drawingCheckpointRecovery.ts').drawingVersionText(doc),
             listDrawingCheckpoints: async () => [...checkpoints.values()],
@@ -155,6 +156,13 @@ test('a new note comes back by itself: text, every stroke, its moment in the sou
     checkLecture(phone);
     await phone.api.restoreInkDrawings(phone.ctx);
     checkLecture(phone);
+});
+
+test('with "Only on this device" and no speech model its sound waits for the model, never for the cloud', async () => {
+    const phone = newPhone({ modelMissing: true });
+    lecture(phone);
+    await phone.api.restoreInkDrawings(phone.ctx);
+    assert.deepEqual([...phone.queue.values()].map((job) => job.failure), ['model']);
 });
 
 test('killed at any step of the recovery, the next start finishes it once', async () => {

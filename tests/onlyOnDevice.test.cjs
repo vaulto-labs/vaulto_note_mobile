@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { phone, USER } = require('./localWritesApp.cjs');
-const { settle, smallReact, stub } = require('./noteScreenApp.cjs');
+const { openApp, settle, smallReact, stub } = require('./noteScreenApp.cjs');
 
 const never = () => {};
 const SPEECH = 181e6;
@@ -247,4 +247,53 @@ test('the same without a speech model: closing the models does not turn voice ov
     assert.equal(app.sheet().visible, true);
     await app.close();
     assert.ok(onPhone(app.disk));
+});
+
+test('a recording made with "Only on this device" and no model waits for the model from its first write', async (t) => {
+    const app = await openApp(t, { modules: { 'services/TranscriptionService.ts': stub({
+        transcribeAudio: (_uri, _language, options) => { options?.onSent?.(); return new Promise(never); }, isSpeechModelMissing: async () => true,
+        isOnDeviceTranscriptionActive: async () => false, isLocalSpeechReady: async () => false, isLocalSpeechModelDownloaded: async () => false,
+        isCloudTranscriptionAllowed: async () => true,
+    }) } });
+    const note = await app.share();
+    await app.run(1500);
+    await note.ready();
+    await app.run(500);
+    const [job] = await app.device.load('src/services/pendingTranscriptions.ts').getPendingTranscriptions(USER);
+    assert.equal(job.failure, 'model');
+});
+
+test('so does one found again after the app was closed before it was queued', async (t) => {
+    const values = new Map([['vaulto_recording_intake_v1', JSON.stringify([{
+        sourceUri: 'file:///docs/shared.m4a', kind: 'recording', receivedAt: 1, owner: USER, savedPath: 'file:///docs/a.enc', duration: 5, noteId: 'n1',
+    }])]]);
+    const device = phone({ mountsHooks: true, native: () => stub(), disk: { values }, extra: {
+        'expo-file-system/legacy': stub({ documentDirectory: 'file:///docs/', getInfoAsync: async () => ({ exists: true, size: 10 }), readDirectoryAsync: async () => [] }),
+        'hooks/useAuth.ts': stub(), 'context/EncryptionContext.tsx': stub(), 'contexts/NotesContext.tsx': stub(),
+        'services/DatabaseService.ts': stub({ getNoteById: async (_owner, id) => ({ id, content: '' }), getVoiceRecordingsLocal: async () => [], findNoteIdByAudioPath: async () => null }),
+        'services/SyncService.ts': { syncService: stub() }, 'services/pendingTranscriptionRetry.ts': stub(),
+        'services/TranscriptionService.ts': stub({ isSpeechModelMissing: async () => true, isLocalSpeechModelDownloaded: async () => false }),
+        'components/AppAlert.tsx': stub(), i18next: stub(),
+    } });
+    t.after(device.close);
+    await device.load('src/services/recordingIntake.ts').recoverInterruptedIntakes({ owner: USER, createNote: never, updateNote: async () => null });
+    const [job] = await device.load('src/services/pendingTranscriptions.ts').getPendingTranscriptions(USER);
+    assert.equal(job.failure, 'model');
+});
+
+test('the speech model is missing only where the phone alone may transcribe', async (t) => {
+    const missing = (disk) => {
+        const device = phone({ mountsHooks: true, native: () => stub(), extra: {
+            'utils/storage.ts': stub({ storage: stub(), getOnDeviceTranscription: async () => disk.privateMode, getAIProvider: async () => disk.provider }),
+            'services/LocalWhisperService.ts': stub({ getLocalWhisperModelStatus: async () => ({ isDownloaded: disk.files.has('small') }) }),
+            'services/SyncService.ts': { syncService: stub() }, 'services/cloudAIConsent.ts': stub(), 'api/tokenRefresh.ts': stub(),
+            'utils/env.ts': { API_URL: 'https://example.test' }, axios: stub({ isAxiosError: () => false }), 'expo-file-system': { File: class {} },
+        } });
+        t.after(device.close);
+        return device.load('src/services/TranscriptionService.ts').isSpeechModelMissing();
+    };
+    assert.equal(await missing(newDisk()), false, 'the cloud transcribes');
+    assert.equal(await missing(newDisk({ privateMode: true })), true);
+    assert.equal(await missing(newDisk({ provider: 'local' })), true);
+    assert.equal(await missing(newDisk({ privateMode: true, files: new Set(['small']) })), false);
 });

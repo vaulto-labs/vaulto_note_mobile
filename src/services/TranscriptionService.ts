@@ -18,7 +18,7 @@ import {
     getLocalModelsEnabled,
     getDictationCleanupEnabledCached,
 } from '../utils/storage';
-import { LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
+import { isLocalAIProvider, LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
 import { buildOpenAICompatibleUrl, DEFAULT_OPENAI_BASE_URL } from '../utils/openaiCompat';
 import { isRichHtmlContent, richContentToAgentMarkdown } from '../utils/richContent';
 import { generateUUID } from '../utils/uuid';
@@ -668,6 +668,17 @@ export async function isLocalSpeechModelDownloaded(): Promise<boolean> {
     } catch {
         return false;
     }
+}
+
+/**
+ * Recordings are to be transcribed on this phone only and there is no speech
+ * model for it: they are queued as waiting for the model ('model') from the
+ * first write, so that none is ever taken for one waiting for the cloud, also
+ * when the cloud is chosen later.
+ */
+export async function isSpeechModelMissing(): Promise<boolean> {
+    if (!(await getOnDeviceTranscription()) && !isLocalAIProvider(await getAIProvider())) return false;
+    return !(await isLocalSpeechModelDownloaded());
 }
 
 /**
