@@ -25,11 +25,18 @@ const NOT_WORD = '[^\\p{L}\\p{N}]';
 
 // ─── Hesitations ────────────────────────────────────────────────────────────
 
-/** "мм" alone is millimetres, so a hum needs three letters. */
+/** "мм" alone is millimetres, so a hum needs three letters. "um" is a word outside English (below). */
 const HESITATION_REGEX = new RegExp(
-    `(^|${NOT_WORD})(?:э+(?:-э+)*|эм+|м{3,}|хм{2,}|a{3,}|а{3,}|u+h+m*|u+m+|e+r+m+|e+r{2,}|h+m{2,}|ä+h+m*|ö+h+m*|ehm+|e+u+h+|ã+h+m*)(?=$|[^\\p{L}\\p{N}-])`,
+    `(^|${NOT_WORD})(?:э+(?:-э+)*|эм+|м{3,}|хм{2,}|a{3,}|а{3,}|u+h+m*|u{2,}m+|u+m{2,}|e+r+m+|e+r{2,}|h+m{2,}|ä+h+m*|ö+h+m*|ehm+|e+u+h+|ã+h+m*)(?=$|[^\\p{L}\\p{N}-])`,
     'giu',
 );
+
+/** "Comprei um livro", "um neun Uhr": only an English "um" is a hesitation; so is "er" ("Er, nicht sie"). */
+const ENGLISH_UM_REGEX = new RegExp(`(^|${NOT_WORD})um(?=$|[^\\p{L}\\p{N}-])`, 'giu');
+const ENGLISH_WORD_REGEX = /(?<![\p{L}\p{N}'’-])(?:the|and|of|is|it|i|i['’]\p{L}+|we|you|my|this|that|with|have|are|think|they|should|but|what|he|she|need|call|buy|just|let['’]s|don['’]t|at|on|to|okay|yes|yeah)(?![\p{L}\p{N}'’-])/iu;
+const OTHER_LANGUAGE_REGEX = /[ãõçñäöüßáéíóúâêôàèìòùœæ\u0400-\u04ff]|(?<![\p{L}\p{N}'’-])(?:und|der|das|den|dem|ich|wir|uns|ihr|sie|ein|eine|einen|mit|nicht|ist|uhr|zu|auf|von|bis|geht|nur|noch|que|uma|umas|de|da|dos|com|para|tem|ele|ela|foi|eu|por|mais|como|meu|minha|mas|el|la|los|una|je|le|les|et)(?![\p{L}\p{N}'’-])/iu;
+const ENGLISH_ER_REGEX = /(?<=(?:^|[.!?…,])\s*)er(?=\s*,)/giu;
+const isEnglish = (text: string): boolean => ENGLISH_WORD_REGEX.test(text) && !OTHER_LANGUAGE_REGEX.test(text);
 
 // ─── Fillers ────────────────────────────────────────────────────────────────
 
@@ -40,7 +47,7 @@ const HESITATION_MARK = '\u0001';
 const ASIDE_FILLERS = [
     HESITATION_MARK, 'типа', 'как бы', 'короче', 'это самое', 'так сказать', 'в общем-то', 'знаешь', 'понимаешь',
     'скажем так', 'ну', 'ну это', 'как его', 'значит', 'вот', 'блин', 'в общем', 'короче говоря', 'как бы это сказать', 'скажем',
-    'like', 'you know', 'basically', 'sort of', 'er',
+    'like', 'you know', 'basically', 'sort of',
     // German, Spanish, French, Portuguese: only what means nothing between two commas in any
     // language. Not "tipo", "este" (east), "genre", "ben": they are items of a list or a name.
     'sozusagen', 'weißt du', 'na ja', 'naja', 'o sea', 'eh', 'digamos', 'sabes', 'tipo assim', 'né', 'sabe', 'tu vois', 'tu sais',
@@ -50,7 +57,7 @@ const ASIDE_FILLERS = [
 const OPENING_FILLERS = [
     HESITATION_MARK, 'ну вот', 'вот', 'ну', 'типа', 'короче', 'короче говоря', 'как бы', 'в общем', 'в общем-то', 'это самое', 'так сказать', 'слушай',
     'знаешь', 'знаете', 'понимаешь', 'ну значит', 'как бы это сказать', 'как бы сказать', 'блин',
-    'like', 'so like', 'you know', 'basically', 'so basically', 'i mean', 'well', 'er',
+    'like', 'so like', 'you know', 'basically', 'so basically', 'i mean', 'well',
     'na ja', 'naja', 'tja', 'sozusagen', 'pues', 'bueno', 'o sea', 'eh', 'bah', 'bon ben', 'tipo assim',
 ];
 
@@ -324,8 +331,9 @@ const tidyPunctuation = (line: string): string => line
 
 // ─── Public API ─────────────────────────────────────────────────────────────
 
-const cleanLine = (input: string): string => {
+const cleanLine = (input: string, english: boolean): string => {
     let line = input;
+    if (english) line = line.replace(ENGLISH_UM_REGEX, `$1${HESITATION_MARK}`).replace(ENGLISH_ER_REGEX, HESITATION_MARK);
     // "Батарейки AAA": capitals are a name, not a drawl.
     line = line.replace(HESITATION_REGEX, (whole: string, lead: string) =>
         (/^[AА]{3,4}$/u.test(whole.slice(lead.length)) && !/^\s*$/.test(lead + input.slice(0, input.indexOf(whole))) ? whole : `${lead}${HESITATION_MARK}`));
@@ -363,9 +371,10 @@ const cleanLine = (input: string): string => {
 export const cleanDictation = (transcript: string): string => {
     const text = (transcript || '').replace(/\r\n?/g, '\n').trim();
     if (!text) return '';
+    const english = isEnglish(text);
     const cleaned = text
         .split('\n')
-        .map((line) => (line.trim() ? cleanLine(line) : ''))
+        .map((line) => (line.trim() ? cleanLine(line, english) : ''))
         .join('\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim();

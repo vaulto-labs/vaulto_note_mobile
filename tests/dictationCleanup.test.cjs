@@ -144,6 +144,22 @@ test('"короче" that compares stays', () => {
     assert.equal(cleanDictation('Короче список продуктов.'), 'Список продуктов.');
 });
 
+test('"um" and "er" are words in Portuguese and German', () => {
+    stays([
+        'Comprei um livro ontem.',
+        'Ele tem um carro e uma moto.',
+        'Quero só um, obrigado.',
+        'Um café, por favor.',
+        'Um a zero.',
+        'Wir treffen uns um neun Uhr.',
+        'Um 9 Uhr habe ich einen Termin.',
+        'Treffen um neun.',
+        'Er, nicht sie, hat gestern angerufen.',
+    ]);
+    assert.equal(cleanDictation('I need um two tickets.'), 'I need two tickets.');
+    assert.equal(cleanDictation('Er, I think we should go.'), 'I think we should go.');
+});
+
 test('punctuation and sentence capitals are tidied', () => {
     assert.equal(cleanDictation('привет ,как дела ?всё хорошо.'), 'Привет, как дела? Всё хорошо.');
     assert.equal(cleanDictation('купить хлеб.. потом домой'), 'Купить хлеб. Потом домой');
