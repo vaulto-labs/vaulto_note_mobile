@@ -197,3 +197,14 @@ export class Sound {
         this.releaseFile?.();
     }
 }
+
+/** Length in ms, or null when the file does not play (a recording cut off mid-write). */
+export const playableMs = async (uri: string): Promise<number | null> => {
+    try {
+        const { sound, status } = await Sound.createAsync({ uri });
+        await sound.unloadAsync();
+        return status.isLoaded && status.durationMillis ? status.durationMillis : null;
+    } catch {
+        return null;
+    }
+};

@@ -90,6 +90,15 @@ export const recorderBackAction = (state: {
     return 'close';
 };
 
+/**
+ * A meeting is recorded in parts of 4.5 minutes and a note stops at 5, but not
+ * while the screen is off: JS timers stand still on Android. A part longer than
+ * this is cut for its transcript: the phone's model and the server (30 min a
+ * request) take no hour in one piece. A note past the limit goes on as a meeting.
+ */
+export const LONG_MEETING_PART_SECONDS = 9 * 60;
+export const OVERGROWN_NOTE_SECONDS = 20 * 60;
+
 /** The recorder warns this long before its length limit stops the recording. */
 export const RECORDING_LIMIT_WARNING_SECONDS = 30;
 
