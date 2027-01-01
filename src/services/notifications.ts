@@ -10,10 +10,12 @@ import { exactAlarmStep, remindersToReschedule } from '../utils/exactAlarm';
 import { canScheduleExactAlarms, openExactAlarmSettings } from '../../modules/exact-alarm';
 import { reminderWhen, whenKey } from '../utils/reminderWhen';
 import type { SpokenReminder } from '../utils/spokenReminder';
+import { currentLocalOwner } from '../utils/localOwner';
 import { checklistTitlesFromMarkdown, isTaskInNote } from '../utils/taskExtraction';
 import {
     isSameTask,
     moveReminders,
+    moveRemindersToOwner,
     reconcileTaskReminders,
     reminderDateFor,
     REMINDER_MIN_LEAD_MS,
@@ -192,8 +194,10 @@ export const scheduleTaskReminder = async (task: {
     const permission = await ensureNotificationPermission('reminder');
     // Refused a second ago in the system's own dialog: no window about Settings after it.
     if (permission !== 'granted') return { error: permission === 'declined' || asksNow ? 'declined' : 'permission' };
-    const { noteId, userId } = task;
+    const { noteId } = task;
     return withRegistry(async (entries) => {
+        // The notes may have moved to the guest's id while the question was on screen.
+        const userId = task.userId ? currentLocalOwner(task.userId) : task.userId;
         // Reminding the same task again moves its reminder instead of adding a second one.
         const previous = noteId ? entries.filter((entry) => isSameTask(entry, noteId, task.wholeNote ? null : task.taskTitle)
             || (!!task.movedFrom && entry.noteId === noteId && entry.when === task.movedFrom
@@ -319,8 +323,11 @@ export const cancelTaskReminder = (noteId: string, taskTitle: string | null): Pr
         return { entries: entries.filter((entry) => !matching.includes(entry)), result: matching.some((entry) => !entry.off) };
     });
 
+/** Owners whose notes moved to another one since the app started. */
+const movedAway = new Set<string>();
+
 const applyReconcile = async (entries: TaskReminderEntry[], userId: string, noteState: (noteId: string) => ReminderNoteState) => {
-    const result = reconcileTaskReminders(entries, userId, noteState);
+    const result = reconcileTaskReminders(entries, userId, noteState, Date.now(), !movedAway.has(userId));
     await cancelNotifications(result.cancel);
     if (result.arm.length === 0) return { entries: result.changed ? result.entries : null, result: undefined };
     await ensureChannels();
@@ -345,6 +352,17 @@ export const reconcileReminders = (userId: string, noteState: (noteId: string) =
     withRegistry(async (entries) => (entries.length === 0
         ? { entries: null, result: undefined }
         : applyReconcile(entries, userId, noteState)));
+
+/** The guest's notes are the account's now: so are the reminders set on them. */
+export const moveRemindersToAccount = (fromUserId: string, toUserId: string): Promise<void> =>
+    withRegistry(async (entries) => {
+        movedAway.add(fromUserId);
+        movedAway.delete(toUserId);
+        return {
+            entries: entries.some((entry) => entry.userId === fromUserId) ? moveRemindersToOwner(entries, fromUserId, toUserId) : null,
+            result: undefined,
+        };
+    });
 
 /** A note restored from the trash comes back under a new id: its reminders go with it, and ring again. */
 export const restoreNoteReminders = (userId: string, fromNoteId: string, toNoteId: string, state: ReminderNoteState): Promise<void> =>

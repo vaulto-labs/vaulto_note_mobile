@@ -187,3 +187,28 @@ test('after a flight 10:00 is 10:00 there, once the notes are looked at; already
         process.env.TZ = 'Europe/Berlin';
     }
 });
+
+test('set before the sign-in: after it the reminder still goes with its note', async () => {
+    for (const moved of [true, false]) {
+        const app = phone({ permission: { granted: true }, exact: true });
+        await app.remind();
+        // A version before this one left it with the guest: it is taken over once the note is read.
+        if (moved) await app.service.moveRemindersToAccount('u1', 'account');
+        else await app.service.reconcileReminders('account', () => ({ kind: 'readable', texts: ['Call the dentist'] }));
+        // The guest's list, read before the move, is looked at only now.
+        if (moved) await app.service.reconcileReminders('u1', () => ({ kind: 'readable', texts: ['Call the dentist'] }));
+        assert.deepEqual(app.shown(), ['Call the dentist']);
+        assert.equal(JSON.parse(app.stored.get('vaulto_task_reminders'))[0].userId, 'account');
+        await app.service.reconcileReminders('account', () => ({ kind: 'readable', texts: ['Call the dentist'], hidden: true }));
+        assert.deepEqual(app.shown(), ['Reminder from a protected note']);
+        await app.service.reconcileReminders('account', () => ({ kind: 'deleted' }));
+        assert.equal(app.scheduled.size, 0);
+    }
+});
+
+test('a reminder of another account on this phone is left alone', async () => {
+    const app = phone({ permission: { granted: true }, exact: true });
+    await app.remind();
+    await app.service.reconcileReminders('someone else', () => ({ kind: 'deleted' }));
+    assert.deepEqual(app.shown(), ['Call the dentist']);
+});

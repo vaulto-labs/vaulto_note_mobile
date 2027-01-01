@@ -169,6 +169,8 @@ const getUniqueAudioPaths = (paths: Array<string | null | undefined>): string[] 
     );
 };
 
+// Loaded only when notes move: it brings the navigation and the alerts with it.
+const reminders = async () => require('./notifications') as typeof import('./notifications');
 // Recovery copies of unfinished drawings; loaded only when notes are erased or moved.
 const inkCleanup = async () => require('./inkRecoveryCleanup') as typeof import('./inkRecoveryCleanup');
 
@@ -2762,6 +2764,8 @@ export const migrateGuestData = async (fromUserId: string, toUserId: string): Pr
         });
         await inkCleanup().then((ink) => ink.moveInkRecovery(fromUserId, toUserId)).catch((error) => console.warn('[DatabaseService] Notes moved, but a drawing checkpoint did not', error));
         await movePendingTranscriptions(fromUserId, toUserId).catch((error) => console.warn('[DatabaseService] Notes moved, but recording retries need migration', error));
+        // Left with the guest, a reminder would ring for a note deleted or protected since.
+        await reminders().then((service) => service.moveRemindersToAccount(fromUserId, toUserId)).catch((error) => console.warn('[DatabaseService] Notes moved, but their reminders did not', error));
         return true;
     } catch (e) {
         // The transaction rolled back: the guest's notes stay on the phone under the

@@ -220,20 +220,25 @@ const followLine = (entry: TaskReminderEntry, lines: Line[], others: Set<string>
     return next;
 };
 
+/** The notes moved to another owner on this phone (a guest signed in): their reminders are that owner's now. */
+export const moveRemindersToOwner = (entries: TaskReminderEntry[], fromUserId: string, toUserId: string): TaskReminderEntry[] =>
+    entries.map((entry) => (entry.userId === fromUserId ? { ...entry, userId: toUserId } : entry));
+
 /** The same reminder under the note's new id (a note restored from the trash is a new note). */
 export const moveReminders = (entries: TaskReminderEntry[], userId: string, fromNoteId: string, toNoteId: string): TaskReminderEntry[] =>
     entries.map((entry) => (entry.userId === userId && entry.noteId === fromNoteId ? { ...entry, noteId: toNoteId } : entry));
 
 export const reconcileTaskReminders = (
-    entries: TaskReminderEntry[],
+    stored: TaskReminderEntry[],
     userId: string,
     noteState: (noteId: string) => ReminderNoteState,
     now: number = Date.now(),
+    /** False for a guest whose notes have just moved away: a late look with its old list takes nothing back. */
+    mayTakeOver = true,
 ): ReconcileResult => {
     const cancel: string[] = [];
     const arm: TaskReminderEntry[] = [];
     const kept: TaskReminderEntry[] = [];
-    let changed = false;
     const read = new Map<string, { state: ReminderNoteState; lines: Line[] }>();
     const noteOf = (noteId: string) => {
         const known = read.get(noteId);
@@ -243,6 +248,11 @@ export const reconcileTaskReminders = (
         read.set(noteId, note);
         return note;
     };
+    // Set before the sign-in, by a version that left them with the guest: the
+    // note is this account's now, and only it can say what becomes of them.
+    const entries = stored.map((entry) => (
+        mayTakeOver && entry.userId !== userId && noteOf(entry.noteId).state.kind === 'readable' ? { ...entry, userId } : entry));
+    let changed = entries.some((entry, index) => entry !== stored[index]);
     const drop = (entry: TaskReminderEntry, rang: boolean) => {
         if (!entry.off && !rang) cancel.push(entry.id);
         changed = true;
