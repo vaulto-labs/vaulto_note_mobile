@@ -19,7 +19,7 @@ import {
     getDictationCleanupEnabledCached,
 } from '../utils/storage';
 import { LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
-import { buildOpenAICompatibleUrl, DEFAULT_OPENAI_BASE_URL } from '../utils/openaiCompat';
+import { buildOpenAICompatibleUrl, DEFAULT_OPENAI_BASE_URL, speechModelFields } from '../utils/openaiCompat';
 import { isRichHtmlContent, richContentToAgentMarkdown } from '../utils/richContent';
 import { generateUUID } from '../utils/uuid';
 import { onUnauthorized } from '../utils/authEvents';
@@ -917,16 +917,15 @@ async function transcribeAudioOnce(
             const formData = new FormData();
 
             appendAudioFilePart(formData, audioUri, options.onSent);
-            formData.append('model', 'whisper-1');
-            if (selectedLanguage) {
-                formData.append('language', selectedLanguage);
+            const baseUrl = await getOpenAIBaseUrl();
+            for (const [name, value] of speechModelFields(baseUrl || DEFAULT_OPENAI_BASE_URL, selectedLanguage)) {
+                formData.append(name, value);
             }
             const prompt = vocabularyPrompt(vocabulary);
             if (prompt) {
                 formData.append('prompt', prompt);
             }
 
-            const baseUrl = await getOpenAIBaseUrl();
             const whisperUrl = buildOpenAICompatibleUrl(baseUrl || DEFAULT_OPENAI_BASE_URL, '/audio/transcriptions');
 
             // Send request

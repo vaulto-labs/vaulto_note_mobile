@@ -117,7 +117,7 @@ function transcription(options = {}) {
     // No AppState unless a test sets one: the quick second try needs the app in the foreground.
     'react-native': { Platform: { OS: 'android' }, get AppState() { return state.appState ? { currentState: state.appState } : undefined; } },
     '../utils/env': { API_URL: 'https://qa.invalid' },
-    '../utils/storage': { storage: { getToken: async () => 'synthetic-token' }, getAIProvider: async () => state.provider, getOnDeviceTranscription: async () => state.privateMode, getLocalModelsEnabled: async () => state.localEnabled, getTranscriptionLanguage: async () => 'auto', getSpeechVocabulary: async () => state.vocabulary ?? '', getOpenAIApiKey: async () => 'synthetic-key', getOpenAIBaseUrl: async () => 'https://qa.invalid' },
+    '../utils/storage': { storage: { getToken: async () => 'synthetic-token' }, getAIProvider: async () => state.provider, getOnDeviceTranscription: async () => state.privateMode, getLocalModelsEnabled: async () => state.localEnabled, getTranscriptionLanguage: async () => 'auto', getSpeechVocabulary: async () => state.vocabulary ?? '', getOpenAIApiKey: async () => 'synthetic-key', getOpenAIBaseUrl: async () => state.baseUrl ?? 'https://qa.invalid' },
     '../utils/featureFlags': { LOCAL_WHISPER_ENABLED: true },
     '../utils/whisperText': {
       stripWhisperHallucinations: (text) => text, toWhisperLanguages: () => [],
@@ -127,7 +127,7 @@ function transcription(options = {}) {
     },
     '../utils/checklistCleanup': load('src/utils/checklistCleanup.ts'),
     'expo-localization': { getLocales: () => [] },
-    '../utils/openaiCompat': { buildOpenAICompatibleUrl: (base, route) => base + route }, '../utils/richContent': {},
+    '../utils/openaiCompat': load('src/utils/openaiCompat.ts'), '../utils/richContent': {},
     '../utils/uuid': { generateUUID: async () => 'qa-request' },
     '../utils/authEvents': {}, '../utils/deviceIdentity': {},
     // The upload asks for a token renewed ahead of expiry; the account check is the real, dependency-free code.
@@ -190,7 +190,7 @@ function transcription(options = {}) {
   };
   const service = load('src/services/TranscriptionService.ts', imports, {
     Error, TypeError,
-    FormData: class { append(field, value, filename) { if (field === 'file') { calls.uploads.push(filename); calls.filePart = value; } if (field === 'language') calls.formLanguage = value; if (field === 'prompt') calls.prompts = [...(calls.prompts || []), value]; } },
+    FormData: class { append(field, value, filename) { if (field === 'file') { calls.uploads.push(filename); calls.filePart = value; } if (field === 'model' || field.startsWith('language')) calls.modelFields = [...(calls.modelFields || []), [field, value]]; if (field === 'language') calls.formLanguage = value; if (field === 'prompt') calls.prompts = [...(calls.prompts || []), value]; } },
     fetch: async (_url, init) => {
       // Like expo/fetch: the file part is read, then the body goes to the native request.
       if (state.readsBody) { await calls.filePart.bytes(); calls.events.push('native request started'); await new Promise((resolve) => setTimeout(resolve, 5)); }
@@ -246,6 +246,25 @@ test('cloud AI is used without asking; switched off, the phone transcribes or no
   const customKept = await custom.service.transcribeAudio('file:///cache/a.m4a');
   assert.equal(customKept.errorKind, 'cloudOff');
   assert.equal(custom.calls.cloud, 0);
+});
+test('own key: OpenAI gets the successor of whisper-1, other servers keep the Whisper name', async () => {
+  const official = transcription({ provider: 'openai', baseUrl: 'https://api.openai.com/v1/' });
+  assert.equal((await official.service.transcribeAudio('file:///cache/a.m4a', 'pl')).text, 'Cloud transcript');
+  assert.deepEqual(official.calls.modelFields, [['model', 'gpt-transcribe'], ['languages[]', 'pl']]);
+  const other = transcription({ provider: 'openai' });
+  await other.service.transcribeAudio('file:///cache/a.m4a', 'pl');
+  assert.deepEqual(other.calls.modelFields, [['model', 'whisper-1'], ['language', 'pl']]);
+});
+test('phrase times the server estimated from pauses are read like any other', async () => {
+  const segments = [{ start: 0.5, end: 2.7, text: 'Cloud transcript' }];
+  const result = await transcription({ serverSegments: { segments, segments_source: 'aligned', segments_method: 'pauses', duration: 6 } }).service.transcribeAudio('file:///cache/a.m4a');
+  assert.deepEqual(plain(result.segments), segments);
+  assert.equal(result.segmentsSource, 'aligned');
+  assert.equal(result.durationSeconds, 6);
+  // A silent meeting part: no phrases, but its length still places the next part.
+  const silent = await transcription({ cloudText: '', serverSegments: { duration: 4 } }).service.transcribeAudio('file:///cache/a.m4a');
+  assert.equal(silent.segments, undefined);
+  assert.equal(silent.durationSeconds, 4);
 });
 test('phrase timestamps: requested opt-in, read when the server sends them, absent otherwise', async () => {
   const old = transcription();
