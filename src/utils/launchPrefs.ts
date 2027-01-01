@@ -1,15 +1,17 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 /**
- * Small settings the home screen draws with (a pen seen), read in one
- * storage call as the app starts, so the first frame after the splash already has
- * them. Read on mount instead, they arrived a moment after the screen and the
+ * Small settings the home screen draws with (which button is the big one, a pen
+ * seen), read in one storage call as the app starts, so the first frame after the
+ * splash already has them. Read on mount instead, they arrived a moment after the screen and the
  * dock changed under the user's eyes.
  */
+// 'false': the person made the pencil the big button ('true': put the microphone back).
+export const DOCK_PREF_KEY = 'vaulto_dock_preference';
 // Same key as drawing/drawingPrefs (a pen has touched a drawing here).
 export const STYLUS_SEEN_KEY = 'vaulto_drawing_stylus_seen_v1';
 
-const KEYS = [STYLUS_SEEN_KEY];
+const KEYS = [DOCK_PREF_KEY, STYLUS_SEEN_KEY];
 
 const values = new Map<string, string | null>();
 

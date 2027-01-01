@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTranslation } from 'react-i18next';
 import React, { useEffect, useMemo, useState, useRef, useCallback, useSyncExternalStore } from 'react';
 import { View, ScrollView, TouchableOpacity, ActivityIndicator, useWindowDimensions, Animated, TextInput, RefreshControl, AppState, LayoutAnimation, UIManager, Platform, StyleSheet, BackHandler, ToastAndroid } from 'react-native';
@@ -55,7 +56,7 @@ import { getCloudAIEnabled, subscribeCloudAIEnabled } from '../services/cloudAIC
 
 import { startupMark, startupMarked } from '../utils/startupTrace';
 import { reportFirstScreenLaidOut, isFirstScreenReady, onFirstScreenReady } from '../utils/firstScreen';
-import { STYLUS_SEEN_KEY, peekLaunchPref } from '../utils/launchPrefs';
+import { DOCK_PREF_KEY, STYLUS_SEEN_KEY, peekLaunchPref, rememberLaunchPref } from '../utils/launchPrefs';
 import { loadTextAppearance } from '../utils/storage';
 import { setDrawingThumbnailWidthHint } from '../drawing/DrawingThumbnail';
 
@@ -359,6 +360,18 @@ export const NotesListScreen = () => {
     // Held, the microphone records until the finger lets go, as messengers do.
     // The dock stays mounted (unseen) meanwhile: an unmounted button hears no release.
     const [micHold, setMicHold] = useState<'held' | 'released' | null>(null);
+    // Read as the app started (launchPrefs), so the first frame has the right dock.
+    const [pencilFirst, setPencilFirst] = useState(() => peekLaunchPref(DOCK_PREF_KEY) === 'false');
+    // Holding the pencil swaps the two back, only for whoever arranged them before.
+    const [dockArranged] = useState(() => peekLaunchPref(DOCK_PREF_KEY) != null);
+    const swapDockButtons = () => {
+        haptics.medium();
+        const stored = String(pencilFirst); // the microphone first: 'true'
+        setPencilFirst(!pencilFirst);
+        rememberLaunchPref(DOCK_PREF_KEY, stored);
+        AsyncStorage.setItem(DOCK_PREF_KEY, stored).catch((error) => console.error('Failed to save dock preference', error));
+    };
+
     const handleMicPress = () => {
         setMicHold(null);
         setIsVoiceRecorderVisible(true);
@@ -835,6 +848,47 @@ export const NotesListScreen = () => {
     const selectedNotes = sortedNotes.filter(n => selectedNoteIds.has(n.id));
     const allSelectedPinned = selectedNotes.length > 0 && selectedNotes.every(n => n.is_pinned);
 
+    const micButton = (
+        <TouchableOpacity
+            key="mic"
+            style={pencilFirst ? styles.dockButton : styles.centerButton}
+            onPress={handleMicPress}
+            onLongPress={handleMicHold}
+            onPressOut={handleMicRelease}
+            delayLongPress={300}
+            // A finger that slides while talking is still holding.
+            pressRetentionOffset={{ top: 600, bottom: 600, left: 600, right: 600 }}
+            accessibilityRole="button"
+            accessibilityLabel={t("a11y.recordVoice", "Record voice note")}
+            activeOpacity={0.8}
+        >
+            {pencilFirst ? <MaterialIcons name="mic-none" size={24} color={colors.text} /> : (
+                <View style={styles.centerButtonInner}>
+                    <MaterialIcons name="mic" size={28} color={colors.onPrimary} />
+                </View>
+            )}
+        </TouchableOpacity>
+    );
+    const pencilButton = (
+        <TouchableOpacity
+            key="pencil"
+            style={pencilFirst ? styles.centerButton : styles.dockButton}
+            onPress={handleCreateNote}
+            onLongPress={dockArranged ? swapDockButtons : undefined}
+            delayLongPress={500}
+            accessibilityRole="button"
+            accessibilityLabel={t("a11y.newNote", "New note")}
+            accessibilityHint={dockArranged ? t("common.holdToSwitch") : undefined}
+            activeOpacity={0.7}
+        >
+            {pencilFirst ? (
+                <View style={styles.centerButtonInner}>
+                    <MaterialIcons name="edit" size={26} color={colors.onPrimary} />
+                </View>
+            ) : <MaterialIcons name="edit" size={24} color={colors.text} />}
+        </TouchableOpacity>
+    );
+
     return (
         <ScreenContainer>
             {/* Selection mode lays the action bar over the header instead of
@@ -1104,12 +1158,12 @@ export const NotesListScreen = () => {
                 >
                     <TouchableOpacity
                         style={styles.welcomeHint}
-                        onPress={handleMicPress}
+                        onPress={pencilFirst ? handleCreateNote : handleMicPress}
                         activeOpacity={0.6}
                         hitSlop={8}
                         accessibilityRole="button"
                     >
-                        <Text style={styles.welcomeHintText}>{t("notes.tapMicToRecord")}</Text>
+                        <Text style={styles.welcomeHintText}>{pencilFirst ? t("notes.tapPencilToWrite") : t("notes.tapMicToRecord")}</Text>
                     </TouchableOpacity>
                 </View>
             )}
@@ -1132,32 +1186,7 @@ export const NotesListScreen = () => {
                                 </TouchableOpacity>
                             )}
 
-                            <TouchableOpacity
-                                style={styles.centerButton}
-                                onPress={handleMicPress}
-                                onLongPress={handleMicHold}
-                                onPressOut={handleMicRelease}
-                                delayLongPress={300}
-                                // A finger that slides while talking is still holding.
-                                pressRetentionOffset={{ top: 600, bottom: 600, left: 600, right: 600 }}
-                                accessibilityRole="button"
-                                accessibilityLabel={t("a11y.recordVoice", "Record voice note")}
-                                activeOpacity={0.8}
-                            >
-                                <View style={styles.centerButtonInner}>
-                                    <MaterialIcons name="mic" size={28} color={colors.onPrimary} />
-                                </View>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity
-                                style={styles.dockButton}
-                                onPress={handleCreateNote}
-                                accessibilityRole="button"
-                                accessibilityLabel={t("a11y.newNote", "New note")}
-                                activeOpacity={0.7}
-                            >
-                                <MaterialIcons name="edit" size={24} color={colors.text} />
-                            </TouchableOpacity>
+                            {pencilFirst ? [pencilButton, micButton] : [micButton, pencilButton]}
 
                             {inkShown && (
                                 <TouchableOpacity

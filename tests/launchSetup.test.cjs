@@ -38,3 +38,22 @@ test('launch upkeep that nobody sees waits for the first screen', () => {
     const nudges = read('src/services/dailyNudges.ts');
     assert.match(nudges, /useEffect\(\(\) => afterFirstScreen\(\(\) => \{\s*void serial\(scheduleRecapForToday\)/);
 });
+
+test('a pencil chosen as the big button stays one (review 2027-01-01)', async () => {
+    const { loadUtils } = require('./spokenRequestModule.cjs');
+    const launched = async (stored) => {
+        const prefs = loadUtils({
+            '@react-native-async-storage/async-storage': { __esModule: true, default: { multiGet: async (keys) => keys.map((key) => [key, stored[key] ?? null]) } },
+        })('utils/launchPrefs');
+        await prefs.launchPrefsLoaded;
+        return prefs.peekLaunchPref('vaulto_dock_preference');
+    };
+    assert.equal(await launched({ vaulto_dock_preference: 'false' }), 'false');
+    assert.equal(await launched({}), null);
+    const home = read('src/screens/NotesListScreen.tsx');
+    assert.match(home, /const \[pencilFirst, setPencilFirst\] = useState\(\(\) => peekLaunchPref\(DOCK_PREF_KEY\) === 'false'\);/);
+    assert.match(home, /\{pencilFirst \? \[pencilButton, micButton\] : \[micButton, pencilButton\]\}/);
+    assert.match(home, /style=\{pencilFirst \? styles\.centerButton : styles\.dockButton\}\s*onPress=\{handleCreateNote\}/);
+    // Held, the microphone still records wherever it stands.
+    assert.match(home, /style=\{pencilFirst \? styles\.dockButton : styles\.centerButton\}\s*onPress=\{handleMicPress\}\s*onLongPress=\{handleMicHold\}\s*onPressOut=\{handleMicRelease\}/);
+});
