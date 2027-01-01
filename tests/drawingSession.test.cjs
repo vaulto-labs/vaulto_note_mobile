@@ -16,7 +16,7 @@ const findDrawing = (element) => {
     return element.type === 'DrawingEditor' ? element : findDrawing(element.children);
 };
 
-const start = async (t) => {
+const start = async (t, modules = {}) => {
     const checkpoints = new Map();
     const app = await openApp(t, { modules: {
         'services/drawingCheckpointStore.ts': {
@@ -26,6 +26,7 @@ const start = async (t) => {
             listDrawingCheckpoints: async () => [...checkpoints.values()],
         },
         'services/inkRecoveryLink.ts': { listInkRecoveryLinks: async () => [], readInkRecoveryLink: async () => null },
+        ...modules,
     } });
     const { parseDrawingSrc, drawingSrcsIn } = app.device.load('src/drawing/drawingFormat.ts');
     const { noteLocalOwnerAdopted } = app.device.load('src/utils/localOwner.ts');
@@ -169,3 +170,41 @@ test('a checkpoint that comes after Done leaves nothing behind', async (t) => {
     await app.run(3000);
     assert.equal(checkpoints.size, 0);
 });
+
+for (const before of [1, 5]) {
+    test(`a drawing tapped while it is being put back opens as it was put back (${before} of 5 strokes were in the note)`, async (t) => {
+        let recovery = null;
+        const { app, canvas } = await start(t, {
+            'services/inkRecovery.ts': { inkRecoveryOf: () => recovery, bindInkRecording: async () => {} },
+        });
+        const { buildDrawingSrc, parseDrawingSrc, drawingSrcsIn, upsertDrawingInHtml } = app.device.load('src/drawing/drawingFormat.ts');
+        const strokes = (n, timed) => Array.from({ length: n }, (_, i) => ({ ...stroke(i * 10), ...(timed ? { rec: 0, at: i * 1000 } : {}) }));
+        const old = buildDrawingSrc({ id: 'd1', width: 800, strokes: strokes(before) });
+        const note = await app.notes().createNote({ title: 'Lecture', content: `<p>typed</p><img src="${old}"><p></p>` });
+        await app.run(200);
+        const screen = await app.open({ noteId: note.id });
+        await screen.ready();
+        await app.run(1000);
+
+        let finish;
+        recovery = new Promise((resolve) => { finish = resolve; });
+        screen.props.onDrawingOpen(parseDrawingSrc(old));
+        await app.run(1000);
+        assert.ok(!canvas(screen).document, 'waits');
+        app.reactLag = { render: 16, effects: 16 };
+        // The last step of restoreInkDrawing: the note gets all of it, then the wait is over.
+        const whole = buildDrawingSrc({ id: 'd1', width: 800, strokes: strokes(5, true), recordings: [{ path: 'file:///docs/a.enc', duration: 60 }] });
+        void app.notes().updateNoteWith(note.id, async (latest) => ({ content: upsertDrawingInHtml(latest.content, 'd1', whole) })).then(finish);
+        for (let i = 0; i < 60 && !canvas(screen).document; i += 1) await app.run(20);
+
+        const doc = canvas(screen).document;
+        assert.equal(doc.strokes.length, 5);
+        assert.equal(doc.recordings?.length, 1);
+        canvas(screen).onSave({ ...doc, strokes: [...doc.strokes, stroke(200)] });
+        await app.run(4000);
+        const [saved] = drawingSrcsIn(await app.stored(note.id)).map(parseDrawingSrc);
+        assert.equal(saved.strokes.length, 6);
+        assert.equal(saved.strokes.filter((item) => item.at !== undefined).length, 5, 'still tied to the sound');
+        assert.equal(saved.recordings?.length, 1);
+    });
+}
