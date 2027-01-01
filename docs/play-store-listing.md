@@ -72,7 +72,7 @@ Talk. Vaulto turns it into clean, organized notes — and keeps them private.
 
 Vaulto is a voice notes app with AI for people who think faster than they type. Record a thought, a to-do list, a plan or a whole meeting, and get readable text in seconds. AI tidies it up, pulls out tasks with reminders and answers questions about everything you've saved.
 
-Unlike most AI note apps, Vaulto can run completely on your phone. Download the speech and AI models once, and they work offline, even in airplane mode. You choose where a recording is processed: on your phone or in the cloud, and the app asks before it sends anything to cloud AI for the first time.
+Unlike most AI note apps, Vaulto can run completely on your phone. Download the speech and AI models once, and they work offline, even in airplane mode. You choose where a recording is processed. A new install starts with the cloud; turn on "Only on this device" to keep transcription on your phone.
 
 🎙 VOICE TO TEXT IN SECONDS
 • Tap the mic, speak, done — accurate transcription in 99 languages
