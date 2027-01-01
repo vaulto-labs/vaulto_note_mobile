@@ -81,7 +81,7 @@ export const routeCaption = (
     modelComing = false,
 ): string | null => {
     if (Platform.OS === 'android') {
-        if (route === 'cloud') return t('voice.routeShort.cloudOpenAI', 'Cloud · OpenAI');
+        if (route === 'cloud') return t('voice.routeShort.cloudVaultoAI', 'Cloud · Vaulto AI');
         if (route === 'device' || route === 'device_private') return t('voice.routeShort.onPhone', 'On this phone');
         if (route === 'device_model_missing' && modelComing) {
             return t('voice.routeShort.onPhoneLater', 'On this phone · text after the download');

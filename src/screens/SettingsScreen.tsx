@@ -1771,7 +1771,7 @@ export const SettingsScreen = () => {
                             // Your own OpenAI-compatible server: nothing goes to Vaulto for AI.
                             detail={usingOpenAI
                                 ? t('cloudAI.onDescCustom', 'Recordings and note text are processed on your own server')
-                                : t('cloudAI.onDesc', 'Recordings and note text are sent through Vaulto servers to OpenAI; drawings you ask AI about go to Anthropic')}
+                                : t('cloudAI.onDesc', 'Vaulto AI processes recordings, note text and the drawings you ask about in the cloud. Details are in the Privacy Policy')}
                             selected={!onlyOnDevice}
                             onPress={() => { void chooseWhereAIWorks(false); }}
                         />
@@ -1801,7 +1801,7 @@ export const SettingsScreen = () => {
                                         </Text>
                                     </TouchableOpacity>
                                     <TouchableOpacity onPress={() => { void chooseWhereAIWorks(false); }} style={styles.speechMissingAction} accessibilityRole="button">
-                                        <Text style={styles.speechMissingActionText}>{t('phoneSwitch.useCloud', 'Use the cloud (OpenAI)')}</Text>
+                                        <Text style={styles.speechMissingActionText}>{t('phoneSwitch.useCloud', 'Use the cloud')}</Text>
                                     </TouchableOpacity>
                                 </View>
                             </View>

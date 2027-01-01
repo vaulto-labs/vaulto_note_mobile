@@ -251,11 +251,11 @@ test('the texts are there in every language, with their placeholders', () => {
       assert.equal(typeof locale.phoneSwitch[key], 'string', `${file} ${key}`);
       assert.equal(holes(locale.phoneSwitch[key]), holes(text), `${file} ${key}`);
     }
-    assert.match(locale.phoneSwitch.cloudLine, /OpenAI/, file);
+    assert.match(locale.phoneSwitch.cloudLine, /Vaulto AI/, file);
     // The button in the text is the button on the screen; the switch is named as in Settings.
     if (file !== 'en.json') assert.ok(locale.phoneSwitch.noteChoose.includes(locale.recordingStatus.retry), file);
     if (file !== 'ru.json') assert.ok(locale.phoneSwitch.readyNoAI.includes(locale.cloudAI.toggle), file);
-    for (const key of ['cloudOpenAI', 'onPhone', 'onPhoneLater']) assert.ok(locale.voice.routeShort[key], `${file} ${key}`);
+    for (const key of ['cloudVaultoAI', 'onPhone', 'onPhoneLater']) assert.ok(locale.voice.routeShort[key], `${file} ${key}`);
   }
 });
 

@@ -1059,7 +1059,7 @@ async function transcribeViaLocalWhisperInner(
             return {
                 text: '',
                 success: false,
-                error: 'Local Whisper is not supported on web',
+                error: 'The speech model is not supported in the browser',
             };
         }
 
@@ -1103,7 +1103,7 @@ async function transcribeViaLocalWhisperInner(
         return {
             text: '',
             success: false,
-            error: error instanceof Error ? error.message : 'Local Whisper transcription failed',
+            error: error instanceof Error ? error.message : 'Transcription on this device failed',
         };
     } finally {
         if (preparedAudioUri && preparedAudioUri !== audioUri && preparedAudioUri.startsWith('file://')) {

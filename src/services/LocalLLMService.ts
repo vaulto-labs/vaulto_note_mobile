@@ -311,7 +311,7 @@ const downloadLocalLLMModelInner = async (
 
     if (!(await canDeviceRunModel(model.sizeBytes))) {
         throw new Error(
-            `${model.label} needs more memory than this device has (${await describeDeviceMemory()} of RAM). Choose a smaller model.`
+            `The AI model needs more memory than this device has (${await describeDeviceMemory()} of RAM). Choose a smaller model.`
         );
     }
 
@@ -320,12 +320,12 @@ const downloadLocalLLMModelInner = async (
 
     // A transfer resumed after the app was reopened already holds its space.
     if (!(await hasPendingModelDownload(fileUri)) && !(await hasRoomForModel(model.sizeBytes))) {
-        throw new Error(`Not enough free space for ${model.label} (${formatBytes(model.sizeBytes)}).`);
+        throw new Error(`Not enough free space for the AI model (${formatBytes(model.sizeBytes)}).`);
     }
 
     try {
         await downloadModelFile(
-            { url: model.url, sizeBytes: model.sizeBytes, magic: GGUF_MAGIC, label: model.label },
+            { url: model.url, sizeBytes: model.sizeBytes, magic: GGUF_MAGIC, kind: 'ai' },
             fileUri,
             onProgress,
             (task) => {
@@ -402,7 +402,7 @@ export const generateWithLocalLLM = async (
         throw new Error('Not enough memory for on-device AI. Use cloud AI or a lighter model.');
     }
     if (!status.isDownloaded) {
-        throw new Error(`Local LLM model "${status.selectedModel.label}" is not downloaded`);
+        throw new Error('The AI model is not downloaded');
     }
 
     if (!isLocalLLMRuntimeAvailable()) {

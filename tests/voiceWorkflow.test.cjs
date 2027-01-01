@@ -998,7 +998,7 @@ test('iOS calls it "Vaulto AI" in every language and names no other company; And
     assert.doesNotMatch(JSON.stringify(ios.cloudAI), /OpenAI|Anthropic/, locale);
     assert.equal(Object.keys(ios.voice).length, Object.keys(texts.voice).length);
     assert.equal(platformTexts(texts, 'android'), texts);
-    assert.match(texts.cloudAI.onDesc, /OpenAI[^]*Anthropic/, locale);
+    assert.match(texts.cloudAI.onDesc, /Vaulto AI/, locale);
   }
 });
 

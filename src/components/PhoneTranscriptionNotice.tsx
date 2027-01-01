@@ -135,7 +135,7 @@ export const PhoneTranscriptionNotice = ({ offer: offered }: {
                 </Text>
                 {renderActions([
                     { label: t('recordingStatus.retry', 'Retry'), onPress: keepOnPhone },
-                    { label: t('phoneSwitch.useCloud', 'Use the cloud (OpenAI)'), onPress: returnToCloud },
+                    { label: t('phoneSwitch.useCloud', 'Use the cloud'), onPress: returnToCloud },
                 ])}
             </View>
         );
@@ -169,7 +169,7 @@ export const PhoneTranscriptionNotice = ({ offer: offered }: {
     return (
         <View style={styles.block}>
             <Text style={styles.text}>
-                {t('phoneSwitch.cloudLine', 'Your recording is turned into text in the cloud, by OpenAI.')}
+                {t('phoneSwitch.cloudLine', 'Your recording is turned into text in the cloud by Vaulto AI.')}
             </Text>
             {renderActions([{
                 label: bytes > 0

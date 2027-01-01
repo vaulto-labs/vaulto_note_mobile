@@ -1871,8 +1871,7 @@ export const NoteEditScreen = () => {
                     t('localAI.modelMissingTitle', 'Download the AI model'),
                     source === 'tasks' ? t('edit.tasks.needsModel', 'To find tasks in this text, AI needs one download.') : isOnDeviceAIOnly() ? t('vaultoAI.modelMissing', 'Vaulto AI runs on this device. Download its text model once ({{size}}) in Settings → Voice & AI.', {
                         size: llmStatus ? formatModelSize(llmStatus.selectedModel.sizeBytes, t) : '',
-                    }) : t('localAI.modelMissingDesc', 'On-device AI needs its model ({{model}}, {{size}}). Turn on "AI without internet" in Settings → Voice & AI; after that everything works offline.', {
-                        model: llmStatus?.selectedModel.label ?? 'Qwen3.5',
+                    }) : t('localAI.modelMissingDesc', 'On-device AI needs its model ({{size}}). Turn on "AI without internet" in Settings → Voice & AI; after that everything works offline.', {
                         size: llmStatus?.selectedModel.sizeLabel ?? '',
                     }),
                     [
