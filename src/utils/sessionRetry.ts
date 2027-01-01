@@ -42,6 +42,8 @@ export type SessionFetchOptions = {
      * expired token is still renewed as usual.
      */
     background?: boolean;
+    /** The caller shows the sign-in itself (a guest's AI tries): as above, no dialog from here. */
+    ownPrompt?: boolean;
 };
 
 export const createSessionFetch = <R extends { status: number }>(deps: Omit<SessionFetchDeps, 'send' | 'isAccountRequired'> & {
@@ -54,12 +56,12 @@ export const createSessionFetch = <R extends { status: number }>(deps: Omit<Sess
         // session exists. The way forward is the sign-in, not a bare "Sign in to
         // use Vaulto AI." with no button. A background request just fails.
         if (options.background) throw new Error('Sign in required to use Vaulto AI.');
-        await deps.onAccountRequired?.();
+        if (!options.ownPrompt) await deps.onAccountRequired?.();
         throw new AccountRequiredError();
     }
 
     const refused = async (response: R): Promise<R> => {
-        if (options.background) return response;
+        if (options.background || options.ownPrompt) return response;
         await deps.onAccountRequired?.();
         throw new AccountRequiredError();
     };

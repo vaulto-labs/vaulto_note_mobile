@@ -29,6 +29,8 @@ import {
 } from '../utils/localAsk';
 import { getEffectiveAIProvider } from './effectiveProvider';
 import { authorizeVaultoAIRequest, forgetCloudAIProvider, requireCloudAI } from './cloudAIConsent';
+import { beginGuestAi, guestAiRefused, noteGuestAiAnswer } from './guestAiTrial';
+import { GuestAiRefusedError, type GuestAiFeature } from '../utils/guestAiTrial';
 import { isInkEmptyResponse, parseDeviceInkAnswer } from '../drawing/inkAnswer';
 
 const BACKEND_IMPROVE_URL = `${API_URL}/ai/improve`;
@@ -307,6 +309,8 @@ export interface ImproveOptions {
     signal?: AbortSignal;
     /** A long note on a small model: which part is being worked on. */
     onProgress?: (part: number, parts: number) => void;
+    /** A guest may spend one of its tries on this (the person asked for it). */
+    guestFeature?: GuestAiFeature;
 }
 
 /**
@@ -330,7 +334,7 @@ async function requestImprovement(text: string, option: AIImprovementOption, opt
     if (isDeviceProvider(provider)) return onDevice();
     return cloudOrDevice(
         (request) => (provider === 'vaulto_ai'
-            ? improveViaBackend(text, option, { ...request, onProgress: options.onProgress })
+            ? improveViaBackend(text, option, { ...request, onProgress: options.onProgress, guestFeature: options.guestFeature })
             : improveViaOwnServer(text, option, request.signal)),
         onDevice,
         { signal: options.signal },
@@ -428,7 +432,22 @@ async function refuseKnownLimit(announce: boolean): Promise<void> {
 /** `status` lets callers tell "sign in first" (401, e.g. a guest without an account) from other failures. */
 const aiRequestFailed = (status: number): Error => Object.assign(new Error(`LLM API error: ${status}`), { status });
 
-type CloudRequest = { signal?: AbortSignal; announceLimit: boolean };
+type CloudRequest = { signal?: AbortSignal; announceLimit: boolean; guestFeature?: GuestAiFeature };
+
+/** `guestFeature` stays only for a guest whose try may go now; an account's request does not change. Throws GuestAiRefusedError. */
+const withGuestTry = async <T extends CloudRequest>(request: T, text: string): Promise<T> =>
+    (request.guestFeature && !(await beginGuestAi(text)) ? { ...request, guestFeature: undefined } : request);
+
+/** A try is one request: a text that a small model gets in several parts would cost several. */
+async function requireOneRequest(request: CloudRequest, job: (run: SmallModelRun) => Promise<unknown>): Promise<void> {
+    if (!request.guestFeature) return;
+    let requests = 0;
+    await job(async () => {
+        requests += 1;
+        return '';
+    });
+    if (requests > 1) throw new GuestAiRefusedError('text_too_long');
+}
 
 /** Vaulto's server answers with Vaulto's own models (always on iOS): small ones, like those on the phone. */
 const usesVaultoModels = (headers: () => Record<string, string>): boolean => Object.values(headers()).includes('vaulto_local');
@@ -437,7 +456,7 @@ const usesVaultoModels = (headers: () => Record<string, string>): boolean => Obj
 async function sendToBackend(
     body: string,
     providerHeaders: () => Record<string, string>,
-    { signal, announceLimit }: CloudRequest,
+    { signal, announceLimit, guestFeature }: CloudRequest,
 ): Promise<string> {
     const idempotencyKey = await generateUUID();
     const response = await fetchWithSession(BACKEND_IMPROVE_URL, (token) => {
@@ -452,16 +471,18 @@ async function sendToBackend(
             body,
             signal,
         };
-    });
+    }, { ownPrompt: !!guestFeature });
     // The server switched AI providers since we asked: ask again next time.
     if (response.status === 412) forgetCloudAIProvider();
     if (response.status === 403) {
         throw await refuseForLimit(response, announceLimit);
     }
+    if (guestFeature && response.status === 401) throw await guestAiRefused(401, await response.json().catch(() => null));
     if (!response.ok) {
         console.warn('[AI] request failed', response.status, await response.text().catch(() => ''));
         throw aiRequestFailed(response.status);
     }
+    if (guestFeature) await noteGuestAiAnswer(response);
     const data = await response.json();
     if (!data.text) throw new Error('LLM returned empty response');
     clearAiLimit();
@@ -470,16 +491,18 @@ async function sendToBackend(
 
 /** Vaulto's own model on the server, asked with the prompts of the model on the phone. */
 const vaultoServerModel = (providerHeaders: () => Record<string, string>, request: CloudRequest): SmallModelRun =>
-    (prompt) => sendToBackend(buildInstructionBody(prompt, SMALL_MODEL_RULES, false), providerHeaders, request);
+    (prompt) => sendToBackend(buildInstructionBody(prompt, SMALL_MODEL_RULES, false, undefined, request.guestFeature), providerHeaders, request);
 
 async function improveViaBackend(
     text: string,
     option: AIImprovementOption,
-    request: CloudRequest & Pick<ImproveOptions, 'onProgress'>,
+    asked: CloudRequest & Pick<ImproveOptions, 'onProgress'>,
 ): Promise<string> {
+    const request = await withGuestTry(asked, text);
     await refuseKnownLimit(request.announceLimit);
     const providerHeaders = await authorizeVaultoAIRequest();
     if (usesVaultoModels(providerHeaders)) {
+        await requireOneRequest(request, (run) => improveWithSmallModel(text, option, run, {}));
         return improveWithSmallModel(text, option, vaultoServerModel(providerHeaders, request), request);
     }
 
@@ -491,7 +514,7 @@ async function improveViaBackend(
         ? `You are a precise writing assistant. Return ONLY valid JSON, no prose, no code fences. ${instruction}`.trim()
         : `You are a helpful writing assistant. Return ONLY the improved output, without any conversational filler, explanations, or echoing the original text. ${instruction}`.trim();
 
-    return sendToBackend(buildInstructionBody(text, promptToSend, wantsJson), providerHeaders, request);
+    return sendToBackend(buildInstructionBody(text, promptToSend, wantsJson, undefined, request.guestFeature), providerHeaders, request);
 }
 
 const ASK_NOTES_INSTRUCTION = [
@@ -514,7 +537,7 @@ async function runInstruction(instruction: string, text: string, options: Instru
     if (isDeviceProvider(provider)) return onDevice();
     return cloudOrDevice(
         (request) => (provider === 'vaulto_ai'
-            ? runInstructionViaBackend(instruction, text, options, request)
+            ? runInstructionViaBackend(instruction, text, options, { ...request, guestFeature: options.guestFeature })
             : runInstructionViaOwnServer(instruction, text, request.signal)),
         options.fallback === false ? null : onDevice,
         { signal: options.signal, announceLimit: options.announceLimit },
@@ -542,6 +565,8 @@ interface InstructionOptions {
     /** False: a cloud failure is the caller's to handle (utils of aiFallback), the phone's model does not start here. */
     fallback?: boolean;
     signal?: AbortSignal;
+    /** A guest may spend one of its tries on this (the person asked for it). */
+    guestFeature?: GuestAiFeature;
 }
 
 async function runInstructionOnDevice(instruction: string, text: string, options: InstructionOptions): Promise<string> {
@@ -571,25 +596,28 @@ async function runInstructionViaBackend(
     instruction: string,
     text: string,
     { json = false, itemsKey, maxTokens, model, smallModel, signal }: InstructionOptions,
-    request: CloudRequest,
+    asked: CloudRequest,
 ): Promise<string> {
+    const request = await withGuestTry(asked, text);
     await refuseKnownLimit(request.announceLimit);
     const providerHeaders = await authorizeVaultoAIRequest();
     if (usesVaultoModels(providerHeaders)) {
         if (itemsKey) {
-            return collectJsonItems(text, {
+            const collect = (run: SmallModelRun) => collectJsonItems(text, {
                 key: itemsKey,
                 maxTokens: maxTokens ?? 512,
                 promptFor: (part) => `${instruction}\n\n${part}`,
-                run: (prompt) => sendToBackend(buildInstructionBody(prompt, SMALL_MODEL_RULES, true), providerHeaders, request),
+                run,
                 signal,
             });
+            await requireOneRequest(request, collect);
+            return collect((prompt) => sendToBackend(buildInstructionBody(prompt, SMALL_MODEL_RULES, true, undefined, request.guestFeature), providerHeaders, request));
         }
         if (smallModel) {
             return (await sendToBackend(buildInstructionBody(smallModel.text, smallModel.instruction, json), providerHeaders, request)).trim();
         }
     }
-    return (await sendToBackend(buildInstructionBody(text, instruction, json, model), providerHeaders, request)).trim();
+    return (await sendToBackend(buildInstructionBody(text, instruction, json, model, request.guestFeature), providerHeaders, request)).trim();
 }
 
 /** The person's own OpenAI-compatible server. */
@@ -725,6 +753,7 @@ export async function extractTasks(
         maxTokens: 1200,
         onDeviceOnly: options.onDeviceOnly,
         signal: options.signal,
+        guestFeature: 'tasks',
     });
     return parseExtractedTasks(raw, noteMarkdown, now);
 }

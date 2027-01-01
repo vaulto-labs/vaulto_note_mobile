@@ -6,8 +6,9 @@
  *
  * - Only for the first FIRST_TEXT_ACTIONS_NOTES notes with real text; a later
  *   note ends the offer for good (reopening one of the first ones included).
- * - Using either action, or closing the strip, ends it for good too: the
- *   person now knows where the actions are, or does not want them.
+ * - A result of either action, or closing the strip, ends it for good too: the
+ *   person now knows where the actions are, or does not want them. A tap that
+ *   gave nothing (no network, the sign-in put off) does not.
  * - Someone who already made more than that many notes before this version
  *   never sees it.
  *
@@ -21,6 +22,8 @@ type FirstTextOffer = {
     noteIds: string[];
     /** The offer is over: used, closed or past its notes. */
     done: boolean;
+    /** Notes where the sign-in was put off ("Not now"): hidden in them, not for good. */
+    hiddenIds?: string[];
 };
 
 /** The AI actions, and the reminder beside them. */
@@ -41,15 +44,19 @@ export const parseFirstTextActionsState = (raw: string | null | undefined): Firs
     try {
         const value = JSON.parse(raw);
         if (!value || typeof value !== 'object') return null;
-        const offer = (from: { noteIds?: unknown; done?: unknown }): FirstTextOffer => ({
-            noteIds: Array.isArray(from.noteIds)
+        const offer = (from: { noteIds?: unknown; done?: unknown; hiddenIds?: unknown }): FirstTextOffer => {
+            const noteIds = Array.isArray(from.noteIds)
                 ? from.noteIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
                     .slice(0, FIRST_TEXT_ACTIONS_NOTES)
-                : [],
-            done: from.done === true,
-        });
-        // Stored before the reminder existed: it goes on where the AI actions are.
-        const remind = value.remind && typeof value.remind === 'object' ? value.remind : value;
+                : [];
+            const hidden: unknown[] = Array.isArray(from.hiddenIds) ? from.hiddenIds : [];
+            const hiddenIds = noteIds.filter((id) => hidden.includes(id));
+            return { noteIds, done: from.done === true, ...(hiddenIds.length ? { hiddenIds } : {}) };
+        };
+        // Stored before the reminder existed: it goes on where the AI actions are,
+        // except where only their sign-in was put off.
+        const remind = value.remind && typeof value.remind === 'object'
+            ? value.remind : { noteIds: value.noteIds, done: value.done };
         return { ...offer(value), remind: offer(remind) };
     } catch {
         return null;
@@ -91,7 +98,9 @@ const offerDecision = <Offer extends FirstTextOffer>(
     context: FirstTextActionsContext,
 ): { show: boolean; next: Offer } => {
     if (state.done || !context.noteId || !context.ready) return { show: false, next: state };
-    if (state.noteIds.includes(context.noteId)) return { show: !context.busy, next: state };
+    if (state.noteIds.includes(context.noteId)) {
+        return { show: !context.busy && !state.hiddenIds?.includes(context.noteId), next: state };
+    }
     // Only a note it would really appear under counts as one of the first.
     if (context.busy) return { show: false, next: state };
     if (state.noteIds.length >= FIRST_TEXT_ACTIONS_NOTES) {
@@ -115,7 +124,13 @@ export const firstReminderDecision = (
     return { show, next: next === state.remind ? state : { ...state, remind: next } };
 };
 
-/** An AI action was used: they are never offered again. */
+/** "Not now" to the sign-in: out of the way in this note; the next ones still offer. */
+export const hideFirstTextActions = (state: FirstTextActionsState, noteId: string): FirstTextActionsState =>
+    (state.done || !state.noteIds.includes(noteId) || state.hiddenIds?.includes(noteId)
+        ? state
+        : { ...state, hiddenIds: [...(state.hiddenIds ?? []), noteId] });
+
+/** An AI action gave its result: they are never offered again. */
 export const finishFirstTextActions = (state: FirstTextActionsState): FirstTextActionsState =>
     state.done ? state : { ...state, done: true };
 

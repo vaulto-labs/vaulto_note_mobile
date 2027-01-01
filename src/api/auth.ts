@@ -82,6 +82,9 @@ export interface GuestProfile {
     has_llm_access: boolean;
     /** Play Integrity verdict when this call created the guest (verified | unverified | error). */
     integrity?: string | null;
+    /** Cloud AI answers left without an account, and the longest text for them (services/guestAiTrial). */
+    guest_ai_calls_left?: number | null;
+    guest_ai_max_chars?: number | null;
 }
 
 export interface GoogleAuthInit {
@@ -219,6 +222,9 @@ export const authApi = {
         }
         try {
             const profile = await requestAnonymousSession(deviceKey, platform);
+            await import('../services/guestAiTrial')
+                .then(({ noteGuestSession }) => noteGuestSession(profile))
+                .catch(() => undefined);
             if (pausedUntil) await AsyncStorage.removeItem(GUEST_SIGNUP_COOLDOWN_KEY).catch(() => undefined);
             return profile;
         } catch (error) {

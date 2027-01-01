@@ -60,7 +60,7 @@ import { AudioPlayer } from '../components/AudioPlayer';
 import { DeleteConfirmationDialog } from '../components/DeleteConfirmationDialog';
 import { VersionsSheet, VersionListItem } from '../components/VersionsSheet';
 import { TasksSheet, TaskSheetItem } from '../components/TasksSheet';
-import { endFirstTextActions, FirstTextActions } from '../components/FirstTextActions';
+import { endFirstTextActions, FirstTextActions, hideFirstTextActionsFor } from '../components/FirstTextActions';
 import { ListenSheet } from '../components/ListenSheet';
 import type { PhraseAudio } from '../hooks/usePhrasePlayer';
 import {
@@ -275,6 +275,8 @@ import { showMicPermissionDenied } from '../utils/micPermission';
 import { isAccountRequiredError, isSessionExpiredError } from '../utils/sessionErrors';
 import { needsSignInForAI, type SignInPromptSource } from '../utils/aiSignInPrompt';
 import { recordSignInPrompt } from '../services/aiSignInPromptCounts';
+import { guestAiCallsLeft, guestAiOffered, guestAiStatus } from '../services/guestAiTrial';
+import { guestAiRefusedReason, isGuestAiFeature, type GuestAiFeature, type GuestAiRefusal } from '../utils/guestAiTrial';
 import { isUsageLimitError } from '../utils/usageLimitError';
 import { linkRecordingAsNoteAudio, noteAudioAfterRecordingDeleted } from '../utils/noteAudioLink';
 
@@ -1678,6 +1680,10 @@ export const NoteEditScreen = () => {
     const [showAiAuthModal, setShowAiAuthModal] = useState(false);
     // What asked for the sign-in: the meeting summary says what it waits for.
     const [aiAuthSource, setAiAuthSource] = useState<SignInPromptSource>('improve');
+    // ...and why: a guest's tries are used up, paused, or the note is too long for them.
+    const [aiAuthReason, setAiAuthReason] = useState<{ reason: GuestAiRefusal; maxChars?: number | null }>({ reason: 'account' });
+    /** AI tries left without an account; null when they do not apply (an account, AI on the device). */
+    const [guestAiLeft, setGuestAiLeft] = useState<number | null>(null);
     const [activeImprovementTask, setActiveImprovementTask] = useState<AIActiveTask | null>(null);
     // Manual AI results wait here for Accept / Try again / Discard. Nothing is
     // persisted and no variant is created until the user accepts.
@@ -1805,8 +1811,11 @@ export const NoteEditScreen = () => {
             ? isLocalLLMRuntimeAvailable() && !!(await getLocalLLMModelStatus().catch(() => null))?.isDownloaded
             : !!provider && !needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading });
     };
-    const isAINearRef = useRef(isAINear);
-    isAINearRef.current = isAINear;
+    /** The same for "Find tasks" and "Improve", which a guest may try before the sign-in. */
+    const areAIActionsNear = async (): Promise<boolean> => await isAINear()
+        || (isGuest && await noteAIProvider().catch(() => null) === 'vaulto_ai' && await guestAiOffered().catch(() => false));
+    const areAIActionsNearRef = useRef(areAIActionsNear);
+    areAIActionsNearRef.current = areAIActionsNear;
 
     /**
      * Destructive agent results (clearing, whole-note rewrites, checklist removals) are
@@ -1844,6 +1853,63 @@ export const NoteEditScreen = () => {
         },
         [t]
     );
+
+    /** After the sign-in the editor comes back and the tapped action goes on. */
+    const askAiSignIn = (callback: () => void, source: SignInPromptSource, why: { reason: GuestAiRefusal; maxChars?: number | null }) => {
+        pendingAiActionRef.current = callback;
+        setAiAuthSource(source);
+        setAiAuthReason(why);
+        setShowAiAuthModal(true);
+        recordSignInPrompt(source);
+    };
+
+    /**
+     * The server (or the check before sending) refused a guest's try: the sign-in,
+     * saying why. False for any other error.
+     */
+    const askAiSignInAfterRefusal = (error: unknown, source: GuestAiFeature, callback: () => void): boolean => {
+        const reason = guestAiRefusedReason(error);
+        if (!reason) return false;
+        setGuestAiLeft(null);
+        // After the sheet that asked has closed: another one opened meanwhile never shows on Android.
+        setTimeout(() => askAiSignIn(callback, source, { reason, maxChars: (error as { maxChars?: number | null }).maxChars }), 350);
+        return true;
+    };
+    const askAiSignInAfterRefusalRef = useRef(askAiSignInAfterRefusal);
+    askAiSignInAfterRefusalRef.current = askAiSignInAfterRefusal;
+
+    /** An AI action gave its result: the offer under the text is over, and a guest has one try less. */
+    const noteAiResult = useCallback(async (byRules = false) => {
+        void endFirstTextActions();
+        if (byRules) {
+            // Found by the phone's own rules: no try was spent, none to count.
+            setGuestAiLeft(null);
+            return;
+        }
+        const left = await guestAiCallsLeft().catch(() => null);
+        setGuestAiLeft((shown) => (shown === null ? null : left));
+    }, []);
+
+    /** What the sign-in says about a guest's tries; null when it is not about them. */
+    const guestAiReasonText = ({ reason, maxChars }: { reason: GuestAiRefusal; maxChars?: number | null }): { title: string; text: string } | null => {
+        if (reason === 'exhausted') return {
+            title: t('guestAi.usedUpTitle', 'Keep using AI — free account'),
+            text: t('guestAi.usedUpText', 'You’ve used the free tries without an account. The notes on this phone come with you.'),
+        };
+        if (reason === 'paused') return {
+            title: t('guestAi.pausedTitle', 'AI without an account is paused'),
+            text: t('guestAi.pausedText', 'Too many requests for now. Try again tomorrow, or sign in: a free account is not affected.'),
+        };
+        if (reason === 'text_too_long') return {
+            title: t('guestAi.tooLongTitle', 'This note is too long to try without an account'),
+            text: maxChars
+                ? t('guestAi.tooLongText', 'Without an account, AI takes up to {{max}} characters. With a free account it takes longer notes.', { max: maxChars.toLocaleString(i18n.language) })
+                : t('alerts.aiLockedText', 'Vaulto AI works with a free account. AI on this device works without one.'),
+        };
+        return null;
+    };
+    const guestAiReasonTextRef = useRef(guestAiReasonText);
+    guestAiReasonTextRef.current = guestAiReasonText;
 
     const handleAiAccess = async (callback: () => void, source: SignInPromptSource = 'improve') => {
         // Decided now, not from the last focus: a model downloaded or a sign-in
@@ -1891,7 +1957,13 @@ export const NoteEditScreen = () => {
 
         // No session at all counts too (the first seconds after install, before
         // the guest session exists): a request then fails with no way to sign in.
-        if (needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading })) {
+        // A guest has a few tries of Find tasks and Improve before that (services/guestAiTrial).
+        const guestAi = isGuest && provider === 'vaulto_ai' && isGuestAiFeature(source)
+            ? await guestAiStatus().catch(() => null)
+            : null;
+        const guestMayTry = !!guestAi && guestAi.refusal === null;
+        setGuestAiLeft(guestMayTry ? guestAi.left : null);
+        if (needsSignInForAI({ provider, isGuest, isAuthenticated, authLoading, guestMayTry })) {
             // A guest's downloaded model answers by itself (effectiveProvider). Only
             // when the downloaded models were switched off is one tap left: turn
             // them back on, and the tapped action goes on.
@@ -1915,11 +1987,7 @@ export const NoteEditScreen = () => {
                 );
                 return;
             }
-            // After the sign-in the editor comes back and the tapped action goes on.
-            pendingAiActionRef.current = callback;
-            setAiAuthSource(source);
-            setShowAiAuthModal(true);
-            recordSignInPrompt(source);
+            askAiSignIn(callback, source, { reason: guestAi?.refusal ?? 'account' });
             return;
         }
         // The allowance is known to be used up: the limit sheet (with its reset
@@ -5143,6 +5211,7 @@ export const NoteEditScreen = () => {
                     : await extractTasks(markdown, undefined, { onDeviceOnly: isProtectedRef.current, signal: controller.signal });
             if (request !== tasksRequestRef.current) return true;
             if (plain && found.length === 0) return false;
+            if (markdown) await noteAiResult(plain);
             await show(markdown, found);
         } catch (error) {
             if (request !== tasksRequestRef.current) return true;
@@ -5150,6 +5219,7 @@ export const NoteEditScreen = () => {
             if (getErrorMessage(error, '').toLowerCase().includes('usage limit') || isSessionExpiredError(error) || isAccountRequiredError(error)) {
                 // The limit sheet (or the "sign in again" prompt) takes over.
                 setTasksSheet((prev) => ({ ...prev, visible: false, loading: false }));
+                askAiSignInAfterRefusalRef.current(error, 'tasks', () => { void runFindTasksRef.current(); });
                 return true;
             }
             // No connection and no model here: what the note says plainly is still found.
@@ -5166,7 +5236,9 @@ export const NoteEditScreen = () => {
             });
         }
         return true;
-    }, [currentNoteMarkdown, t, timingSources]);
+    }, [currentNoteMarkdown, noteAiResult, t, timingSources]);
+    const runFindTasksRef = useRef(runFindTasks);
+    runFindTasksRef.current = runFindTasks;
 
     const handleFindTasks = () => {
         setShowMenu(false);
@@ -8472,6 +8544,7 @@ export const NoteEditScreen = () => {
     const generateImprovement = useCallback(async (
         option: AIImprovementOption,
         sourceText: string,
+        guestFeature?: GuestAiFeature,
     ): Promise<string | null> => {
         const controller = new AbortController();
         improvementAbortRef.current = controller;
@@ -8479,6 +8552,7 @@ export const NoteEditScreen = () => {
         const improvedText = await improveText(sourceText, option, {
             onDeviceOnly: isProtectedRef.current,
             signal: controller.signal,
+            guestFeature,
             // A long note on a small model goes in parts: the pill counts them.
             onProgress: (part, parts) => setActiveImprovementTask((task) => (task && !controller.signal.aborted
                 ? { ...task, text: `${task.text.replace(/ \d+\/\d+$/, '')} ${part}/${parts}` }
@@ -8486,6 +8560,7 @@ export const NoteEditScreen = () => {
         }).catch((error) => { throw controller.signal.aborted ? stoppedError() : error; });
         // Stopped with the answer already on its way.
         if (controller.signal.aborted) throw stoppedError();
+        if (guestFeature) await noteAiResult();
 
         if (optionExpectsJson(option)) {
             try {
@@ -8515,7 +8590,7 @@ export const NoteEditScreen = () => {
         }
 
         return areTextsEquivalent(sourceText, improvedText) ? null : improvedText;
-    }, []);
+    }, [noteAiResult]);
 
     const handleAIImprovement = async (option: AIImprovementOption) => {
         setShowAIModal(false);
@@ -8543,7 +8618,7 @@ export const NoteEditScreen = () => {
                 return;
             }
 
-            const finalText = await generateImprovement(option, sourceText);
+            const finalText = await generateImprovement(option, sourceText, 'improve');
             if (finalText === null) {
                 showToast(
                     optionExpectsJson(option)
@@ -8563,6 +8638,7 @@ export const NoteEditScreen = () => {
             });
         } catch (error: any) {
             if (isStopped(error)) return;
+            if (askAiSignInAfterRefusal(error, 'improve', () => openImproveRef.current())) return;
             const prettyMessage = getErrorMessage(error, 'Failed to improve text. Check AI settings.');
             showPrettyQuotaNotification(error, prettyMessage);
         } finally {
@@ -8717,7 +8793,7 @@ export const NoteEditScreen = () => {
 
         setIsPreviewRegenerating(true);
         try {
-            const nextText = await generateImprovement(preview.option, preview.sourceText);
+            const nextText = await generateImprovement(preview.option, preview.sourceText, 'improve');
             if (nextText === null) {
                 setImprovementPreview(null);
                 showToast(t('edit.improvePreview.noChanges'), 3000);
@@ -8727,6 +8803,14 @@ export const NoteEditScreen = () => {
             refreshProfile?.().catch(() => {});
         } catch (error: any) {
             if (isStopped(error)) return;
+            const refused = guestAiRefusedReason(error);
+            if (refused) {
+                // Said over the preview, which stays: its text is not saved anywhere yet.
+                setGuestAiLeft((shown) => (refused === 'paused' ? shown : 0));
+                const why = guestAiReasonTextRef.current({ reason: refused });
+                appAlert(why?.title ?? t('alerts.aiLockedTitle', 'Sign in to use AI — it’s free'), why?.text ?? t('alerts.aiLockedText', 'Vaulto AI works with a free account. AI on this device works without one.'));
+                return;
+            }
             showPrettyQuotaNotification(
                 error,
                 getErrorMessage(error, 'Failed to improve text. Check AI settings.')
@@ -8854,6 +8938,8 @@ export const NoteEditScreen = () => {
 
     const plainContent = editMode === 'visual' ? visualPlainText : richContentToPlainText(content);
     const canUseAI = plainContent.length > 0;
+    const guestAiLine = guestAiLeft === null ? null : t('guestAi.left', 'Free AI without an account: {{left}} left', { left: guestAiLeft });
+    const aiAuthReasonText = guestAiReasonText(aiAuthReason);
     const effectiveStorageScope: StorageScope = normalizeScope(storageScope);
     const canShareOrExport = effectiveStorageScope !== 'local_only' && !isProtected;
     const agentNoticeActions: InlineNoticeAction[] = [];
@@ -9887,13 +9973,13 @@ export const NoteEditScreen = () => {
         useCallback(() => {
             let active = true;
             void (async () => {
-                const ready = await isAINearRef.current();
+                const ready = await areAIActionsNearRef.current();
                 if (active) setAiReady(ready);
             })();
             return () => { active = false; };
-        // isAINear reads the state of this render.
+        // areAIActionsNear reads the state of this render; guestAiLeft: a try was spent.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, [authLoading, isAuthenticated, isGuest, isProtected]),
+        }, [authLoading, guestAiLeft, isAuthenticated, isGuest, isProtected]),
     );
     const improveLabelled = headerLayout.labelImprove && aiReady;
     const shownHistory = variantHistories.current[activeVariantId];
@@ -9913,6 +9999,8 @@ export const NoteEditScreen = () => {
             setShowAIModal(true);
         });
     };
+    const openImproveRef = useRef(openImprove);
+    openImproveRef.current = openImprove;
     // A version switch that lands while the sheet is open (tapped just before
     // Improve) moves the default along, unless the person picked a source.
     const improveSourceChosenRef = useRef(false);
@@ -10426,6 +10514,7 @@ export const NoteEditScreen = () => {
                                         selectable
                                     />
                                 </PreviewBody>
+                                {guestAiLine ? <Text style={[styles.previewReviewHint, styles.guestAiLine]}>{guestAiLine}</Text> : null}
 
                                 {isPreviewRegenerating && (
                                     <View style={styles.previewLoadingRow}>
@@ -10465,18 +10554,21 @@ export const NoteEditScreen = () => {
                                         </TouchableOpacity>
                                     </View>
                                     <View style={styles.previewSecondaryRow}>
-                                        <TouchableOpacity
-                                            style={styles.previewButtonSecondary}
-                                            onPress={handlePreviewRetry}
-                                            disabled={isPreviewRegenerating}
-                                            activeOpacity={0.6}
-                                            accessibilityRole="button"
-                                        >
-                                            <MaterialIcons name="refresh" size={18} color={colors.textSecondary} />
-                                            <Text style={styles.previewButtonSecondaryText}>
-                                                {t('edit.improvePreview.retry')}
-                                            </Text>
-                                        </TouchableOpacity>
+                                        {/* Another try of a guest: not offered when none is left. */}
+                                        {guestAiLeft !== 0 && (
+                                            <TouchableOpacity
+                                                style={styles.previewButtonSecondary}
+                                                onPress={handlePreviewRetry}
+                                                disabled={isPreviewRegenerating}
+                                                activeOpacity={0.6}
+                                                accessibilityRole="button"
+                                            >
+                                                <MaterialIcons name="refresh" size={18} color={colors.textSecondary} />
+                                                <Text style={styles.previewButtonSecondaryText}>
+                                                    {t('edit.improvePreview.retry')}
+                                                </Text>
+                                            </TouchableOpacity>
+                                        )}
                                         <TouchableOpacity
                                             style={styles.previewButtonSecondary}
                                             onPress={handlePreviewDiscard}
@@ -10534,6 +10626,7 @@ export const NoteEditScreen = () => {
                                         </View>
                                     </View>
 
+                                    {guestAiLine ? <Text style={styles.previewReviewHint}>{guestAiLine}</Text> : null}
                                     {visibleImprovements.length > 0 && (
                                         // What the action will work on: the version being read
                                         // by default, changeable. The result is always a new version.
@@ -11205,6 +11298,7 @@ export const NoteEditScreen = () => {
                 onRemind={handleRemindTask}
                 onCancelReminder={handleCancelTaskReminder}
                 audio={phraseAudio}
+                footnote={guestAiLine}
             />
 
             <ListenSheet
@@ -11427,13 +11521,14 @@ export const NoteEditScreen = () => {
                 visible={showAiAuthModal}
                 title={aiAuthSource === 'meeting'
                     ? t('meeting.signInTitle', 'Sign in to get the meeting notes')
-                    : t('alerts.aiLockedTitle', 'Sign in to use AI — it’s free')}
+                    : aiAuthReasonText?.title ?? t('alerts.aiLockedTitle', 'Sign in to use AI — it’s free')}
                 message={aiAuthSource === 'meeting'
                     ? t('meeting.signInText', 'The transcript is already in the note. Meeting notes are written by Vaulto AI with a free account; sign in and they are written right away. AI on this device works without an account.')
-                    : t('alerts.aiLockedText', 'Vaulto AI works with a free account. AI on this device works without one.')}
+                    : aiAuthReasonText?.text ?? t('alerts.aiLockedText', 'Vaulto AI works with a free account. AI on this device works without one.')}
                 onClose={() => {
                     setShowAiAuthModal(false);
                     pendingAiActionRef.current = null;
+                    if (isGuestAiFeature(aiAuthSource) && localNoteId) void hideFirstTextActionsFor(localNoteId);
                 }}
                 onSignIn={() => {
                     setShowAiAuthModal(false);
@@ -12400,6 +12495,10 @@ const styles = createStyles(() => ({
         ...typography.caption,
         color: colors.textSecondary,
         marginBottom: spacing.s,
+    },
+    guestAiLine: {
+        marginTop: spacing.s,
+        marginBottom: 0,
     },
     previewBody: {
         // The sheet itself is capped at 82%, so the result gets 45% of the window

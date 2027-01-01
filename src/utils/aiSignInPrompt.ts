@@ -26,15 +26,18 @@ export const isOnDeviceProvider = (provider: string | null | undefined): boolean
  * session is still being read, an account must not be stopped: the request
  * itself then finds out (api/sessionFetch offers the sign-in too).
  * A guest with an own AI key is stopped as before (unchanged behaviour).
+ * `guestMayTry`: the guest still has tries without an account for this very
+ * action (services/guestAiTrial).
  */
 export const needsSignInForAI = (input: {
     provider: string | null | undefined;
     isGuest: boolean;
     isAuthenticated: boolean;
     authLoading: boolean;
+    guestMayTry?: boolean;
 }): boolean => {
     if (isOnDeviceProvider(input.provider)) return false;
-    if (input.isGuest) return true;
+    if (input.isGuest) return !(input.guestMayTry && input.provider === 'vaulto_ai');
     // An own AI key (OpenAI-compatible) needs no session of ours.
     if (input.provider && input.provider !== 'vaulto_ai') return false;
     return !input.authLoading && !input.isAuthenticated;

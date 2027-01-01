@@ -3,9 +3,9 @@
  * (tests/widgetSchema.test.cjs).
  */
 
-/** Body of /ai/improve for an instruction; `model` only when one is asked for. */
-export const buildInstructionBody = (text: string, instruction: string, json: boolean, model?: string): string =>
-    JSON.stringify({ text, prompt: instruction, json_mode: json, ...(model ? { model } : {}) });
+/** Body of /ai/improve for an instruction; `model` only when one is asked for, `guest_feature` only for a guest's try. */
+export const buildInstructionBody = (text: string, instruction: string, json: boolean, model?: string, guestFeature?: string): string =>
+    JSON.stringify({ text, prompt: instruction, json_mode: json, ...(model ? { model } : {}), ...(guestFeature ? { guest_feature: guestFeature } : {}) });
 
 /**
  * Widgets go to a larger cloud model than the default: on hard requests (several things

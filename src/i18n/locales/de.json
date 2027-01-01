@@ -937,6 +937,15 @@
     },
     "reloadEditor": "Editor neu laden"
   },
+  "guestAi": {
+    "left": "KI ohne Konto: noch {{left}}",
+    "usedUpTitle": "Weiter mit KI – mit kostenlosem Konto",
+    "usedUpText": "Die kostenlosen Versuche ohne Konto sind aufgebraucht. Die Notizen auf diesem Telefon nimmst du mit.",
+    "pausedTitle": "KI ohne Konto pausiert",
+    "pausedText": "Im Moment zu viele Anfragen. Versuch es morgen wieder oder melde dich an: Mit einem kostenlosen Konto gilt die Pause nicht.",
+    "tooLongTitle": "Diese Notiz ist zu lang, um KI ohne Konto auszuprobieren",
+    "tooLongText": "Ohne Konto verarbeitet die KI bis zu {{max}} Zeichen. Mit einem kostenlosen Konto auch längere Notizen."
+  },
   "firstAiCard": {
     "title": "Vaulto hat bemerkt",
     "remind": "Erinnern: {{when}}",

@@ -17,6 +17,15 @@ test('a guest asking Vaulto AI meets the sign-in before any request', () => {
     assert.equal(gate('openai', true, false), true);
 });
 
+test('a guest with tries left is not stopped, but only for Vaulto AI', () => {
+    const guest = (input) => needsSignInForAI({ provider: 'vaulto_ai', isGuest: true, isAuthenticated: false, authLoading: false, ...input });
+    assert.equal(guest({ guestMayTry: true }), false);
+    assert.equal(guest({ guestMayTry: false }), true);
+    assert.equal(guest({ guestMayTry: true, provider: 'openai' }), true);
+    // No guest session yet: there is nobody to count the tries for.
+    assert.equal(guest({ guestMayTry: true, isGuest: false }), true);
+});
+
 test('AI on this device never asks for a sign-in', () => {
     for (const provider of ['local', 'local_llm', 'local_whisper']) {
         assert.equal(gate(provider, true, false), false);

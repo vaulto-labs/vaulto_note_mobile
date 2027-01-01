@@ -938,6 +938,15 @@
     },
     "reloadEditor": "Recarregar o editor"
   },
+  "guestAi": {
+    "left": "IA sem conta: restam {{left}}",
+    "usedUpTitle": "Continue usando a IA com uma conta gratuita",
+    "usedUpText": "Você já usou as tentativas grátis sem conta. As notas deste telefone vão com você.",
+    "pausedTitle": "A IA sem conta está em pausa",
+    "pausedText": "Há solicitações demais no momento. Tente amanhã ou entre: com uma conta gratuita não há essa pausa.",
+    "tooLongTitle": "Esta nota é longa demais para testar sem conta",
+    "tooLongText": "Sem conta, a IA aceita até {{max}} caracteres. Com uma conta gratuita, aceita notas mais longas."
+  },
   "firstAiCard": {
     "title": "O Vaulto percebeu",
     "remind": "Lembrar-me: {{when}}",

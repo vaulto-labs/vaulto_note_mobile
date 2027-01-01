@@ -259,7 +259,8 @@ test('"Turn on cloud AI" with two recordings: the text comes at the answer, the 
 
     // Busy and the banner count only a recording of this note.
     assert.match(source, /const transcribingHereId = transcribingRecordingId && voiceRecordings\.some\(\(rec\) => rec\.id === transcribingRecordingId\)/);
-    assert.match(source, /busy=\{!aiReady \|\| isTranscribing \|\| !!transcribingHereId \|\|/);
+    assert.match(source, /busy=\{isTranscribing \|\| !!transcribingHereId \|\|/);
+    assert.match(source, /offerActions=\{aiReady && /);
     assert.doesNotMatch(source, /!!transcribingRecordingId/);
 
     // The language check after the answer reads nothing from storage: read beside the request.

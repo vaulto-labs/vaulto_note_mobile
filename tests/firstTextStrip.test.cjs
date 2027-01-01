@@ -42,7 +42,8 @@ const openStrip = (t, { stored = null, plainText = 'Buy milk, bread and eggs for
         vm.runInThisContext(`(function (module, exports, require) {${code}\n})`, { filename: file })(module, module.exports, require);
         return module.exports;
     };
-    const { FirstTextActions } = load(path.join(root, 'src/components/FirstTextActions.tsx'));
+    const { FirstTextActions, endFirstTextActions } = load(path.join(root, 'src/components/FirstTextActions.tsx'));
+    app.gotResult = async () => { await endFirstTextActions(); app.instance.update(); await settle(); };
     const props = {
         noteId: 'a', plainText, busy: false, offerActions: true, offerReminder: true, reserveEnd: 0, onFindTasks: () => { app.tasks += 1; }, onImprove() {}, createdAt: new Date(NOON).toISOString(),
         onRemind: remind ?? (async (noteId, title, moment) => {
@@ -138,11 +139,13 @@ test('left open past midnight, a tap first shows what the button means now', asy
     assert.equal(app.reminded[0][2], '2027-01-02 10:00');
 });
 
-test('"Find tasks" leaves the reminder, × takes both away for good', async (t) => {
+test('the result of "Find tasks" leaves the reminder, × takes both away for good', async (t) => {
     const app = openStrip(t);
     await settle();
     await app.press('Find tasks');
     assert.equal(app.tasks, 1);
+    assert.deepEqual(app.buttons(), ['Remind me tomorrow', 'Find tasks', 'Improve text', '×'], 'a tap without a result ends nothing');
+    await app.gotResult();
     assert.deepEqual(app.buttons(), ['Remind me tomorrow', '×']);
     await app.press('×');
     assert.equal(app.instance.output, null);

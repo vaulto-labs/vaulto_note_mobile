@@ -13,7 +13,6 @@ import { STATUS_PILL_ENTERING, STATUS_PILL_EXITING } from './statusPill';
 import { appAlert } from './AppAlert';
 import { getNoteReminderAt } from '../services/notifications';
 import { transcriptionSuccesses } from '../services/returnPrompts';
-import { FIRST_AI_CARD } from '../utils/featureFlags';
 import { hasLineReminder, noteReminderPlan, noteReminderTitle, type NoteMoment } from '../utils/noteReminder';
 import { reminderDateFor } from '../utils/taskReminders';
 import {
@@ -25,6 +24,7 @@ import {
     longestUnbreakableWord,
     hasReadyText,
     FIRST_REMINDER_MIN_CHARS,
+    hideFirstTextActions,
     initialFirstTextActionsState,
     parseFirstTextActionsState,
     type FirstTextActionsState,
@@ -94,15 +94,23 @@ const saveState = (state: FirstTextActionsState) => {
     void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)).catch(() => undefined);
 };
 
-/**
- * The offer is over from elsewhere: the "Vaulto noticed" card (FIRST_AI_CARD)
- * already showed what the AI does with this text. A strip on screen hides at
- * its next render.
- */
-export const endFirstTextActions = async (): Promise<void> => {
-    const state = await loadState().catch(() => null);
-    if (state && !state.done) saveState(finishFirstTextActions(state));
+const changeState = async (change: (state: FirstTextActionsState) => FirstTextActionsState): Promise<void> => {
+    // At once when the state is known, so the render that follows already sees it.
+    const state = cached ?? await loadState().catch(() => null);
+    const next = state && change(state);
+    if (next && next !== state) saveState(next);
 };
+
+/**
+ * The offer is over from elsewhere: an AI action gave its result, or the "Vaulto
+ * noticed" card (FIRST_AI_CARD) already showed what the AI does with this text.
+ * A strip on screen hides at its next render.
+ */
+export const endFirstTextActions = (): Promise<void> => changeState(finishFirstTextActions);
+
+/** The sign-in was put off in this note: hidden here at the next render, still offered in the next notes. */
+export const hideFirstTextActionsFor = (noteId: string): Promise<void> =>
+    changeState((state) => hideFirstTextActions(state, noteId));
 
 interface FirstTextActionsProps {
     noteId: string | null | undefined;
@@ -141,8 +149,8 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, offerActions, o
         return () => { active = false; };
     }, [state]);
 
-    // Ended elsewhere (endFirstTextActions) while this strip was mounted.
-    const current = FIRST_AI_CARD && cached?.done && state && !state.done ? cached : state;
+    // Ended or hidden elsewhere (endFirstTextActions) while this strip was mounted.
+    const current = state && cached ? cached : state;
     const decision = current ? firstTextActionsDecision(current, { noteId, ready, busy: busy || keyboardUp || !offerActions }) : null;
     const remindReady = useMemo(() => hasReadyText(plainText, FIRST_REMINDER_MIN_CHARS) && !hasLineReminder(plainText), [plainText]);
     const remindDecision = decision ? firstReminderDecision(decision.next, { noteId, ready: remindReady, busy: busy || keyboardUp || !offerReminder }) : null;
@@ -152,14 +160,6 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, offerActions, o
         saveState(next);
         setState(next);
     }, [current, next, state]);
-
-    const finish = useCallback(() => {
-        const base = cached ?? state;
-        if (!base) return;
-        const done = finishFirstTextActions(base);
-        saveState(done);
-        setState(done);
-    }, [state]);
 
     const [closedNoteId, setClosedNoteId] = useState<string | null>(null);
     const close = useCallback(() => {
@@ -257,9 +257,6 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, offerActions, o
         return plan.tomorrow ? t('edit.firstActions.remindTomorrow', 'Remind me tomorrow') : t('edit.tasks.remind', 'Remind me');
     };
 
-    const findTasks = useCallback(() => { finish(); onFindTasks(); }, [finish, onFindTasks]);
-    const improve = useCallback(() => { finish(); onImprove(); }, [finish, onImprove]);
-
     // A label may go to two lines, but only between words: Android cuts a word
     // that does not fit its chip ("Text verbe / ssern"). Each chip is kept at
     // least as wide as its longest word, measured in the chip's own font (and
@@ -347,11 +344,11 @@ export const FirstTextActions = memo(({ noteId, plainText, busy, offerActions, o
                     </Text>
                 ) : null))}
                 <View style={[styles.chips, stacked ? styles.chipsStacked : null]}>
-                    <TouchableOpacity onPress={findTasks} style={chipStyle(0)} accessibilityRole="button">
+                    <TouchableOpacity onPress={onFindTasks} style={chipStyle(0)} accessibilityRole="button">
                         <MaterialIcons name="auto-awesome" size={CHIP_ICON} color={colors.primary} />
                         <Text style={styles.chipText} numberOfLines={2} android_hyphenationFrequency="none">{labels[0]}</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={improve} style={chipStyle(1)} accessibilityRole="button">
+                    <TouchableOpacity onPress={onImprove} style={chipStyle(1)} accessibilityRole="button">
                         <MaterialIcons name="auto-awesome" size={CHIP_ICON} color={colors.primary} />
                         <Text style={styles.chipText} numberOfLines={2} android_hyphenationFrequency="none">{labels[1]}</Text>
                     </TouchableOpacity>
