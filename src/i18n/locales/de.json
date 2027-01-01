@@ -1372,6 +1372,7 @@
     "waitingNetwork": "Kein Internet. Der Download geht von selbst weiter.",
     "stopped": "Der Download wurde angehalten. Aufnahmen bleiben auf diesem Handy und warten auf ihren Text.",
     "stoppedNoSpace": "Nicht genug freier Speicher für den Download. Aufnahmen bleiben auf diesem Handy und warten auf ihren Text.",
+    "noModel": "Auf diesem Handy gibt es noch kein Sprachmodell. Aufnahmen bleiben hier und warten auf ihren Text.",
     "useCloud": "Cloud nutzen (OpenAI)",
     "ready": "Fertig. Deine Stimme wird jetzt auf diesem Handy transkribiert, auch ohne Internet. Für die KI ist ein eigener Download nötig.",
     "readyNoAI": "Fertig. Deine Stimme wird jetzt auf diesem Handy transkribiert, auch ohne Internet. Die KI ist in diesem Modus aus; um sie zu nutzen, schalte „Cloud-KI“ in den Einstellungen ein.",

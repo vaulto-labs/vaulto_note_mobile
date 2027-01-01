@@ -470,4 +470,4 @@ const openApp = async (t, { e2ee = false, pageLag = 5, modules = {} } = {}) => {
     return app;
 };
 
-module.exports = { openApp, settle, stub };
+module.exports = { openApp, settle, smallReact, stub };

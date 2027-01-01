@@ -366,8 +366,9 @@ test('the timer digits are not cut by the line under them; a new text size reach
     assert.match(read('src/components/RichTextEditor.tsx'), /pageStyleStaleRef\.current/);
 });
 
+// How it behaves: tests/onlyOnDevice.test.cjs.
 test('"Only on this device" is taken back when no model is chosen; "use the cloud" turns the cloud on', () => {
     const settings = fs.readFileSync(path.join(__dirname, '../src/screens/SettingsScreen.tsx'), 'utf8');
-    assert.match(settings, /if \(revertToCloudRef\.current\) void useCloudAgain\(\);/);
+    assert.match(settings, /if \(revertToCloudRef\.current\) void takeChoiceBack\(revertToCloudRef\.current\);/);
     assert.match(settings, /const useCloudAgain = async \(\) => \{[^}]*handleTogglePrivateMode\(false\);\s*await toggleCloudAI\(true\);/);
 });

@@ -1375,6 +1375,7 @@
     "waitingNetwork": "Sin internet. La descarga continuará sola.",
     "stopped": "La descarga se detuvo. Las grabaciones se quedan en este teléfono a la espera de su texto.",
     "stoppedNoSpace": "No hay espacio libre suficiente para la descarga. Las grabaciones se quedan en este teléfono a la espera de su texto.",
+    "noModel": "Todavía no hay un modelo de voz en este teléfono. Las grabaciones se quedan aquí a la espera de su texto.",
     "useCloud": "Usar la nube (OpenAI)",
     "ready": "Listo. Tu voz ahora se transcribe en este teléfono, incluso sin internet. La IA necesita otra descarga.",
     "readyNoAI": "Listo. Tu voz ahora se transcribe en este teléfono, incluso sin internet. La IA está desactivada en este modo; para usarla, activa «IA en la nube» en Ajustes.",

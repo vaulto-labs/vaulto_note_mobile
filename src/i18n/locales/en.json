@@ -1374,6 +1374,7 @@
     "waitingNetwork": "No internet. The download will go on by itself.",
     "stopped": "The download stopped. Recordings stay on this phone and wait for their text.",
     "stoppedNoSpace": "Not enough free space for the download. Recordings stay on this phone and wait for their text.",
+    "noModel": "There is no speech model on this phone yet. Recordings stay here and wait for their text.",
     "useCloud": "Use the cloud (OpenAI)",
     "ready": "Done. Your voice is now transcribed on this phone, even without internet. AI needs its own download.",
     "readyNoAI": "Done. Your voice is now transcribed on this phone, even without internet. AI is off in this mode; to use it, turn on Cloud AI in Settings.",

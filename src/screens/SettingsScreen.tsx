@@ -39,13 +39,14 @@ import {
     setDictationCleanupEnabled,
 } from '../utils/storage';
 import { formatModelSize } from '../components/OnDeviceModelSection';
-import { applyPrivateMode, attachOfflineDownload, cancelOfflineDownload, downloadOfflineModels, getModelChoices, getOfflineDownloadProgress, getOfflineStatus, ModelTier, OfflinePlan, OfflineStatus, planOfflineModels, planSpeechOnly, removeOfflineModels } from '../services/offlineMode';
-import { confirmModelDownload, showModelDownloadError, showNoSpaceForModels } from '../services/offlineDownloadPrompts';
+import { applyPrivateMode, attachOfflineDownload, cancelOfflineDownload, downloadOfflineModels, getModelChoices, getOfflineDownloadProgress, getOfflineStatus, ModelTier, OfflinePlan, OfflineStatus, planModelSwitch, planOfflineModels, planSpeechOnly, removeOfflineModels } from '../services/offlineMode';
+import { confirmModelDownload, isOnMobileData, showModelDownloadError, showNoSpaceForModels } from '../services/offlineDownloadPrompts';
 import { offersSpeechOnly } from '../utils/offlineChoice';
 import { checkVocabulary, formatVocabulary, normalizeVocabulary, VOCABULARY_MAX_CHARS } from '../utils/whisperText';
 import { ModelPickerSheet } from '../components/ModelPickerSheet';
 import { isOnDeviceAIOnly, useOnDeviceAIOnly } from '../utils/onDeviceOnly';
 import { getCloudAIEnabled, setCloudAIEnabled } from '../services/cloudAIConsent';
+import { getPendingTranscriptions } from '../services/pendingTranscriptions';
 import { testOpenAIConnection } from '../services/TranscriptionService';
 import { SignInRequiredModal } from '../components/SignInRequiredModal';
 import { DeleteConfirmationDialog } from '../components/DeleteConfirmationDialog';
@@ -69,8 +70,7 @@ import { CurrentPeriodUsage, subscriptionApi } from '../api/subscription';
 import { DEFAULT_OPENAI_BASE_URL, normalizeOpenAIBaseUrl } from '../utils/openaiCompat';
 import { ProcessingSummaryCard } from '../components/ProcessingSummaryCard';
 import { SecurityInfoModal } from '../components/SecurityInfoModal';
-import { CUSTOM_AI_ENABLED, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED, isLocalAIProvider } from '../utils/featureFlags';
-import { getLocalWhisperModelStatus } from '../services/LocalWhisperService';
+import { CUSTOM_AI_ENABLED, LOCAL_MODELS_ENABLED, LOCAL_WHISPER_ENABLED } from '../utils/featureFlags';
 import { SearchableLanguageSelector } from '../components/SearchableLanguageSelector';
 import { RecoveryCodeModal } from '../components/RecoveryCodeModal';
 import type { RootStackParamList } from '../navigation/types';
@@ -809,6 +809,8 @@ export const SettingsScreen = () => {
     const [offlineChecked, setOfflineChecked] = useState(false);
     // Non-null while offline mode downloads: bytes across both models.
     const [offlineProgress, setOfflineProgress] = useState<{ loaded: number; total: number } | null>(null);
+    /** The models whose download stopped, for "Retry". */
+    const [stoppedPlan, setStoppedPlan] = useState<OfflinePlan | null>(null);
     // Off keeps the downloaded models on the phone; they are just not used.
     const [localModelsEnabled, setLocalModelsEnabledState] = useState(true);
     const [showRemoveModelsConfirm, setShowRemoveModelsConfirm] = useState(false);
@@ -873,6 +875,8 @@ export const SettingsScreen = () => {
         modelTiers.ai ? t('settings.models.summaryAI', 'AI: {{tier}}', { tier: tierName('ai', modelTiers.ai) }) : '',
     ].filter(Boolean).join(' · ');
     const privateVoiceOnly = !offlineStatus?.aiReady;
+    // Chosen, but there is no speech model (the download stopped, or never started).
+    const speechMissing = onlyOnDevice && offlineChecked && !!offlineStatus && !offlineStatus.speechReady && !offlineDownloading;
     // With the cloud, an account is what AI needs; otherwise it is the download.
     const recapNeedsSignIn = isGuestOrAnonymous && !isOnDeviceAIOnly() && !onlyOnDevice;
     const offlineDescription = offlineDownloading
@@ -1011,7 +1015,7 @@ export const SettingsScreen = () => {
             setOfflineProgress(inFlight);
             void attachOfflineDownload((loaded, total) => setOfflineProgress({ loaded, total }))
                 ?.catch(() => undefined)
-                .finally(() => { setOfflineProgress(null); void refreshOffline(); });
+                .finally(() => { void endOfflineProgress(); });
         }
         try {
             const [status, plan, choices, enabled] = await Promise.all([getOfflineStatus(), planOfflineModels(), getModelChoices(), getLocalModelsEnabled()]);
@@ -1031,6 +1035,12 @@ export const SettingsScreen = () => {
             void getDailyNudgeSettings().then(setDaily).catch(() => undefined);
         }
     }, []);
+
+    /** A download ended: what is on the phone is read first, so a finished one is never shown as "no model". */
+    const endOfflineProgress = useCallback(async () => {
+        await refreshOffline();
+        setOfflineProgress(getOfflineDownloadProgress());
+    }, [refreshOffline]);
 
     // On focus: another page of Settings may have changed them.
     useFocusEffect(
@@ -1088,12 +1098,11 @@ export const SettingsScreen = () => {
 
     const loadPreferences = async () => {
         try {
-            const [storedOpenAIKey, storedBaseUrl, provider, legacySelfHostedApiKey, whisperStatus, savedLanguage, savedVocabulary] = await Promise.all([
+            const [storedOpenAIKey, storedBaseUrl, provider, legacySelfHostedApiKey, savedLanguage, savedVocabulary] = await Promise.all([
                 getOpenAIApiKey(),
                 getOpenAIBaseUrl(),
                 getAIProvider(),
                 getLegacySelfHostedApiKey(),
-                getLocalWhisperModelStatus(),
                 getTranscriptionLanguage(),
                 getSpeechVocabulary(),
             ]);
@@ -1111,18 +1120,9 @@ export const SettingsScreen = () => {
                 void setOpenAIApiKey(legacySelfHostedApiKey);
             }
 
-            // A phone-only setup without its speech model (chosen before the model was
-            // downloaded, or the file was removed) has nothing to turn off in the new
-            // settings and would fail every recording: hand it back to the cloud.
-            // On the device only: there is no server to hand it back to.
-            if (!isOnDeviceAIOnly() && isLocalAIProvider(provider) && !whisperStatus.isDownloaded) {
-                await setAIProvider('vaulto_ai');
-                await setOnDeviceTranscription(false);
-                setOnDeviceTranscriptionState(false);
-                setAiProviderState('vaulto_ai');
-            } else {
-                setAiProviderState(provider || 'vaulto_ai');
-            }
+            // A phone-only setup without its speech model stays as chosen: "Where AI
+            // works" says the model is missing and offers both ways (speechMissing).
+            setAiProviderState(provider || 'vaulto_ai');
             setTranscriptionLanguageState(savedLanguage);
         } catch (error) {
             console.error('Failed to load settings', error);
@@ -1244,13 +1244,12 @@ export const SettingsScreen = () => {
             } catch (error: any) {
                 showModelDownloadError(t, error);
             } finally {
-                setOfflineProgress(null);
-                await refreshOffline();
+                await endOfflineProgress();
             }
         } finally {
             offlineStartingRef.current = false;
         }
-    }, [offlineProgress, refreshOffline, onDeviceTranscription, usingLocalWhisper, t]);
+    }, [offlineProgress, endOfflineProgress, onDeviceTranscription, usingLocalWhisper, t]);
 
     const handleToggleOffline = useCallback(async (on: boolean) => {
         if (on) {
@@ -1294,15 +1293,21 @@ export const SettingsScreen = () => {
 
     const handleTogglePrivateMode = useCallback(async (on: boolean) => {
         setOnDeviceTranscriptionState(on);
+        setStoppedPlan(null);
         const provider = await applyPrivateMode(on);
         if (provider) setAiProviderState(provider);
     }, []);
 
     // "Where AI works" is one choice. "Only on this device" means it for speech and
     // text alike, so the cloud goes off too; without the models it offers them at once.
-    // Closing that offer without choosing a model takes the choice back: with the cloud
-    // off and no model on the phone, recordings would silently stay without text.
-    const revertToCloudRef = useRef(false);
+    // Closing that offer without a download takes the choice back: with the cloud off
+    // and no model on the phone, recordings would stay without text. Only then, and only
+    // for someone who came from the cloud and recorded nothing meanwhile: once a download
+    // has started, or a recording waits for the phone, nothing but a tap brings the cloud back.
+    // Held here: the recordings that waited for their text before the choice.
+    const revertToCloudRef = useRef<ReadonlySet<string> | null>(null);
+    const waitingRecordings = async (): Promise<ReadonlySet<string>> =>
+        new Set((await getPendingTranscriptions(userId ?? '').catch(() => [])).map((item) => item.recordingId));
     const chooseWhereAIWorks = async (onDevice: boolean) => {
         if (onDevice === onlyOnDevice) return;
         haptics.selection();
@@ -1311,22 +1316,26 @@ export const SettingsScreen = () => {
             await toggleCloudAI(true);
             return;
         }
+        const waitingBefore = await waitingRecordings();
         if (offlineOffKept) await handleToggleOffline(true);
         await toggleCloudAI(false);
         await handleTogglePrivateMode(true);
         const status = offlineStatus ?? await getOfflineStatus().catch(() => null);
         if (!status?.speechReady && !offlineDownloading) {
-            revertToCloudRef.current = true;
+            revertToCloudRef.current = waitingBefore;
             setShowModelPicker(true);
         }
     };
     const useCloudAgain = async () => {
-        revertToCloudRef.current = false;
+        revertToCloudRef.current = null;
         await handleTogglePrivateMode(false);
         await toggleCloudAI(true);
     };
-    const useCloudAgainRef = useRef(useCloudAgain);
-    useCloudAgainRef.current = useCloudAgain;
+    const takeChoiceBack = async (waitingBefore: ReadonlySet<string>) => {
+        revertToCloudRef.current = null;
+        for (const id of await waitingRecordings()) if (!waitingBefore.has(id)) return;
+        await useCloudAgain();
+    };
 
     // After "set up AI on this device": a guest has no cloud AI, so the downloaded
     // model is only used with "Only on this device" on. Offer that switch once.
@@ -1367,28 +1376,38 @@ export const SettingsScreen = () => {
     // The user's own pick from the Models sheet: same download path as offline mode.
     const handleApplyModels = useCallback(async (plan: OfflinePlan) => {
         modelApplyingRef.current = false;
-        // Cancelled or failed: the choice is taken back as if no model had been picked.
-        const revertWithoutModel = revertToCloudRef.current;
-        revertToCloudRef.current = false;
+        // Cancelled or failed, the choice stays: the page says so and offers both ways.
+        revertToCloudRef.current = null;
         if (offlineProgress !== null) return;
         setOfflineProgress({ loaded: 0, total: plan.downloadBytes });
         try {
             await downloadOfflineModels(plan, (loaded, total) => setOfflineProgress({ loaded, total }));
             haptics.success();
+            setStoppedPlan(null);
             const after = await getOfflineStatus().catch(() => null);
             if (after?.aiReady && onDeviceTranscription && !usingLocalWhisper) {
                 await updateProvider('local');
             }
             await offerOnDeviceAIForGuest();
         } catch (error: any) {
+            setStoppedPlan(plan);
             showModelDownloadError(t, error);
         } finally {
-            setOfflineProgress(null);
-            await refreshOffline();
-            const now = revertWithoutModel ? await getOfflineStatus().catch(() => null) : null;
-            if (now && !now.speechReady) await useCloudAgainRef.current();
+            await endOfflineProgress();
         }
-    }, [offlineProgress, onDeviceTranscription, usingLocalWhisper, refreshOffline, offerOnDeviceAIForGuest, t]);
+    }, [offlineProgress, onDeviceTranscription, usingLocalWhisper, endOfflineProgress, offerOnDeviceAIForGuest, t]);
+
+    /** Under "Only on this device" without a speech model: the same models again, or the choice of them. */
+    const downloadMissingSpeech = async () => {
+        haptics.selection();
+        const plan = stoppedPlan ? await planModelSwitch(stoppedPlan.whisperKey, stoppedPlan.llmKey).catch(() => null) : null;
+        if (!plan) {
+            setShowModelPicker(true);
+            return;
+        }
+        if (await isOnMobileData() && !(await confirmModelDownload(t, plan))) return;
+        await handleApplyModels(plan);
+    };
 
     const [unsyncedCount, setUnsyncedCount] = useState(0);
 
@@ -1765,6 +1784,27 @@ export const SettingsScreen = () => {
                             selected={onlyOnDevice}
                             onPress={() => { void chooseWhereAIWorks(true); }}
                         />
+                        {speechMissing && (
+                            <View style={styles.speechMissing} accessibilityLiveRegion="polite">
+                                <Text style={styles.rowDetail}>
+                                    {!offlinePlan
+                                        ? t('phoneSwitch.stoppedNoSpace', 'Not enough free space for the download. Recordings stay on this phone and wait for their text.')
+                                        : stoppedPlan
+                                            ? t('phoneSwitch.stopped', 'The download stopped. Recordings stay on this phone and wait for their text.')
+                                            : t('phoneSwitch.noModel', 'There is no speech model on this phone yet. Recordings stay here and wait for their text.')}
+                                </Text>
+                                <View style={styles.speechMissingActions}>
+                                    <TouchableOpacity onPress={() => { void downloadMissingSpeech(); }} style={styles.speechMissingAction} accessibilityRole="button">
+                                        <Text style={styles.speechMissingActionText}>
+                                            {stoppedPlan ? t('recordingStatus.retry', 'Retry') : t('localAI.download', 'Download')}
+                                        </Text>
+                                    </TouchableOpacity>
+                                    <TouchableOpacity onPress={() => { void chooseWhereAIWorks(false); }} style={styles.speechMissingAction} accessibilityRole="button">
+                                        <Text style={styles.speechMissingActionText}>{t('phoneSwitch.useCloud', 'Use the cloud (OpenAI)')}</Text>
+                                    </TouchableOpacity>
+                                </View>
+                            </View>
+                        )}
                     </Section>
                 )}
                 <Section>
@@ -2449,7 +2489,7 @@ export const SettingsScreen = () => {
                     setTimeout(() => {
                         if (modelApplyingRef.current) {
                             modelApplyingRef.current = false;
-                            if (revertToCloudRef.current) void useCloudAgain();
+                            if (revertToCloudRef.current) void takeChoiceBack(revertToCloudRef.current);
                             else void offerOnDeviceAIForGuest();
                         }
                     }, 0);
@@ -2975,6 +3015,24 @@ const styles = createStyles(() => ({
     voiceProgressCancel: {
         fontSize: 13,
         fontWeight: '500',
+        color: colors.primary,
+    },
+    speechMissing: {
+        paddingHorizontal: spacing.m,
+    },
+    speechMissingActions: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        columnGap: spacing.l,
+    },
+    // 48 dp to tap (Material minimum).
+    speechMissingAction: {
+        minHeight: 48,
+        justifyContent: 'center',
+    },
+    speechMissingActionText: {
+        fontSize: 14,
+        fontWeight: '600',
         color: colors.primary,
     },
     vocabularyEditor: {
