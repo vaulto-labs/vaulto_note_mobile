@@ -37,7 +37,9 @@ import {
     getLocalModelsEnabled,
     setLocalModelsEnabled,
     getDictationCleanupEnabled,
+    getVoiceCommandsEnabled,
     setDictationCleanupEnabled,
+    setVoiceCommandsEnabled,
 } from '../utils/storage';
 import { formatModelSize } from '../components/OnDeviceModelSection';
 import { attachOfflineDownload, cancelOfflineDownload, downloadOfflineModels, getModelChoices, getOfflineDownloadProgress, getOfflineStatus, ModelTier, OfflinePlan, OfflineStatus, planModelSwitch, planOfflineModels, removeOfflineModels } from '../services/offlineMode';
@@ -850,6 +852,16 @@ export const SettingsScreen = () => {
         haptics.selection();
         setDictationCleanup(value);
         void setDictationCleanupEnabled(value);
+    };
+    // Off: recordings go in word for word (the rules on the phone need no AI, so it is always a switch too).
+    const [voiceCommands, setVoiceCommands] = useState(true);
+    useEffect(() => {
+        void getVoiceCommandsEnabled().then(setVoiceCommands).catch(() => undefined);
+    }, []);
+    const toggleVoiceCommands = (value: boolean) => {
+        haptics.selection();
+        setVoiceCommands(value);
+        void setVoiceCommandsEnabled(value);
     };
 
     // Voice & AI card: the cloud works with no setup; one "Offline mode" switch
@@ -1707,6 +1719,19 @@ export const SettingsScreen = () => {
 
                 {page === 'voice' && (
                 <Section>
+                    <Row
+                        title={t('settings.voice.commands', 'Voice commands')}
+                        detail={t('settings.voice.commandsDesc', 'Say “make a checklist” or “rename it…”')}
+                        onPress={() => toggleVoiceCommands(!voiceCommands)}
+                        accessory={(
+                            <Toggle
+                                value={voiceCommands}
+                                onChange={toggleVoiceCommands}
+                                label={t('settings.voice.commands', 'Voice commands')}
+                            />
+                        )}
+                    />
+                    <Divider />
                     <Row
                         title={t('settings.voice.cleanup', 'Clean up dictation')}
                         detail={t('settings.voice.cleanupDesc', 'Drops “um”, “like” and slips; spoken lists become checklists')}

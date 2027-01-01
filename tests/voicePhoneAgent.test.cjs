@@ -4,6 +4,8 @@
 // and the server are tables (tests/noteScreenApp.cjs). Host tests, NOT Android/UI tests.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { openApp } = require('./noteScreenApp.cjs');
 const { loadUtils } = require('./spokenRequestModule.cjs');
 
@@ -14,7 +16,7 @@ const count = (text, part) => text.split(part).length - 1;
  * `route`: who carries requests out; `model`: what the phone's model answers (null: not
  * downloaded); `cloud`: what the server answers; `heard`: the transcript, or a failure.
  */
-const speak = async (t, { route = 'device', model = null, cloud = null, heard, live = '', duration = 4, note = null }) => {
+const speak = async (t, { route = 'device', model = null, cloud = null, heard, live = '', duration = 4, note = null, commands = true }) => {
     const calls = { cloud: 0, device: 0, model: 0, reminders: 0 };
     const agent = loadUtils({
         '../utils/storage': { getAIProvider: async () => 'vaulto_ai', getOnDeviceTranscription: async () => false },
@@ -43,6 +45,7 @@ const speak = async (t, { route = 'device', model = null, cloud = null, heard, l
             }, { get: (target, name) => target[name] ?? (/^on[A-Z]/.test(String(name)) ? { emit: () => {}, subscribe: () => () => {} } : async () => undefined) }),
         },
     });
+    app.voiceCommands = commands;
     let noteId;
     if (note) {
         const first = await app.open({});
@@ -141,4 +144,53 @@ test('a text written into a note that has its own words goes under them', async 
 test('half of a long recording waits for its whole text when the network is to blame', async (t) => {
     const { text } = await speak(t, { route: null, duration: 90, heard: { error: 'Network request failed', errorKind: 'network' }, live: 'купить билеты' });
     assert.equal(count(text.toLowerCase(), 'купить билеты'), 0, text);
+});
+
+const BREAD = '<ul data-type="taskList"><li data-checked="false" data-type="taskItem"><label><input type="checkbox"></label><div><p>Хлеб</p></div></li></ul>';
+for (const [commands, heard, expected] of [
+    [true, 'Добавь сыр', 'Хлеб|Сыр'],
+    [false, 'Добавь сыр', 'Хлеб|Добавь сыр'],
+    [false, 'Напомни завтра в девять позвонить маме', 'Хлеб|Напомни завтра в девять позвонить маме'],
+]) {
+    test(`voice commands switched ${commands ? 'on' : 'off'}: «${heard}» (review 2027-01-01)`, async (t) => {
+        const { calls, text } = await speak(t, { note: BREAD, commands, model: reads({ action: 'write' }, 'НЕТ'), heard });
+        assert.deepEqual([calls.cloud, calls.device, calls.model], [0, 0, 0]);
+        assert.equal(text.replace(/\n+/g, '|'), expected);
+    });
+}
+
+test('whoever had voice commands switched off in 1.0.133 keeps them off (review 2027-01-01)', async () => {
+    const launched = async (stored) => {
+        const disk = new Map(Object.entries(stored));
+        const AsyncStorage = {
+            getItem: async (key) => disk.get(key) ?? null,
+            setItem: async (key, value) => void disk.set(key, value),
+            removeItem: async (key) => void disk.delete(key),
+            multiGet: async (keys) => keys.map((key) => [key, disk.get(key) ?? null]),
+            multiSet: async (pairs) => pairs.forEach(([key, value]) => disk.set(key, value)),
+        };
+        const settings = loadUtils({
+            '@react-native-async-storage/async-storage': { __esModule: true, default: AsyncStorage },
+            'expo-secure-store': { getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} },
+        })('utils/storage');
+        await new Promise(setImmediate);
+        return settings;
+    };
+    const old = { vaulto_agent_mode_enabled: 'false', vaulto_agent_mode_reset_v3: 'done' };
+    const off = await launched(old);
+    assert.equal(off.getVoiceCommandsEnabledCached(), false);
+    await off.setVoiceCommandsEnabled(true);
+    assert.equal(await off.getVoiceCommandsEnabled(), true);
+    assert.equal((await launched({})).getVoiceCommandsEnabledCached(), true);
+    assert.equal((await launched({ vaulto_agent_mode_enabled: 'false' })).getVoiceCommandsEnabledCached(), true, 'an older switch does not count');
+    const first = await launched({});
+    await first.setVoiceCommandsEnabled(false);
+    assert.equal(await first.getVoiceCommandsEnabled(), false, 'switched off on a new phone');
+
+    // The live words, a retry and the background pass ask the switch too; it is in Settings beside the clean-up.
+    const source = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    assert.match(source('src/services/pendingTranscriptionRetry.ts'), /const wordForWord = job\.micMode === 'force_text' \|\| !\(await getVoiceCommandsEnabled\(\)\);/);
+    assert.match(source('src/screens/NoteEditScreen.tsx'), /structure: getVoiceCommandsEnabledCached\(\),/);
+    assert.match(source('src/screens/NoteEditScreen.tsx'), /getVoiceCommandsEnabledCached\(\) \? options : \{ \.\.\.options, micMode: 'force_text' \}/);
+    assert.match(source('src/screens/SettingsScreen.tsx'), /page === 'voice' && \(\s*<Section>\s*<Row\s*title=\{t\('settings\.voice\.commands'/);
 });

@@ -20,6 +20,7 @@ import type { Note } from '../api/notes';
 import type { NoteUpdateBuilder } from '../hooks/useNotes';
 import { backgroundMayWriteNote, bodyHasTranscript, transcriptDeliveryAfterLeaving } from '../utils/pendingRetryPlan';
 import { contentWithDictation } from '../utils/dictationInsert';
+import { changeWithWords } from '../utils/instantVoice';
 import { richContentToPlainText } from '../utils/richContent';
 
 /** What is kept: the words and their timings, never an error. */
@@ -65,7 +66,7 @@ export const deliverTranscriptAfterLeaving = async (args: {
     result: TranscriptionResult;
     forNoteAI: boolean;
     updateNoteWith: (id: string, build: NoteUpdateBuilder) => Promise<Note | null>;
-    /** The words only change the note (tick, add or remove an item, rename): what to write; null puts them in as text. */
+    /** The words only change the note (tick, add or remove an item, rename): what to write beside them; null: only the words. */
     change?: (note: Note) => { content: string } | { title: string } | null;
 }): Promise<'inBody' | 'written' | 'keptForNote'> => {
     const { owner, job, noteText, result } = args;
@@ -86,7 +87,7 @@ export const deliverTranscriptAfterLeaving = async (args: {
                     return null;
                 }
                 const change = args.change?.(latest);
-                if (change) return change;
+                if (change) return changeWithWords(latest.content || '', change, noteText);
                 return { content: contentWithDictation(latest.content || '', noteText) };
             });
             if (saved || inBody) {

@@ -61,7 +61,7 @@ import type { NoteUpdateBuilder } from '../hooks/useNotes';
 import { keepTranscriptForNote } from './handedOffTranscripts';
 import { scheduleSpokenReminder } from './notifications';
 import i18n from 'i18next';
-import { instantVoicePass } from '../utils/instantVoice';
+import { changeWithWords, instantVoicePass } from '../utils/instantVoice';
 import { spokenReminderLine } from '../utils/spokenReminder';
 import { markRecordingSilent } from './silentRecordings';
 import {
@@ -90,7 +90,7 @@ import { isDeviceOffline } from '../utils/connectivity';
 import { isNetworkError } from '../utils/errorMessage';
 import { isServerUnavailable } from '../utils/transportFailure';
 import { isAudioRejected } from '../utils/audioRejected';
-import { getAIProvider, getDictationCleanupEnabled, getOnDeviceTranscription, storage } from '../utils/storage';
+import { getAIProvider, getDictationCleanupEnabled, getOnDeviceTranscription, getVoiceCommandsEnabled, storage } from '../utils/storage';
 import { cleanDictation } from '../utils/dictationCleanup';
 import { contentWithDictation } from '../utils/dictationInsert';
 import { deriveTitleFromTranscript, richContentToPlainText, titleBesideText } from '../utils/richContent';
@@ -378,14 +378,15 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
         // The note was opened meanwhile, the words are meant for an improved
         // version, or they look like a request its AI should carry out: the
         // note takes the transcript from its queue entry.
-        const agentRoute = job.micMode === 'force_text'
+        const wordForWord = job.micMode === 'force_text' || !(await getVoiceCommandsEnabled());
+        const agentRoute = wordForWord
             ? null
             : await resolveVoiceAgentRoute({ signedIn: ctx.signedIn, protectedNote: !!note?.is_protected }).catch(() => null);
         // A list, a tick, "добавь сыр" or a reminder needs no AI: done here as the note does it.
         const cleanup = await getDictationCleanupEnabled();
         const read = (content: string) => instantVoicePass(raw, content, {
             cleanup,
-            structure: job.micMode !== 'force_text' && !job.segments?.length,
+            structure: !wordForWord && !job.segments?.length,
             saidAt: new Date(stillThere.created_at),
             formatReminder: (reminder) => spokenReminderLine(reminder, i18n.language),
         });
@@ -406,8 +407,10 @@ const retryOne = async (ctx: Context, owner: string, job: PendingTranscription, 
             if (!(await sameAccount(ctx)) || isNoteOpen(job.noteId) || !(await mayWriteNote(latest, route))) return null;
             const instant = read(latest.content || '');
             if (instant.kind !== 'text') {
+                // With the words in it the change was made already (killed before the queue entry went).
+                const madeBefore = bodyHasTranscript(richContentToPlainText(latest.content || ''), words);
                 return {
-                    ...(instant.kind === 'rename' ? { title: instant.title } : { content: instant.content }),
+                    ...(madeBefore ? {} : changeWithWords(latest.content || '', instant, words)),
                     encrypted_transcription: raw,
                 };
             }

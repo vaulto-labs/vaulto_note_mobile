@@ -87,6 +87,79 @@ test('a "нет" that is not a correction is left alone', () => {
     }
 });
 
+const stays = (phrases) => phrases.forEach((phrase) => assert.equal(cleanDictation(phrase), phrase));
+
+test('a sum is never changed by a correction (review 2027-01-01)', () => {
+    stays([
+        'Это стоило сто рублей, точнее двести.',
+        'Потратил пятьсот рублей, точнее шестьсот.',
+        'Долг двести тысяч, точнее триста.',
+        'Долг двести тысяч рублей, точнее триста.',
+        'Стоит сто двадцать рублей, точнее тридцать рублей.',
+        'Нас было двадцать человек, точнее тридцать.',
+        'Сдал пять анализов, точнее шесть.',
+        'It cost fifty dollars, I mean sixty.',
+        'We need twenty people, I mean thirty.',
+        'Продали за пять тысяч, нет, за шесть тысяч.',
+    ]);
+    assert.equal(cleanDictation('Стоит 500 рублей, точнее 600 рублей.'), 'Стоит 600 рублей.');
+});
+
+test('"нет, в четверг его не было" goes on, it does not correct', () => {
+    stays([
+        'Он пришёл в среду, нет, в четверг его не было.',
+        'Приду в пять, нет, в шесть у меня встреча.',
+        'В январе холодно, нет, в феврале холоднее.',
+        'В понедельник работаю, ой, в понедельник же праздник.',
+        'Он родился в мае, нет, в июне день рождения у сестры.',
+        'Встреча в среду вечером, нет, в четверг.',
+        'Встреча в офисе, нет, в пять.',
+        'The train leaves at five, no, at six there is another one.',
+        'We met on Monday, no, on Tuesday I was away.',
+        'I was born in May, I mean, in March it was still cold.',
+        'He is at work, no, at least he was.',
+    ]);
+    assert.equal(cleanDictation('Он приехал в пять часов, нет, в шесть часов утра.'), 'Он приехал в шесть часов утра.');
+    assert.equal(cleanDictation('Сдать к среде, нет, к пятнице.'), 'Сдать к пятнице.');
+});
+
+test('"точнее" and "I mean" that describe or stress replace nothing', () => {
+    stays([
+        'Он мой друг, точнее бывший друг.',
+        'Это плохо, точнее ужасно плохо.',
+        'Он уехал вчера, точнее сбежал.',
+        'Она ушла, точнее её уволили.',
+        'Нужна плитка, точнее белая.',
+        'She is nice, I mean really nice.',
+        'He is tall, I mean very tall.',
+        'I like it, I mean really.',
+        'What it is is a mess.',
+    ]);
+    assert.equal(cleanDictation('See you at five, I mean six.'), 'See you at six.');
+});
+
+test('"короче" that compares stays', () => {
+    stays(['Короче дорога через лес, но там темно.', 'Короче платье не нашлось.', 'Короче был только май.']);
+    assert.equal(cleanDictation('Короче я тут подумал про отпуск.'), 'Я тут подумал про отпуск.');
+    assert.equal(cleanDictation('Короче список продуктов.'), 'Список продуктов.');
+});
+
+test('"um" and "er" are words in Portuguese and German', () => {
+    stays([
+        'Comprei um livro ontem.',
+        'Ele tem um carro e uma moto.',
+        'Quero só um, obrigado.',
+        'Um café, por favor.',
+        'Um a zero.',
+        'Wir treffen uns um neun Uhr.',
+        'Um 9 Uhr habe ich einen Termin.',
+        'Treffen um neun.',
+        'Er, nicht sie, hat gestern angerufen.',
+    ]);
+    assert.equal(cleanDictation('I need um two tickets.'), 'I need two tickets.');
+    assert.equal(cleanDictation('Er, I think we should go.'), 'I think we should go.');
+});
+
 test('punctuation and sentence capitals are tidied', () => {
     assert.equal(cleanDictation('привет ,как дела ?всё хорошо.'), 'Привет, как дела? Всё хорошо.');
     assert.equal(cleanDictation('купить хлеб.. потом домой'), 'Купить хлеб. Потом домой');
@@ -286,4 +359,13 @@ test('things to do said without a pause after the name of a list', () => {
         'Список дел чтобы не забыть купить билеты', 'Список дел помыть машину', 'Список дел большая часть уже сделана осталось помыть окна',
         'To-do list is getting longer call me', 'To do list pay the call center bill',
     ]) assert.equal(items(phrase), null, phrase);
+});
+
+test('the first screen promises a spoken reminder only where one is understood (review 2027-01-01)', () => {
+    const reminder = { en: /reminder/i, ru: /напоминани/i, es: /recordatorio/i, fr: /rappel/i, de: /erinnerung/i, pt: /lembrete/i, ja: /リマインダー/, hi: /रिमाइंडर/, ar: /تذكير/, zh: /提醒/ };
+    for (const [language, word] of Object.entries(reminder)) {
+        const { welcome } = require(`../src/i18n/locales/${language}.json`);
+        // parseSpokenReminder (src/utils/spokenReminder.ts) reads Russian and English.
+        assert.equal(word.test(welcome.simpleBody), ['en', 'ru'].includes(language), `${language}: ${welcome.simpleBody}`);
+    }
 });

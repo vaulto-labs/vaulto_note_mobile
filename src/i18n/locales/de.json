@@ -415,6 +415,8 @@
       "offlineHintSpeech": "Transkription · {{size}}",
       "offlineOffKept": "Modelle geladen",
       "removeModelsDesc": "Gibt {{size}} frei. Später erneut ladbar.",
+      "commands": "Sprachbefehle",
+      "commandsDesc": "Sag „mach eine Checkliste“ oder „nenne sie …“",
       "cleanup": "Diktat bereinigen",
       "cleanupDesc": "Entfernt „äh“, Füllwörter und Versprecher; Listen werden Checklisten",
       "vocabulary": "Wörter zum Erkennen",
@@ -1363,7 +1365,7 @@
   "welcome": {
     "title": "Hier leben deine Notizen",
     "simpleTitle": "Nimm deinen ersten Gedanken auf",
-    "simpleBody": "Sprich einfach. Deine Worte werden zur Notiz, Liste oder Erinnerung.",
+    "simpleBody": "Sprich einfach. Deine Worte werden zur Notiz oder Liste.",
     "voiceTitle": "Sprechen, Text erhalten",
     "voiceText": "Aufnahmen werden zu Text, auch ohne Internet.",
     "aiTitle": "Die KI räumt auf",

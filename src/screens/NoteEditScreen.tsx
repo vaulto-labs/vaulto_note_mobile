@@ -256,7 +256,7 @@ import { rtlFlip } from '../i18n/direction';
 import { getEffectiveAIProvider } from '../services/effectiveProvider';
 import { canUseDeviceModel, cloudOrDevice, isCloudFailure, isStopped, stoppedError } from '../services/aiFallback';
 import { findPlainTasks } from '../utils/plainTasks';
-import { getAIProvider, getDictationCleanupEnabledCached, storage } from '../utils/storage';
+import { getAIProvider, getDictationCleanupEnabledCached, getVoiceCommandsEnabledCached, storage } from '../utils/storage';
 import { getOfflineStatus } from '../services/offlineMode';
 import { cloudOffBeforeTranscribing, cloudWaitRetryRoute, isCloudOff } from '../utils/cloudRefusal';
 import { isOnDeviceAIOnly, useOnDeviceAIOnly } from '../utils/onDeviceOnly';
@@ -7237,6 +7237,8 @@ export const NoteEditScreen = () => {
         /** `onSaved`: the recording is stored and its card is in the note (before transcription). */
         options: { onSaved?: (path: string) => void; adoptSharedHold?: boolean; recordingId?: string; quietSummary?: boolean } = {},
     ) => {
+        // Voice commands are off in Settings: word for word, whatever was said.
+        if (!getVoiceCommandsEnabledCached()) micMode = 'force_text';
         // "Завтра" and "через час" count from when it was said, not from when the text came.
         const recordingFinishedAt = new Date();
         // Android: the foreground service is taken now, before saving, conversion
@@ -8254,7 +8256,7 @@ export const NoteEditScreen = () => {
             // The same as a recording: a said list becomes one, "add cheese" adds it.
             const instant = instantVoicePass(session.latestTranscript, session.baseText, {
                 cleanup: getDictationCleanupEnabledCached(),
-                structure: true,
+                structure: getVoiceCommandsEnabledCached(),
                 formatReminder: (reminder) => spokenReminderLine(reminder, i18n.language),
             });
             const structured = instant.kind === 'tick' || instant.kind === 'edit'
@@ -9034,7 +9036,7 @@ export const NoteEditScreen = () => {
         // while the checks before "Transcribing…" run, and until its text is in.
         const releaseHeldInNote = recording ? holdRecordingInNote(recording.id) : null;
         try {
-            return await retryTranscriptionNow(recording, options);
+            return await retryTranscriptionNow(recording, getVoiceCommandsEnabledCached() ? options : { ...options, micMode: 'force_text' });
         } finally {
             releaseHeldInNote?.();
         }
@@ -9246,8 +9248,11 @@ export const NoteEditScreen = () => {
             );
             /** Adds, removes, ticks or renames; false when the note no longer has the item. */
             const changeInstantly = async (): Promise<boolean> => {
+                // Retried on its own, nobody is looking at what it changes: the words go in too.
+                const withWords = !!options.silent || !!handedOff;
                 if (instantTitle) {
                     await renameNoteByVoice(targetRecording.note_id, instantTitle);
+                    if (withWords) return applyPlainTextToVariant(targetVariantId, noteText, endTranscribingHere);
                     endTranscribingHere();
                     return true;
                 }
@@ -9255,7 +9260,8 @@ export const NoteEditScreen = () => {
                 await setVariantContentWithOptions(targetVariantId, (committed) => {
                     const next = applyInstantChange(committed, text, { saidAt: new Date(targetRecording.created_at), formatReminder: reminderLine });
                     done = next !== null;
-                    return next ?? committed;
+                    if (next === null) return committed;
+                    return withWords ? buildInsertedTextForVariant(targetVariantId, next, noteText) : next;
                 }, { persist: true, updateHistory: true, onShown: endTranscribingHere });
                 if (done && instant?.kind === 'edit') reminderChanged(instant, targetRecording.note_id, isProtectedRef.current || privacy === 'hidden');
                 return done;

@@ -25,6 +25,7 @@ import {
     getAIProvider,
     getMicHintSeen,
     getTranscriptionEnabled,
+    getVoiceCommandsEnabledCached,
     setMicHintSeen,
     setTranscriptionEnabled
 } from '../utils/storage';
@@ -992,7 +993,7 @@ export const VoiceRecorder: React.FC<VoiceRecorderProps> = ({
     // What the words become is worked out from the words themselves: no mode to
     // choose. Holding the mic dictates word for word.
     const shownMode = recorderMode({
-        dictateOnly: micMode === 'force_text',
+        dictateOnly: micMode === 'force_text' || !getVoiceCommandsEnabledCached(),
         agent: route?.agent ?? null,
         language: i18n.language,
     });

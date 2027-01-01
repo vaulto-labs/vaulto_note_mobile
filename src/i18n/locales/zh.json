@@ -414,6 +414,8 @@
       "offlineHintSpeech": "转录 · {{size}}",
       "offlineOffKept": "模型已下载",
       "removeModelsDesc": "释放 {{size}}。之后可重新下载。",
+      "commands": "语音指令",
+      "commandsDesc": "说“做个清单”或“改名为……”",
       "cleanup": "整理口述",
       "cleanupDesc": "去掉“嗯”“那个”等口头语和口误；口述的列表变成清单",
       "vocabulary": "需识别的词语",
@@ -1358,7 +1360,7 @@
   "welcome": {
     "title": "你的笔记会出现在这里",
     "simpleTitle": "记录你的第一个想法",
-    "simpleBody": "直接说就好。您的话会变成笔记、清单或提醒。",
+    "simpleBody": "直接说就好。您的话会变成笔记或清单。",
     "voiceTitle": "开口说，得到文字",
     "voiceText": "录音会转成文字，即使没有网络。",
     "aiTitle": "AI 帮你整理",

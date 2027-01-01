@@ -415,6 +415,8 @@
       "offlineHintSpeech": "Transcripción · {{size}}",
       "offlineOffKept": "Modelos descargados",
       "removeModelsDesc": "Libera {{size}}. Podrás descargarlos de nuevo.",
+      "commands": "Comandos de voz",
+      "commandsDesc": "Di «haz una lista de tareas» o «llámala…»",
       "cleanup": "Limpiar dictado",
       "cleanupDesc": "Quita muletillas y lapsus; las listas dictadas se vuelven checklists",
       "vocabulary": "Palabras a reconocer",
@@ -1366,7 +1368,7 @@
   "welcome": {
     "title": "Aquí vivirán tus notas",
     "simpleTitle": "Graba tu primer pensamiento",
-    "simpleBody": "Solo habla. Tus palabras se convierten en una nota, una lista o un recordatorio.",
+    "simpleBody": "Solo habla. Tus palabras se convierten en una nota o una lista.",
     "voiceTitle": "Habla y obtén texto",
     "voiceText": "Las grabaciones se convierten en texto, incluso sin internet.",
     "aiTitle": "La IA lo ordena",
