@@ -87,6 +87,63 @@ test('a "нет" that is not a correction is left alone', () => {
     }
 });
 
+const stays = (phrases) => phrases.forEach((phrase) => assert.equal(cleanDictation(phrase), phrase));
+
+test('a sum is never changed by a correction (review 2027-01-01)', () => {
+    stays([
+        'Это стоило сто рублей, точнее двести.',
+        'Потратил пятьсот рублей, точнее шестьсот.',
+        'Долг двести тысяч, точнее триста.',
+        'Долг двести тысяч рублей, точнее триста.',
+        'Стоит сто двадцать рублей, точнее тридцать рублей.',
+        'Нас было двадцать человек, точнее тридцать.',
+        'Сдал пять анализов, точнее шесть.',
+        'It cost fifty dollars, I mean sixty.',
+        'We need twenty people, I mean thirty.',
+        'Продали за пять тысяч, нет, за шесть тысяч.',
+    ]);
+    assert.equal(cleanDictation('Стоит 500 рублей, точнее 600 рублей.'), 'Стоит 600 рублей.');
+});
+
+test('"нет, в четверг его не было" goes on, it does not correct', () => {
+    stays([
+        'Он пришёл в среду, нет, в четверг его не было.',
+        'Приду в пять, нет, в шесть у меня встреча.',
+        'В январе холодно, нет, в феврале холоднее.',
+        'В понедельник работаю, ой, в понедельник же праздник.',
+        'Он родился в мае, нет, в июне день рождения у сестры.',
+        'Встреча в среду вечером, нет, в четверг.',
+        'Встреча в офисе, нет, в пять.',
+        'The train leaves at five, no, at six there is another one.',
+        'We met on Monday, no, on Tuesday I was away.',
+        'I was born in May, I mean, in March it was still cold.',
+        'He is at work, no, at least he was.',
+    ]);
+    assert.equal(cleanDictation('Он приехал в пять часов, нет, в шесть часов утра.'), 'Он приехал в шесть часов утра.');
+    assert.equal(cleanDictation('Сдать к среде, нет, к пятнице.'), 'Сдать к пятнице.');
+});
+
+test('"точнее" and "I mean" that describe or stress replace nothing', () => {
+    stays([
+        'Он мой друг, точнее бывший друг.',
+        'Это плохо, точнее ужасно плохо.',
+        'Он уехал вчера, точнее сбежал.',
+        'Она ушла, точнее её уволили.',
+        'Нужна плитка, точнее белая.',
+        'She is nice, I mean really nice.',
+        'He is tall, I mean very tall.',
+        'I like it, I mean really.',
+        'What it is is a mess.',
+    ]);
+    assert.equal(cleanDictation('See you at five, I mean six.'), 'See you at six.');
+});
+
+test('"короче" that compares stays', () => {
+    stays(['Короче дорога через лес, но там темно.', 'Короче платье не нашлось.', 'Короче был только май.']);
+    assert.equal(cleanDictation('Короче я тут подумал про отпуск.'), 'Я тут подумал про отпуск.');
+    assert.equal(cleanDictation('Короче список продуктов.'), 'Список продуктов.');
+});
+
 test('punctuation and sentence capitals are tidied', () => {
     assert.equal(cleanDictation('привет ,как дела ?всё хорошо.'), 'Привет, как дела? Всё хорошо.');
     assert.equal(cleanDictation('купить хлеб.. потом домой'), 'Купить хлеб. Потом домой');

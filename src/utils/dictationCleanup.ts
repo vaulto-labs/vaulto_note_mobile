@@ -40,7 +40,7 @@ const HESITATION_MARK = '\u0001';
 const ASIDE_FILLERS = [
     HESITATION_MARK, 'типа', 'как бы', 'короче', 'это самое', 'так сказать', 'в общем-то', 'знаешь', 'понимаешь',
     'скажем так', 'ну', 'ну это', 'как его', 'значит', 'вот', 'блин', 'в общем', 'короче говоря', 'как бы это сказать', 'скажем',
-    'like', 'you know', 'basically', 'i mean', 'sort of', 'er',
+    'like', 'you know', 'basically', 'sort of', 'er',
     // German, Spanish, French, Portuguese: only what means nothing between two commas in any
     // language. Not "tipo", "este" (east), "genre", "ben": they are items of a list or a name.
     'sozusagen', 'weißt du', 'na ja', 'naja', 'o sea', 'eh', 'digamos', 'sabes', 'tipo assim', 'né', 'sabe', 'tu vois', 'tu sais',
@@ -69,8 +69,19 @@ const ASIDE_REGEX = new RegExp(`\\s*,\\s*(?:${alternation(ASIDE_FILLERS)})\\s*,\
 const OPENING_REGEX = new RegExp(`(^|[.!?…]\\s+)(?:${alternation(OPENING_FILLERS)})\\s*,\\s*`, 'giu');
 /** "Ну я пошёл": "ну" opens the sentence without a comma. Not "ну и ну". */
 const OPENING_NU_REGEX = /(^|[.!?…]\s+)ну[\s\u0001]+(?!и\s+ну)(?=\p{L})/giu;
-/** "Короче список продуктов…", not "Короче говоря" or "Короче всего". */
-const OPENING_SHORT_REGEX = /(^|[.!?…]\s+)короче[\s\u0001]+(?!говоря|все|чем|и(?!\p{L}))(?=\p{L})/giu;
+/**
+ * "Короче список продуктов…", "Короче я тут подумал", "Короче купил молоко". Without its comma
+ * only before what it cannot describe: "Короче дорога через лес" and "Короче платье" compare.
+ */
+const OPENING_SHORT_REGEX = new RegExp(
+    `(^|[.!?…]\\s+)короче[\\s\u0001]+(?=(?:${[
+        'я', 'ты', 'он', 'она', 'мы', 'вы', 'они', 'мне', 'нам', 'там', 'тут', 'так', 'вот', 'надо', 'нужно', 'давай', 'если',
+        'сегодня', 'завтра', 'послезавтра', 'вчера', 'список', 'напомни', 'добавь', 'убери', 'запиши',
+        // A verb: done, or to be done. Not "короче был", "короче стало".
+        '(?!был|стал|оказал|станет|каз)\\p{L}{3,}(?:л|ла|ли|ть|ти)(?:ся|сь)?',
+    ].join('|')})(?!\\p{L}))`,
+    'giu',
+);
 /** "И мы ну должны", "поехали ну в июле": "ну" in the middle without its commas. Not "да ну", "ну и ну", "а ну-ка". */
 const BARE_NU_REGEX = /(?<=\p{Ll}{2}|(?<!\p{L})[иямвск])(?<!(?:^|[^\p{L}])(?:да|а|ай|ой|же|нет))\s+ну\s+(?=\p{Ll})(?!(?:и|да|нет|как|что|его|её|ее|их|вот|уж|очень|просто|никак|ни)(?!\p{L}))/gu;
 /** "Э-э, значит, проект…": after a hum "значит" only fills. Alone it is a conclusion ("Значит, он не придёт"). */
@@ -89,7 +100,7 @@ const TRAILING_VOT_REGEX = /[\s,]+вот(?=\s*(?:[.!?…]|$))/giu;
 const STUTTERED = new Set([
     'я', 'ты', 'он', 'мы', 'вы', 'и', 'а', 'но', 'в', 'во', 'на', 'с', 'со', 'к', 'ко', 'у', 'о', 'об', 'от', 'до', 'из', 'за', 'по', 'для', 'при',
     'про', 'под', 'над', 'без', 'что', 'это', 'как', 'мне', 'нам', 'его', 'её', 'ее', 'их', 'то', 'бы', 'же', 'ли', 'если', 'или', 'уже', 'ещё', 'еще', 'там', 'тут', 'где', 'кто',
-    'i', 'we', 'he', 'she', 'it', 'the', 'a', 'an', 'and', 'but', 'to', 'of', 'in', 'on', 'at', 'for', 'is', 'my', 'you', 'if', 'or', 'was', 'are', 'can',
+    'i', 'we', 'he', 'she', 'it', 'the', 'a', 'an', 'and', 'but', 'to', 'of', 'in', 'on', 'at', 'for', 'my', 'you', 'if', 'or', 'was', 'are', 'can',
 ]);
 const STUTTER_REGEX = /(^|[^\p{L}\p{N}])(\p{L}{1,3})((?:,?\s+\2)+)(?=$|[^\p{L}\p{N}-])/giu;
 
@@ -102,14 +113,60 @@ const CORRECTION_MARKERS = [
 ];
 /** Markers that mean "the word I meant is", so a single word may be replaced too. */
 const SINGLE_WORD_MARKERS = new Set(['точнее', 'вернее', 'нет, точнее', 'нет, вернее', 'ой, точнее', 'ой, вернее', 'i mean', 'or rather']);
-/** A day, an hour, a number: what people correct with a bare "нет" or "wait". */
-const TIME_WORD_REGEX = new RegExp(`^(?:\\d.*|${[
-    'понедельник', 'вторник', 'среду', 'четверг', 'пятницу', 'субботу', 'воскресенье', 'январ\\p{L}*', 'феврал\\p{L}*', 'март\\p{L}*', 'апрел\\p{L}*',
-    'ма[яей]', 'июн\\p{L}*', 'июл\\p{L}*', 'август\\p{L}*', 'сентябр\\p{L}*', 'октябр\\p{L}*', 'ноябр\\p{L}*', 'декабр\\p{L}*',
-    'час', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять', 'десять', 'одиннадцать', 'двенадцать',
-    '(?:mon|tues|wednes|thurs|fri|satur|sun)day', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
-    'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'noon',
-].join('|')})$`, 'iu');
+const DAY_WORDS = [
+    'понедельник\\p{L}*', 'вторник\\p{L}*', 'сред[уыеа]', 'четверг\\p{L}*', 'пятниц\\p{L}*', 'суббот\\p{L}*', 'воскресень\\p{L}*',
+    'январ\\p{L}*', 'феврал\\p{L}*', 'март\\p{L}*', 'апрел\\p{L}*', 'ма[яей]', 'июн\\p{L}*', 'июл\\p{L}*',
+    'август\\p{L}*', 'сентябр\\p{L}*', 'октябр\\p{L}*', 'ноябр\\p{L}*', 'декабр\\p{L}*',
+    '(?:mon|tues|wednes|thurs|fri|satur|sun)day',
+    'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
+];
+const HOUR_WORDS = [
+    'час', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять', 'десять', 'одиннадцать', 'двенадцать', 'полдень', 'полночь',
+    'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'noon', 'midnight',
+];
+const DAY_REGEX = new RegExp(`^(?:${DAY_WORDS.join('|')})$`, 'iu');
+const HOUR_REGEX = new RegExp(`^(?:\\d.*|${HOUR_WORDS.join('|')})$`, 'iu');
+/** A day and a day, an hour and an hour: what people correct with a bare "нет" or "wait". */
+const timeKind = (word: string | undefined): 'day' | 'hour' | null =>
+    (!word ? null : DAY_REGEX.test(word) ? 'day' : HOUR_REGEX.test(word) ? 'hour' : null);
+/** Any other word of an amount: "сто", "двадцать", "тысяч", "fifty". */
+const AMOUNT_REGEX = new RegExp(
+    '^(?:\\d.*|од(?:ин|на|но)|полтор[аы]|(?:два|три)дцать|сорок|(?:пять|шесть|семь|восемь)десят|девяносто|(?:две|три|четыр|пят|шест|сем|восем|девят)\\p{L}*(?:сти|ста|сот|надцать)'
+    + '|(?:три|четыр|пят|шест|сем|восем|девят)надцать|сто|двести|тысяч\\p{L}*|тыс|миллион\\p{L}*|млн|миллиард\\p{L}*'
+    + '|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand|million|billion)$', 'iu',
+);
+const isNumberWord = (word: string | undefined): boolean => timeKind(word) === 'hour' || (!!word && AMOUNT_REGEX.test(word));
+/** What may stand right after the day or the hour and still belong to it: "в шесть утра", "on Monday evening". */
+const TIME_TAIL_REGEX = new RegExp(
+    "^(?:час(?:а|ов)?|минут\\p{L}*|утра|вечера|дня|ночи|утром|дн[её]м|вечером|ночью|ровно|завтра|сегодня|послезавтра|am|pm|o['’]clock|sharp"
+    + '|morning|afternoon|evening|night|today|tomorrow|tonight)$', 'iu',
+);
+/** Nothing is lost with these: the hour is named again. */
+const HOUR_UNIT_REGEX = /^(?:час(?:а|ов)?|o['’]clock)$/iu;
+/** "Напомни в десять, нет, в одиннадцать позвонить в банк": the task follows the time. */
+const REMINDER_WORD_REGEX = /(?<!\p{L})(?:напомни(?:те)?|remind)(?!\p{L})/iu;
+/** A clause of its own: "нет, в четверг его не было", "no, at six there is another one". */
+const OWN_CLAUSE_REGEX = new RegExp(
+    `^(?:${[
+        'я', 'ты', 'он', 'она', 'оно', 'мы', 'вы', 'они', 'мне', 'меня', 'тебе', 'тебя', 'его', 'ему', 'её', 'ее', 'ей', 'нам', 'нас', 'вам', 'вас', 'их', 'им',
+        'не', 'нет', 'нельзя', 'никто', 'никого', 'ничего', 'есть', 'это', 'всё', 'все', 'тоже', 'надо', 'нужно', 'можно', 'будет', 'будут', 'уже',
+        'i', "i['’]\\p{L}+", 'you', 'he', 'she', 'it', "it['’]s", 'we', "we['’]\\p{L}+", 'they', "they['’]\\p{L}+", 'there', "there['’]s",
+        'is', 'are', 'was', 'were', 'will', 'has', 'have', 'had', 'can', 'could', 'would', 'should', 'did', 'does', 'not', 'nobody', 'nothing',
+        '\\p{L}{2,}(?:л|ла|ло|ли)(?:ся|сь)?', '\\p{L}{2,}(?:ет|ёт|ит|ут|ют|ат|ят)(?:ся)?',
+    ].join('|')})$`, 'iu',
+);
+/** Prepositions that go on with the same phrase: "в субботу в кафе", "at six in the office". Not "у": "в шесть у меня встреча". */
+const GOES_ON_REGEX = /^(?:в|во|на|с|со|к|ко|по|in|at|on|with)$/iu;
+/** "Он на работе, нет, в принципе…", "at home, no, at least…": a turn of speech, not a place. */
+const TURN_OF_SPEECH_REGEX = /^(?:общем|итоге|принципе|целом|конце|смысле|самом|общем-то|всякий|всяком|крайней|fact|least|general|reflection|second|end|case|course|all|once)$/iu;
+
+const RU_ADJECTIVE_REGEX = /^[а-яё]{2,}(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ую|юю|ых|их|ыми|ими|ым|им)$/iu;
+const RU_VERB_REGEX = /^[а-яё]{2,}(?:л|ла|ло|ли|ть|ти|чь|ет|ёт|ит|ут|ют|ат|ят)(?:ся|сь)?$/iu;
+/** "мой", "этот", "другой": nothing to replace with a description. */
+const DETERMINER_REGEX = /^(?:мо|тво|сво|наш|ваш|эт|так|как|сам|друг|котор|никак|люб|весь|вся|всё|все)\p{L}*$/iu;
+const shapeOf = (word: string): 'verb' | 'adjective' | 'other' => (
+    RU_ADJECTIVE_REGEX.test(word) ? 'adjective' : RU_VERB_REGEX.test(word) ? 'verb' : 'other');
+
 const CORRECTION_REGEX = new RegExp(
     `,\\s*(${alternation(CORRECTION_MARKERS).replace(/,/g, ',\\s*')})\\s*,?\\s+`,
     'iu',
@@ -123,11 +180,67 @@ const CORRECTION_ANCHORS = new Set([
 
 const wordsIn = (text: string): string[] => text.match(/[\p{L}\p{N}'’-]+/gu) ?? [];
 
+/** "в среду, нет, в четверг": how many words back the same preposition opens what is replaced; 0 when it is no plain correction. */
+const anchoredCut = (before: string[], after: string[], marker: string, pausedAfterMarker: boolean, tail: string, isReminder: boolean): number => {
+    const at = before.slice(-MAX_CORRECTION_WORDS).map((word) => word.toLowerCase()).lastIndexOf(after[0].toLowerCase());
+    if (at < 0) return 0;
+    const replaced = before.slice(-MAX_CORRECTION_WORDS).slice(at);
+    const kind = timeKind(after[1]);
+    if (kind && timeKind(replaced[1]) === kind) {
+        const extras = replaced.slice(2);
+        let own = 2;
+        while (own < after.length && (TIME_TAIL_REGEX.test(after[own]) || timeKind(after[own]))) own += 1;
+        // "в среду вечером, нет, в четверг": the evening would be gone.
+        if (!extras.every((word) => HOUR_UNIT_REGEX.test(word)
+            || (extras.length <= own - 2 && (TIME_TAIL_REGEX.test(word) || !!timeKind(word))))) return 0;
+        const rest = after.slice(own);
+        if (rest.some((word) => OWN_CLAUSE_REGEX.test(word))) return 0;
+        return rest.length === 0 || isReminder || GOES_ON_REGEX.test(rest[0]) ? replaced.length : 0;
+    }
+    // Two other words: only as short as what they replace, or said with "точнее".
+    if (kind || replaced.length !== 2 || TURN_OF_SPEECH_REGEX.test(after[1])) return 0;
+    // "Поедем на море, нет, на дачу": set off by its own pause, and nothing after it to belong to.
+    if (after.length === 2 && ((pausedAfterMarker && !/^,/.test(tail)) || SINGLE_WORD_MARKERS.has(marker))) return 2;
+    return SINGLE_WORD_MARKERS.has(marker) && marker !== 'i mean' && !after.slice(2).some((word) => OWN_CLAUSE_REGEX.test(word)) ? 2 : 0;
+};
+
+const isName = (word: string | undefined): boolean => !!word && /^\p{Lu}\p{Ll}/u.test(word);
+
+/** "молоко, точнее кефир": one or two words for as many of the same kind; 0 when it may be anything else. */
+const wordCut = (before: string[], after: string[], marker: string): number => {
+    const [previous, last] = [before[before.length - 2], before[before.length - 1]];
+    if (!last) return 0;
+    const word = after[after.length - 1];
+    if (after.length === 1) {
+        if (timeKind(word) === 'day' || timeKind(last) === 'day') return timeKind(word) === timeKind(last) ? 1 : 0;
+        if (isNumberWord(word) || isNumberWord(last)) {
+            // "в пять, точнее шесть". Not "сто рублей, точнее двести", "двести тысяч, точнее триста": what of the
+            // amount is corrected is not told by the words, and a wrong sum is worse than a slip.
+            return timeKind(word) === 'hour' && timeKind(last) === 'hour' && CORRECTION_ANCHORS.has((previous ?? '').toLowerCase()) ? 1 : 0;
+        }
+        // "She is nice, I mean nice": "I mean" stresses as often as it corrects.
+        if (marker === 'i mean') return isName(word) && isName(last) ? 1 : 0;
+        // "Он уехал вчера, точнее сбежал", "нужна плитка, точнее белая".
+        return shapeOf(word) === shapeOf(last) ? 1 : 0;
+    }
+    if (!previous) return 0;
+    if (isName(previous) && isName(last) && after.every(isName)) return 2;
+    if (last.toLowerCase() === word.toLowerCase()) {
+        // "500 рублей, точнее 600 рублей". Not "сто двадцать рублей, точнее тридцать рублей".
+        if (isNumberWord(after[0])) return isNumberWord(previous) && !isNumberWord(before[before.length - 3]) ? 2 : 0;
+        // "в новом доме, точнее старом доме". Not "мой друг, точнее бывший друг", "is nice, I mean really nice".
+        return marker !== 'i mean' && [previous, after[0]].every((item) => shapeOf(item) === 'adjective' && !DETERMINER_REGEX.test(item)) ? 2 : 0;
+    }
+    // "Позвони Ане, точнее её маме". Not "она ушла, точнее её уволили".
+    return marker !== 'i mean' && /^(?:его|её|ее|их|мо(?:ей|ему|его|ю|й)|her|his|their|my)$/iu.test(after[0])
+        && shapeOf(last) === 'other' && shapeOf(word) === 'other' && !isNumberWord(last) && !isNumberWord(word) ? 1 : 0;
+};
+
 /**
  * "Встреча в среду, нет, в четверг, в офисе" → "Встреча в четверг, в офисе".
- * The replacement must repeat the shape of what it replaces: several words
- * opening with the same word ("в среду" / "в четверг"), or one word after
- * "точнее"/"I mean". Anything else is left as said.
+ * Only when the words themselves show what is replaced and that nothing else is said:
+ * "в среду, нет, в четверг его не было" stays as it is. A slip left in costs nothing,
+ * a changed meaning or sum goes unnoticed.
  */
 const resolveCorrections = (sentence: string): string => {
     let text = sentence;
@@ -136,58 +249,24 @@ const resolveCorrections = (sentence: string): string => {
         if (!match) break;
         const marker = match[1].toLowerCase().replace(/,\s*/g, ', ').replace(/\s+/g, ' ');
         const before = text.slice(0, match.index);
-        const afterStart = match.index + match[0].length;
-        const rest = text.slice(afterStart);
+        const rest = text.slice(match.index + match[0].length);
         const end = rest.search(/[,;:.!?…]/);
         const replacement = (end === -1 ? rest : rest.slice(0, end)).trim();
         const tail = end === -1 ? '' : rest.slice(end);
-        const replacementWords = wordsIn(replacement);
-        const beforeWords = wordsIn(before);
-        const n = replacementWords.length;
+        const after = wordsIn(replacement);
+        const paused = /,\s*$/.test(match[0]);
         let cutCount = 0;
-        if (n >= 2 && CORRECTION_ANCHORS.has(replacementWords[0].toLowerCase())) {
-            // "в среду, нет, в четверг": the replaced words start at the same preposition.
-            const recent = beforeWords.slice(-MAX_CORRECTION_WORDS).map((w) => w.toLowerCase());
-            const at = recent.lastIndexOf(replacementWords[0].toLowerCase());
-            const cut = recent.length - at;
-            // "Искал в магазине, нет в наличии", "late for the meeting, sorry for the delay": the
-            // same preposition alone is no correction. A day or an hour is, and so is a phrase
-            // no longer than what it replaces set off by its own pause ("в офисе, нет, в кафе").
-            const time = TIME_WORD_REGEX.test(replacementWords[1]);
-            const exact = SINGLE_WORD_MARKERS.has(marker);
-            const pause = /,\s*$/.test(match[0]) && cut === n && n === 2;
-            if (at >= 0 && (time || exact || pause)) cutCount = cut;
-        } else if (
-            n >= 1 && n <= 2 && SINGLE_WORD_MARKERS.has(marker) && beforeWords.length >= 1
+        if (after.length >= 2 && CORRECTION_ANCHORS.has(after[0].toLowerCase())) {
+            cutCount = anchoredCut(wordsIn(before), after, marker, paused, tail, REMINDER_WORD_REGEX.test(before));
+        } else if (after.length >= 1 && after.length <= 2 && SINGLE_WORD_MARKERS.has(marker) && !paused) {
             // "хорошо, точнее, лучше" is an aside; "молоко, точнее кефир" replaces.
-            && !/,\s*$/.test(match[0])
-        ) {
-            const last = beforeWords.slice(-2).map((w) => w.toLowerCase());
-            const said = replacementWords.map((w) => w.toLowerCase());
-            const named = (words: string[]): boolean => words.length === 2 && words.every((w) => /^\p{Lu}/u.test(w));
-            if (n === 1) {
-                // "В пять часов, точнее шесть": the number is what changes.
-                cutCount = TIME_WORD_REGEX.test(said[0]) && !TIME_WORD_REGEX.test(last[last.length - 1] ?? '') && TIME_WORD_REGEX.test(last[0] ?? '') ? 2 : 1;
-            } else if (last[1] === said[1] || (named(replacementWords) && named(beforeWords.slice(-2)))) {
-                // "500 рублей, точнее 600 рублей", "Ивану Петровичу, точнее Петру Ивановичу".
-                cutCount = 2;
-            } else if (/^(?:его|её|ее|их|мо(?:ей|ему|его|ю|й)|her|his|their|my)$/iu.test(said[0])) {
-                // "Позвони Ане, точнее её маме".
-                cutCount = 1;
-            }
+            cutCount = wordCut(wordsIn(before), after, marker);
         }
-        let replaced: string | null = null;
-        if (cutCount > 0) {
-            // Cut the replaced words off the end of `before`, keeping its spacing.
-            let cut = before.trimEnd();
-            for (let i = 0; i < cutCount; i += 1) {
-                cut = cut.replace(/[\p{L}\p{N}'’-]+[^\p{L}\p{N}]*$/u, '');
-            }
-            const glue = cut && !/\s$/.test(cut) ? ' ' : '';
-            replaced = `${cut}${glue}${replacement}${tail}`;
-        }
-        if (replaced === null) break;
-        text = replaced;
+        if (cutCount === 0) break;
+        // Cut the replaced words off the end of `before`, keeping its spacing.
+        let cut = before.trimEnd();
+        for (let i = 0; i < cutCount; i += 1) cut = cut.replace(/[\p{L}\p{N}'’-]+[^\p{L}\p{N}]*$/u, '');
+        text = `${cut}${cut && !/\s$/.test(cut) ? ' ' : ''}${replacement}${tail}`;
     }
     return text;
 };
@@ -253,7 +332,7 @@ const cleanLine = (input: string): string => {
     line = tidyPunctuation(line);
     line = line.replace(STUTTER_REGEX, (whole, lead: string, word: string) =>
         (STUTTERED.has(word.toLowerCase()) ? `${lead}${word}` : whole));
-    // "On Monday, I mean, on Tuesday" corrects; what is left of "I mean" fills.
+    // Before the fillers: "ой" and "короче" may stand inside a correction.
     line = line.split(/(?<=[.!?…])\s+/u).map(resolveCorrections).join(' ');
     line = line.replace(HUM_ZNACHIT_REGEX, HESITATION_MARK + ' ').replace(DOUBLE_FILLER_REGEX, '').replace(BARE_NU_REGEX, ' ');
     // Openings first ("Ну вот, короче, завтра…" peels off one by one), then asides.
