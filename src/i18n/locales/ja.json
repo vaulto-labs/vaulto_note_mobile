@@ -398,7 +398,7 @@
       "downloading": "ダウンロード中 · {{percent}}%",
       "private": "この端末のみ",
       "privateDesc": "文字起こしもAIもクラウドを使いません",
-      "privateVoiceDesc": "文字起こしはクラウドを使いません",
+      "privateVoiceDesc": "この端末に残るのは音声だけです。AIはテキストをクラウドへ送信します。タップすると、AIもクラウドを使わなくなります",
       "offlineMode": "オフラインで使う",
       "offlineHintAll": "文字起こしとAI · {{size}}",
       "offlineReadyAll": "文字起こしとAIの準備完了",

@@ -229,3 +229,22 @@ test('opening Settings never hands a phone-only setup without its model to the c
     assert.equal(app.disk.privateMode, true);
     assert.ok(app.says('phoneSwitch.noModel'));
 });
+
+test('"only voice here" of an earlier version says AI uses the cloud, and a tap turns that off', async (t) => {
+    const app = await openSettings(t, newDisk({ privateMode: true, files: new Set(['small']) }));
+    assert.equal(app.onDevice().detail, words('settings.voice.privateVoiceDesc'));
+    assert.match(app.onDevice().detail, /AI sends text to the cloud/);
+    assert.ok(app.disk.cloudAI, 'opening Settings changes nothing');
+    await app.press(app.onDevice());
+    assert.ok(onPhone(app.disk));
+    assert.equal(app.onDevice().detail, words('settings.voice.privateDesc'));
+    assert.equal(app.sheet().visible, false);
+});
+
+test('the same without a speech model: closing the models does not turn voice over to the cloud', async (t) => {
+    const app = await openSettings(t, newDisk({ privateMode: true }));
+    await app.press(app.onDevice());
+    assert.equal(app.sheet().visible, true);
+    await app.close();
+    assert.ok(onPhone(app.disk));
+});

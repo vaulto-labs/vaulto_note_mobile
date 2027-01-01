@@ -1309,14 +1309,15 @@ export const SettingsScreen = () => {
     const waitingRecordings = async (): Promise<ReadonlySet<string>> =>
         new Set((await getPendingTranscriptions(userId ?? '').catch(() => [])).map((item) => item.recordingId));
     const chooseWhereAIWorks = async (onDevice: boolean) => {
-        if (onDevice === onlyOnDevice) return;
+        // An earlier version kept only voice here: the same choice turns the cloud off too.
+        if (onDevice ? !cloudAIEnabled : !onlyOnDevice) return;
         haptics.selection();
         if (!onDevice) {
             if (privateMode) await handleTogglePrivateMode(false);
             await toggleCloudAI(true);
             return;
         }
-        const waitingBefore = await waitingRecordings();
+        const waitingBefore = privateMode ? null : await waitingRecordings();
         if (offlineOffKept) await handleToggleOffline(true);
         await toggleCloudAI(false);
         await handleTogglePrivateMode(true);
@@ -1778,8 +1779,8 @@ export const SettingsScreen = () => {
                         <Row
                             title={t('settings.voice.private', 'Only on this device')}
                             // Switched on in an earlier version without the AI model: only voice stays here.
-                            detail={privateMode && privateVoiceOnly && cloudAIEnabled
-                                ? t('settings.voice.privateVoiceDesc', 'Transcription never uses the cloud')
+                            detail={onDeviceTranscription && !usingLocalWhisper && privateVoiceOnly && cloudAIEnabled
+                                ? t('settings.voice.privateVoiceDesc', 'Only voice stays on this device. AI sends text to the cloud. Tap to keep AI here too')
                                 : t('settings.voice.privateDesc', 'Transcription and AI never use the cloud')}
                             selected={onlyOnDevice}
                             onPress={() => { void chooseWhereAIWorks(true); }}

@@ -399,7 +399,7 @@
       "downloading": "Baixando · {{percent}}%",
       "private": "Só neste dispositivo",
       "privateDesc": "Transcrição e IA nunca usam a nuvem",
-      "privateVoiceDesc": "A transcrição nunca usa a nuvem",
+      "privateVoiceDesc": "Só a voz fica neste dispositivo. A IA envia texto para a nuvem. Toque para manter a IA aqui também",
       "offlineMode": "Usar sem internet",
       "offlineHintAll": "Transcrição e IA · {{size}}",
       "offlineReadyAll": "Transcrição e IA prontas",

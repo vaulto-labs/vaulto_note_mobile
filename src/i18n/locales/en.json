@@ -399,7 +399,7 @@
       "downloading": "Downloading · {{percent}}%",
       "private": "Only on this device",
       "privateDesc": "Transcription and AI never use the cloud",
-      "privateVoiceDesc": "Transcription never uses the cloud",
+      "privateVoiceDesc": "Only voice stays on this device. AI sends text to the cloud. Tap to keep AI here too",
       "offlineMode": "Work without internet",
       "offlineHintAll": "Transcription and AI · {{size}}",
       "offlineReadyAll": "Transcription and AI ready",

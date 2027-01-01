@@ -399,7 +399,7 @@
       "downloading": "Descargando · {{percent}} %",
       "private": "Solo en este dispositivo",
       "privateDesc": "La transcripción y la IA nunca usan la nube",
-      "privateVoiceDesc": "La transcripción nunca usa la nube",
+      "privateVoiceDesc": "Solo la voz se queda en este dispositivo. La IA envía texto a la nube. Toca para que la IA también se quede aquí",
       "offlineMode": "Usar sin internet",
       "offlineHintAll": "Transcripción e IA · {{size}}",
       "offlineReadyAll": "Transcripción e IA listas",

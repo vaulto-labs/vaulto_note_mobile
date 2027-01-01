@@ -398,7 +398,7 @@
       "downloading": "正在下载 · {{percent}}%",
       "private": "仅在本机",
       "privateDesc": "转录和 AI 从不使用云端",
-      "privateVoiceDesc": "转录从不使用云端",
+      "privateVoiceDesc": "只有语音留在本机，AI 会将文字发送到云端。点按可让 AI 也留在本机",
       "offlineMode": "离线使用",
       "offlineHintAll": "转录和 AI · {{size}}",
       "offlineReadyAll": "转录和 AI 已就绪",

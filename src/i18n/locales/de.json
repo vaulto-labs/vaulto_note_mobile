@@ -399,7 +399,7 @@
       "downloading": "Wird geladen · {{percent}} %",
       "private": "Nur auf diesem Gerät",
       "privateDesc": "Transkription und KI nutzen nie die Cloud",
-      "privateVoiceDesc": "Transkription nutzt nie die Cloud",
+      "privateVoiceDesc": "Nur die Sprache bleibt auf diesem Gerät. Die KI sendet Text in die Cloud. Tippen, damit auch die KI hier bleibt",
       "offlineMode": "Ohne Internet nutzen",
       "offlineHintAll": "Transkription und KI · {{size}}",
       "offlineReadyAll": "Transkription und KI bereit",
